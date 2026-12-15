@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="accessibility_label">CallSathi call protection</string>
-    <string name="accessibility_description">CallSathi needs this so Android keeps the microphone on for it during a call. It can also show the call overlay if you turn that on in Debug. It does not read your screen or tap anything.</string>
+    <string name="accessibility_description">CallSathi needs this so Android keeps the microphone on for it during a call. It can also show the call overlay during a call. It does not read your screen or tap anything.</string>
     <string name="widget_label">CallSathi Promises</string>
     <string name="widget_description">What you owe and what is owed to you</string>
     <string name="widget_you_owe">You owe %1$d</string>

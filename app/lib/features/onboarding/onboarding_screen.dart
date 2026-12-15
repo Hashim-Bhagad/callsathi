@@ -14,6 +14,7 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
+import '../../ui/model_check_card.dart';
 import '../../ui/pixel_voice_bars.dart';
 import '../../ui/trust.dart' show InfoBanner;
 import '../memory/ask_controller.dart' show askControllerProvider, askPersonProvider;
@@ -1004,25 +1005,13 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
 
   Future<void> _run({bool allowMobileData = false}) async {
     setState(() => (_running = true, _download = null));
-    ModelCheckResult r;
-    try {
-      r = await ref
-          .read(platformApiProvider)
-          .runModelCheck(
-            allowMobileData: allowMobileData,
-            onDownloadProgress: (p) {
-              if (mounted) setState(() => _download = p);
-            },
-          );
-    } on Object catch (e) {
-      // The exception text is for developers; the step shows plain words.
-      r = ModelCheckResult(
-        modelId: 'aasist-l-indic-v0.1',
-        executionProvider: 'none',
-        msPerWindow: 0,
-        error: 'The check stopped (${e.runtimeType}).',
-      );
-    }
+    final r = await runModelCheckSafely(
+      ref.read(platformApiProvider),
+      allowMobileData: allowMobileData,
+      onDownloadProgress: (p) {
+        if (mounted) setState(() => _download = p);
+      },
+    );
     if (mounted) setState(() => (_result = r, _running = false, _download = null));
   }
 
@@ -1107,8 +1096,6 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
   @override
   Widget build(BuildContext context) {
     final r = _result;
-    final readout = CsType.of(context).readout;
-    final onNpu = r != null && RegExp('qnn|npu|htp', caseSensitive: false).hasMatch(r.executionProvider);
     return _StepScaffold(
       title: 'Model check',
       intro: 'Runs one VoiceGuard window on this phone, so you can see the on-phone AI really works.',
@@ -1136,85 +1123,15 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
           const SizedBox(height: Space.md),
           LinearProgressIndicator(key: const Key('modelDownloadBar'), value: _download!.fraction),
           const SizedBox(height: Space.xs),
-          Text(_downloadLabel(_download!), style: Theme.of(context).textTheme.bodySmall),
+          Text(modelDownloadLabel(_download!), style: Theme.of(context).textTheme.bodySmall),
         ],
         const SizedBox(height: Space.xl),
         if (r != null)
-          SectionCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Eyebrow(r.error == null ? 'Model check passed' : 'Model check failed'),
-                const SizedBox(height: 12),
-                if (r.error == null) ...[
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Text('${r.msPerWindow}', style: readout),
-                      const SizedBox(width: 6),
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Text('ms per window', style: CsType.of(context).label),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  _Fact('Model', r.modelId),
-                  _Fact('Provider', r.executionProvider),
-                  if (r.sha256 case final h? when h.isNotEmpty)
-                    _Fact('SHA-256', h.length > 16 ? '${h.substring(0, 16)}…' : h),
-                  const SizedBox(height: 8),
-                  Text(onNpu ? 'Runs on the NPU.' : 'Runs on the CPU.', style: Theme.of(context).textTheme.bodyMedium),
-                  if (r.xlsrTooSlowMs != null) ...[
-                    const SizedBox(height: Space.sm),
-                    Text(
-                      'XLS-R took ${r.xlsrTooSlowMs} ms a window on this phone, over the 4 s limit, '
-                      'so CallSathi uses AASIST-L.',
-                      key: const Key('modelXlsrTooSlow'),
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
-                ] else ...[
-                  Text("The voice model didn't run on this phone.", style: Theme.of(context).textTheme.bodyMedium),
-                  const SizedBox(height: Space.sm),
-                  Text(
-                    'Run it again. If it still fails, protection can start, but the voice check will not run.',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
-                if (r.downloadError != null) ...[
-                  const SizedBox(height: Space.sm),
-                  Text(
-                    'The voice model download failed, so this check used ${_usedModel(r)}. '
-                    'Tap Run again to try the download again.',
-                    key: const Key('modelDownloadFailed'),
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: Space.xs),
-                  Text(
-                    r.downloadError!,
-                    key: const Key('modelDownloadError'),
-                    style: CsType.of(context).mono.copyWith(color: Palette.grey500, fontSize: 12),
-                  ),
-                ],
-                if (r.downloadNeedsWifi) ...[
-                  const SizedBox(height: Space.sm),
-                  Text(
-                    'The full voice model is ${r.downloadMegabytes} MB, so it downloads on Wi-Fi. '
-                    'Until then, this check used ${_usedModel(r)}. '
-                    'Connect to Wi-Fi and tap Run again, or use mobile data now.',
-                    key: const Key('modelNeedsWifi'),
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: Space.sm),
-                  OutlinedButton(
-                    key: const Key('modelUseMobileData'),
-                    onPressed: _running ? null : () => _run(allowMobileData: true),
-                    child: Text('Use mobile data (${r.downloadMegabytes} MB)'),
-                  ),
-                ],
-              ],
-            ),
+          ModelCheckResultCard(
+            result: r,
+            again: 'Run again',
+            failedHint: 'Run it again. If it still fails, protection can start, but the voice check will not run.',
+            onUseMobileData: _running ? null : () => _run(allowMobileData: true),
           ),
         if (_startError != null) ...[
           const SizedBox(height: Space.md),
@@ -1237,34 +1154,3 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
   }
 }
 
-/// The model a check ran on while the download waited or failed: AASIST-L,
-/// or (say on a phone that already had int8 while the NPU model waited) the
-/// model that was on the phone.
-String _usedModel(ModelCheckResult r) =>
-    r.modelId == 'aasist-l-indic-v0.1' ? 'the smaller built-in model (AASIST-L)' : 'the model already on the phone';
-
-/// "Downloading the voice model: 120 of 356 MB", in whole megabytes.
-String _downloadLabel(ModelDownloadProgress p) {
-  int mb(int bytes) => (bytes / 1000000).round();
-  final total = p.totalBytes;
-  return total == null || total == 0
-      ? 'Downloading the voice model: ${mb(p.receivedBytes)} MB so far'
-      : 'Downloading the voice model: ${mb(p.receivedBytes)} of ${mb(total)} MB';
-}
-
-class _Fact extends StatelessWidget {
-  const _Fact(this.label, this.value);
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 3),
-    child: Row(
-      children: [
-        SizedBox(width: 92, child: Text(label.toUpperCase(), style: CsType.of(context).label)),
-        Expanded(child: Text(value, style: CsType.of(context).mono)),
-      ],
-    ),
-  );
-}

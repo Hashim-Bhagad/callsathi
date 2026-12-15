@@ -6,7 +6,6 @@ import 'package:callsathi_core/memory.dart' show AskHistory;
 
 import '../../app.dart';
 import '../../data/ask_history.dart';
-import '../../data/memory_repo.dart';
 import '../../data/providers.dart';
 import '../../guard/daily_digest_job.dart' show dailyDigestSettingProvider;
 import '../../platform/locked_audio.dart';
@@ -35,9 +34,8 @@ class SettingsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final profile = ref.watch(profileProvider);
     final running = ref.watch(protectionRunningProvider).value ?? false;
-    final calls = ref.watch(callsProvider(CallFilter.all));
-    final withAudio = calls.where((c) => c.hasAudio).length;
-    final pinned = calls.where((c) => c.pinned).length;
+    // True totals over all of Memory, not the first page of the Calls feed.
+    final storage = ref.watch(memoryRepoProvider).storageCounts();
     final api = ref.read(platformApiProvider);
     final t = Theme.of(context).textTheme;
     final lockedAudio = ref.watch(lockedAudioFilesProvider).value ?? const <String>[];
@@ -294,9 +292,9 @@ class SettingsScreen extends ConsumerWidget {
             ),
             ListTile(
               leading: const Icon(Icons.storage_outlined),
-              title: Text('${calls.length} ${calls.length == 1 ? 'call' : 'calls'} in Memory'),
+              title: Text('${storage.calls} ${storage.calls == 1 ? 'call' : 'calls'} in Memory'),
               subtitle: Text(
-                '$withAudio with audio · $pinned pinned',
+                '${storage.withAudio} with audio · ${storage.pinned} pinned',
                 style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
               ),
             ),

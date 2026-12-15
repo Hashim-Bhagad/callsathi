@@ -8,12 +8,15 @@ import 'package:intl/intl.dart';
 import '../data/clock.dart';
 
 final _rupees = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
+final _rupeesPaise = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 2);
 final _dayMonth = DateFormat('d MMM');
 final _time = DateFormat('HH:mm');
 final _weekday = DateFormat('EEE d MMM');
 
-/// ₹12,000 from paise.
-String formatPaise(int paise) => _rupees.format(paise / 100);
+/// ₹12,000 from paise, or ₹120.50 when there are paise: the amount is never
+/// rounded to the rupee.
+String formatPaise(int paise) =>
+    paise % 100 == 0 ? _rupees.format(paise ~/ 100) : _rupeesPaise.format(paise / 100);
 
 /// "3 Dec"
 String formatDayMonth(int ms) => _dayMonth.format(DateTime.fromMillisecondsSinceEpoch(ms));
