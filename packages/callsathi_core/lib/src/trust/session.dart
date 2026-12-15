@@ -19,6 +19,7 @@ import '../dto/dtos.dart';
 import '../dto/enums.dart';
 import '../dto/live.dart';
 import '../ports/ports.dart';
+import 'audio.dart' show VoiceAudio;
 import 'chips.dart';
 import 'confirm.dart';
 import 'emergency.dart';
@@ -59,8 +60,11 @@ class TrustEvent {
 enum _HitStatus { pending, confirmed, unconfirmed, cancelled }
 
 class _Hit {
-  _Hit(this.hit);
+  _Hit(this.hit, this.atMs);
   final LexiconHit hit;
+
+  /// When the hit was heard: it has had its 4 s once this much has passed.
+  final int atMs;
   _HitStatus status = _HitStatus.pending;
 
   /// Confirmed only by the tier-2 timeout fallback (two strong hits in
@@ -130,6 +134,7 @@ class TrustSession {
   static const _tag = 'trust';
   static const periodicMs = 20000;
   static const bufferS = 90.0;
+  static final _windowMs = (VoiceAudio.windowSamples * 1000 / VoiceAudio.sampleRate).ceil();
 
   final PartyKind party;
   final String userName;
@@ -190,6 +195,7 @@ class TrustSession {
   TrustReason? _confirmedMoney;
   TrustReason? _confirmedCredential;
   bool _comboTriggered = false;
+  bool _comboQueued = false;
 
   // Tier 2.
   _Request? _request;
@@ -360,7 +366,7 @@ class TrustSession {
         _event(TrustEventKind.lexicon, h.category.code, h.toJson());
         if (h.strong) {
           if (_hits.any((x) => x.hit.category == h.category && x.hit.segmentIndex == index)) continue;
-          _hits.add(_Hit(h));
+          _hits.add(_Hit(h, clock.nowMs()));
           strong = true;
         } else {
           _weak.putIfAbsent(h.category, () => TrustReasons.fromHit(h));
@@ -378,6 +384,8 @@ class TrustSession {
         _requestConfirmation();
       } else if (combo && !_comboTriggered) {
         _comboTriggered = true;
+        // A weak-only combo has no pending hit, so mark it for the queue (L1).
+        if (_request != null) _comboQueued = true;
         _requestConfirmation();
       }
     }
@@ -445,13 +453,13 @@ class TrustSession {
     if (req != null && now - req.startedAtMs >= ScamConfirmer.defaultTimeout.inMilliseconds) {
       _request = null;
       _event(TrustEventKind.llm, 'timeout', {'request': req.id});
-      _fallback();
+      _fallback(req.hits);
       _drainQueue();
     }
 
     if (periodicConfirm &&
         callActive &&
-        party == PartyKind.unsavedPerson &&
+        (party == PartyKind.unsavedPerson || _optedIn) &&
         _request == null &&
         now - _lastPeriodicMs >= periodicMs &&
         _segments > _finalsAtLastPeriodic) {
@@ -531,16 +539,17 @@ class TrustSession {
     final req = _Request(++_requestIds, clock.nowMs(), pending);
     _request = req;
     final segments = ScamConfirmer.lastWindow(_finals);
-    final hit = pending.isEmpty ? null : pending.last.hit;
+    final hits = [for (final h in pending) h.hit];
     _event(TrustEventKind.llm, 'requested', {
       'request': req.id,
       'periodic': periodic,
-      if (hit != null) 'hit': hit.category.code,
+      if (hits.isNotEmpty) 'hit': hits.last.category.code,
+      if (hits.length > 1) 'hits': [for (final h in hits) h.category.code],
       'segments': segments.length,
     });
     unawaited(
       confirmer
-          .confirm(userName: userName, segments: segments, hit: hit)
+          .confirm(userName: userName, segments: segments, hits: hits)
           .then((c) => _onConfirmation(req, c), onError: (Object e) => _onConfirmationError(req, e)),
     );
   }
@@ -561,11 +570,16 @@ class TrustSession {
     for (final h in _hits) {
       final inRequest = req.hits.contains(h);
       if (inRequest && h.status == _HitStatus.pending) {
+        // FINAL_PLAN 6.3: only "the User said it" cancels a hit. An omitted
+        // hit or a quote we could not find stays a strong hit that was not
+        // confirmed (Be careful), never a cancel (H6).
         if (c.confirms(h.hit)) {
           h.status = _HitStatus.confirmed;
-        } else {
+        } else if (c.saidByUser(h.hit)) {
           h.status = _HitStatus.cancelled;
           cancelled = true;
+        } else {
+          h.status = _HitStatus.unconfirmed;
         }
       } else if (h.status == _HitStatus.unconfirmed &&
           c.signals.any((s) => s.categoryCode == h.hit.category.code && !s.saidByOtherParty)) {
@@ -577,6 +591,16 @@ class TrustSession {
         h.viaFallback = false;
       } else if (h.status == _HitStatus.confirmed && h.viaFallback && c.confirms(h.hit)) {
         h.viaFallback = false;
+      }
+    }
+    // Weak words the User said ("I won't tell anyone") are not pressure from
+    // the Other party. Drop them, so a later real combo triggers again (L1).
+    for (final s in c.signals) {
+      final cat = s.category;
+      if (cat == null || cat.strong || s.saidByOtherParty || _confirmedWeak.containsKey(cat)) continue;
+      if (_weak.remove(cat) != null) {
+        _comboTriggered = false;
+        cancelled = true;
       }
     }
     if (cancelled) _wayDown = true;
@@ -621,15 +645,27 @@ class TrustSession {
     _request = null;
     log.log(_tag, LogLevel.warn, 'confirmation failed: ${e.runtimeType}');
     _event(TrustEventKind.llm, 'error', {'request': req.id, 'error': e.runtimeType.toString()});
-    _fallback();
+    _fallback(req.hits);
     _drainQueue();
     tick();
   }
 
   /// Tier 2 did not answer: two strong hits in separate segments count as
   /// confirmed; a single hit gives Be careful.
-  void _fallback() {
-    final open = _hits.where((h) => h.status == _HitStatus.pending || h.status == _HitStatus.unconfirmed).toList();
+  ///
+  /// [only]: the hits of the request that failed. A hit that arrived while
+  /// it was in flight, less than the 4 s timeout ago, was never sent: it
+  /// stays pending for the next request (H3). One that has waited 4 s falls
+  /// back too. Null when no request can run at all (offline).
+  void _fallback([List<_Hit>? only]) {
+    final waited = clock.nowMs() - ScamConfirmer.defaultTimeout.inMilliseconds;
+    final open = _hits
+        .where(
+          (h) =>
+              h.status == _HitStatus.unconfirmed ||
+              (h.status == _HitStatus.pending && (only == null || only.contains(h) || h.atMs <= waited)),
+        )
+        .toList();
     if (open.isEmpty) return;
     final segments = open.map((h) => h.hit.segmentIndex).toSet();
     final status = segments.length >= 2 ? _HitStatus.confirmed : _HitStatus.unconfirmed;
@@ -647,7 +683,9 @@ class TrustSession {
   void _drainQueue() {
     if (!_requeue) return;
     _requeue = false;
-    if (_hits.any((h) => h.status == _HitStatus.pending)) _requestConfirmation();
+    final combo = _comboQueued;
+    _comboQueued = false;
+    if (combo || _hits.any((h) => h.status == _HitStatus.pending)) _requestConfirmation();
   }
 
   // ---------------------------------------------------------------------
@@ -656,8 +694,15 @@ class TrustSession {
 
   /// The windows recorded during the response read as `ai`: two or more at
   /// or above T_hi (k of n, never one window).
+  ///
+  /// A window is 4.04 s of audio ending at its `atMs`. Only windows that
+  /// start after the tap count: a window captured (or still in flight) when
+  /// the User tapped holds talk from before the challenge (M6).
   bool _responseAi() {
-    final ws = _tracker.history.skip(_challengeWindowIndex);
+    final startedAt = _challenge?.startedAtMs;
+    final ws = _tracker.history
+        .skip(_challengeWindowIndex)
+        .where((w) => startedAt == null || w.score.atMs - _windowMs >= startedAt);
     return ws.where((w) => w.atOrAboveHi).length >= 2;
   }
 
@@ -752,10 +797,16 @@ class TrustSession {
       reasons = [...shown.reasons];
     }
 
-    // Cap the display only. Keep the online latch and its quotes for reconnect.
+    // FINAL_PLAN 6.3: offline is capped at Be careful. Cap the level only:
+    // the reasons already confirmed, with their quotes, stay in view, since
+    // every level carries its reasons (L4). The latch returns on reconnect.
     if (!_online && level == TrustLevel.likelyScam) {
       level = TrustLevel.beCareful;
-      reasons = computed.level == TrustLevel.beCareful ? [...computed.reasons] : [];
+      if (computed.level == TrustLevel.beCareful) {
+        for (final r in computed.reasons) {
+          if (!reasons.any((x) => x.code == r.code)) reasons.add(r);
+        }
+      }
     }
 
     final warning = level == TrustLevel.beCareful || level == TrustLevel.likelyScam;

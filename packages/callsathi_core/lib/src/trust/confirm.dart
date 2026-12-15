@@ -58,10 +58,12 @@ class ScamConfirmation {
   /// it is not a signal), so it is cancelled.
   bool confirms(LexiconHit hit) {
     if (byOtherParty.any((s) => s.categoryCode == hit.category.code)) return true;
-    return hit.category == ScamCategory.credentialRequest && credentialRequest && !_saidByUser(hit);
+    return hit.category == ScamCategory.credentialRequest && credentialRequest && !saidByUser(hit);
   }
 
-  bool _saidByUser(LexiconHit hit) => signals.any((s) => s.categoryCode == hit.category.code && !s.saidByOtherParty);
+  /// Tier 2 explicitly said the User spoke this hit's category. The only
+  /// answer that cancels a hit (FINAL_PLAN 6.3).
+  bool saidByUser(LexiconHit hit) => signals.any((s) => s.categoryCode == hit.category.code && !s.saidByOtherParty);
 
   Map<String, Object?> toJson() => {
     'signals': [for (final s in signals) s.toJson()],
@@ -160,17 +162,25 @@ class ScamConfirmer {
     ];
   }
 
+  /// [hits]: every pending strong hit of the request, so the model is asked
+  /// about each one it decides (H6). [hit] is the single-hit form.
   static List<Map<String, dynamic>> buildMessages({
     required String userName,
     required List<TranscriptEvent> segments,
     LexiconHit? hit,
+    List<LexiconHit> hits = const [],
   }) {
+    final all = [...hits, if (hit != null && !hits.contains(hit)) hit];
     final user = {
       'user_name': userName,
       'transcript': [
         for (final s in segments) {'t': double.parse(s.startS.toStringAsFixed(1)), 'text': s.text},
       ],
-      if (hit != null) 'hit': {'category': hit.category.code, 'quote': hit.quote},
+      if (all.length == 1) 'hit': {'category': all.single.category.code, 'quote': all.single.quote},
+      if (all.length > 1)
+        'hits': [
+          for (final h in all) {'category': h.category.code, 'quote': h.quote},
+        ],
     };
     return [
       {'role': 'system', 'content': systemPrompt(userName)},
@@ -183,10 +193,11 @@ class ScamConfirmer {
     required String userName,
     required List<TranscriptEvent> segments,
     LexiconHit? hit,
+    List<LexiconHit> hits = const [],
   }) async {
     final res = await llm.chat(
       model: model,
-      messages: buildMessages(userName: userName, segments: segments, hit: hit),
+      messages: buildMessages(userName: userName, segments: segments, hit: hit, hits: hits),
       jsonSchema: schema,
       schemaName: 'scam_confirmation',
       temperature: 0,
@@ -236,5 +247,17 @@ class ScamConfirmer {
     );
   }
 
-  static String _norm(String s) => s.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
+  /// Quotes are compared on words only: case, spacing, apostrophes and
+  /// punctuation (",", ".", "।", "-") may differ between the transcript
+  /// Sarvam sent and the model's copy (H6). Letters, marks and digits of
+  /// every script stay.
+  static String _norm(String s) => s
+      .toLowerCase()
+      .replaceAll(_apostrophes, '')
+      .replaceAll(_punctuation, ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
+  static final _apostrophes = RegExp('[\'\u2018\u2019\u02bc`]');
+  static final _punctuation = RegExp(r'[^\p{L}\p{M}\p{N}\s]', unicode: true);
 }

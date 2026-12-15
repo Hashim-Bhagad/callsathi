@@ -175,9 +175,13 @@ class GuardBrain implements CaptureControl {
           _brain.onCallEvent(CallEvent.speaker(on: on, tsMs: _clock.nowMs()));
         }
       });
+      // Stamp PCM on the monotonic scheduler clock, anchored to wall time
+      // once: a wall clock step (NTP) must not read as a gap or drop audio (M1).
+      final scheduler = _brain.scheduler;
+      final wallBase = _clock.nowMs() - scheduler.elapsedMs();
       _frames = stream.listen(
         (chunk) {
-          final at = _clock.nowMs();
+          final at = wallBase + scheduler.elapsedMs();
           if (!current() || _capture != id || !_settings.recordingAllowed) return;
           _brain.onPcm(chunk, token: token, audioEpoch: audioEpoch, capturedAtMs: at);
         },

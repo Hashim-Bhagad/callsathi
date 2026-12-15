@@ -8,8 +8,12 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 class DeviceConnectivity implements core.Connectivity {
   DeviceConnectivity({Connectivity? plugin}) : _plugin = plugin ?? Connectivity() {
     _sub = _plugin.onConnectivityChanged.listen(_set);
-    unawaited(_plugin.checkConnectivity().then(_set, onError: (_) {}));
+    ready = _plugin.checkConnectivity().then(_set, onError: (_) {});
   }
+
+  /// Completes once the first reading is in. Until then [isOnline] is a
+  /// guess (true), so one-shot work should await this first (L3).
+  late final Future<void> ready;
 
   final Connectivity _plugin;
   final _changes = StreamController<bool>.broadcast();
@@ -24,7 +28,7 @@ class DeviceConnectivity implements core.Connectivity {
 
   void _set(List<ConnectivityResult> results) {
     final online = results.any((r) => r != ConnectivityResult.none);
-    if (online == _online) return;
+    if (online == _online || _changes.isClosed) return;
     _online = online;
     _changes.add(online);
   }

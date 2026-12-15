@@ -90,6 +90,22 @@ class OverlayWindowSink implements OverlaySink {
   bool _shield = false;
   Map<String, Object?>? _last;
 
+  /// Numbers each OTP shield, so a Dismiss tapped on one never closes a
+  /// newer one (M4).
+  int _shieldId = 0;
+
+  /// Bumped when the call view goes away; a [show] that was still opening
+  /// the window then sends nothing (L2).
+  int _viewGeneration = 0;
+
+  /// The plugin closes its window asynchronously: `isActive` stays true for
+  /// a moment after `closeOverlay`. The next open waits for it to go (H5).
+  bool _closing = false;
+  static const _closePoll = Duration(milliseconds: 50);
+  static const _closeWait = Duration(seconds: 1);
+
+  int get shieldId => _shieldId;
+
   /// The overlay engine says `ready` once it listens; frames sent before that
   /// are lost, so the Guard calls this to resend the newest one.
   void resendLast({SendPort? accessibilityPort}) {
@@ -102,19 +118,26 @@ class OverlayWindowSink implements OverlaySink {
     if (!_shown) return;
     final frame = _last;
     if (frame != null) _send(frame);
-    if (_shield) _send({OverlayMsg.type: OverlayMsg.otpShield});
+    if (_shield) _send(_shieldMsg());
   }
 
-  Future<void> dismissShield() async {
+  Map<String, Object?> _shieldMsg() => {OverlayMsg.type: OverlayMsg.otpShield, OverlayMsg.shieldId: _shieldId};
+
+  /// The User dismissed shield [id] (null: whichever is up). A shield may be
+  /// the only window, up to two minutes after hang-up.
+  Future<void> dismissShield({int? id}) async {
+    if (id != null && id != _shieldId) return; // a newer shield is up
     _shield = false;
-    // A shield may be the only window, up to two minutes after hang-up.
-    if (_last == null) await dismiss();
+    if (_last == null) await _close();
   }
 
   @override
   Future<void> show(LiveCallView view) async {
     final frame = _frame(view);
+    final generation = _viewGeneration;
     if (!await _ensureShown()) return;
+    // Dismissed while the window opened: this call is over.
+    if (generation != _viewGeneration) return;
     _sendNow(frame);
     _buzzOnScam(view, frame['token'] as String?);
   }
@@ -134,10 +157,49 @@ class OverlayWindowSink implements OverlaySink {
     unawaited(buzzer.buzz());
   }
 
+  /// The call ended. Its view goes, but an OTP shield stays up: a code that
+  /// arrives just before hang-up must not vanish with the call (H5).
   @override
   Future<void> dismiss() async {
+    _viewGeneration++;
     final opening = _opening;
     if (opening != null) await opening;
+    _timer?.cancel();
+    _timer = null;
+    _pending = null;
+    _last = null;
+    if (_shield && _shown) {
+      _send({OverlayMsg.type: OverlayMsg.callEnded});
+      return;
+    }
+    await _close();
+  }
+
+  /// Closes everything, the shield too: the Guard is stopping.
+  Future<void> dismissAll() async {
+    _viewGeneration++;
+    final opening = _opening;
+    if (opening != null) await opening;
+    _shield = false;
+    _last = null;
+    await _close();
+  }
+
+  /// A window left by a Guard that died without closing it: this sink never
+  /// opened it, so [dismiss] would not close it (L2). Call once at start.
+  Future<void> closeOrphan() async {
+    if (_shown || _opening != null) return;
+    try {
+      if (await FlutterOverlayWindow.isActive()) {
+        await FlutterOverlayWindow.closeOverlay();
+        await _waitClosed();
+      }
+    } on Exception catch (e) {
+      _log.log(_tag, LogLevel.warn, 'orphan overlay check failed: ${e.runtimeType}');
+    }
+  }
+
+  Future<void> _close() async {
     _timer?.cancel();
     _timer = null;
     _pending = null;
@@ -156,9 +218,23 @@ class OverlayWindowSink implements OverlaySink {
         await _window.invokeMethod<void>('closeOverlay');
       } else {
         await FlutterOverlayWindow.closeOverlay();
+        _closing = true;
       }
     } on Exception catch (e) {
       _log.log(_tag, LogLevel.warn, 'closeOverlay failed: ${e.runtimeType}');
+    }
+  }
+
+  /// Until the plugin's service reports it has gone, at most [_closeWait].
+  Future<void> _waitClosed() async {
+    final deadline = DateTime.now().add(_closeWait);
+    try {
+      while (await FlutterOverlayWindow.isActive()) {
+        if (DateTime.now().isAfter(deadline)) return;
+        await Future<void>.delayed(_closePoll);
+      }
+    } on Exception {
+      // No answer: open as usual.
     }
   }
 
@@ -166,7 +242,8 @@ class OverlayWindowSink implements OverlaySink {
   Future<void> showOtpShield() async {
     if (!await _ensureShown(full: true)) return;
     _shield = true;
-    _send({OverlayMsg.type: OverlayMsg.otpShield});
+    _shieldId++;
+    _send(_shieldMsg());
     unawaited(buzzer.buzz());
   }
 
@@ -204,6 +281,12 @@ class OverlayWindowSink implements OverlaySink {
       _fallBack();
     }
     try {
+      // A window closed a moment ago still reads as active; opening onto
+      // it would lose the new view when the old service finally stops (H5).
+      if (_closing) {
+        _closing = false;
+        await _waitClosed();
+      }
       if (!await FlutterOverlayWindow.isPermissionGranted()) return false;
       if (!await FlutterOverlayWindow.isActive()) {
         await FlutterOverlayWindow.showOverlay(

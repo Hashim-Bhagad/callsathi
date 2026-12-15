@@ -126,8 +126,8 @@ abstract final class ScamLexicon {
   static const requestVerbs = <String>{
     // Hindi / Hinglish
     'bata', 'batao', 'bataiye', 'bataye', 'batayiye', 'batado', 'bolo', 'boliye', 'bhejo', 'bhej',
-    'bhejiye', 'bhejdo', 'daalo', 'dalo', 'daaliye', 'daliye', 'likho', 'padho',
-    'बताओ', 'बता', 'बताइए', 'बताइये', 'बोलो', 'बोलिए', 'भेजो', 'भेजिए', 'भेज', 'डालो', 'शेयर',
+    'bhejiye', 'bhejdo', 'daalo', 'dalo', 'daaliye', 'daliye', 'likho', 'padho', 'dedo', 'dijiye', 'dijiyega',
+    'बताओ', 'बता', 'बताइए', 'बताइये', 'बोलो', 'बोलिए', 'भेजो', 'भेजिए', 'भेज', 'डालो', 'शेयर', 'दीजिए', 'दीजिये',
     // Marathi
     'sanga', 'saanga', 'sangaa', 'sangha', 'pathva', 'सांगा', 'सांग', 'पाठवा',
     // Tamil
@@ -149,6 +149,9 @@ abstract final class ScamLexicon {
   static const requestVerbPhrases = <List<String>>[
     ['read', 'out'],
     ['bol', 'do'],
+    // "OTP de do" (L5). A bare "de" or "दे" is too common to stand alone.
+    ['de', 'do'],
+    ['दे', 'दो'],
   ];
 
   // ---------------------------------------------------------------------
@@ -396,6 +399,9 @@ abstract final class ScamLexicon {
   /// Every hit in one final segment, at most one per category.
   static List<LexiconHit> scan(String text, {int segmentIndex = 0, double? segmentStartS}) {
     if (text.trim().isEmpty) return const [];
+    // Curly quotes are one code unit like the straight one, so offsets and
+    // quotes stay in place; "Don’t tell anyone" then matches as Latin (L5).
+    text = text.replaceAll('\u2019', "'").replaceAll('\u2018', "'");
     final textAscii = isLatin(text);
     final tokens = _tokens(text, textAscii);
     final hits = <ScamCategory, LexiconHit>{};

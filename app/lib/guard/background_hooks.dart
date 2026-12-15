@@ -68,6 +68,8 @@ Future<void> drainJobQueue(MemoryDatabase db, {required Log log, SecretStore? se
   final stt = CloudClients.sarvamBatch();
   final connectivity = DeviceConnectivity();
   try {
+    // In airplane mode, do not start cloud jobs on the default guess (L3).
+    await connectivity.ready;
     final pipeline = AfterCallPipeline(
       store: MemoryStore(db, gate: gate),
       recordings: DeviceRecordingSource(),
