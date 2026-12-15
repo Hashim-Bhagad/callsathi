@@ -153,13 +153,23 @@ class AudioVault implements AudioFiles {
     return data.buffer.asUint8List()..setAll(0, header);
   }
 
+  // share_plus keeps the basename. Give each clip a neutral, distinct
+  // alias that any engine can reconstruct on erase, even after a restart.
+  static Future<String> _clipAlias(String name) async {
+    final hash = await Sha256().hash(utf8.encode(name));
+    final token = base64Url.encode(hash.bytes.take(9).toList());
+    final ext = RegExp(r'\.(wav|m4a|3gp)$').firstMatch(name.toLowerCase())?[0] ?? '';
+    return 'CallSathi clip $token$ext';
+  }
+
   /// The callback cannot see partially verified data. Its lifetime also
   /// controls cleanup on failure, e.g. a cancelled upload or disposed player.
-  Future<T> withPlaintext<T>(String path, Future<T> Function(String) use) async {
+  Future<T> withPlaintext<T>(String path, Future<T> Function(String) use, {bool forClipShare = false}) async {
     if (path.startsWith('file://')) path = Uri.parse(path).toFilePath();
-    if (path.startsWith('content://')) return use(path);
+    if (path.startsWith('content://') && !forClipShare) return use(path);
     final file = File(path);
     final name = file.uri.pathSegments.last;
+    final outputName = forClipShare ? await _clipAlias(name) : name;
     final input = await file.open();
     Directory? scratch;
     Timer? beat;
@@ -176,7 +186,7 @@ class AudioVault implements AudioFiles {
           }
           scratch = await _scratch();
           beat = _beat(scratch);
-          final out = File('${scratch.path}/$name');
+          final out = File('${scratch.path}/$outputName');
           final output = await out.open(mode: FileMode.write);
           try {
             await _decrypt(header, input, output);
@@ -187,6 +197,13 @@ class AudioVault implements AudioFiles {
         }
       } finally {
         await input.close();
+      }
+      if (forClipShare && plain == null) {
+        // Legacy plaintext clips must keep their original name on disk.
+        return await withScratch((dir) async {
+          final copy = await file.copy('${dir.path}/$outputName');
+          return use(copy.path);
+        });
       }
       return await use(plain ?? path);
     } finally {
@@ -314,15 +331,18 @@ class AudioVault implements AudioFiles {
     await file.delete();
     final name = file.uri.pathSegments.last;
     final cacheDir = await cache();
-    // Erase also removes the plaintext share copy (it keeps the vault
-    // file's name) instead of waiting for its 5-minute timer, and any
-    // decrypted copy still open (a player on a screen underneath, any
-    // engine): it keeps the name too.
-    await _remove(File('${cacheDir.path}/share_plus/$name'));
+    // Remove open plaintext and share_plus copies, including pre-upgrade
+    // shares that still use the original name, without waiting for expiry.
+    final names = [name, await _clipAlias(name)];
+    for (final copy in names) {
+      await _remove(File('${cacheDir.path}/share_plus/$copy'));
+    }
     try {
       await for (final entry in cacheDir.list(followLinks: false)) {
         if (entry is Directory && entry.path.split('/').last.startsWith('cs_audio_')) {
-          await _remove(File('${entry.path}/$name'));
+          for (final copy in names) {
+            await _remove(File('${entry.path}/$copy'));
+          }
         }
       }
     } on FileSystemException {

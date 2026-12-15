@@ -227,6 +227,9 @@ void main() {
     await tester.tap(share);
     await tester.pumpAndSettle();
     expect(api.sharedFiles, ['/sample/proof/clip.m4a']);
+    expect(api.shares.single.proofClip, isTrue);
+    expect(api.shares.single.text, startsWith('"Parcel aaya hai" (Probably: Raju · '));
+    expect(api.shares.single.text, endsWith(' · 00:01)'));
     expect(db.select('SELECT shared_at FROM proof_clip WHERE id = ?', [clipId]).single['shared_at'], isNotNull);
   });
 
