@@ -51,7 +51,7 @@ Across India, shop owners, brokers, contractors, delivery coordinators, recruite
 > **Try the app:** install the arm64 APK from the [**latest release**](https://github.com/Hashim-Bhagad/callsathi/releases) on a phone with Android 10 or newer. The release page lists what to allow on first run.
 >
 > **Watch the demo:** Download `CallSathi_demo.mp4` and the individual clips from the [**`v0.1.0-demo` GitHub Release**](https://github.com/Hashim-Bhagad/callsathi/releases/tag/v0.1.0-demo).
-> *Note: the demo was recorded on an Android x86_64 emulator against the local [`tools/mock_cloud`](tools/mock_cloud/README.md) stand-in. Nothing has been verified on a real phone yet.*
+> *Note: the demo was recorded on an Android x86_64 emulator against the local [`tools/mock_cloud`](tools/mock_cloud/README.md) stand-in. The app installs and opens on an Android 13 phone, but live calls have not been tested on a real phone yet.*
 
 ### During the call: live Trust check and safety
 
@@ -276,7 +276,7 @@ VoiceGuard (`xlsr-aasist-indic-v0.1`) is an XLS-R + AASIST anti-spoofing model f
 
 ## Status
 
-> **Honest status check (Dec 15, 2026):** "Built" in the table below means coded, wired into the app, and tested off-device. **Nothing has been verified on a real phone yet.** The demo video ran on an x86_64 emulator against `tools/mock_cloud`. Full line-by-line evidence is in [`audit/FEATURE_STATUS.md`](audit/FEATURE_STATUS.md).
+> **Honest status check (Dec 15, 2026):** "Built" in the table below means coded, wired into the app, and tested off-device. **The app installs and opens on an Android 13 phone, but live calls have not been tested on a real phone yet.** The demo video ran on an x86_64 emulator against `tools/mock_cloud`. Full line-by-line evidence is in [`audit/FEATURE_STATUS.md`](audit/FEATURE_STATUS.md).
 
 ### Audit counts
 
@@ -291,7 +291,7 @@ VoiceGuard (`xlsr-aasist-indic-v0.1`) is an XLS-R + AASIST anti-spoofing model f
 
 - **SPEC:** 224 of 233 built (**96%**), including all **100 / 100** user stories.
 - **Plan, ADRs, and Decision log:** all **219** active items built, 0 partial, 0 missing.
-- **Verified on GitHub CI:** `callsathi_core` passes `dart analyze` and **822 tests**; `app` passes `flutter analyze` and **567 tests** (including tap-target, contrast, 200% text-scale, and golden screenshot checks). The arm64 profile APK with the NPU runtime builds on every merge. The public APK is a signed release build that holds no Fireworks or Sarvam keys: it calls them through the [Cloudflare Worker](tools/cloud_proxy/README.md). It has not been checked on a real phone yet.
+- **Verified on GitHub CI:** `callsathi_core` passes `dart analyze` and **822 tests**; `app` passes `flutter analyze` and **567 tests** (including tap-target, contrast, 200% text-scale, and golden screenshot checks). The arm64 profile APK with the NPU runtime builds on every merge. The public APK is a signed release build that holds no Fireworks or Sarvam keys: it calls them through the [Cloudflare Worker](tools/cloud_proxy/README.md). It installs and opens on an Android 13 phone; live calls have not been tested on one yet.
 - **Reviewed and fixed:** three read-only area reviews (screens, live call, after-call and Memory) found 4 Critical and 30 High problems. All of them are fixed in PRs #11 to #15, each with a test. The few items left open need a frozen file, a decision or a phone; [`audit/FEATURE_STATUS.md`](audit/FEATURE_STATUS.md) lists them.
 
 ### Still partial or waiting on a real phone
