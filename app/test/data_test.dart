@@ -269,6 +269,8 @@ void main() {
 
   test('Mark as Private keeps the contact key and erases the data', () async {
     final mehta = repo.people().firstWhere((p) => p.displayName == 'Mehta ji');
+    // A real Person: a Sample one leaves nothing in the gate (UI re-check N3).
+    db.db.execute('UPDATE person SET is_sample = 0 WHERE id = ?', [mehta.id]);
     final r = await repo.markPrivate(mehta.id);
     expect(r.deleted, isTrue);
     expect(db.db.select('SELECT lookup_key FROM private_contact').map((r) => r['lookup_key']), ['mehta']);
@@ -315,8 +317,12 @@ void main() {
     await c.read(memoryActionsProvider).seedSampleIntoMemory();
     final row = real.db
         .select(
+          // An Unsaved person with one number: a picked contact with that
+          // number is them. A Saved contact who only shares it is kept.
           'SELECT pp.person_id AS id, pp.e164 AS e164 FROM person_phone pp '
-          'JOIN call ON call.person_id = pp.person_id LIMIT 1',
+          'JOIN person p ON p.id = pp.person_id AND p.contact_lookup_key IS NULL '
+          'JOIN call ON call.person_id = pp.person_id '
+          'WHERE (SELECT count(*) FROM person_phone x WHERE x.person_id = pp.person_id) = 1 LIMIT 1',
         )
         .first;
     final personId = row['id'] as int;

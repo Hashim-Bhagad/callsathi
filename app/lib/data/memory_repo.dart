@@ -14,7 +14,7 @@ import 'dart:typed_data';
 import 'package:callsathi_core/ask.dart' show BlobScanIndex, likeSearch, passageLikeColumns, personLikeColumns;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart'
-    show DeletionResult, MemoryStore, PersonLifecycle, PrivateGate;
+    show DeletionResult, MemoryStore, PersonLifecycle, PrivateGate, privatePersonCandidates;
 
 import '../platform/audio_vault.dart';
 import 'clock.dart';
@@ -775,27 +775,13 @@ class MemoryRepo {
     );
   }
 
-  /// People in Memory who are one of these Saved contacts, matched by
-  /// lookup key or by any of their numbers. Used before they become Private,
-  /// so what Memory already has about them can be erased.
-  List<int> personIdsForContacts({Iterable<String> lookupKeys = const [], Iterable<String> numbers = const []}) {
-    final keys = lookupKeys.toSet().toList();
-    final nums = numbers.toSet().toList();
-    final ids = <int>{};
-    if (keys.isNotEmpty) {
-      final marks = List.filled(keys.length, '?').join(',');
-      for (final r in memory.db.select('SELECT id FROM person WHERE contact_lookup_key IN ($marks)', keys)) {
-        ids.add(r['id'] as int);
-      }
-    }
-    if (nums.isNotEmpty) {
-      final marks = List.filled(nums.length, '?').join(',');
-      for (final r in memory.db.select('SELECT DISTINCT person_id FROM person_phone WHERE e164 IN ($marks)', nums)) {
-        ids.add(r['person_id'] as int);
-      }
-    }
-    return ids.toList()..sort();
-  }
+  /// People in Memory who become Private with these Saved contacts
+  /// ([privatePersonCandidates]): linked by lookup key, or Unsaved with
+  /// every number among [numbers]. A Saved contact who only shares a number
+  /// is not offered. Used before they become Private, so what Memory
+  /// already has about them can be erased.
+  List<int> personIdsForContacts({Iterable<String> lookupKeys = const [], Iterable<String> numbers = const []}) =>
+      privatePersonCandidates(memory, lookupKeys: lookupKeys, numbers: numbers);
 
   void addPrivateLookupKeys(Iterable<String> keys) {
     for (final k in keys) {

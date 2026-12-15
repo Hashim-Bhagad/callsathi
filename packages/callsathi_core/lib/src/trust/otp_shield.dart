@@ -97,7 +97,8 @@ abstract final class OtpShield {
   static final _keyword = RegExp(r'(\botp\b|\bone.time\b|\bverification code\b|ओटीपी)', caseSensitive: false);
   static final _code = RegExp(r'\b\d{4,8}\b');
   static final _financial = RegExp(r'(bank|upi|a/c|account|debit|credit|card|txn|net ?banking)', caseSensitive: false);
-  static final _delivery = RegExp(r'\b(delivery|order|parcel|courier)\b', caseSensitive: false);
+  static final _delivery = RegExp(r'\b(delivery|parcel|courier)\b', caseSensitive: false);
+  static final _order = RegExp(r'\border\b', caseSensitive: false);
 
   /// An OTP: a keyword within 40 characters of a 4 to 8 digit code.
   static bool isOtp(String sms) {
@@ -113,7 +114,13 @@ abstract final class OtpShield {
   }
 
   static bool isFinancial(String sms) => _financial.hasMatch(sms);
-  static bool isDelivery(String sms) => _delivery.hasMatch(sms);
+
+  /// A delivery code (SPEC story 40). "delivery", "parcel" and "courier"
+  /// always count. "order" alone counts only when the SMS is not from a bank
+  /// or card: "OTP 482913 for your order of Rs 49,999 on HDFC Bank Card" is
+  /// a card purchase, the classic scam. A bank OTP that says "in order to"
+  /// is not a delivery code either (L5).
+  static bool isDelivery(String sms) => _delivery.hasMatch(sms) || (_order.hasMatch(sms) && !isFinancial(sms));
 
   /// [callStartedAtMs] null means no call this session; [callEndedAtMs] null
   /// means the call is still active.

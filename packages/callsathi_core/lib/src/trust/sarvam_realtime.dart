@@ -69,6 +69,7 @@ class SarvamRealtimeTranscriber implements RealtimeTranscriber {
   bool _open = false;
   bool _stopping = false;
   bool _fatal = false;
+  bool _keyRefused = false;
   int _attempt = 0;
   Timer? _retry;
 
@@ -80,10 +81,25 @@ class SarvamRealtimeTranscriber implements RealtimeTranscriber {
 
   bool get isConnected => _open;
 
+  /// Reconnecting cannot help: a fatal error or close code, or the server
+  /// refused the key (HTTP 401 or 403). The owner must not open another
+  /// transcriber for the rest of the call (L-N3).
+  bool get fatal => _fatal;
+
   static Future<WebSocketChannel> _defaultConnector(Uri uri, Map<String, String> headers) async {
     final ch = IOWebSocketChannel.connect(uri, headers: headers, connectTimeout: const Duration(seconds: 5));
     await ch.ready;
     return ch;
+  }
+
+  /// The HTTP status of a refused handshake, if the error carries one.
+  static int? _httpStatus(Object e) {
+    Object? x = e;
+    for (var i = 0; i < 3 && x != null; i++) {
+      if (x is WebSocketException) return x.httpStatusCode;
+      x = x is WebSocketChannelException ? x.inner : null;
+    }
+    return null;
   }
 
   /// The connection URL. Keyterms: at most 50, each at most 64 characters.
@@ -114,6 +130,7 @@ class SarvamRealtimeTranscriber implements RealtimeTranscriber {
   Future<void> start({required String languageCode, required List<String> keyterms}) async {
     _stopping = false;
     _fatal = false;
+    _keyRefused = false;
     _attempt = 0;
     _uri = buildUri(languageCode: languageCode, keyterms: keyterms);
     await _connect();
@@ -136,7 +153,15 @@ class SarvamRealtimeTranscriber implements RealtimeTranscriber {
       log.log(_tag, LogLevel.info, 'connected');
       _sub = ch.stream.listen(_onMessage, onDone: () => _onDrop(ch.closeCode), onError: (Object e) => _onDrop(null));
     } catch (e) {
-      log.log(_tag, LogLevel.warn, 'connect failed: ${e.runtimeType}');
+      final status = _httpStatus(e);
+      if (status == 401 || status == 403) {
+        // A bad or revoked key: no retry will work. One line, no key (L-N3).
+        _fatal = true;
+        _keyRefused = true;
+        log.log(_tag, LogLevel.warn, 'key refused (HTTP $status), no more retries');
+      } else {
+        log.log(_tag, LogLevel.warn, 'connect failed: ${e.runtimeType}');
+      }
       // Say so: until now a first connect that failed left the call looking
       // online, and Looks real could show with no scam-talk check (H4).
       if (!_connected.isClosed && !_stopping) _connected.add(false);
@@ -192,7 +217,10 @@ class SarvamRealtimeTranscriber implements RealtimeTranscriber {
   void _scheduleRetry() {
     if (_stopping) return;
     if (_fatal || _attempt >= backoff.length) {
-      log.log(_tag, LogLevel.warn, _fatal ? 'gave up (fatal)' : 'gave up after ${backoff.length} retries');
+      // A refused key was logged already.
+      if (!_keyRefused) {
+        log.log(_tag, LogLevel.warn, _fatal ? 'gave up (fatal)' : 'gave up after ${backoff.length} retries');
+      }
       _giveUp();
       return;
     }

@@ -260,6 +260,8 @@ void main() {
 
     test('Mark as Private stores the HMAC of each number and the contact key', () async {
       final id = sample.personIds['mehta']!;
+      // A real Person: a Sample one leaves nothing in the gate (UI re-check N3).
+      db.db.execute('UPDATE person SET is_sample = 0 WHERE id = ?', [id]);
       final r = await repo.markPrivate(id);
       expect(r.deleted, isTrue);
       expect(repo.person(id), isNull);
@@ -302,10 +304,11 @@ void main() {
   group('providers', () {
     late ProviderContainer c;
     late MemoryDatabase real;
+    late SharedPreferences prefs;
 
     setUp(() async {
       SharedPreferences.setMockInitialValues({});
-      final prefs = await SharedPreferences.getInstance();
+      prefs = await SharedPreferences.getInstance();
       real = MemoryDatabase.inMemory();
       c = ProviderContainer(
         overrides: [
@@ -315,6 +318,21 @@ void main() {
         ],
       );
     });
+
+    /// [c] with call notifications recorded in [cancelled] (and more overrides).
+    ProviderContainer recording(List<int> cancelled, {ContactsSource? contacts}) {
+      final x = ProviderContainer(
+        overrides: [
+          sharedPrefsProvider.overrideWithValue(prefs),
+          memoryDatabaseProvider.overrideWithValue(real),
+          secretStoreProvider.overrideWithValue(fx.FakeSecretStore()),
+          cancelCallNotificationsProvider.overrideWithValue((ids) async => cancelled.addAll(ids)),
+          if (contacts != null) contactsSourceProvider.overrideWithValue(contacts),
+        ],
+      );
+      addTearDown(x.dispose);
+      return x;
+    }
     tearDown(() {
       c.dispose();
       real.close();
@@ -429,14 +447,69 @@ void main() {
       expect(await hooks.tryAgain!(call.id), isFalse);
     });
 
-    test('Delete on the real store goes through the core lifecycle', () async {
-      await c.read(memoryActionsProvider).seedSampleIntoMemory();
-      final repo = c.read(memoryRepoProvider);
+    test('Delete on the real store goes through the core lifecycle, and their notifications go', () async {
+      final cancelled = <int>[];
+      final calls = recording(cancelled);
+      await calls.read(memoryActionsProvider).seedSampleIntoMemory();
+      final repo = calls.read(memoryRepoProvider);
       final ramesh = repo.people().firstWhere((p) => p.numbers.contains('+919820011111'));
-      final r = await c.read(memoryActionsProvider).runAsync((r) => r.markPrivate(ramesh.id));
+      // A real Person: a Sample one leaves nothing in the gate (UI re-check N3).
+      real.db.execute('UPDATE person SET is_sample = 0 WHERE id = ?', [ramesh.id]);
+      final callIds = [
+        for (final r in real.db.select('SELECT id FROM call WHERE person_id = ?', [ramesh.id])) r['id'] as int,
+      ];
+      expect(callIds, isNotEmpty);
+      final r = await calls.read(memoryActionsProvider).runAsync((r) => r.markPrivate(ramesh.id));
       expect(r.deleted, isTrue);
-      final gate = await c.read(privateGateProvider.future);
+      final gate = await calls.read(privateGateProvider.future);
       expect(gate.isPrivate('+919820011111'), isTrue);
+      expect(cancelled, unorderedEquals(callIds));
+    });
+
+    test('Mark as Private on a Debug-seeded Sample person writes no real gate rows (UI re-check N3)', () async {
+      await c.read(memoryActionsProvider).seedSampleIntoMemory();
+      final ramesh = c.read(memoryRepoProvider).people().firstWhere((p) => p.numbers.contains('+919820011111'));
+      expect(ramesh.isSample, isTrue);
+      await c.read(memoryActionsProvider).runAsync((r) => r.markPrivate(ramesh.id));
+      expect(real.db.select('SELECT 1 FROM private_number'), isEmpty);
+      expect(real.db.select('SELECT 1 FROM private_contact'), isEmpty);
+      expect(c.read(privateNumberCountProvider), 0);
+    });
+
+    test('the resume resync keeps a Saved contact who shares a number, and returns whom it erased (AC N1, N7, M14)', () async {
+      final cancelled = <int>[];
+      const mom = SavedContactInfo(lookupKey: 'lk:mom', displayName: 'Mom', numbersE164: ['+919811122222']);
+      const shop = SavedContactInfo(
+        lookupKey: 'lk:shop',
+        displayName: 'Shop',
+        numbersE164: ['+912226000022', '+919811133333'],
+      );
+      final contacts = fx.FakeContactsSource([mom, shop]);
+      final r = recording(cancelled, contacts: contacts);
+      await r.read(profileProvider.notifier).setPrivateKeys(['lk:mom'], contacts: const [mom]);
+      final gate = await r.read(privateGateProvider.future);
+      final store = MemoryStore(real, gate: gate);
+      final shopPerson = store.people.ensureForNumber('+912226000022', contact: shop);
+      final momPerson = store.people.ensureForNumber('+919811144444');
+      final momCall = store.calls.insertCall(
+        personId: momPerson,
+        sourceKey: 'k1',
+        e164: '+919811144444',
+        direction: CallDirection.incoming,
+        startedAtMs: 1765000000000,
+      );
+      // The User adds the shop landline, and Mom's new number, to Mom's contact.
+      contacts.contacts[0] = const SavedContactInfo(
+        lookupKey: 'lk:mom',
+        displayName: 'Mom',
+        numbersE164: ['+919811122222', '+912226000022', '+919811144444'],
+      );
+      final erased = await r.read(profileProvider.notifier).resyncPrivateContacts();
+      expect(erased, [momPerson], reason: 'only the Unsaved person on Mom\'s new number');
+      expect(real.db.select('SELECT 1 FROM person WHERE id = ?', [shopPerson]), isNotEmpty);
+      expect(gate.isPrivate('+919811133333'), isFalse);
+      expect(gate.isPrivateContact('lk:shop'), isFalse);
+      expect(cancelled, [momCall], reason: "the erased Call's notifications go");
     });
   });
 }

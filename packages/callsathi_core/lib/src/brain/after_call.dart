@@ -68,8 +68,13 @@ extension _AfterCall on CallBrain {
           if(_shield.windows.any((w)=>w.call==call) || _elapsed-endedElapsed>=OtpShield.afterCallMs) return;
           final row=_store.memory.calls.byId(call.id);
           if(row==null || row.durationS<=0 || !_store.valid(call)) return;
-          _shield.add(ShieldWindow(call:call,startedAtMs:offHook,endedAtMs:endedAt,
-              endedElapsed:endedElapsed,unsaved:unsaved,risky:risky));
+          final w=ShieldWindow(call:call,startedAtMs:offHook,endedAtMs:endedAt,
+              endedElapsed:endedElapsed,unsaved:unsaved,risky:risky);
+          _shield.add(w);
+          // An OTP that came before this window existed (N2).
+          for(final s in _shield.held(_elapsed)) {
+            if(s.receivedAtMs>=endedAt && _fireShield(_store,call,s,w.decide(s),false)) _shield.release(s);
+          }
         }));
       });
     }

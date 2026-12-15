@@ -70,6 +70,11 @@ class _Hit {
   /// Confirmed only by the tier-2 timeout fallback (two strong hits in
   /// separate segments), not by an answer that the Other party said it.
   bool viaFallback = false;
+
+  /// Tier 2 answered a request that held this hit (confirmed or declined
+  /// it). The timeout and offline fallback never take it again: the
+  /// two-segment rule is only for hits whose check got no answer (N1).
+  bool answered = false;
 }
 
 class _Request {
@@ -570,6 +575,7 @@ class TrustSession {
     for (final h in _hits) {
       final inRequest = req.hits.contains(h);
       if (inRequest && h.status == _HitStatus.pending) {
+        h.answered = true;
         // FINAL_PLAN 6.3: only "the User said it" cancels a hit. An omitted
         // hit or a quote we could not find stays a strong hit that was not
         // confirmed (Be careful), never a cancel (H6).
@@ -595,13 +601,13 @@ class TrustSession {
     }
     // Weak words the User said ("I won't tell anyone") are not pressure from
     // the Other party. Drop them, so a later real combo triggers again (L1).
+    // This is not a way down: FINAL_PLAN 6.3 lists only two (a passed Live
+    // check, and "the User said it" on a pending strong hit), so the level
+    // already shown stays (L-N2).
     for (final s in c.signals) {
       final cat = s.category;
       if (cat == null || cat.strong || s.saidByOtherParty || _confirmedWeak.containsKey(cat)) continue;
-      if (_weak.remove(cat) != null) {
-        _comboTriggered = false;
-        cancelled = true;
-      }
+      if (_weak.remove(cat) != null) _comboTriggered = false;
     }
     if (cancelled) _wayDown = true;
 
@@ -657,12 +663,15 @@ class TrustSession {
   /// it was in flight, less than the 4 s timeout ago, was never sent: it
   /// stays pending for the next request (H3). One that has waited 4 s falls
   /// back too. Null when no request can run at all (offline).
+  ///
+  /// A hit Tier 2 already answered is never taken, even while unconfirmed:
+  /// only a single hit left unconfirmed by an earlier fallback joins (N1).
   void _fallback([List<_Hit>? only]) {
     final waited = clock.nowMs() - ScamConfirmer.defaultTimeout.inMilliseconds;
     final open = _hits
         .where(
           (h) =>
-              h.status == _HitStatus.unconfirmed ||
+              (h.status == _HitStatus.unconfirmed && !h.answered) ||
               (h.status == _HitStatus.pending && (only == null || only.contains(h) || h.atMs <= waited)),
         )
         .toList();
