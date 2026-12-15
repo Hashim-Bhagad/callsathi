@@ -1,0 +1,371 @@
+// Live call path review fixes (H1, H4, H5, H7, M1, M3, M5, M8, M9). Fake
+// clocks, schedulers and streams only.
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:callsathi_core/brain.dart';
+import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart';
+import 'package:callsathi_core/testing.dart';
+import 'package:sqlite3/sqlite3.dart' show SqliteTraceCallback, SqliteTraceStatement;
+import 'package:test/test.dart';
+
+import 'script.dart';
+
+/// A transcriber whose connection the test drives: no automatic "connected"
+/// on start, and an end of [connected] when it gives up its reconnects.
+class _Socket implements RealtimeTranscriber {
+  _Socket({this.connectOnStart = true});
+  final bool connectOnStart;
+  final _events = StreamController<TranscriptEvent>.broadcast(sync: true);
+  final _connected = StreamController<bool>.broadcast(sync: true);
+  bool stopped = false;
+
+  @override
+  Stream<TranscriptEvent> get events => _events.stream;
+  @override
+  Stream<bool> get connected => _connected.stream;
+  @override
+  Future<void> start({required String languageCode, required List<String> keyterms}) async {
+    _connected.add(connectOnStart);
+  }
+
+  @override
+  void addPcm(Uint8List pcm16le) {}
+  @override
+  Future<void> stop() async {
+    stopped = true;
+  }
+
+  void drop() => _connected.add(false);
+  Future<void> giveUp() => _connected.close();
+}
+
+class _SocketScript extends Script {
+  _SocketScript({this.connectOnStart = true});
+  final bool connectOnStart;
+  final made = <_Socket>[];
+
+  @override
+  Future<void> start({
+    PhoneSnapshot snapshot = PhoneSnapshot.idle,
+    ContactsSource? source,
+    SmsGateway? gateway,
+  }) async {
+    brain = CallBrain(
+      memory: store,
+      scheduler: scheduler,
+      contacts: source ?? contacts,
+      callLog: callLog,
+      capture: mic,
+      files: files,
+      voiceGuard: voice,
+      realtimeFactory: () {
+        final s = _Socket(connectOnStart: connectOnStart);
+        made.add(s);
+        return s;
+      },
+      llm: llm,
+      sms: gateway ?? sms,
+      overlay: overlay,
+      connectivity: network,
+      settings: const BrainSettings(userName: 'Asha', emergencyContactE164: '+919800000001'),
+      replay: sandbox,
+      afterCall: pipeline,
+    );
+    brain.trustStates.listen(states.add);
+    brain.liveViews.listen(views.add);
+    brain.endedCalls.listen(ended.add);
+    await brain.start(currentPhoneState: snapshot);
+  }
+}
+
+/// Lookups wait for the test.
+class _SlowContacts implements ContactsSource {
+  final pending = <Completer<SavedContactInfo?>>[];
+  @override
+  Future<List<SavedContactInfo>> all() async => const [];
+  @override
+  Future<SavedContactInfo?> lookupByNumber(String e164) {
+    final c = Completer<SavedContactInfo?>();
+    pending.add(c);
+    return c.future;
+  }
+}
+
+class _FailingContacts implements ContactsSource {
+  @override
+  Future<List<SavedContactInfo>> all() async => const [];
+  @override
+  Future<SavedContactInfo?> lookupByNumber(String e164) async => throw StateError('lookup');
+}
+
+/// 100 ms of speech.
+final _frame = Uint8List.sublistView(speechPcm, 0, 3200);
+
+void main() {
+  group('H1 Guard restart while a call is on', () {
+    test('a hang-up buffered while Memory opened still ends the restored call', () async {
+      final h = Script();
+      addTearDown(h.close);
+      h.store = MemoryStore(h.db, gate: await PrivateGate.open(h.db, FakeSecretStore()), clock: h.wall);
+      final snapshotAt = h.now;
+      // Opening Memory took a while; the call hung up during it.
+      h.wall.advance(const Duration(milliseconds: 300));
+      await h.start(snapshot: PhoneSnapshot(offHook: true, atMs: snapshotAt));
+      expect(h.brain.phase, BrainPhase.ambiguous);
+      h.brain.onCallEvent(CallEvent.hungUp(tsMs: snapshotAt + 50));
+      await flush();
+      expect(h.brain.phase, BrainPhase.idle, reason: 'the hang-up is not older than the restored call');
+
+      // The next call is checked as usual.
+      await h.advance(1000);
+      await h.active();
+      expect(h.brain.phase, BrainPhase.active);
+      expect(h.mic.starts, hasLength(1));
+    });
+
+    test('a reading time in the future is ignored', () async {
+      final h = Script();
+      addTearDown(h.close);
+      h.store = MemoryStore(h.db, gate: await PrivateGate.open(h.db, FakeSecretStore()), clock: h.wall);
+      await h.start(snapshot: PhoneSnapshot(offHook: true, atMs: h.now + 60000));
+      h.hang();
+      await flush();
+      expect(h.brain.phase, BrainPhase.idle);
+    });
+  });
+
+  group('H4 Sarvam connection', () {
+    test('a first connect that fails shows the offline reason and banner', () async {
+      final h = _SocketScript(connectOnStart: false);
+      addTearDown(h.close);
+      await h.init();
+      await h.active(number: second);
+      await h.audio(6);
+      // Offline, only the voice rows apply (FINAL_PLAN 6.3), and the User is
+      // told: "Voice check only (offline)".
+      final state = h.views.last.trust;
+      expect(state.reasons.map((r) => r.code), contains('offline'));
+      expect(state.banner, TrustBanner.offline);
+      expect(h.views.last.streaming, isFalse);
+    });
+
+    test('when Sarvam gives up, the socket is dropped and a fresh one opens later', () async {
+      final h = _SocketScript();
+      addTearDown(h.close);
+      await h.init();
+      await h.active(number: second);
+      expect(h.made, hasLength(1));
+      expect(h.views.last.streaming, isTrue);
+      h.made.single.drop();
+      await h.made.single.giveUp();
+      await flush();
+      expect(h.views.last.streaming, isFalse);
+      expect(h.views.last.trust.reasons.map((r) => r.code), contains('offline'));
+      await h.advance(CallBrain.socketRetryMs - 1000);
+      expect(h.made, hasLength(1));
+      await h.advance(1500);
+      expect(h.made, hasLength(2), reason: 'one more try after the pause');
+      expect(h.views.last.streaming, isTrue);
+      expect(h.views.last.trust.reasons.map((r) => r.code), isNot(contains('offline')));
+    });
+
+    test('no retry after the call ends', () async {
+      final h = _SocketScript();
+      addTearDown(h.close);
+      await h.init();
+      await h.active(number: second);
+      await h.made.single.giveUp();
+      await flush();
+      h.hang();
+      await h.advance(CallBrain.socketRetryMs + 1000);
+      expect(h.made, hasLength(1));
+    });
+  });
+
+  group('H5 OTP shield and dismiss share one queue', () {
+    test('a shield queued after a slow show waits for it', () async {
+      final h = Script();
+      addTearDown(h.close);
+      await h.init();
+      final gate = h.overlay.showGate = Completer<void>();
+      await h.active(number: second);
+      h.otp('during');
+      await flush();
+      expect(h.overlay.shields, 0, reason: 'behind the window that is still opening');
+      gate.complete();
+      await flush();
+      expect(h.overlay.shields, 1);
+    });
+  });
+
+  group('H7 contacts lookups', () {
+    test('a failed call-log lookup skips the entry and keeps the rest of the catch-up', () async {
+      final h = Script();
+      addTearDown(h.close);
+      h.store = MemoryStore(h.db, gate: await PrivateGate.open(h.db, FakeSecretStore()), clock: h.wall);
+      final at = h.now;
+      h.logEntry(at - 60000, number: second);
+      await h.start(source: _FailingContacts());
+      expect(h.count('call'), 0, reason: 'skipped, retried next time');
+      expect(h.db.getMeta(callLogWatermarkKey), isNull, reason: 'the watermark waits for it');
+    });
+  });
+
+  group('M1 PCM timing', () {
+    Future<Script> liveCheck() async {
+      final h = Script();
+      await h.init();
+      await h.active(number: second);
+      h.brain.onCommand(StartLiveCheck(h.brain.token!));
+      await flush();
+      expect(h.views.last.liveness?.status, LivenessStatus.pending);
+      return h;
+    }
+
+    void chunk(Script h) =>
+        h.brain.onPcm(_frame, token: h.brain.token!, audioEpoch: h.brain.audioEpoch!, capturedAtMs: h.now);
+
+    test('300 ms of delivery jitter is not a gap', () async {
+      final h = await liveCheck();
+      addTearDown(h.close);
+      chunk(h);
+      await h.advance(400); // due at +100, arrives at +400
+      chunk(h);
+      chunk(h); // a burst right behind it
+      chunk(h);
+      await flush();
+      expect(h.views.last.liveness?.status, LivenessStatus.pending, reason: 'jitter keeps the evidence');
+    });
+
+    test('a real gap still resets the audio evidence', () async {
+      final h = await liveCheck();
+      addTearDown(h.close);
+      chunk(h);
+      await h.advance(2000);
+      chunk(h);
+      await flush();
+      expect(h.views.last.liveness?.status, LivenessStatus.inconclusive);
+    });
+  });
+
+  group('M3 OTP while the next call is being identified', () {
+    test('a code for the previous risky call still raises the shield', () async {
+      final h = Script();
+      addTearDown(h.close);
+      h.store = MemoryStore(h.db, gate: await PrivateGate.open(h.db, FakeSecretStore()), clock: h.wall);
+      final slow = _SlowContacts();
+      await h.start(source: slow);
+      // The previous call: an Unsaved person, answered, then hung up.
+      h.ring(number: second);
+      slow.pending.single.complete(null);
+      h.speaker(true);
+      h.off();
+      await flush();
+      await h.audio(2);
+      h.hang();
+      await flush();
+      // The next call rings; its contacts lookup has not answered yet.
+      await h.advance(1000);
+      h.ring(number: first);
+      await flush();
+      expect(h.brain.phase, BrainPhase.identifying);
+      h.otp('bank');
+      await flush();
+      expect(h.overlay.shields, 1);
+    });
+
+    test('a Private number being identified still blocks it', () async {
+      final h = Script();
+      addTearDown(h.close);
+      h.store = MemoryStore(h.db, gate: await PrivateGate.open(h.db, FakeSecretStore()), clock: h.wall);
+      final slow = _SlowContacts();
+      await h.start(source: slow);
+      h.ring(number: second);
+      slow.pending.single.complete(null);
+      h.speaker(true);
+      h.off();
+      await flush();
+      await h.audio(2);
+      h.hang();
+      await flush();
+      await h.advance(1000);
+      h.ring(number: first);
+      await flush();
+      h.store.gate.addNumbers([first]);
+      h.otp('bank');
+      await flush();
+      expect(h.overlay.shields, 0);
+    });
+  });
+
+  group('M5 outgoing call on the earpiece', () {
+    test('the call log is read again, and an answered call gets its OTP window', () async {
+      final h = Script();
+      addTearDown(h.close);
+      await h.init();
+      final start = h.now;
+      h.ring(number: second, direction: CallDirection.outgoing);
+      h.off();
+      await flush();
+      await h.advance(30000);
+      h.hang();
+      await flush();
+      // Android writes the row a moment after hang-up.
+      h.logEntry(start, number: second, duration: 28, direction: CallDirection.outgoing);
+      h.otp('early', at: h.now);
+      await flush();
+      expect(h.overlay.shields, 0, reason: 'not known to be answered yet');
+      await h.advance(2100);
+      final call = h.store.calls.byId(1)!;
+      expect(call.durationS, 28);
+      expect(h.db.db.select("SELECT 1 FROM job WHERE kind='find_recording'"), isNotEmpty);
+      h.otp('bank');
+      await flush();
+      expect(h.overlay.shields, 1);
+    });
+  });
+
+  group('M8 call audio off', () {
+    test('reconciling the call does not look for a recording', () async {
+      final h = Script();
+      addTearDown(h.close);
+      await h.init();
+      h.mic.startError = const CaptureDeclined();
+      final start = h.now;
+      await h.active(number: second);
+      await h.advance(20000);
+      h.hang();
+      await flush();
+      h.logEntry(start, number: second, duration: 20);
+      await h.brain.reconcileCallLog();
+      expect(h.store.calls.byId(1)!.ingestState, IngestState.metadataOnly);
+      expect(h.count('job'), 0);
+    });
+  });
+
+  group('M9 idle Guard', () {
+    test('reads the job queue only when something can be due', () async {
+      final h = Script();
+      addTearDown(h.close);
+      await h.init();
+      await h.advance(5000);
+      final reads = <String>[];
+      h.db.db.trace = SqliteTraceCallback((t) {
+        if (t is SqliteTraceStatement && (t.sql ?? '').contains('FROM job')) reads.add(t.sql!);
+        return 0;
+      }, row: false, profile: false);
+      addTearDown(() => h.db.db.trace = null);
+      await h.advance(60000);
+      expect(reads.length, lessThanOrEqualTo(3), reason: 'once per 30 s, not 60 times');
+
+      // A job due in 5 s is still drained on time.
+      h.store.jobs.enqueue(JobKind.cleanup, payload: {'paths': <String>[]}, runAtMs: h.now + 5000);
+      await h.advance(4000);
+      reads.clear();
+      await h.advance(2000);
+      expect(reads.where((q) => q.contains('next_run_at <=')), isNotEmpty, reason: 'the drain ran when due');
+    });
+  });
+}

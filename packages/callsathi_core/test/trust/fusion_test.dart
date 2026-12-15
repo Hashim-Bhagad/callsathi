@@ -484,7 +484,9 @@ void main() {
       h.connectivity.online = false;
       await pumpEventQueue();
       expect(h.level, TrustLevel.beCareful);
-      expect(h.codes, ['offline']);
+      // L4: the cap lowers the level only; the confirmed quote stays in view.
+      expect(h.codes, ['credential_request', 'offline']);
+      expect(h.state.reasons.first.quote, 'OTP bata dijiye');
       expect(h.state.banner, TrustBanner.callBack);
       expect(h.session.likelyScamAttributed, isFalse);
       final levels = h.session.eventLog.where((e) => e.kind == TrustEventKind.level).map((e) => e.value);
@@ -513,7 +515,7 @@ void main() {
       expect(h.level, TrustLevel.likelyScam);
       h.session.setOnline(false);
       expect(h.level, TrustLevel.beCareful);
-      expect(h.codes, ['ai_voice', 'offline']);
+      expect(h.codes, ['credential_request', 'ai_voice', 'offline']);
       h.session.tick();
       expect(h.level, TrustLevel.beCareful);
       h.session.setOnline(true);
@@ -544,7 +546,8 @@ void main() {
       final h = Harness();
       h.windows(aiLogit, 3);
       h.session.startLiveness();
-      h.windows(aiLogit, 3);
+      // Windows are 4.04 s long: only the last two of these start after the tap.
+      h.windows(aiLogit, 4);
       h.say('haan ji');
       h.advance(const Duration(seconds: 31));
       expect(h.session.liveness!.status, LivenessStatus.failed);

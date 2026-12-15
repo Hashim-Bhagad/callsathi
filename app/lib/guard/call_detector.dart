@@ -51,9 +51,12 @@ class CallDetector {
     void snapshot(PhoneStateStatus status) {
       awaitingSnapshot = false;
       _timeout?.cancel();
+      // Stamped now: CallBrain starts the restored call here, so a hang-up
+      // buffered while Memory opens is not older than the call (H1).
+      final at = clock.nowMs();
       final state = switch (status) {
-        PhoneStateStatus.CALL_INCOMING => const PhoneSnapshot(offHook: false, ringing: true),
-        PhoneStateStatus.CALL_STARTED || PhoneStateStatus.CALL_OUTGOING => const PhoneSnapshot(offHook: true),
+        PhoneStateStatus.CALL_INCOMING => PhoneSnapshot(offHook: false, ringing: true, atMs: at),
+        PhoneStateStatus.CALL_STARTED || PhoneStateStatus.CALL_OUTGOING => PhoneSnapshot(offHook: true, atMs: at),
         PhoneStateStatus.CALL_ENDED => PhoneSnapshot.idle,
         PhoneStateStatus.NOTHING => null,
       };

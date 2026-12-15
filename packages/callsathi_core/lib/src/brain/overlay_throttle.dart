@@ -4,8 +4,6 @@
 /// overlay that was dismissed after it.
 library;
 
-import 'dart:async';
-
 import '../dto/live.dart';
 import '../ports/ports.dart';
 import 'ports.dart';
@@ -74,8 +72,10 @@ class OverlayThrottle {
     _chain = _chain.then((_) => _guard(_sink.dismiss));
   }
 
-  /// Independent of the call view: it is not cancelled by [dismiss].
-  void showOtpShield() => unawaited(_guard(_sink.showOtpShield));
+  /// Independent of the call view: [dismiss] does not cancel it. It still
+  /// queues behind earlier effects, so it never races a window that a
+  /// [dismiss] is closing (H5).
+  void showOtpShield() => _chain = _chain.then((_) => _guard(_sink.showOtpShield));
 
   void _enqueue(int gen, Future<void> Function() op) {
     _chain = _chain.then((_) => gen == _generation ? _guard(op) : null);

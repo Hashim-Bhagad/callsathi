@@ -18,11 +18,16 @@ abstract final class OverlayMsg {
   /// `{type: 'view', view: LiveCallView.toJson(), token, challengeId}`
   static const view = 'view';
 
-  /// `{type: 'otpShield'}`: full screen "Do not read this code out."
+  /// `{type: 'otpShield', shieldId: int}`: full screen "Do not read this
+  /// code out." The id comes back with `otpShieldDismissed`.
   static const otpShield = 'otpShield';
+  static const shieldId = 'shieldId';
 
-  /// `{type: 'dismiss'}`: the call ended; clear everything.
+  /// `{type: 'dismiss'}`: the window closes; clear everything.
   static const dismiss = 'dismiss';
+
+  /// `{type: 'callEnded'}`: the call's view goes, an OTP shield stays.
+  static const callEnded = 'callEnded';
 
   /// Overlay -> Guard: `{type: 'overlayAction', action: <name>, data: {...}}`.
   static const overlayAction = 'overlayAction';
@@ -60,7 +65,7 @@ class QuickAnswerView {
 abstract final class OverlayActions {
   /// Sent once the overlay engine listens; the Guard resends the newest frame.
   static const ready = 'ready';
-  static const otpShieldDismissed = 'otpShieldDismissed';
+  static const otpShieldDismissed = 'otpShieldDismissed'; // data: {shieldId: int}
   static const livenessResult = 'livenessResult'; // data: {passed: bool}
   static const startLiveCheck = 'startLiveCheck';
   static const checkWhatTheyAreSaying = 'checkWhatTheyAreSaying'; // ADR-0007

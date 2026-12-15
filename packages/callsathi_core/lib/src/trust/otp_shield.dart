@@ -92,10 +92,12 @@ abstract final class OtpShield {
   /// The keyword must be within this many characters of the code.
   static const maxGapChars = 40;
 
-  static final _keyword = RegExp(r'(otp|one.time|verification code|ओटीपी)', caseSensitive: false);
+  // Whole words for the Latin terms: "footprint" is not an OTP and
+  // "recorder" or "border" is not an order (L5).
+  static final _keyword = RegExp(r'(\botp\b|\bone.time\b|\bverification code\b|ओटीपी)', caseSensitive: false);
   static final _code = RegExp(r'\b\d{4,8}\b');
   static final _financial = RegExp(r'(bank|upi|a/c|account|debit|credit|card|txn|net ?banking)', caseSensitive: false);
-  static final _delivery = RegExp(r'(delivery|order|parcel|courier)', caseSensitive: false);
+  static final _delivery = RegExp(r'\b(delivery|order|parcel|courier)\b', caseSensitive: false);
 
   /// An OTP: a keyword within 40 characters of a 4 to 8 digit code.
   static bool isOtp(String sms) {

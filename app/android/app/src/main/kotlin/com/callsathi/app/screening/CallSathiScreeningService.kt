@@ -16,7 +16,7 @@ class CallSathiScreeningService : CallScreeningService() {
         try {
             respondToCall(callDetails, CallResponse.Builder().build())
         } catch (e: RuntimeException) {
-            Log.w(TAG, "respondToCall failed", e)
+            Log.w(TAG, "respondToCall failed: ${e.javaClass.simpleName}")
         }
         try {
             val number = callDetails.handle?.schemeSpecificPart.orEmpty()
@@ -29,7 +29,8 @@ class CallSathiScreeningService : CallScreeningService() {
             // Never log the number: logcat is readable over adb.
             Log.d(TAG, "screened call direction=$direction")
         } catch (e: RuntimeException) {
-            Log.w(TAG, "forwarding the screened call failed", e)
+            // The type only: a framework message could hold the tel: handle (L6).
+            Log.w(TAG, "forwarding the screened call failed: ${e.javaClass.simpleName}")
         }
     }
 
