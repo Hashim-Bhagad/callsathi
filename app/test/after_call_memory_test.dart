@@ -77,6 +77,43 @@ void main() {
     expect(find.text("Processing didn't finish, and there is no audio left to try again."), findsOneWidget);
   });
 
+  testWidgets('a call waiting for a pick offers No recording, which skips the pick through the core', (tester) async {
+    final skipped = <int>[];
+    await pumpApp(
+      tester,
+      overrides: [
+        recordingPickHooksProvider.overrideWithValue(
+          RecordingPickHooks(onSkip: (id) async => skipped.add(id)),
+        ),
+      ],
+    );
+    final c = _container(tester);
+    final db = c.read(memoryRepoProvider).memory.db;
+    final id = _callId(c, SampleKeys.ramesh);
+    db.execute("UPDATE call SET ingest_state = 'needs_pick' WHERE id = ?", [id]);
+    await _openCall(tester, c, id);
+
+    expect(find.text('Pick the recording'), findsWidgets);
+    expect(find.textContaining("isn't sure which recording"), findsOneWidget);
+    await tester.tap(find.byKey(const Key('skipPick')));
+    await tester.pumpAndSettle();
+    expect(skipped, [id]);
+    expect(find.text('No recording attached. The call details are kept.'), findsOneWidget);
+    expectNoFakeWord(tester);
+  });
+
+  testWidgets('without a skip hook there is no No recording button', (tester) async {
+    await pumpApp(tester);
+    final c = _container(tester);
+    final id = _callId(c, SampleKeys.ramesh);
+    c.read(memoryRepoProvider).memory.db.execute("UPDATE call SET ingest_state = 'needs_pick' WHERE id = ?", [
+      id,
+    ]);
+    await _openCall(tester, c, id);
+    expect(find.text('Pick the recording'), findsWidgets);
+    expect(find.byKey(const Key('skipPick')), findsNothing);
+  });
+
   testWidgets('"Needs reprocessing" says what is kept and when the summary comes', (tester) async {
     await pumpApp(tester);
     final c = _container(tester);
