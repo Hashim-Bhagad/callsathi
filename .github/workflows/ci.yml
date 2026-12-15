@@ -1,5 +1,6 @@
-# Runs analyze and every core and app test on GitHub's machines, so the dev
-# laptop does not have to. Tests run offline: no API keys are needed here.
+# Runs analyze, every core and app test, and the Android APK build on
+# GitHub's machines, so the dev laptop does not have to. Nothing here
+# needs an API key.
 name: CI
 
 on:
@@ -63,3 +64,43 @@ jobs:
           name: golden-failures
           path: app/test/**/failures/
           if-no-files-found: ignore
+
+  android:
+    name: Android build (profile APK)
+    # Compiles the Kotlin host, Gradle setup and native libraries here, so
+    # the dev laptop never has to run a Gradle build. The APK uses the
+    # example dart defines, so it has no API keys: use it to check the
+    # build, not to test cloud features.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Build the profile APK (arm64)
+        run: >-
+          flutter build apk --profile --target-platform android-arm64
+          --dart-define-from-file=dart_defines.example.json
+      - name: Report the APK size and SHA-256
+        run: |
+          apk=build/app/outputs/flutter-apk/app-profile.apk
+          ls -l "$apk"
+          sha256sum "$apk"
+      - name: Keep the APK for 5 days
+        uses: actions/upload-artifact@v7
+        with:
+          name: callsathi-profile-apk-no-keys
+          path: app/build/app/outputs/flutter-apk/app-profile.apk
+          retention-days: 5
