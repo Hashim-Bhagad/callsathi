@@ -140,6 +140,8 @@ class VoiceAsk {
   }
 
   /// Reads [text] aloud in Indian English. Returns when it is done or stopped.
+  /// Anything still being read is stopped first, so the engine never keeps
+  /// reading an older answer behind this one.
   Future<void> speak(String text) async {
     if (text.trim().isEmpty) return;
     final mine = ++_speech;
@@ -153,23 +155,35 @@ class VoiceAsk {
     }
     // Stopped (or replaced) while the engine was being set up.
     if (mine != _speech) return;
+    if (_talking > 0 || _now == VoiceAskState.speaking) {
+      await _tts.stop();
+      if (mine != _speech) return;
+    }
     _set(VoiceAskState.speaking);
+    _talking++;
     try {
       await _tts.speak(text);
     } finally {
-      if (_now == VoiceAskState.speaking) _set(VoiceAskState.idle);
+      _talking--;
+      if (mine == _speech && _talking == 0 && _now == VoiceAskState.speaking) _set(VoiceAskState.idle);
     }
   }
 
-  /// Also stops a [speak] that has not started talking yet.
+  /// [speak] calls the engine has not finished yet.
+  int _talking = 0;
+
+  /// Stops what is being read, and a [speak] that has not started talking
+  /// yet. Reaches the engine whenever anything may be playing.
   Future<void> stopSpeaking() async {
-    _speech++;
-    if (_now != VoiceAskState.speaking) return;
+    final stop = ++_speech;
+    if (_now != VoiceAskState.speaking && _talking == 0) return;
     await _tts.stop();
-    _set(VoiceAskState.idle);
+    // A newer answer may have started while the engine stopped.
+    if (stop == _speech && _now == VoiceAskState.speaking) _set(VoiceAskState.idle);
   }
 
   Future<void> dispose() async {
+    _speech++;
     _limit?.cancel();
     await cancel();
     await _tts.stop();

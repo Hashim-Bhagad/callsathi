@@ -98,7 +98,7 @@ class _AskScreenState extends ConsumerState<AskScreen> {
   }
 
   void _askEveryone(int personId) {
-    final person = ref.read(askPersonProvider.notifier)..set(null);
+    final person = ref.read(askPersonProvider.notifier)..set(null, keepUndo: true);
     _snack(
       context,
       'Now asking about everyone.',

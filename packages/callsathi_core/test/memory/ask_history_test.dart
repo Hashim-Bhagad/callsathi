@@ -9,6 +9,9 @@ import 'package:callsathi_core/testing.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 
+import 'package:callsathi_core/src/brain/store.dart' show BrainStore;
+import 'package:callsathi_core/src/memory/tx.dart' show readSnapshot;
+
 import '../agent/agent_test.dart' show Harness;
 
 /// Ask history (schema v5): stored turns, the 500 cap, privacy deletion,
@@ -827,7 +830,7 @@ void main() {
       );
       expect(a.outcome, AskOutcome.answered);
       expect(a.drafts.whereType<MessageDraft>(), isEmpty, reason: 'Ramesh is gone');
-      expect(a.drafts.whereType<TaskDraft>().single.promiseId, d.promiseUserOwes, reason: 'Sunil is still here');
+      expect(a.drafts, isEmpty, reason: 'after any erase an id may name a new row: no draft is offered');
     });
 
     test('finding 3: a turn that ran across an erase is not kept as follow-up context', () async {
@@ -981,6 +984,149 @@ void main() {
       await lifecycle().deletePerson(h.demo.sunil);
       expect(history.count(), 1);
       expect(history.conversation('ok').single.answer.steps.single.label, 'Reading');
+    });
+  });
+
+  // Fourth review: each test fails without its fix.
+  group('fourth review fixes', () {
+    late Harness h;
+    late AskHistory history;
+    setUp(() {
+      h = Harness();
+      history = AskHistory(h.mdb);
+    });
+    tearDown(() => h.close());
+
+    PersonLifecycle lifecycle() => PersonLifecycle(
+          store: MemoryStore(h.mdb, gate: PrivateGate.withKey(h.mdb, Uint8List(32))),
+          files: FakeAudioFiles(),
+          vectors: h.index,
+        );
+
+    Future<AskAnswer> askWhile(String q, List<Map<String, dynamic>> tools, String reply, Future<void> Function() during) {
+      h.llm.enqueueToolCalls(tools);
+      h.llm.responder = (_) async {
+        await during();
+        return parseChatResponse(FakeLlmClient.textResponse(reply));
+      };
+      return h.service.ask(q).answer;
+    }
+
+    AskTurnRecord plain(String q, {int? personId}) => AskTurnRecord(
+        conversationId: 'c', question: q, createdAt: 1, personId: personId, answer: const AskTurnAnswer(status: AskTurnStatus.noAnswer));
+
+    test('finding 2: a deleted turn id is never given to a new turn, so a late Retry cannot touch it', () {
+      final d = h.demo;
+      final old = history.add(plain('Ramesh?', personId: d.ramesh))!;
+      history.delete(old);
+      final fresh = history.add(plain('Sunil?', personId: d.sunil))!;
+      expect(fresh, isNot(old));
+      h.mdb.db.execute('DELETE FROM person WHERE id = ?', [d.ramesh]);
+      expect(history.updateAnswer(old, const AskTurnAnswer(status: AskTurnStatus.noAnswer), personId: d.ramesh, isSample: false),
+          AskUpdate.missing);
+      expect(history.conversation('c').map((t) => t.question), ['Sunil?']);
+    });
+
+    test('finding 4: a sentence citing only a made-up id goes when a cited row is gone', () async {
+      final d = h.demo;
+      final a = await askWhile(
+        'What is owed?',
+        [
+          {'name': 'get_promises', 'args': {'status': 'any'}},
+        ],
+        'Ramesh will deliver 20 boxes [[p:${d.pTileDelivery}]]. Ramesh offered free loading [[p:999999]]. '
+            'You owe Sunil 800 rupees [[p:${d.pPlumberPay}]].',
+        () async => lifecycle().markPrivate(d.ramesh),
+      );
+      expect(a.text, isNot(contains('loading')));
+      expect(a.text, contains('Sunil'));
+    });
+
+    test('finding 4: a message whose number changed while the agent ran is not offered', () async {
+      final d = h.demo;
+      final a = await askWhile(
+        'Text Sunil',
+        [
+          {'name': 'get_promises', 'args': {'owed_by': 'user'}},
+          {'name': 'draft_message', 'args': {'person_id': d.sunil, 'channel': 'sms', 'body_en': 'Paying today'}},
+        ],
+        'You owe Sunil 800 rupees [[p:${d.pPlumberPay}]].',
+        () async => h.mdb.db.execute("UPDATE person_phone SET e164 = '+919800000099' WHERE person_id = ?", [d.sunil]),
+      );
+      expect(a.outcome, AskOutcome.answered);
+      expect(a.drafts, isEmpty);
+    });
+
+    test('finding 4: source cards found before an erase are not shown after it', () async {
+      final d = h.demo;
+      final a = await askWhile(
+        'tile quote?',
+        [
+          {'name': 'search_calls', 'args': {'query': 'tiles quote price'}},
+        ],
+        'Nothing to cite.',
+        () async => lifecycle().deletePerson(d.ramesh),
+      );
+      expect(a.outcome, AskOutcome.notFound);
+      expect(a.sources.where((s) => s.personId == d.ramesh), isEmpty);
+    });
+
+    test('finding 4: reads in one snapshot do not see another engine\'s delete', () {
+      final dir = Directory.systemTemp.createTempSync('cs_snap');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final a = MemoryDatabase.open('${dir.path}/m.db', requireCipher: false);
+      final b = MemoryDatabase.open('${dir.path}/m.db', requireCipher: false);
+      addTearDown(a.close);
+      addTearDown(b.close);
+      a.db.execute("INSERT INTO person(id, display_name, updated_at) VALUES (1, 'Raju', 0)");
+      int count() => a.db.select('SELECT count(*) AS n FROM person').first['n'] as int;
+      final seen = readSnapshot(a, () {
+        final first = count();
+        b.db.execute('DELETE FROM person WHERE id = 1');
+        return (first, count());
+      });
+      expect(seen, (1, 1));
+      expect(count(), 0);
+    });
+
+    test('finding 5: rows a read cannot decode are damage, and never block resuming', () async {
+      history.add(const AskTurnRecord(
+          conversationId: 'ok', question: 'older', createdAt: 100, answer: AskTurnAnswer(status: AskTurnStatus.noAnswer)));
+      h.mdb.db.execute('PRAGMA ignore_check_constraints = ON');
+      h.mdb.db.execute("INSERT INTO ask_turn(conversation_id, question, created_at, status, steps_json) "
+          "VALUES ('bad', 'inf', 200, 'no_answer', '[{\"ms\": 1e309}]')");
+      h.mdb.db.execute("INSERT INTO ask_turn(conversation_id, question, created_at, status) VALUES ('bad', 'odd', 201, 'oops')");
+      h.mdb.db.execute('PRAGMA ignore_check_constraints = OFF');
+      expect(history.conversations().map((c) => c.id), ['ok']);
+      expect(history.resumable(nowMs: 300)?.map((t) => t.question), ['older']);
+      expect(history.resumable(nowMs: 100 + const Duration(minutes: 11).inMilliseconds), isNull);
+      await lifecycle().deletePerson(h.demo.sunil);
+      expect(history.count(), 1);
+    });
+
+    test('finding 8: markers past brackets, digits after a period, and an abbreviation before a number', () {
+      String keep(String s, Set<String> live) => AskHistory.keepLiveClaims(s, citedKeys(s).toSet(), live);
+      expect(keep('(Friday [[p:1]]). 20 boxes are included [[p:2]].', {'p:2'}), '20 boxes are included.');
+      expect(keep('See [No]. 4 for details [[p:1]]. Other [[p:2]].', {'p:1'}), 'See [No]. 4 for details.');
+      expect(keep('He quoted Rs. [[p:1]] 500. Other [[p:2]].', {'p:1'}), 'He quoted Rs. 500.');
+      expect(keep('Ramesh called [[p:1]] on Friday. 20 boxes are included. Other [[p:2]].', {'p:1'}),
+          'Ramesh called on Friday.');
+      expect(keep('It came on 3 Dec. 2026 [[p:1]]. Other [[p:2]].', {'p:1'}), 'It came on 3 Dec. 2026.');
+    });
+
+    test('finding 10: the Guard deleting a Private live call counts as an erase', () {
+      final store = MemoryStore(h.mdb, gate: PrivateGate.withKey(h.mdb, Uint8List(32)));
+      final brain = BrainStore(store);
+      final epoch = history.eraseEpoch();
+      final one = brain.open('t1', '+919800000071', CallDirection.incoming, 1000, null, false)!;
+      brain.discard(one);
+      expect(history.eraseEpoch(), epoch + 1);
+      brain.discard(one);
+      expect(history.eraseEpoch(), epoch + 1, reason: 'nothing deleted the second time');
+      brain.open('t2', '+919800000072', CallDirection.incoming, 2000, null, false)!;
+      store.gate.addNumbers(['+919800000072']);
+      brain.recover(3000, phoneActive: false);
+      expect(history.eraseEpoch(), epoch + 2);
     });
   });
 }
