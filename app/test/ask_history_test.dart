@@ -328,8 +328,8 @@ void main() {
       expect(history.count(), 1);
       history.clear(); // An erase took the row; the screen has not refreshed yet.
       c.read(askControllerProvider.notifier).retry(c.read(askControllerProvider).single.id);
-      held.finish(_retryable);
       await tester.pumpAndSettle();
+      expect(held.asked, hasLength(1), reason: 'the Retry does not run at all');
       expect(history.count(), 0);
       expect(c.read(askControllerProvider), isEmpty);
     });
@@ -867,6 +867,7 @@ void main() {
       // An erase, then SQLite gives the id to a new caller; no refresh yet.
       final db = c.read(askHistoryProvider).m;
       c.read(askHistoryProvider).forgetPerson(999999);
+      db.db.execute('DELETE FROM person_phone WHERE person_id = ?', [ramesh]);
       db.db.execute('INSERT INTO person_phone(e164, person_id) VALUES (?, ?)', ['+919811111111', ramesh]);
       await send(tester, 'any news?');
       expect(held.asked, [null]);
@@ -938,6 +939,175 @@ void main() {
       expect(sample.count(), 0);
     });
   });
+
+  // Fourth review: each test fails without its fix.
+  group('fourth review fixes', () {
+    late _HeldBackend held;
+    List<Override> heldOverride() => [askBackendProvider.overrideWith((ref) => held = _HeldBackend(ref.read(memoryRepoProvider)))];
+
+    Future<void> send(WidgetTester tester, String q) async {
+      await tester.enterText(find.byKey(const Key('askField')), q);
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('askSend')));
+      await tester.pump();
+    }
+
+    int personNamed(ProviderContainer c, String name) => c.read(peopleProvider).firstWhere((p) => p.title.startsWith(name)).id;
+
+    test('finding 1: a newer answer stops the older one, so a later stop still reaches the engine', () async {
+      final tts = _PlayTts();
+      final v = VoiceAsk(stt: _NoStt(), recorder: _OkRecorder(), tts: tts);
+      unawaited(v.speak('Ramesh quoted 12,000 rupees.'));
+      await Future<void>.delayed(Duration.zero);
+      // An engine that is busy skips a new text: the older answer is stopped first.
+      unawaited(v.speak('Sunil said Friday.'));
+      await Future<void>.delayed(Duration.zero);
+      expect(tts.playing, 'Sunil said Friday.');
+      await v.stopSpeaking();
+      expect(tts.playing, isNull, reason: 'the stop reached the engine');
+    });
+
+    test('finding 1: an answer still being set up when Ask closes is never read', () async {
+      final tts = _GateTts();
+      final v = VoiceAsk(stt: _NoStt(), recorder: _OkRecorder(), tts: tts);
+      final speaking = v.speak('Ramesh quoted 12,000 rupees.');
+      await Future<void>.delayed(Duration.zero);
+      final closing = v.dispose();
+      tts.gate.complete();
+      await speaking;
+      await closing;
+      expect(tts.said, isEmpty);
+    });
+
+    testWidgets('finding 3: Retry on a turn whose run started before an erase does not ask again', (tester) async {
+      await pumpApp(tester, overrides: heldOverride());
+      await _openMemory(tester);
+      final c = _container(tester);
+      await send(tester, 'What did Ramesh quote?');
+      c.read(askHistoryProvider).forgetPerson(999999); // Another engine; no refresh yet.
+      c.read(askControllerProvider.notifier).retry(c.read(askControllerProvider).single.id);
+      await tester.pump();
+      expect(held.asked, hasLength(1));
+      expect(c.read(askControllerProvider).single.error, askMemoryChangedText);
+    });
+
+    testWidgets('finding 3: Retry about a Person whose id now names someone else does not run', (tester) async {
+      await pumpApp(tester, overrides: heldOverride());
+      await _openMemory(tester);
+      final c = _container(tester);
+      final ramesh = personNamed(c, 'Ramesh');
+      c.read(askPersonProvider.notifier).set(ramesh);
+      await tester.pumpAndSettle();
+      await send(tester, 'any news?');
+      held.finish(_retryable);
+      await tester.pumpAndSettle();
+      c.read(askPersonProvider.notifier).set(null);
+      final db = c.read(askHistoryProvider).m;
+      db.db.execute('DELETE FROM person_phone WHERE person_id = ?', [ramesh]);
+      db.db.execute('INSERT INTO person_phone(e164, person_id) VALUES (?, ?)', ['+919811111111', ramesh]);
+      c.read(askControllerProvider.notifier).retry(c.read(askControllerProvider).single.id);
+      await tester.pump();
+      expect(held.asked, [ramesh]);
+    });
+
+    testWidgets('finding 3: Clear does not keep Ask bound to an id that names someone else', (tester) async {
+      await pumpApp(tester, overrides: heldOverride());
+      await _openMemory(tester);
+      final c = _container(tester);
+      final ramesh = personNamed(c, 'Ramesh');
+      c.read(askPersonProvider.notifier).set(ramesh);
+      await tester.pumpAndSettle();
+      final db = c.read(askHistoryProvider).m;
+      c.read(askHistoryProvider).forgetPerson(999999);
+      db.db.execute('DELETE FROM person_phone WHERE person_id = ?', [ramesh]);
+      db.db.execute('INSERT INTO person_phone(e164, person_id) VALUES (?, ?)', ['+919811111111', ramesh]);
+      c.read(askControllerProvider.notifier).historyDeleted();
+      expect(c.read(askPersonProvider), isNull);
+    });
+
+    testWidgets('finding 6: Undo after a new session does not bind again', (tester) async {
+      await pumpApp(tester, overrides: heldOverride());
+      await _openMemory(tester);
+      final c = _container(tester);
+      final ramesh = personNamed(c, 'Ramesh');
+      final person = c.read(askPersonProvider.notifier)..set(ramesh);
+      person.set(null, keepUndo: true); // "Ask about everyone"
+      c.read(askControllerProvider.notifier).newConversation();
+      person.restore(ramesh); // Undo on the snack bar still open
+      expect(c.read(askPersonProvider), isNull);
+    });
+
+    testWidgets('finding 6: a number added to the bound Person keeps Ask bound after an unrelated erase', (tester) async {
+      await pumpApp(tester, overrides: heldOverride());
+      await _openMemory(tester);
+      final c = _container(tester);
+      final ramesh = personNamed(c, 'Ramesh');
+      c.read(askPersonProvider.notifier).set(ramesh);
+      await tester.pumpAndSettle();
+      c.read(askHistoryProvider).m.db.execute('INSERT INTO person_phone(e164, person_id) VALUES (?, ?)', ['+919811111112', ramesh]);
+      final mehta = personNamed(c, 'Mehta');
+      await c.read(memoryActionsProvider).runAsync((r) => r.deletePerson(mehta));
+      await tester.pumpAndSettle();
+      expect(c.read(askPersonProvider), ramesh);
+    });
+
+    testWidgets('finding 6: a session restored at start is not bound once a new one began', (tester) async {
+      await pumpApp(tester, overrides: heldOverride());
+      final c = _container(tester);
+      final ramesh = personNamed(c, 'Ramesh');
+      c.read(askHistoryProvider).add(AskTurnRecord(
+        conversationId: 'recent',
+        question: 'any news?',
+        createdAt: appNow().millisecondsSinceEpoch - 60000,
+        personId: ramesh,
+        answer: const AskTurnAnswer(status: AskTurnStatus.noAnswer, answerText: "I couldn't find that in your calls."),
+      ));
+      c.read(askControllerProvider);
+      c.read(askControllerProvider.notifier).newConversation();
+      await tester.pump();
+      expect(c.read(askPersonProvider), isNull);
+    });
+
+    testWidgets('finding 7: a Retry that failed after its result named an erased Person goes with its row', (tester) async {
+      await pumpApp(tester, overrides: heldOverride());
+      await _openMemory(tester);
+      final c = _container(tester);
+      await send(tester, 'Ramesh');
+      held.finish(_retryable);
+      await tester.pumpAndSettle();
+      final history = c.read(askHistoryProvider);
+      expect(history.count(), 1);
+      c.read(askControllerProvider.notifier).retry(c.read(askControllerProvider).single.id);
+      await tester.pump();
+      final ramesh = personNamed(c, 'Ramesh');
+      held.open!.add(AskPeopleEvent([c.read(memoryRepoProvider).person(ramesh)!]));
+      await tester.pump();
+      // Erased by another engine; the screens have not refreshed yet.
+      history.forgetPerson(ramesh);
+      history.m.db.execute('DELETE FROM person WHERE id = ?', [ramesh]);
+      held.open!.addError(StateError('offline'));
+      await held.open!.close();
+      await tester.pump();
+      expect(history.count(), 0);
+      expect(c.read(askControllerProvider), isEmpty);
+    });
+
+    test('finding 9: Passages that touch: the one holding the quote, or none', () {
+      final db = MemoryDatabase.inMemory();
+      addTearDown(db.close);
+      db.db.execute("INSERT INTO person(id, display_name, updated_at) VALUES (1, 'Ramesh', 0)");
+      db.db.execute("INSERT INTO call(id, person_id, source_key, e164, direction, started_at) VALUES (1, 1, 'k', '+919800000002', 'in', 1000)");
+      for (final (id, from, to, text) in [(1, 0, 1000, 'Hello ji.'), (2, 1000, 2000, 'Barah hazaar.')]) {
+        db.db.execute('INSERT INTO passage(id, call_id, person_id, idx, turn_from, turn_to, t_start_ms, t_end_ms, text_original) '
+            'VALUES (?, 1, 1, ?, 0, 1, ?, ?, ?)', [id, id - 1, from, to, text]);
+      }
+      const a = AskAnswer(
+          text: 'x', citations: [Citation(callId: 1, personName: 'Ramesh', callStartedAtMs: 1000, tStartMs: 1000, quote: 'Barah hazaar.')]);
+      expect(askTurnAnswerFromCitations(a, db)!.passageIds, [2]);
+      db.db.execute('DELETE FROM passage WHERE id = 2');
+      expect(askTurnAnswerFromCitations(a, db), isNull);
+    });
+  });
 }
 
 /// Records what it reads aloud and every stop.
@@ -992,6 +1162,46 @@ class _NoStt implements SpeechToEnglish {
 }
 
 class _NoRecorder implements AudioRecorder {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// An engine that plays one text at a time and, like Android's, skips a
+/// new one while busy. [playing] is what it is reading now.
+class _PlayTts implements FlutterTts {
+  String? playing;
+  Completer<void>? _done;
+  @override
+  Future<dynamic> awaitSpeakCompletion(bool awaitCompletion) async => 1;
+  @override
+  Future<dynamic> isLanguageAvailable(String language) async => true;
+  @override
+  Future<dynamic> setLanguage(String language) async => 1;
+  @override
+  Future<dynamic> setSpeechRate(double rate) async => 1;
+  @override
+  Future<dynamic> speak(String text, {bool focus = false}) async {
+    if (playing != null) return 0;
+    playing = text;
+    await (_done = Completer<void>()).future;
+    return 1;
+  }
+
+  @override
+  Future<dynamic> stop() async {
+    playing = null;
+    _done?.complete();
+    _done = null;
+    return 1;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _OkRecorder implements AudioRecorder {
+  @override
+  Future<void> dispose() async {}
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

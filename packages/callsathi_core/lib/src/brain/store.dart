@@ -70,7 +70,11 @@ class BrainStore {
     [ref.call.id,ref.call.rev,"${ref.replay ? 'replay' : 'live'}:${ref.token}"]).isNotEmpty;
 
   void discard(LiveRef ref) => memory.tx(() {
-    if (owns(ref)) m.db.execute('DELETE FROM call WHERE id=?',[ref.call.id]);
+    if (owns(ref)) {
+      m.db.execute('DELETE FROM call WHERE id=?',[ref.call.id]);
+      // A question running in the app may have read this call.
+      if (m.db.updatedRows > 0) AskHistory(m).noteErase();
+    }
     _clear(ref.token);
   });
 
@@ -142,6 +146,7 @@ class BrainStore {
       final call = memory.calls.byId(id)!;
       if(isPrivate(call.e164)) {
         m.db.execute('DELETE FROM call WHERE id=?',[id]);
+        if (m.db.updatedRows > 0) AskHistory(m).noteErase();
         continue;
       }
       final off = cp is Map ? cp['offHookAt'] as int? : null;

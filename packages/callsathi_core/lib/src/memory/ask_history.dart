@@ -356,12 +356,13 @@ const _closers = '"\')]}*_\u201D\u2019\u00BB';
 /// handled on their own.
 const _abbreviations = {
   'rs', 'mr', 'mrs', 'ms', 'dr', 'st', 'sr', 'jr', 'no', 'nos', 'vs', 'etc', 'prof', 'approx', 'dept', //
-  'govt', 'ltd', 'pvt', 'co', 'inc', 'sh', 'smt', 'shri', 'am', 'pm', 'qty', 'pcs', 'kg', 'ft', 'sq',
+  'govt', 'ltd', 'pvt', 'co', 'inc', 'sh', 'smt', 'shri', 'am', 'pm', 'qty', 'pcs', 'kg', 'ft', 'sq', //
+  'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
 };
 
 final _latin = RegExp(r'[A-Za-z]');
-final _continues = RegExp(r'^[a-z0-9]$');
 final _lower = RegExp(r'^[a-z]$');
+final _digit = RegExp(r'^[0-9]$');
 
 /// [marked] split into sentences, for dropping a claim whose source is gone.
 /// Markers right after a sentence's end ("Friday. [[p:1]]", "Friday.[[p:1]]")
@@ -369,10 +370,11 @@ final _lower = RegExp(r'^[a-z]$');
 /// ("Friday.\"", "**Friday.**").
 ///
 /// A period does not end a sentence after an abbreviation ("Rs.", "Mr.",
-/// "p.m.") or a single letter, or before a lowercase letter or a digit
-/// ("12.5", "No. 4"). A period with a citation marker next to it ("3 p.m.
-/// [[p:1]] Price", "Friday [[p:1]]. 20 boxes") does end one, unless the
-/// next word starts in lowercase. An ellipsis before a lowercase word ("did
+/// "p.m.", "Dec.") or a single letter, or before a lowercase letter, or
+/// inside a number ("12.5"). A period with a citation marker next to it
+/// ("3 p.m. [[p:1]] Price", "(Friday [[p:1]]). 20 boxes") does end one,
+/// unless the next word starts in lowercase, or an abbreviation is followed
+/// by a digit ("Rs. [[p:1]] 500"). An ellipsis before a lowercase word ("did
 /// not... agree") does not.
 ///
 /// Where it does not split, two sentences stay as one: that one is kept
@@ -425,21 +427,25 @@ List<String> askAnswerSentences(String marked) {
       k++;
     }
     final next = k < n ? marked[k] : '';
-    // A citation marker right before or after the period.
-    final cited = markers != null || (i > 0 && marked[i - 1] == ']');
+    // A citation marker right after the period. (One right before it
+    // leaves no word there, so it never counts as an abbreviation.)
+    final cited = markers != null;
+    var b = i;
+    while (b > 0 && _closers.contains(marked[b - 1])) {
+      b--;
+    }
     final ellipsis = run.length > 1 && run.split('').every((c) => c == '.');
-    if (ch == '.' && run.length == 1 && !cited) {
-      // A single period: check the word before it and what comes next.
-      var w = i;
-      while (w > 0 && _latin.hasMatch(marked[w - 1])) {
-        w--;
-      }
-      final word = marked.substring(w, i).toLowerCase();
-      if (word.length == 1 || _abbreviations.contains(word) || _continues.hasMatch(next)) {
-        i = j;
-        continue;
-      }
-    } else if (ch == '.' && (run.length == 1 || ellipsis) && _lower.hasMatch(next)) {
+    // The word before the period, past closing brackets ("[No].").
+    var w = b;
+    while (w > 0 && _latin.hasMatch(marked[w - 1])) {
+      w--;
+    }
+    final word = marked.substring(w, b).toLowerCase();
+    final abbreviation = ch == '.' && run.length == 1 && (word.length == 1 || _abbreviations.contains(word));
+    final keep = ch == '.' &&
+        (run.length == 1 || ellipsis) &&
+        (_lower.hasMatch(next) || (abbreviation && (!cited || _digit.hasMatch(next))));
+    if (keep) {
       i = j;
       continue;
     }
@@ -475,7 +481,10 @@ String get _damaged {
     "EXISTS (SELECT 1 FROM json_each(${_safe('steps_json')}) j WHERE CASE WHEN j.type <> 'object' THEN 1 "
         "WHEN COALESCE(json_type(j.value, '\$.k'), 'null') NOT IN ('null', 'text') THEN 1 "
         "WHEN COALESCE(json_type(j.value, '\$.l'), 'null') NOT IN ('null', 'text') THEN 1 "
-        "WHEN COALESCE(json_type(j.value, '\$.ms'), 'null') NOT IN ('null', 'integer', 'real') THEN 1 ELSE 0 END)",
+        "WHEN COALESCE(json_type(j.value, '\$.ms'), 'null') NOT IN ('null', 'integer', 'real') THEN 1 "
+        // 1e309 is a valid JSON real, but no Dart int: infinity.
+        "WHEN abs(COALESCE(json_extract(j.value, '\$.ms'), 0)) > 9.0e15 THEN 1 ELSE 0 END)",
+    "status NOT IN (${[for (final st in AskTurnStatus.values) "'${st.db}'"].join(', ')})",
   ].map((c) => '($c)').join(' OR ');
 }
 
@@ -528,6 +537,26 @@ class AskHistory {
 
   void _bumpEraseEpoch() => m.setMeta(eraseEpochKey, '${eraseEpoch() + 1}');
 
+  /// Counts an erase that does not go through [forgetPerson] or
+  /// [forgetSample] (a Private live call deleted by the Guard), so a
+  /// question still on its way is not shown or saved. Call it in the same
+  /// transaction as the delete, and only when a row was really deleted.
+  void noteErase() => inTx(m, _bumpEraseEpoch);
+
+  /// `meta` key of the highest `ask_turn` id ever handed out.
+  static const _idSeqKey = 'ask_turn_id_seq';
+
+  /// The next `ask_turn` id, never one used before: SQLite reuses the id of
+  /// a deleted newest row, and a late Retry or delete for the old turn must
+  /// never reach the new one. Call inside a transaction.
+  int _nextId() {
+    final stored = int.tryParse(m.getMeta(_idSeqKey) ?? '') ?? 0;
+    final top = (m.db.select('SELECT max(id) AS n FROM ask_turn').first['n'] as int?) ?? 0;
+    final next = (stored > top ? stored : top) + 1;
+    m.setMeta(_idSeqKey, '$next');
+    return next;
+  }
+
   /// Stores a finished turn and keeps the newest [maxTurns]. Returns its id,
   /// or null when [check] says its evidence is not [AskEvidence.live] (a
   /// Person erased, a cited row gone or changed), or when [eraseEpoch] is no
@@ -539,10 +568,11 @@ class AskHistory {
         if (check(r) != AskEvidence.live) return null;
         final a = _withLivePeople(r.answer);
         m.db.execute(
-          'INSERT INTO ask_turn(conversation_id, question, by_voice, person_id, created_at, status, error_code, offline, '
+          'INSERT INTO ask_turn(id, conversation_id, question, by_voice, person_id, created_at, status, error_code, offline, '
           'can_retry, answer_text, passage_ids_json, note_ids_json, people_ids_json, evidence_people_json, fingerprints_json, '
-          'cite_ms_json, unverified_json, steps_json, is_sample) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          'cite_ms_json, unverified_json, steps_json, is_sample) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
           [
+            _nextId(),
             r.conversationId,
             r.question,
             r.byVoice ? 1 : 0,
@@ -719,15 +749,21 @@ class AskHistory {
   /// A damaged row never counts as the latest.
   /// Reads one row at a time, newest first, until one can be read.
   List<AskTurnRecord>? resumable({required int nowMs, Duration idleReset = const Duration(minutes: 10)}) {
+    // One statement, read newest first, so one snapshot; it stops at the
+    // first readable row, or at the first one too old to resume.
+    final stmt = m.db.prepare('SELECT * FROM ask_turn ORDER BY created_at DESC, id DESC');
     AskTurnRecord? last;
-    for (var skip = 0; last == null; skip++) {
-      final row = m.db.select(
-        'SELECT * FROM ask_turn WHERE NOT ($_damaged) ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET ?',
-        [skip],
-      ).firstOrNull;
-      if (row == null) return null;
-      last = _tryRecord(row);
+    try {
+      final rows = stmt.selectCursor();
+      while (last == null && rows.moveNext()) {
+        final at = rows.current['created_at'];
+        if (at is int && nowMs - at > idleReset.inMilliseconds) return null;
+        last = _tryRecord(rows.current);
+      }
+    } finally {
+      stmt.close();
     }
+    if (last == null) return null;
     final at = last.createdAt;
     if (nowMs - at > idleReset.inMilliseconds || at > nowMs + idleReset.inMilliseconds) return null;
     return conversation(last.conversationId);

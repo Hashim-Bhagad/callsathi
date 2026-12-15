@@ -10,7 +10,9 @@ import '../../ui/common.dart';
 
 /// Chooses the VectorIndex first, so `VectorIndexStatus.current` (what the
 /// platform reports as the vector index) is set before the facts are read.
-final onPhoneAiFactsProvider = FutureProvider<OnPhoneAiFacts>((ref) async {
+/// Auto-disposed, so each visit reads fresh facts (a call or a model check
+/// since the last visit changes them).
+final onPhoneAiFactsProvider = FutureProvider.autoDispose<OnPhoneAiFacts>((ref) async {
   try {
     await ref.watch(vectorIndexProvider.future);
   } on Object {
@@ -70,7 +72,8 @@ class OnPhoneAiScreen extends ConsumerWidget {
                     ),
                   const SizedBox(height: 8),
                   Text(
-                    isNpuProvider(f.executionProvider) ? 'Runs on the NPU.' : 'Runs on the phone.',
+                    isNpuProvider(f.executionProvider) ? 'Runs on the NPU.' : 'Runs on the CPU.',
+                    key: const Key('runsOn'),
                     style: t.bodyMedium,
                   ),
                   if (f.xlsrTooSlowMs != null) ...[
@@ -95,6 +98,8 @@ class OnPhoneAiScreen extends ConsumerWidget {
                   const Divider(),
                   _FactTile('Execution provider', f.executionProvider),
                   const Divider(),
+                  _FactTile('Last window', f.lastWindowMs == null ? 'No call yet' : '${f.lastWindowMs} ms'),
+                  const Divider(),
                   _FactTile('Windows checked today', '${f.windowsToday}'),
                   const Divider(),
                   _FactTile('Vector index', f.vectorIndex ?? 'Not reported'),
@@ -111,6 +116,15 @@ class OnPhoneAiScreen extends ConsumerWidget {
               'The phone build (int8): 5.42% EER, and 13 of 16 team clones caught, on a paired 332-clip set.',
               style: t.bodySmall,
             ),
+            if (isNpuProvider(f.executionProvider)) ...[
+              const SizedBox(height: 8),
+              Text(
+                "The NPU build (fp16), on Qualcomm AI Hub's hosted Snapdragon SM8975: 60 ms a window. "
+                'On 27 test windows it marked all 8 AI voices at 0.8 or above and none of 17 real people at 0.5.',
+                key: const Key('npuNumbers'),
+                style: t.bodySmall,
+              ),
+            ],
           ],
         ),
       ),

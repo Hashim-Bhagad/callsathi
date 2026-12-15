@@ -12,7 +12,7 @@ import '../data/providers.dart' show ProfileKeys, sarvamLanguageCode;
 import '../platform/adapters/call_log_source.dart';
 import '../platform/adapters/connectivity.dart';
 import '../platform/adapters/contacts_source.dart';
-import '../platform/adapters/model_switch.dart';
+import '../platform/adapters/npu_voiceguard_engine.dart';
 import '../platform/adapters/notifier.dart';
 import '../platform/adapters/overlay_sink.dart';
 import '../platform/adapters/recording_source.dart';
@@ -82,7 +82,7 @@ Future<GuardBrain> createGuardBrain({
       contacts: DeviceContactsSource(log: log),
       callLog: DeviceCallLogSource(),
       files: VaultCaptureFiles(AudioVault.device),
-      voiceGuard: SlowModelSwitch.onnx(log: log),
+      voiceGuard: VoiceGuardChooser.device(log: log),
       realtimeFactory: realtime,
       llm: llm,
       sms: TelephonySmsGateway(log: log),

@@ -129,9 +129,9 @@ AskTurnAnswer? askTurnAnswerFromPeople(AskPeopleEvent e, MemoryDatabase db) {
 
 /// The Passage holding each cited moment, once each, and the Persons of the
 /// cited calls. Null when a cited call is gone, or the Passage that held the
-/// moment is: the latest Passage starting at or before it must still reach
-/// it. A moment before the first Passage opens the first one only when that
-/// Passage holds the quote.
+/// moment is: a Passage must cover the moment and, when the citation has a
+/// quote, hold it. A moment before the first Passage opens the first one
+/// only when that Passage holds the quote.
 ({List<({int id, String text, int ms})> list, Set<int> people})? _passages(List<Citation> cites, MemoryDatabase db) {
   final out = <({int id, String text, int ms})>[];
   final people = <int>{};
@@ -140,17 +140,25 @@ AskTurnAnswer? askTurnAnswerFromPeople(AskPeopleEvent e, MemoryDatabase db) {
     final call = db.db.select('SELECT person_id FROM call WHERE id = ?', [c.callId]).firstOrNull;
     if (call == null) return null;
     people.add(call['person_id'] as int);
-    var row = db.db.select(
+    final quote = c.quote.trim();
+    // Passages can touch or overlap: the one that covers the moment and
+    // still holds the quote on screen.
+    Map<String, Object?>? row;
+    for (final r in db.db.select(
       'SELECT id, text_original FROM passage WHERE call_id = ? AND t_start_ms <= ? AND t_end_ms >= ? '
-      'ORDER BY t_start_ms DESC, idx DESC LIMIT 1',
+      'ORDER BY t_start_ms DESC, idx DESC',
       [c.callId, c.tStartMs, c.tStartMs],
-    ).firstOrNull;
+    )) {
+      if (quote.isEmpty || (r['text_original'] as String).contains(quote)) {
+        row = r;
+        break;
+      }
+    }
     if (row == null) {
       final first = db.db.select(
         'SELECT id, text_original, t_start_ms FROM passage WHERE call_id = ? ORDER BY t_start_ms, idx LIMIT 1',
         [c.callId],
       ).firstOrNull;
-      final quote = c.quote.trim();
       final holds = first != null &&
           c.tStartMs < (first['t_start_ms'] as int) &&
           quote.isNotEmpty &&

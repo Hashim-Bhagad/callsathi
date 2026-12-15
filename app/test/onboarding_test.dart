@@ -122,7 +122,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('42'), findsOneWidget);
     expect(find.text('CPU'), findsOneWidget);
-    expect(find.text('Runs on the phone.'), findsOneWidget);
+    expect(find.text('Runs on the CPU.'), findsOneWidget);
     expect(api.running, isFalse);
     expect(find.text('Run the model check first.'), findsNothing);
     await tapAction(tester, 'Start call protection');
