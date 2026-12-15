@@ -4,7 +4,9 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:home_widget/home_widget.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'adapters/notifier.dart';
 
@@ -25,10 +27,21 @@ class DeepLinks {
     return v;
   }
 
+  /// Routes MainActivity forwards from a warm start (the overlay's "Ask about
+  /// this Person", the Guard notification).
+  static const _routeChannel = MethodChannel('callsathi/route');
+
+  /// What MainActivity's `onNewIntent` sends: `route` with a location.
+  @visibleForTesting
+  static Future<void> handleRouteCall(MethodCall call) async {
+    if (call.method == 'route' && call.arguments is String) _push(call.arguments as String);
+  }
+
   /// App engine only. Bootstrap calls this before runApp.
   static Future<void> start() async {
     if (_started) return;
     _started = true;
+    _routeChannel.setMethodCallHandler(handleRouteCall);
     await LocalNotifications.init(
       onTap: (r) {
         _push(r.payload);
@@ -71,13 +84,19 @@ class DeepLinks {
   }
 
   /// The go_router location for a deep link, or null if the app does not
-  /// route it. Accepted: `/promises`, `/calls`, `/calls/<id>` (digits only).
-  /// Query strings and fragments are dropped.
+  /// route it. Accepted: `/promises`, `/calls`, `/calls/<id>`, `/memory` and
+  /// `/memory?person=<id>` (ids are digits only). Other query strings and
+  /// fragments are dropped.
   static String? route(String? raw) {
     final l = _normalise(raw?.trim());
     if (l == null) return null;
-    final path = Uri.tryParse(l)?.path ?? '';
+    final uri = Uri.tryParse(l);
+    final path = uri?.path ?? '';
     if (path == '/promises' || path == '/calls') return path;
+    if (path == '/memory') {
+      final person = uri?.queryParameters['person'] ?? '';
+      return RegExp(r'^\d{1,18}$').hasMatch(person) ? '/memory?person=$person' : '/memory';
+    }
     final m = RegExp(r'^/calls/(\d{1,18})$').firstMatch(path);
     return m == null ? null : '/calls/${m.group(1)}';
   }

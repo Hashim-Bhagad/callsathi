@@ -10,7 +10,9 @@ import '../../ui/common.dart';
 
 /// Chooses the VectorIndex first, so `VectorIndexStatus.current` (what the
 /// platform reports as the vector index) is set before the facts are read.
-final onPhoneAiFactsProvider = FutureProvider<OnPhoneAiFacts>((ref) async {
+/// Read again each time the screen opens: windows today and the last model
+/// check change while the app runs.
+final onPhoneAiFactsProvider = FutureProvider.autoDispose<OnPhoneAiFacts>((ref) async {
   try {
     await ref.watch(vectorIndexProvider.future);
   } on Object {

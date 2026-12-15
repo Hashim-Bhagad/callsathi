@@ -1,3 +1,4 @@
+import 'package:callsathi_core/callsathi_core.dart' show SavedContactInfo;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -278,18 +279,61 @@ class PersonScreen extends ConsumerWidget {
       body: 'Their calls will be ignored from now on, and everything already in Memory about them is erased.',
       action: 'Mark as Private',
     );
-    if (!ok) return;
-    if (p.contactLookupKey != null) {
-      final keys = {...ref.read(profileProvider).privateKeys, p.contactLookupKey!}.toList();
-      await ref.read(profileProvider.notifier).setPrivateKeys(keys);
+    if (!ok || !context.mounted) return;
+    final actions = ref.read(memoryActionsProvider);
+    // A Sample person lives only in the preview: nothing reaches the real
+    // Private list, the Private gate or the Guard.
+    if (p.isSample || ref.read(usingSampleProvider)) {
+      await actions.runAsync((r) => r.markPrivate(p.id));
+      _endAskAbout(ref, p.id);
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Sample person removed from the preview. Your real Private people are unchanged.')),
+      );
+      context.pop();
+      return;
     }
-    await ref.read(memoryActionsProvider).runAsync((r) => r.markPrivate(p.id));
+    final profile = ref.read(profileProvider.notifier);
+    final keys = ref.read(profileProvider).privateKeys;
+    final api = ref.read(platformApiProvider);
+    var erased = const <int>[];
+    if (p.contactLookupKey != null) {
+      // Every number of the Saved contact is gated, not only the ones
+      // Memory has seen, and anyone else in Memory on those numbers is erased too.
+      final contact = await _savedContact(api, p);
+      erased = await profile.setPrivateKeys({...keys, p.contactLookupKey!}.toList(), contacts: [contact]);
+    }
+    // On the real store even if the step above emptied it (the screens then
+    // switch to the sample, which must not be touched). Erased already: a no-op.
+    await actions.runRealAsync((r) => r.markPrivate(p.id));
     GuardService.privacyChanged();
-    _endAskAbout(ref, p.id);
+    if (!context.mounted) return;
+    for (final id in {p.id, ...erased}) {
+      _endAskAbout(ref, id);
+    }
     if (!context.mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(const SnackBar(content: Text('Marked as Private. Their calls stay out of Memory.')));
     context.pop();
+  }
+
+  /// The phone's Saved contact for [p], with every number it has. Falls back
+  /// to the numbers Memory knows when Contacts can't be read.
+  Future<SavedContactInfo> _savedContact(PlatformApi api, PersonRow p) async {
+    var numbers = <String>{...p.numbers};
+    var name = p.name;
+    try {
+      for (final c in await api.savedContacts()) {
+        if (c.lookupKey == p.contactLookupKey) {
+          numbers = {...numbers, ...c.numbersE164};
+          name = c.displayName;
+          break;
+        }
+      }
+    } on Object {
+      // Memory's numbers still gate the calls already seen.
+    }
+    return SavedContactInfo(lookupKey: p.contactLookupKey!, displayName: name, numbersE164: numbers.toList());
   }
 }
 

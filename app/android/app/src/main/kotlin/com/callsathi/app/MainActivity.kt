@@ -20,6 +20,20 @@ class MainActivity : FlutterActivity() {
     private var pendingRoleResult: MethodChannel.Result? = null
     private var pendingSmsResult: MethodChannel.Result? = null
     private var pendingSmsNames: List<String> = emptyList()
+    private var routeChannel: MethodChannel? = null
+
+    /**
+     * A warm start from the overlay's "Ask about this Person" or the Guard
+     * notification (flutter_foreground_task `launchApp`): the "route" extra
+     * is read as the initial route only on a cold start, so it is handed to
+     * Dart here, where DeepLinks checks it and navigates.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val route = intent.getStringExtra(EXTRA_ROUTE) ?: return
+        routeChannel?.invokeMethod("route", route)
+    }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -69,6 +83,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        routeChannel = MethodChannel(messenger, ROUTE_CHANNEL)
         ScreeningBridge.attach(messenger)
         AudioClipper.attach(messenger)
         CallLogReader.attach(this, messenger)
@@ -129,6 +144,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        routeChannel = null
         ScreeningBridge.detach(flutterEngine.dartExecutor.binaryMessenger)
         CallLogReader.detach(flutterEngine.dartExecutor.binaryMessenger)
         AccessibilityBridge.detach(flutterEngine.dartExecutor.binaryMessenger)
@@ -170,5 +186,7 @@ class MainActivity : FlutterActivity() {
         const val REQUEST_SCREENING_ROLE = 0xC511
         const val REQUEST_SMS = 0xC512
         const val SMS_PERMISSIONS_CHANNEL = "callsathi/sms_permissions"
+        const val ROUTE_CHANNEL = "callsathi/route"
+        const val EXTRA_ROUTE = "route"
     }
 }

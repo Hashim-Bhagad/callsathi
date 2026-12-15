@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../data/providers.dart';
+import 'calls/calls_screen.dart' show overlayAvailableProvider;
 import 'memory/ask_controller.dart' show askControllerProvider;
 import '../platform/platform_api.dart';
 import '../router/router.dart';
@@ -12,7 +13,7 @@ import '../theme/tokens.dart';
 
 /// Bottom navigation Calls · Memory · Promises on real glass (the only
 /// in-app blur). Refreshes Memory on resume and restarts call protection
-/// while the app is visible (user story 9).
+/// while the app is visible (user story 9), unless the User turned it off.
 class AppShell extends ConsumerStatefulWidget {
   const AppShell({super.key, required this.shell});
   final StatefulNavigationShell shell;
@@ -29,6 +30,7 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
     WidgetsBinding.instance.addPostFrameCallback((_) {
       // After the start, so a Guard that just came up takes the request.
       _ensureProtection().whenComplete(_sweepRetention);
+      _resyncPrivate();
     });
   }
 
@@ -42,8 +44,25 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       ref.read(memoryActionsProvider).refresh();
+      // Permissions may have changed in system Settings: the Caller brief
+      // fallback on Calls reads them again.
+      ref.invalidate(overlayAvailableProvider);
       if (widget.shell.currentIndex == _memoryTab) _askOpened();
       _ensureProtection().whenComplete(_sweepRetention);
+      _resyncPrivate();
+    }
+  }
+
+  /// A number added to a Private Saved contact since it was picked is gated
+  /// too (FINAL_PLAN: on app open and when contacts change). Needs Contacts.
+  Future<void> _resyncPrivate() async {
+    try {
+      final api = ref.read(platformApiProvider);
+      if ((await api.permissionStatuses())[PermissionItem.contacts] != PermissionStatusView.granted) return;
+      if (!mounted) return;
+      await ref.read(profileProvider.notifier).resyncPrivateContacts();
+    } on Object {
+      // The next app open tries again.
     }
   }
 
@@ -80,10 +99,14 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
   /// On every app open (cold start and resume). `startProtection` returns
   /// false without the mic permission, so this is a no-op until it is granted.
   /// The reboot notification only opens the app; this starts the Guard.
+  /// Once the User turned protection off (in Settings, or by finishing
+  /// onboarding without it), it stays off until they turn it on again.
   Future<void> _ensureProtection() async {
     if (!ref.read(profileProvider).onboarded) return;
     try {
-      await ref.read(platformApiProvider).startProtection();
+      final api = ref.read(platformApiProvider);
+      if (await api.protectionWanted() == false) return;
+      await api.startProtection();
     } on Object {
       // Shown in Settings as "Call protection off"; never block the UI.
     }

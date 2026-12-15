@@ -70,7 +70,7 @@ class AndroidPlatformApi implements PlatformApi {
         PermissionItem.notifications => _map(await Permission.notification.status),
         PermissionItem.sms => await _smsStatus('read'),
         PermissionItem.smsSend => await _smsStatus('send'),
-        PermissionItem.audioFiles => _map(await Permission.audio.status),
+        PermissionItem.audioFiles => _map(await (await _audioPermission()).status),
         PermissionItem.callScreening => await _screeningStatus(),
         PermissionItem.overlay => _map(await Permission.systemAlertWindow.status),
         PermissionItem.accessibility =>
@@ -129,6 +129,16 @@ class AndroidPlatformApi implements PlatformApi {
     return await ScreeningChannel.isRoleHeld() ? PermissionStatusView.granted : PermissionStatusView.denied;
   }
 
+  int? _sdkInt;
+
+  /// Audio files are READ_MEDIA_AUDIO on Android 13+, and READ_EXTERNAL_STORAGE
+  /// (the storage group) on Android 10 to 12. The audio group is empty there:
+  /// it reports denied and never shows a dialog.
+  Future<Permission> _audioPermission() async {
+    _sdkInt ??= (await DeviceInfoPlugin().androidInfo).version.sdkInt;
+    return _sdkInt! >= 33 ? Permission.audio : Permission.storage;
+  }
+
   static PermissionStatusView _map(PermissionStatus s) => switch (s) {
     PermissionStatus.granted ||
     PermissionStatus.limited ||
@@ -145,7 +155,7 @@ class AndroidPlatformApi implements PlatformApi {
       PermissionItem.contacts => Permission.contacts,
       PermissionItem.microphone => Permission.microphone,
       PermissionItem.notifications => Permission.notification,
-      PermissionItem.audioFiles => Permission.audio,
+      PermissionItem.audioFiles => await _audioPermission(),
       PermissionItem.overlay => Permission.systemAlertWindow,
       PermissionItem.battery => Permission.ignoreBatteryOptimizations,
       _ => null,
@@ -272,6 +282,9 @@ class AndroidPlatformApi implements PlatformApi {
   @override
   Stream<bool> get protectionRunning => GuardService.watch();
 
+  @override
+  Future<bool?> protectionWanted() => _prefs.getBool(GuardService.wantedPrefKey);
+
   // ---------------------------------------------------------------------------
   // Contacts and recordings
   // ---------------------------------------------------------------------------
@@ -309,23 +322,36 @@ class AndroidPlatformApi implements PlatformApi {
         newestCreatedAtMs: newest.createdAtMs,
         folderUri: folder,
       );
-    } on Exception catch (e) {
-      return RecordingCheckResult(folderUri: folder, error: e.toString());
+    } on Exception {
+      return RecordingCheckResult(
+        folderUri: folder,
+        error: "Couldn't check your recordings. Allow Audio files in Permissions, or pick the folder.",
+      );
     }
   }
 
-  /// SAF folder pick. Returns the tree URI; for folders on the phone's own
-  /// storage the matching file path is stored too, which RecordingSource reads
-  /// directly (audio files are readable with READ_MEDIA_AUDIO). SD-card trees
-  /// are kept as a URI only [verify on device].
+  /// SAF folder pick. Returns the tree URI and stores it with the matching
+  /// file path, which RecordingSource reads directly (audio files are
+  /// readable with READ_MEDIA_AUDIO). Other volumes (a memory card) have no
+  /// such path, so they are refused with [RecordingFolderUnreadable] until
+  /// SAF document listing exists.
   @override
   Future<String?> pickRecordingsFolder() async {
     final uri = await FilePicker.pickDirectory(dialogTitle: 'Pick your call recordings folder');
     if (uri == null) return null;
-    await _prefs.setString(DeviceRecordingSource.folderUriPrefKey, uri.toString());
+    // Only folders on the phone's own storage can be read directly; saving a
+    // memory-card pick would claim a folder that is never searched.
     final path = treeUriToPath(uri);
-    if (path != null) await _prefs.setString(DeviceRecordingSource.folderPrefKey, path);
+    if (path == null) throw const RecordingFolderUnreadable();
+    await _prefs.setString(DeviceRecordingSource.folderUriPrefKey, uri.toString());
+    await _prefs.setString(DeviceRecordingSource.folderPrefKey, path);
     return uri.toString();
+  }
+
+  @override
+  Future<void> clearRecordingsFolder() async {
+    await _prefs.remove(DeviceRecordingSource.folderUriPrefKey);
+    await _prefs.remove(DeviceRecordingSource.folderPrefKey);
   }
 
   /// `content://com.android.externalstorage.documents/tree/primary%3ARecordings%2FCall`
@@ -424,8 +450,8 @@ class AndroidPlatformApi implements PlatformApi {
     final last = await OnnxVoiceGuardEngine.lastCheck();
     final info = storeInfo?.call();
     return OnPhoneAiFacts(
-      modelId: last?['modelId'] as String? ?? 'not checked yet',
-      executionProvider: last?['provider'] as String? ?? 'not checked yet',
+      modelId: last?['modelId'] as String? ?? 'Not checked yet',
+      executionProvider: last?['provider'] as String? ?? 'Not checked yet',
       sha256: last?['sha256'] as String?,
       msPerWindow: (last?['ms'] as num?)?.toInt(),
       xlsrTooSlowMs: (last?['xlsrTooSlowMs'] as num?)?.toInt(),

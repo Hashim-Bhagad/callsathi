@@ -51,11 +51,18 @@ class DeviceRecordingSource implements RecordingSource {
     return out;
   }
 
-  /// The newest audio file in the last 30 days, preferring call-recording
-  /// folders (for the onboarding "dialer recording check").
+  /// The newest audio file in the last 30 days (for the onboarding "dialer
+  /// recording check"): from the folder the User picked, when there is one,
+  /// else preferring call-recording folders in MediaStore.
   Future<RecordingCandidate?> newest() async {
     await _noRequest();
     final now = DateTime.now().millisecondsSinceEpoch;
+    // A picked folder wins: any song or voice note would be newer in MediaStore.
+    final picked = await _prefs.getString(folderPrefKey);
+    if (picked != null) {
+      final files = await _queryFolder(picked, now - 30 * 86400000, now);
+      if (files.isNotEmpty) return files.last;
+    }
     final paths = await PhotoManager.getAssetPathList(
       type: RequestType.audio,
       filterOption: _filter(now - 30 * 86400000, now),
@@ -71,11 +78,6 @@ class DeviceRecordingSource implements RecordingSource {
     if (source != null) {
       final list = await source.getAssetListRange(start: 0, end: 1);
       if (list.isNotEmpty) return _fromAsset(list.first);
-    }
-    final folder = await _prefs.getString(folderPrefKey);
-    if (folder != null) {
-      final files = await _queryFolder(folder, now - 30 * 86400000, now);
-      if (files.isNotEmpty) return files.last;
     }
     return null;
   }

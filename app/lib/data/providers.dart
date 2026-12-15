@@ -9,10 +9,11 @@ import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:callsathi_core/memory.dart' show MemoryStore, TriageItem, rankMissedCalls;
+import 'package:callsathi_core/memory.dart' show MemoryStore, TriageItem, digestPromptVersion, rankMissedCalls;
 import 'package:callsathi_core/testing.dart' as fixtures show FakeEmbeddingApi, FakeLlmClient, seedSampleMemory;
 
-import '../platform/providers.dart' show privateGateProvider, vectorIndexProvider, widgetRefresherProvider;
+import '../platform/providers.dart'
+    show contactsSourceProvider, privateGateProvider, tryReadPort, vectorIndexProvider, widgetRefresherProvider;
 import 'api_keys.dart';
 import 'cloud_clients.dart' show CloudClients;
 import 'ask_backend.dart';
@@ -101,11 +102,21 @@ class MemoryActions {
     return r;
   }
 
+  /// Runs [action] on the User's own Memory, whatever the screens show. For
+  /// writes on a real Person that must not slip into the sample when the
+  /// write empties Memory (the last real Person marked Private).
+  Future<T> runRealAsync<T>(Future<T> Function(MemoryRepo repo) action) async {
+    final repo = _ref.read(realMemoryRepoProvider);
+    final r = await action(repo);
+    _afterWrite(repo, real: true);
+    return r;
+  }
+
   /// Refreshes the screens, and the home-screen widget when the action was on
   /// the User's own Memory: a Confirm or Mark done changes its counts now, not
   /// at the next call.
-  void _afterWrite(MemoryRepo repo) {
-    final sample = _ref.read(usingSampleProvider);
+  void _afterWrite(MemoryRepo repo, {bool real = false}) {
+    final sample = !real && _ref.read(usingSampleProvider);
     _ref.read(memoryRevisionProvider.notifier).bump();
     if (sample) return;
     final WidgetRefresher widget;
@@ -140,9 +151,24 @@ class MemoryActions {
       vectors: vectors,
       store: MemoryStore(db, gate: gate),
     );
+    // The Guard rebuilds Calls whose processing version is not its own. A
+    // Sample row with canned vectors, or whose embedding failed offline,
+    // would be sent to Fireworks again and could post live notifications,
+    // so every Sample Call is stamped with the Guard's version. Without a
+    // key the Guard stays offline and rebuilds nothing.
+    if (fireworks != null) {
+      db.db.execute("UPDATE call SET proc_version = ? WHERE is_sample = 1 AND ingest_state = 'indexed'", [
+        guardProcVersion(CloudClients.embeddings(fireworks).modelId),
+      ]);
+    }
     refresh();
     return seeded.callIds.length;
   }
+
+  /// The version the Guard's `AfterCallPipeline` stamps on a Call it fully
+  /// processed (its `procVersion`, with the default digest model).
+  static String guardProcVersion(String embeddingModelId) =>
+      'digest:v$digestPromptVersion@${FireworksModels.short(FireworksModels.deepseekFlash)}|embed:$embeddingModelId';
 }
 
 final memoryActionsProvider = Provider<MemoryActions>(MemoryActions.new);
@@ -255,6 +281,9 @@ abstract final class ProfileKeys {
   static const recordingFolder = 'recording_folder_uri';
   static const memoryMetaKey = 'user_profile';
   static const pitchMode = 'pitch_mode';
+
+  /// The onboarding step to reopen on, until onboarding finishes.
+  static const onboardingStep = 'onboarding_step';
 }
 
 class ProfileNotifier extends Notifier<UserProfile> {
@@ -327,25 +356,63 @@ class ProfileNotifier extends Notifier<UserProfile> {
   /// the HMAC of every number, so their calls are ignored even before the
   /// contact is matched by lookup key. Anyone newly Private who is already
   /// in Memory is erased the same way as "Mark as Private" on their page,
-  /// so their old calls cannot be searched or asked about. Returns how many
-  /// People were erased.
-  Future<int> setPrivateKeys(List<String> keys, {Iterable<SavedContactInfo> contacts = const []}) async {
+  /// so their old calls cannot be searched or asked about.
+  ///
+  /// A key that was Private before and is not in [keys] any more is taken
+  /// out of the Private gate: its lookup key, and the HMACs of its numbers
+  /// when [known] has the contact (the picker passes every contact it
+  /// listed). A number another Private contact still has stays gated.
+  /// Returns the ids of the People erased.
+  Future<List<int>> setPrivateKeys(
+    List<String> keys, {
+    Iterable<SavedContactInfo> contacts = const [],
+    Iterable<SavedContactInfo> known = const [],
+  }) async {
     final erase = newlyPrivatePeople(keys, contacts: contacts);
+    final removed = state.privateKeys.toSet().difference(keys.toSet());
     await _p.setStringList(ProfileKeys.privateKeys, keys);
     final repo = ref.read(realMemoryRepoProvider);
-    repo.addPrivateLookupKeys(keys);
-    if (contacts.isNotEmpty) {
+    if (removed.isNotEmpty || contacts.isNotEmpty) {
       final gate = await ref.read(privateGateProvider.future);
+      final byKey = {
+        for (final c in [...known, ...contacts]) c.lookupKey: c,
+      };
+      for (final k in removed) {
+        gate.removeContact(byKey[k] ?? SavedContactInfo(lookupKey: k, displayName: '', numbersE164: const []));
+      }
+      // After the removals, so a number shared with a removed contact is gated again.
       contacts.forEach(gate.addContact);
     }
+    repo.addPrivateLookupKeys(keys);
     for (final id in erase) {
       await repo.markPrivate(id);
     }
     if (erase.isNotEmpty) ref.read(memoryActionsProvider).refresh();
     ref.invalidateSelf();
+    ref.invalidate(privateNumberCountProvider);
     GuardService.privacyChanged();
-    return erase.length;
+    return erase;
   }
+
+  /// Hashes numbers added to a Private Saved contact since it was picked
+  /// (FINAL_PLAN: on app open and when contacts change). Needs Contacts;
+  /// without the contacts port (tests) it does nothing.
+  Future<int> resyncPrivateContacts() async {
+    final source = tryReadPort(ref, contactsSourceProvider);
+    if (source == null) return 0;
+    final gate = await ref.read(privateGateProvider.future);
+    final added = await gate.resyncContacts(source);
+    if (added > 0) {
+      ref.invalidate(privateNumberCountProvider);
+      GuardService.privacyChanged();
+    }
+    return added;
+  }
+
+  /// The step onboarding was on when the app last closed.
+  int get onboardingStep => _p.getInt(ProfileKeys.onboardingStep) ?? 0;
+
+  Future<void> setOnboardingStep(int step) => _p.setInt(ProfileKeys.onboardingStep, step);
 
   Future<void> setEmergencyContact(String? name, String? e164) async {
     if (name == null || e164 == null) {
@@ -371,6 +438,7 @@ class ProfileNotifier extends Notifier<UserProfile> {
 
   Future<void> completeOnboarding() async {
     await _p.setBool(ProfileKeys.onboarded, true);
+    await _p.remove(ProfileKeys.onboardingStep);
     ref.invalidateSelf();
   }
 
@@ -397,6 +465,18 @@ class ProfileNotifier extends Notifier<UserProfile> {
 }
 
 final profileProvider = NotifierProvider<ProfileNotifier, UserProfile>(ProfileNotifier.new);
+
+/// How many number HMACs the Private gate holds. Unsaved people marked
+/// Private are kept only this way (no name, no lookup key), so Settings uses
+/// it to say they exist. 0 when Memory is not open.
+final privateNumberCountProvider = Provider<int>((ref) {
+  ref.watch(memoryRevisionProvider);
+  try {
+    return ref.watch(memoryDatabaseProvider).db.select('SELECT COUNT(*) AS n FROM private_number').first['n'] as int;
+  } on Object {
+    return 0;
+  }
+});
 
 // ------------------------------------------------------------------ Ask
 

@@ -17,6 +17,7 @@ import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/pixel_voice_bars.dart';
 import '../../ui/trust.dart' show InfoBanner;
+import '../memory/ask_controller.dart' show askControllerProvider, askPersonProvider;
 import '../settings/permissions_list.dart';
 
 class OnboardingScreen extends ConsumerStatefulWidget {
@@ -29,14 +30,37 @@ class OnboardingScreen extends ConsumerStatefulWidget {
 }
 
 class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
-  int _step = 0;
+  /// Reopens where the User left off, e.g. when Android closed the app while
+  /// they were in system Settings allowing a permission.
+  late int _step = ref.read(profileProvider.notifier).onboardingStep.clamp(0, OnboardingScreen.stepCount - 1);
 
-  void _next() => setState(() => _step = (_step + 1).clamp(0, OnboardingScreen.stepCount - 1));
-  void _back() => setState(() => _step = (_step - 1).clamp(0, OnboardingScreen.stepCount - 1));
+  /// Steps already opened stay built, so Back keeps what was typed, ticked
+  /// or checked on them.
+  late final Set<int> _opened = {_step};
 
-  Future<void> _finish() async {
+  void _go(int step) {
+    final to = step.clamp(0, OnboardingScreen.stepCount - 1);
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => (_step = to, _opened.add(to)));
+    ref.read(profileProvider.notifier).setOnboardingStep(to);
+  }
+
+  void _next() => _go(_step + 1);
+  void _back() => _go(_step - 1);
+
+  Future<void> _finish({bool protectionOff = false}) async {
+    final messenger = ScaffoldMessenger.of(context);
     await ref.read(profileProvider.notifier).completeOnboarding();
-    if (mounted) context.go(Routes.calls);
+    if (!mounted) return;
+    context.go(Routes.calls);
+    if (protectionOff) {
+      messenger.showSnackBar(
+        const SnackBar(
+          key: Key('protectionOffNotice'),
+          content: Text("Call protection is off. Turn it on in Settings when you're ready."),
+        ),
+      );
+    }
   }
 
   @override
@@ -77,9 +101,11 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                 ),
               ),
               Expanded(
-                child: AnimatedSwitcher(
-                  duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 180),
-                  child: KeyedSubtree(key: ValueKey(_step), child: steps[_step]),
+                child: IndexedStack(
+                  index: _step,
+                  children: [
+                    for (final (i, step) in steps.indexed) _opened.contains(i) ? step : const SizedBox.shrink(),
+                  ],
                 ),
               ),
             ],
@@ -217,7 +243,8 @@ class _HeroStep extends ConsumerWidget {
               ListView(
                 padding: const EdgeInsets.fromLTRB(20, 28, 20, 24),
                 children: [
-                  const PixelVoiceBars(bars: 22, rows: 6, cell: 6, gap: 3, semanticLabel: 'Listening'),
+                  // Decorative: nothing is listening before consent, so TalkBack says nothing here.
+                  const ExcludeSemantics(child: PixelVoiceBars(bars: 22, rows: 6, cell: 6, gap: 3)),
                   const SizedBox(height: 28),
                   Text("Knows who's real.", style: hero),
                   Text('Remembers every call.', style: hero.copyWith(color: Palette.amber500)),
@@ -265,9 +292,19 @@ class _HeroStep extends ConsumerWidget {
 
 // ---------------------------------------------------------------- 2. You
 
+/// The About you form, also opened from Settings after onboarding.
+class AboutYouEditor extends StatelessWidget {
+  const AboutYouEditor({super.key, required this.onSaved});
+  final VoidCallback onSaved;
+
+  @override
+  Widget build(BuildContext context) => _YouStep(onNext: onSaved, primaryLabel: 'Save');
+}
+
 class _YouStep extends ConsumerStatefulWidget {
-  const _YouStep({required this.onNext});
+  const _YouStep({required this.onNext, this.primaryLabel = 'Continue'});
   final VoidCallback onNext;
+  final String primaryLabel;
 
   @override
   ConsumerState<_YouStep> createState() => _YouStepState();
@@ -313,7 +350,7 @@ class _YouStepState extends ConsumerState<_YouStep> {
     await ref
         .read(profileProvider.notifier)
         .saveAboutYou(name: _name.text, business: _business.text, language: _language, terms: _terms);
-    widget.onNext();
+    if (mounted) widget.onNext();
   }
 
   @override
@@ -322,7 +359,7 @@ class _YouStepState extends ConsumerState<_YouStep> {
     return _StepScaffold(
       title: 'About you',
       intro: 'Summaries use your name, and transcripts spell your product names right.',
-      primaryLabel: 'Continue',
+      primaryLabel: widget.primaryLabel,
       onPrimary: _save,
       children: [
         TextField(
@@ -397,7 +434,10 @@ class PrivatePeoplePicker extends ConsumerStatefulWidget {
 
   /// Gets the list and a save callback so the host chooses its own button.
   /// The callback returns false when the User cancelled (nothing saved).
-  final Widget Function(BuildContext context, Widget list, Future<bool> Function() save) builder;
+  /// [canSave] is false until the contacts are listed (loading, Contacts not
+  /// allowed, or unreadable): saving then would wipe the saved choice, so
+  /// the host disables its button or moves on without saving.
+  final Widget Function(BuildContext context, Widget list, Future<bool> Function() save, bool canSave) builder;
 
   @override
   ConsumerState<PrivatePeoplePicker> createState() => _PrivatePeoplePickerState();
@@ -407,6 +447,9 @@ class _PrivatePeoplePickerState extends ConsumerState<PrivatePeoplePicker> with 
   /// Null while Contacts is not allowed: the list asks for it first, since
   /// without it the phone hands back no contacts at all.
   late Future<List<SavedContactInfo>?> _contacts = _load();
+
+  /// The ticks. Null until the contacts are listed, so nothing is saved from
+  /// a list the User never saw.
   Set<String>? _selected;
 
   @override
@@ -434,7 +477,22 @@ class _PrivatePeoplePickerState extends ConsumerState<PrivatePeoplePicker> with 
     final api = ref.read(platformApiProvider);
     final status = (await api.permissionStatuses())[PermissionItem.contacts];
     if (status != PermissionStatusView.granted) return null;
-    return api.savedContacts();
+    final list = await api.savedContacts();
+    if (mounted) setState(() => _selected ??= _initialTicks(list));
+    return list;
+  }
+
+  /// The saved choice; starred contacts are pre-ticked only until a choice
+  /// is saved (FINAL_PLAN 7, onboarding step 3).
+  Set<String> _initialTicks(List<SavedContactInfo> contacts) {
+    final profile = ref.read(profileProvider);
+    return {
+      ...profile.privateKeys,
+      if (!profile.privateChosen) ...[
+        for (final c in contacts)
+          if (c.starred) c.lookupKey,
+      ],
+    };
   }
 
   Future<void> _allowContacts() async {
@@ -448,12 +506,12 @@ class _PrivatePeoplePickerState extends ConsumerState<PrivatePeoplePicker> with 
   }
 
   Future<bool> _save() async {
-    final keys = _selected?.toList() ?? const <String>[];
-    final picked = keys.isEmpty
-        ? const <SavedContactInfo>[]
-        : (await _contacts.catchError((Object _) => <SavedContactInfo>[]) ?? const <SavedContactInfo>[]);
+    final selected = _selected;
+    if (selected == null) return false; // Nothing listed yet: keep the saved choice.
+    final keys = selected.toList();
+    final listed = await _contacts.catchError((Object _) => <SavedContactInfo>[]) ?? const <SavedContactInfo>[];
     final contacts = [
-      for (final c in picked)
+      for (final c in listed)
         if (keys.contains(c.lookupKey)) c,
     ];
     final profile = ref.read(profileProvider.notifier);
@@ -504,7 +562,12 @@ class _PrivatePeoplePickerState extends ConsumerState<PrivatePeoplePicker> with 
       );
       if (ok != true) return false;
     }
-    await profile.setPrivateKeys(keys, contacts: contacts);
+    // Every listed contact, so the ones unticked leave the Private gate too.
+    final erased = await profile.setPrivateKeys(keys, contacts: contacts, known: listed);
+    // An Ask session about someone just erased ends with them.
+    if (mounted && erased.contains(ref.read(askPersonProvider))) {
+      ref.read(askControllerProvider.notifier).newConversation();
+    }
     return true;
   }
 
@@ -535,21 +598,13 @@ class _PrivatePeoplePickerState extends ConsumerState<PrivatePeoplePicker> with 
             ),
           );
         }
+        final selected = _selected;
+        if (selected == null) return const Padding(padding: EdgeInsets.all(24), child: LinearProgressIndicator());
         final contacts = [...snap.data!]
           ..sort((a, b) {
             if (a.starred != b.starred) return a.starred ? -1 : 1;
             return a.displayName.compareTo(b.displayName);
           });
-        final profile = ref.read(profileProvider);
-        final saved = profile.privateKeys;
-        // Starred are pre-ticked only until a choice is saved (FINAL_PLAN 7, onboarding step 3).
-        _selected ??= {
-          ...saved,
-          if (!profile.privateChosen) ...[
-            for (final c in contacts)
-              if (c.starred) c.lookupKey,
-          ],
-        };
         if (contacts.isEmpty) {
           return const EmptyState(
             icon: Icons.contacts_outlined,
@@ -562,8 +617,8 @@ class _PrivatePeoplePickerState extends ConsumerState<PrivatePeoplePicker> with 
             children: [
               for (final c in contacts)
                 CheckboxListTile(
-                  value: _selected!.contains(c.lookupKey),
-                  onChanged: (v) => setState(() => v! ? _selected!.add(c.lookupKey) : _selected!.remove(c.lookupKey)),
+                  value: selected.contains(c.lookupKey),
+                  onChanged: (v) => setState(() => v! ? selected.add(c.lookupKey) : selected.remove(c.lookupKey)),
                   title: Text(c.displayName),
                   subtitle: c.numbersE164.isEmpty
                       ? null
@@ -579,7 +634,7 @@ class _PrivatePeoplePickerState extends ConsumerState<PrivatePeoplePicker> with 
         );
       },
     );
-    return widget.builder(context, list, _save);
+    return widget.builder(context, list, _save, _selected != null);
   }
 }
 
@@ -590,15 +645,17 @@ class _PrivateStep extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return PrivatePeoplePicker(
-      builder: (context, list, save) => _StepScaffold(
+      builder: (context, list, save, canSave) => _StepScaffold(
         title: 'Private people',
         intro:
             'Pick family and friends. Their calls are ignored completely: no Trust check, no recording, nothing stored. '
-            'Starred contacts are ticked for you.',
+            'Starred contacts are ticked for you. You can change this later in Settings.',
         // Saves the ticks too; "Save" read wrong with nobody to pick.
         primaryLabel: 'Continue',
+        // Without a list (Contacts not allowed yet) there is nothing to save:
+        // moving on keeps starred contacts pre-ticked for later.
         onPrimary: () async {
-          if (await save()) onNext();
+          if (!canSave || await save()) onNext();
         },
         children: [list],
       ),
@@ -644,15 +701,35 @@ class _RecordingStepState extends ConsumerState<_RecordingStep> {
   bool _busy = false;
 
   Future<void> _find() async {
+    if (!mounted) return;
+    final api = ref.read(platformApiProvider);
     setState(() => _busy = true);
-    final r = await ref.read(platformApiProvider).findNewestRecording();
+    RecordingCheckResult r;
+    try {
+      r = await api.findNewestRecording();
+    } on Object {
+      r = const RecordingCheckResult(
+        error: "Couldn't check your recordings. Allow Audio files in Permissions, or pick the folder.",
+      );
+    }
     if (mounted) setState(() => (_result = r, _busy = false));
   }
 
   Future<void> _pick() async {
-    final uri = await ref.read(platformApiProvider).pickRecordingsFolder();
-    if (uri != null) await ref.read(profileProvider.notifier).setRecordingFolder(uri);
-    if (uri != null) await _find();
+    final api = ref.read(platformApiProvider);
+    final profile = ref.read(profileProvider.notifier);
+    final String? uri;
+    try {
+      uri = await api.pickRecordingsFolder();
+    } on RecordingFolderUnreadable {
+      if (mounted) setState(() => _result = const RecordingCheckResult(error: unreadableFolderText));
+      return;
+    } on Object {
+      return;
+    }
+    if (uri == null) return;
+    await profile.setRecordingFolder(uri);
+    await _find();
   }
 
   @override
@@ -710,7 +787,7 @@ class _RecordingStepState extends ConsumerState<_RecordingStep> {
                   title: const Text('Pick the recordings folder'),
                   subtitle: folder == null
                       ? const Text('Only if the search finds nothing')
-                      : Text('Folder chosen', style: t.bodySmall),
+                      : Text(recordingFolderLabel(folder), style: t.bodySmall),
                   onTap: _pick,
                 ),
               ],
@@ -747,40 +824,99 @@ class EmergencyContactPicker extends ConsumerStatefulWidget {
   ConsumerState<EmergencyContactPicker> createState() => _EmergencyContactPickerState();
 }
 
-class _EmergencyContactPickerState extends ConsumerState<EmergencyContactPicker> {
-  late final Future<List<SavedContactInfo>> _contacts = ref.read(platformApiProvider).savedContacts();
+class _EmergencyContactPickerState extends ConsumerState<EmergencyContactPicker> with WidgetsBindingObserver {
+  /// Null while Contacts is not allowed: Android then hands back no contacts,
+  /// so the list asks for it instead of saying there are none.
+  late Future<List<SavedContactInfo>?> _contacts = _load();
   late String? _e164 = ref.read(profileProvider).emergencyE164;
   String? _name;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// Back from system Settings, where Contacts may have been turned on.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    _contacts.then((list) {
+      if (list == null && mounted) setState(_reload);
+    }, onError: (Object _) {});
+  }
+
+  Future<List<SavedContactInfo>?> _load() async {
+    final api = ref.read(platformApiProvider);
+    final status = (await api.permissionStatuses())[PermissionItem.contacts];
+    if (status != PermissionStatusView.granted) return null;
+    return api.savedContacts();
+  }
+
+  Future<void> _allowContacts() async {
+    await ref.read(platformApiProvider).request(PermissionItem.contacts);
+    if (mounted) setState(_reload);
+  }
+
+  void _reload() {
+    _contacts = _load();
+  }
 
   /// Saves the choice and asks to send SMS (only here). Returns false if sending was refused.
   Future<bool> _save() async {
     if (_e164 == null) return true;
-    final status = await ref.read(platformApiProvider).request(PermissionItem.smsSend);
-    await ref
-        .read(profileProvider.notifier)
-        .setEmergencyContact(_name ?? ref.read(profileProvider).emergencyName, _e164);
+    final api = ref.read(platformApiProvider);
+    final profile = ref.read(profileProvider.notifier);
+    final name = _name ?? ref.read(profileProvider).emergencyName;
+    final e164 = _e164;
+    final status = await api.request(PermissionItem.smsSend);
+    await profile.setEmergencyContact(name, e164);
     return status == PermissionStatusView.granted;
   }
 
   @override
   Widget build(BuildContext context) {
-    final list = FutureBuilder<List<SavedContactInfo>>(
+    final list = FutureBuilder<List<SavedContactInfo>?>(
       future: _contacts,
       builder: (context, snap) {
         if (snap.hasError) {
           return const EmptyState(
             icon: Icons.contacts_outlined,
             title: "Can't read your contacts",
-            body: 'Allow Contacts in Settings, then choose an Emergency contact there.',
+            body: 'You can choose an Emergency contact later in Settings.',
           );
         }
-        if (!snap.hasData) return const Padding(padding: EdgeInsets.all(24), child: LinearProgressIndicator());
+        if (snap.connectionState != ConnectionState.done) {
+          return const Padding(padding: EdgeInsets.all(24), child: LinearProgressIndicator());
+        }
+        if (snap.data == null) {
+          return EmptyState(
+            icon: Icons.contacts_outlined,
+            title: 'Allow Contacts to pick one',
+            body: 'CallSathi lists your Saved contacts here so you can choose who gets the SMS.',
+            action: FilledButton.tonal(
+              key: const Key('emergencyAllowContacts'),
+              onPressed: _allowContacts,
+              child: const Text('Allow Contacts'),
+            ),
+          );
+        }
         final options = [
           for (final c in snap.data!)
             for (final n in c.numbersE164.take(1)) (c.displayName, n),
         ];
         if (options.isEmpty) {
-          return const EmptyState(icon: Icons.contacts_outlined, title: 'No Saved contacts with a number yet');
+          return const EmptyState(
+            icon: Icons.contacts_outlined,
+            title: 'No Saved contacts with a number yet',
+            body: 'Save the person in your phone\'s Contacts with their number, then come back.',
+          );
         }
         return Card(
           child: RadioGroup<String>(
@@ -851,7 +987,7 @@ class _EmergencyStep extends StatelessWidget {
 
 class _ModelStep extends ConsumerStatefulWidget {
   const _ModelStep({required this.onDone});
-  final Future<void> Function() onDone;
+  final Future<void> Function({bool protectionOff}) onDone;
 
   @override
   ConsumerState<_ModelStep> createState() => _ModelStepState();
@@ -863,6 +999,9 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
   ModelDownloadProgress? _download;
   bool _starting = false;
   String? _startError;
+
+  /// The last start failed for want of the Microphone, so the fix is one tap away.
+  bool _needsMic = false;
 
   Future<void> _run({bool allowMobileData = false}) async {
     setState(() => (_running = true, _download = null));
@@ -883,21 +1022,81 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
   }
 
   Future<void> _start() async {
+    final api = ref.read(platformApiProvider);
     setState(() => (_starting = true, _startError = null));
-    bool ok;
     try {
-      ok = await ref.read(platformApiProvider).startProtection();
+      bool ok;
+      try {
+        ok = await api.startProtection();
+      } on Object {
+        ok = false;
+      }
+      if (!mounted) return;
+      if (ok) {
+        await widget.onDone();
+        return;
+      }
+      // Without the Microphone Android refuses to start it; say so and offer
+      // the one fix. Anything else: try again, or finish without it.
+      var mic = PermissionStatusView.unknown;
+      try {
+        mic = (await api.permissionStatuses())[PermissionItem.microphone] ?? PermissionStatusView.unknown;
+      } on Object {
+        // Unknown: the general message below.
+      }
+      if (!mounted) return;
+      final needsMic = mic != PermissionStatusView.granted;
+      setState(
+        () => (
+          _needsMic = needsMic,
+          _startError = needsMic
+              ? "Call protection didn't start because the Microphone is not allowed. "
+                    'Allow it, or finish now and turn protection on later in Settings.'
+              : "Call protection didn't start. Tap Start call protection to try again, "
+                    'or finish now and turn it on later in Settings.',
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
+  }
+
+  /// Asks for the Microphone, then starts protection straight away if it was allowed.
+  Future<void> _allowMic() async {
+    final api = ref.read(platformApiProvider);
+    PermissionStatusView status;
+    try {
+      status = await api.request(PermissionItem.microphone);
     } on Object {
-      ok = false;
+      status = PermissionStatusView.unknown;
     }
     if (!mounted) return;
-    if (!ok) {
+    if (status == PermissionStatusView.granted) {
+      await _start();
+    } else {
       setState(
-        () => (_starting = false, _startError = "Call protection didn't start. Check the permissions, then try again."),
+        () => _startError =
+            'The Microphone is still not allowed. Allow it in Android Settings, under Permissions, '
+            'or finish now and turn protection on later in Settings.',
       );
-      return;
     }
-    await widget.onDone();
+  }
+
+  /// The way out of a failed start: onboarding ends with protection off, and
+  /// the app does not start it by itself until the User turns it on.
+  Future<void> _finishWithoutProtection() async {
+    final api = ref.read(platformApiProvider);
+    setState(() => _starting = true);
+    try {
+      try {
+        await api.stopProtection();
+      } on Object {
+        // Not running anyway.
+      }
+      if (mounted) await widget.onDone(protectionOff: true);
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
   }
 
   @override
@@ -909,9 +1108,17 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
       title: 'Model check',
       intro: 'Runs one VoiceGuard window on this phone, so you can see the on-phone AI really works.',
       primaryLabel: 'Start call protection',
-      onPrimary: r == null || _starting ? null : _start,
+      // Not while a check or download is still running.
+      onPrimary: r == null || _running || _starting ? null : _start,
       busy: _starting,
-      hint: 'Run the model check first.',
+      hint: _running ? 'Wait for the model check to finish.' : 'Run the model check first.',
+      secondary: _startError == null
+          ? null
+          : TextButton(
+              key: const Key('finishWithoutProtection'),
+              onPressed: _starting ? null : _finishWithoutProtection,
+              child: const Text('Finish without call protection'),
+            ),
       children: [
         OutlinedButton.icon(
           onPressed: _running ? null : _run,
@@ -1004,7 +1211,19 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
           ),
         if (_startError != null) ...[
           const SizedBox(height: Space.md),
-          InfoBanner(icon: Icons.error_outline, text: _startError!),
+          Semantics(
+            liveRegion: true,
+            child: InfoBanner(key: const Key('protectionStartError'), icon: Icons.error_outline, text: _startError!),
+          ),
+          if (_needsMic) ...[
+            const SizedBox(height: Space.sm),
+            OutlinedButton.icon(
+              key: const Key('allowMicrophone'),
+              onPressed: _starting ? null : _allowMic,
+              icon: const Icon(Icons.mic_none, size: 18),
+              label: const Text('Allow Microphone'),
+            ),
+          ],
         ],
       ],
     );
