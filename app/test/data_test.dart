@@ -269,6 +269,8 @@ void main() {
 
   test('Mark as Private keeps the contact key and erases the data', () async {
     final mehta = repo.people().firstWhere((p) => p.displayName == 'Mehta ji');
+    // A real Person: a Sample one leaves nothing in the gate (UI re-check N3).
+    db.db.execute('UPDATE person SET is_sample = 0 WHERE id = ?', [mehta.id]);
     final r = await repo.markPrivate(mehta.id);
     expect(r.deleted, isTrue);
     expect(db.db.select('SELECT lookup_key FROM private_contact').map((r) => r['lookup_key']), ['mehta']);

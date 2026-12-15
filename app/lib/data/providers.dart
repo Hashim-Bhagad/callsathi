@@ -9,9 +9,11 @@ import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:callsathi_core/memory.dart' show MemoryStore, TriageItem, digestPromptVersion, rankMissedCalls;
+import 'package:callsathi_core/memory.dart'
+    show DeletionResult, MemoryStore, TriageItem, digestPromptVersion, rankMissedCalls;
 import 'package:callsathi_core/testing.dart' as fixtures show FakeEmbeddingApi, FakeLlmClient, removeSampleMemory, seedSampleMemory;
 
+import '../platform/adapters/notifier.dart' show LocalNotifier;
 import '../platform/audio_vault.dart' show AudioVault;
 import '../platform/providers.dart'
     show contactsSourceProvider, privateGateProvider, tryReadPort, vectorIndexProvider, widgetRefresherProvider;
@@ -83,6 +85,12 @@ final realMemoryRepoProvider = Provider<MemoryRepo>(
   (ref) => MemoryRepo(ref.watch(memoryDatabaseProvider), lifecycle: () => ref.read(personLifecycleProvider.future)),
 );
 
+/// Takes the notifications of erased Calls off the screen
+/// ([LocalNotifier.cancelCalls]). Tests override it to record the ids.
+final cancelCallNotificationsProvider = Provider<Future<void> Function(Iterable<int> callIds)>(
+  (ref) => LocalNotifier.cancelCalls,
+);
+
 /// Runs a User action against the store the screens are showing, then
 /// refreshes the reads.
 class MemoryActions {
@@ -97,8 +105,13 @@ class MemoryActions {
   }
 
   Future<T> runAsync<T>(Future<T> Function(MemoryRepo repo) action) async {
+    // Read first: the write may empty Memory and switch the screens to the sample.
+    final sample = _ref.read(usingSampleProvider);
     final repo = _ref.read(memoryRepoProvider);
+    final cancel = _ref.read(cancelCallNotificationsProvider);
     final r = await action(repo);
+    // Sample Call ids live in another database: they never match a notification.
+    if (!sample) await _forgetNotifications(r, cancel);
     _afterWrite(repo);
     return r;
   }
@@ -108,9 +121,16 @@ class MemoryActions {
   /// write empties Memory (the last real Person marked Private).
   Future<T> runRealAsync<T>(Future<T> Function(MemoryRepo repo) action) async {
     final repo = _ref.read(realMemoryRepoProvider);
+    final cancel = _ref.read(cancelCallNotificationsProvider);
     final r = await action(repo);
+    await _forgetNotifications(r, cancel);
     _afterWrite(repo, real: true);
     return r;
+  }
+
+  /// A Person deleted or made Private: their call notifications go too.
+  static Future<void> _forgetNotifications(Object? r, Future<void> Function(Iterable<int>) cancel) async {
+    if (r is DeletionResult && r.callIds.isNotEmpty) await cancel(r.callIds);
   }
 
   /// Refreshes the screens, and the home-screen widget when the action was on
@@ -411,9 +431,12 @@ class ProfileNotifier extends Notifier<UserProfile> {
       contacts.forEach(gate.addContact);
     }
     repo.addPrivateLookupKeys(keys);
+    final cancel = ref.read(cancelCallNotificationsProvider);
+    final calls = <int>[];
     for (final id in erase) {
-      await repo.markPrivate(id);
+      calls.addAll((await repo.markPrivate(id)).callIds);
     }
+    if (calls.isNotEmpty) await cancel(calls);
     if (erase.isNotEmpty) ref.read(memoryActionsProvider).refresh();
     ref.invalidateSelf();
     ref.invalidate(privateNumberCountProvider);
@@ -423,25 +446,28 @@ class ProfileNotifier extends Notifier<UserProfile> {
 
   /// Hashes numbers added to a Private Saved contact since it was picked
   /// (FINAL_PLAN: on app open and when contacts change), then erases anyone
-  /// already in Memory under one of them, as "Mark as Private" does. Needs
-  /// Contacts; without the contacts port (tests) it does nothing. Returns
-  /// how many People were erased.
-  Future<int> resyncPrivateContacts() async {
+  /// in Memory who is Private by it, as "Mark as Private" does (see
+  /// `PersonLifecycle.resyncPrivateContacts`: a non-Private Person who only
+  /// shares a number is kept). Takes the erased Calls' notifications off the
+  /// screen. Needs Contacts; without the contacts port (tests) it does
+  /// nothing. Returns the ids of the People erased, so an Ask session about
+  /// one of them can end.
+  Future<List<int>> resyncPrivateContacts() async {
     final source = tryReadPort(ref, contactsSourceProvider);
-    if (source == null) return 0;
+    if (source == null) return const [];
     // Read before the await: the notifier may be rebuilt meanwhile.
     final actions = ref.read(memoryActionsProvider);
+    final cancel = ref.read(cancelCallNotificationsProvider);
     final lifecycle = await ref.read(personLifecycleProvider.future);
-    int hashed() => lifecycle.store.m.db.select('SELECT count(*) AS n FROM private_number').first['n'] as int;
-    final before = hashed();
-    final erased = await lifecycle.resyncPrivateContacts(source);
+    final r = await lifecycle.resyncPrivateContacts(source);
     // Only on a change: this runs on every app open and resume.
-    if (erased > 0 || hashed() != before) {
+    if (r.changed) {
       ref.invalidate(privateNumberCountProvider);
       GuardService.privacyChanged();
     }
-    if (erased > 0) actions.refresh();
-    return erased;
+    if (r.erasedCallIds.isNotEmpty) await cancel(r.erasedCallIds);
+    if (r.erasedPersonIds.isNotEmpty) actions.refresh();
+    return r.erasedPersonIds;
   }
 
   /// The step onboarding was on when the app last closed.

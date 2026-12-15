@@ -42,15 +42,15 @@ class SettingsScreen extends ConsumerWidget {
     final t = Theme.of(context).textTheme;
     final lockedAudio = ref.watch(lockedAudioFilesProvider).value ?? const <String>[];
     // Unsaved people marked Private leave only number HMACs: no name to list.
+    // The count also holds every Saved contact's numbers, so it can only say
+    // that some exist when no Saved contact is Private.
     final privateNumbers = ref.watch(privateNumberCountProvider);
     final privateCount = profile.privateKeys.length;
     final privateSubtitle = privateCount == 0
         ? (privateNumbers > 0
               ? 'Only Unsaved people you marked Private. Their calls never enter Memory.'
               : 'None chosen. Calls with people you add never enter Memory.')
-        : '$privateCount Saved ${privateCount == 1 ? 'contact' : 'contacts'}'
-              '${privateNumbers > 0 ? ', plus any Unsaved people you marked Private' : ''}. '
-              'Their calls never enter Memory.';
+        : '$privateCount Saved ${privateCount == 1 ? 'contact' : 'contacts'}. Their calls never enter Memory.';
     final aboutYou = profile.name.isEmpty && profile.business.isEmpty
         ? 'Add your name, business and product names, so summaries get them right'
         : [

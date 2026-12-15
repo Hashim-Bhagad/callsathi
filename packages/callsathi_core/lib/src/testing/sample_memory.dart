@@ -167,7 +167,13 @@ int clearSampleMemory(MemoryStore store, {VectorIndex? vectors}) {
     if (paths.isNotEmpty) store.jobs.enqueue(JobKind.cleanup, payload: {'paths': paths.toList()});
     m.db.execute('DELETE FROM call WHERE is_sample = 1');
     m.db.execute('DELETE FROM person WHERE is_sample = 1');
-    return m.db.updatedRows;
+    final removed = m.db.updatedRows;
+    // Before the fix, "Mark as Private" on a seeded Sample person put its
+    // number and `sample:` key in the real gate. Those numbers are made up
+    // for the fixture, so taking them out un-gates no real contact.
+    m.db.execute("DELETE FROM private_contact WHERE lookup_key LIKE 'sample:%'");
+    store.gate.removeNumbers([for (final w in _people.values) w.e164]);
+    return removed;
   });
   vectors?.evict();
   return n;

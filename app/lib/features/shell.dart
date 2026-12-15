@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../data/providers.dart';
 import 'calls/calls_screen.dart' show overlayMissingProvider;
-import 'memory/ask_controller.dart' show askControllerProvider;
+import 'memory/ask_controller.dart' show askControllerProvider, askPersonProvider;
 import '../platform/platform_api.dart';
 import '../router/router.dart';
 import '../theme/tokens.dart';
@@ -56,12 +56,16 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
 
   /// A number added to a Private Saved contact since it was picked is gated
   /// too (FINAL_PLAN: on app open and when contacts change). Needs Contacts.
+  /// An Ask session about someone it erased ends with them, as on the
+  /// Person page.
   Future<void> _resyncPrivate() async {
     try {
       final api = ref.read(platformApiProvider);
       if ((await api.permissionStatuses())[PermissionItem.contacts] != PermissionStatusView.granted) return;
       if (!mounted) return;
-      await ref.read(profileProvider.notifier).resyncPrivateContacts();
+      final erased = await ref.read(profileProvider.notifier).resyncPrivateContacts();
+      if (erased.isEmpty || !mounted) return;
+      if (erased.contains(ref.read(askPersonProvider))) ref.read(askControllerProvider.notifier).newConversation();
     } on Object {
       // The next app open tries again.
     }

@@ -85,6 +85,20 @@ void main() {
     expect((cancel.arguments as Map<Object?, Object?>)['id'], LocalNotifier.callsSummaryId);
   });
 
+  test('after-call M14: an erased Call\'s notifications are cancelled, then the summary is fixed', () async {
+    active = [callNotification(431), summaryNotification()];
+    await LocalNotifier.cancelCalls([42]);
+    final cancelled = [
+      for (final c in calls.where((c) => c.method == 'cancel')) (c.arguments as Map<Object?, Object?>)['id'],
+    ];
+    expect(cancelled, [421, 422]);
+    // One call is still showing, so the summary stays.
+    expect(calls.where((c) => c.method == 'getActiveNotifications'), hasLength(1));
+    calls.clear();
+    await LocalNotifier.cancelCalls(const []);
+    expect(calls, isEmpty, reason: 'nothing to cancel, nothing asked of the plugin');
+  });
+
   test('other notifications are not counted as calls', () async {
     active = [
       callNotification(421),
