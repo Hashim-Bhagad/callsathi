@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- BRAND: the Promises tab in small. Counts big, the amber eyebrow, then the next 3.
-     The defaults (0, 0, the empty line) show until the first update, e.g. after an install. -->
+     The defaults ("-", "-", "Open CallSathi once...") show until the app first writes the data. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
@@ -35,7 +35,7 @@
                 android:id="@+id/widget_you_owe_count"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="0"
+                android:text="-"
                 android:textColor="#FFEDEDED"
                 android:textSize="28sp"
                 android:textStyle="bold" />
@@ -58,7 +58,7 @@
                 android:id="@+id/widget_owed_count"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="0"
+                android:text="-"
                 android:textColor="#FFEDEDED"
                 android:textSize="28sp"
                 android:textStyle="bold" />
@@ -82,7 +82,7 @@
         android:id="@+id/widget_line_1"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="@string/widget_empty"
+        android:text="@string/widget_not_loaded"
         android:layout_marginTop="10dp"
         android:ellipsize="end"
         android:maxLines="1"

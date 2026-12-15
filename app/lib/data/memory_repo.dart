@@ -135,18 +135,80 @@ class MemoryRepo {
     }
   }
 
-  List<CallRow> calls({CallFilter filter = CallFilter.all, int limit = 200}) {
-    final where = switch (filter) {
-      CallFilter.all => '',
-      CallFilter.unsaved => "WHERE p.contact_lookup_key IS NULL AND p.name_source <> 'saved'",
-      CallFilter.risky =>
-        "WHERE c.trust_level IN ('be_careful','likely_scam') "
-            "OR (c.trust_level <> 'looks_real' AND COALESCE(c.scam_signals_json, '[]') <> '[]')",
-      CallFilter.pinned => 'WHERE c.pinned = 1',
+  static String _where(CallFilter filter) => switch (filter) {
+    CallFilter.all => '',
+    CallFilter.unsaved => "WHERE p.contact_lookup_key IS NULL AND p.name_source <> 'saved'",
+    CallFilter.risky =>
+      "WHERE c.trust_level IN ('be_careful','likely_scam') "
+          "OR (c.trust_level <> 'looks_real' AND COALESCE(c.scam_signals_json, '[]') <> '[]')",
+    CallFilter.pinned => 'WHERE c.pinned = 1',
+  };
+
+  /// One page of the feed, newest first. [offset] skips that many calls, so
+  /// the Calls screen can show older calls past the first page.
+  List<CallRow> calls({CallFilter filter = CallFilter.all, int limit = 200, int offset = 0}) => [
+    for (final r in memory.db.select('$_callSelect ${_where(filter)} ORDER BY c.started_at DESC, c.id DESC LIMIT ? OFFSET ?', [
+      limit,
+      offset,
+    ]))
+      _call(r),
+  ];
+
+  /// How many calls [filter] matches, with no page limit.
+  int callCount({CallFilter filter = CallFilter.all}) =>
+      memory.db.select('SELECT COUNT(*) AS n FROM call c JOIN person p ON p.id = c.person_id ${_where(filter)}').first['n']
+          as int;
+
+  /// True totals for Settings, Storage: every call in this store, those that
+  /// still keep audio, and the pinned ones. Not limited to a page.
+  ({int calls, int withAudio, int pinned}) storageCounts() {
+    final r = memory.db.select('''
+      SELECT COUNT(*) AS n,
+             COALESCE(SUM(audio_path IS NOT NULL AND audio_path <> ''), 0) AS audio,
+             COALESCE(SUM(pinned = 1), 0) AS pinned
+      FROM call''').first;
+    return (calls: r['n'] as int, withAudio: r['audio'] as int, pinned: r['pinned'] as int);
+  }
+
+  /// The Calls feed status, counted over all of Memory. A call still under
+  /// way (a `live:` row the Guard has not closed, under 3 hours old) is left
+  /// out: it has no after-call state yet. [riskySinceMs] bounds the risky
+  /// count. [firstPick] and [firstFailed] are the newest such calls, to open.
+  ({
+    Map<IngestState, int> byState,
+    int risky,
+    int? firstPick,
+    int? firstFailed,
+  })
+  feedCounts({required int riskySinceMs}) {
+    final live =
+        "(c.source_key LIKE 'live:%' AND c.ended_at IS NULL AND c.started_at > ${appNow().millisecondsSinceEpoch - const Duration(hours: 3).inMilliseconds})";
+    final byState = <IngestState, int>{
+      for (final r in memory.db.select('SELECT c.ingest_state AS s, COUNT(*) AS n FROM call c WHERE NOT $live GROUP BY c.ingest_state'))
+        IngestState.fromWire(r['s'] as String): r['n'] as int,
     };
-    return [
-      for (final r in memory.db.select('$_callSelect $where ORDER BY c.started_at DESC LIMIT ?', [limit])) _call(r),
-    ];
+    final risky =
+        memory.db.select(
+              'SELECT COUNT(*) AS n FROM call c WHERE NOT $live AND c.started_at >= ? AND '
+              "(c.trust_level IN ('be_careful','likely_scam') OR "
+              "(c.trust_level NOT IN ('looks_real','be_careful','likely_scam') AND COALESCE(c.scam_signals_json, '[]') <> '[]'))",
+              [riskySinceMs],
+            ).first['n']
+            as int;
+    int? newest(String state) =>
+        memory.db
+                .select(
+                  'SELECT c.id FROM call c WHERE NOT $live AND c.ingest_state = ? ORDER BY c.started_at DESC LIMIT 1',
+                  [state],
+                )
+                .firstOrNull?['id']
+            as int?;
+    return (
+      byState: byState,
+      risky: risky,
+      firstPick: newest(IngestState.needsRecordingPick.wire),
+      firstFailed: newest(IngestState.failed.wire),
+    );
   }
 
   /// Calls the User marked "This was a mistake": the calibration set.
@@ -224,7 +286,7 @@ class MemoryRepo {
     if (c == null) return null;
     final turns = [
       for (final r in memory.db.select(
-        'SELECT idx, speaker, t_start_ms, t_end_ms, text_original FROM turn WHERE call_id = ? ORDER BY idx',
+        'SELECT idx, speaker, speaker_id, t_start_ms, t_end_ms, text_original FROM turn WHERE call_id = ? ORDER BY idx',
         [id],
       ))
         TurnRow(
@@ -233,6 +295,7 @@ class MemoryRepo {
           tStartMs: r['t_start_ms'] as int,
           tEndMs: r['t_end_ms'] as int,
           text: r['text_original'] as String,
+          speakerId: r['speaker_id'] as String?,
         ),
     ];
     final passages = [
@@ -262,6 +325,7 @@ class MemoryRepo {
           quote: r['quote_original'] as String,
           filePath: r['file_path'] as String?,
           pinned: (r['pinned'] as int) == 1,
+          cutting: r['file_path'] == null && _cutting.contains(r['id'] as int),
         ),
     ];
     return CallDetail(
@@ -301,7 +365,7 @@ class MemoryRepo {
     }
     final sql =
         '''
-      SELECT pr.*, p.display_name AS p_name, c.started_at AS call_started_at, c.is_sample AS c_sample,
+      SELECT pr.*, $_personCols, c.started_at AS call_started_at, c.is_sample AS c_sample,
              t.state AS task_state,
              (SELECT tu.t_start_ms FROM turn tu WHERE tu.call_id = pr.call_id AND tu.idx = pr.turn_idx) AS t_start
       FROM promise pr
@@ -316,7 +380,7 @@ class MemoryRepo {
           id: r['id'] as int,
           callId: r['call_id'] as int,
           personId: r['person_id'] as int,
-          personName: (r['p_name'] as String?) ?? 'New number',
+          personName: shownName(_person(r)),
           owedBy: OwedBy.fromWire(r['owed_by'] as String),
           what: r['what'] as String,
           amountPaise: r['amount_paise'] as int?,
@@ -341,6 +405,11 @@ class MemoryRepo {
     ))
       _person(r),
   ];
+
+  /// How a Person is named wherever a row stands for them (a Promise, a
+  /// search hit): the shown name (an unproven guess is replaced by the
+  /// number), with "Probably: " on an inferred one (SPEC: the truth rule).
+  static String shownName(PersonRow p) => p.isProbable ? 'Probably: ${p.name}' : p.name;
 
   PersonRow? person(int id) {
     final rows = memory.db.select('SELECT $_personCols FROM person p WHERE p.id = ?', [id]);
@@ -408,7 +477,23 @@ class MemoryRepo {
     final latest = calls(limit: 1);
     if (latest.isEmpty) return null;
     final c = latest.first;
-    return (c.person.brief ?? CallerBrief.newNumber, c);
+    return (c.person.brief ?? _fallbackBrief(c.person), c);
+  }
+
+  /// A brief from the Person row when none was stored yet: a Saved contact
+  /// or a named Person is never shown as "New number".
+  static CallerBrief _fallbackBrief(PersonRow p) {
+    final named = p.displayName != null && p.name == p.displayName;
+    if (!p.isSaved && !named) return CallerBrief.newNumber;
+    return CallerBrief(
+      kind: p.isProbable ? BriefKind.probably : BriefKind.known,
+      personId: p.id,
+      title: p.label,
+      subtitle: p.callCount > 0 ? '${p.callCount} ${p.callCount == 1 ? 'call' : 'calls'}' : null,
+      callCount: p.callCount,
+      lastCallAtMs: p.lastCallAt,
+      isSavedContact: p.isSaved,
+    );
   }
 
   /// Keyword search over Passages (FTS5 bm25, or LIKE fallback when FTS5 is
@@ -437,7 +522,7 @@ class MemoryRepo {
       if (ids.isEmpty) return const [];
       final rows = memory.db.select(
         '''
-        SELECT pa.*, p.display_name AS p_name, c.started_at AS call_started_at
+        SELECT pa.*, $_personCols, c.started_at AS call_started_at
         FROM passage pa
         JOIN call c ON c.id = pa.call_id
         JOIN person p ON p.id = c.person_id
@@ -452,7 +537,7 @@ class MemoryRepo {
               final pa = _passage(r);
               return PassageHit(
                 passage: pa,
-                personName: (r['p_name'] as String?) ?? 'New number',
+                personName: shownName(_person(r)),
                 callStartedAt: r['call_started_at'] as int,
                 quote: _firstTurn(pa.callId, pa.turnFrom) ?? pa.textOriginal,
                 tStartMs: pa.tStartMs,
@@ -464,7 +549,7 @@ class MemoryRepo {
     if (match == null) return const [];
     final rows = memory.db.select(
       '''
-      SELECT pa.*, p.display_name AS p_name, c.started_at AS call_started_at
+      SELECT pa.*, $_personCols, c.started_at AS call_started_at
       FROM passage_fts f
       JOIN passage pa ON pa.id = f.rowid
       JOIN call c ON c.id = pa.call_id
@@ -480,7 +565,7 @@ class MemoryRepo {
           final pa = _passage(r);
           return PassageHit(
             passage: pa,
-            personName: (r['p_name'] as String?) ?? 'New number',
+            personName: shownName(_person(r)),
             callStartedAt: r['call_started_at'] as int,
             quote: _firstTurn(pa.callId, pa.turnFrom) ?? pa.textOriginal,
             tStartMs: pa.tStartMs,
@@ -524,13 +609,18 @@ class MemoryRepo {
   }
 
   /// Turns user words into a safe FTS5 query: quoted terms joined by OR.
+  /// Combining marks (\p{M}) stay inside the word, so a Hindi word such as
+  /// "पैसे" is one term and not split at its vowel signs. A one-letter ASCII
+  /// word ("a", "5") is dropped as noise; a one-letter word in another script
+  /// ("क") is kept.
   static String? ftsQuery(String q) {
-    final terms = RegExp(
-      r'[\p{L}\p{N}]+',
-      unicode: true,
-    ).allMatches(q.toLowerCase()).map((m) => m.group(0)!).where((t) => t.length > 1 && !_stop.contains(t)).toSet();
+    final terms = RegExp(r'[\p{L}\p{M}\p{N}]+', unicode: true)
+        .allMatches(q.toLowerCase())
+        .map((m) => m.group(0)!)
+        .where((t) => (t.length > 1 || t.codeUnitAt(0) > 0x7f) && !_stop.contains(t))
+        .toSet();
     if (terms.isEmpty) return null;
-    return terms.map((t) => '"$t"').join(' OR ');
+    return terms.map((t) => '"${t.replaceAll('"', '""')}"').join(' OR ');
   }
 
   static const _stop = {
@@ -565,8 +655,10 @@ class MemoryRepo {
   /// Confirms the Task for a Promise the User owes (draft -> confirmed).
   void confirmTask(int promiseId, {required bool toCalendar}) {
     memory.transaction(() {
-      final rows = memory.db.select('SELECT what, due_at, owed_by FROM promise WHERE id = ?', [promiseId]);
-      if (rows.isEmpty || rows.first['owed_by'] != 'user') return;
+      final rows = memory.db.select('SELECT what, due_at, owed_by, status FROM promise WHERE id = ?', [promiseId]);
+      // Only an open Promise the User owes becomes a confirmed Task: a done or
+      // cancelled one is never brought back this way.
+      if (rows.isEmpty || rows.first['owed_by'] != 'user' || rows.first['status'] != 'open') return;
       // The core's confirm: lifts a Possible one, runs the Task rules, and
       // refreshes the Caller brief.
       _core.promises.confirm(promiseId);
@@ -594,10 +686,19 @@ class MemoryRepo {
   }
 
   /// Each Task's state before its Promise was marked done, so "Undo"
-  /// restores it. Process-wide: the repo is rebuilt on every refresh.
-  static final _taskStateBeforeDone = <int, String>{};
+  /// restores it. Kept per store (the repo is rebuilt on every refresh, the
+  /// store is not), so the sample and real Memory never share entries.
+  static final _taskStateBeforeDoneByStore = Expando<Map<int, String>>();
+  Map<int, String> get _taskStateBeforeDone => _taskStateBeforeDoneByStore[memory] ??= <int, String>{};
 
+  /// open | done | cancelled. Cancelling goes through the core, which also
+  /// removes the Promise's Task.
   void setPromiseStatus(int promiseId, String status) {
+    if (status == 'cancelled') {
+      _taskStateBeforeDone.remove(promiseId);
+      _core.promises.cancel(promiseId);
+      return;
+    }
     memory.transaction(() {
       final task = memory.db.select('SELECT state, target, external_ref FROM task WHERE promise_id = ?', [promiseId]);
       memory.db.execute('UPDATE promise SET status = ? WHERE id = ?', [status, promiseId]);
@@ -701,16 +802,19 @@ class MemoryRepo {
     }
   }
 
-  int addNote({required String body, String? title, int? personId, String kind = 'general'}) {
-    memory.db.execute('INSERT INTO note(person_id, kind, title, body, updated_at) VALUES (?, ?, ?, ?, ?)', [
-      personId,
-      kind,
-      title,
-      body,
-      DateTime.now().millisecondsSinceEpoch,
-    ]);
-    return memory.db.lastInsertRowId;
-  }
+  /// A new Note through the core: it is split into sections, indexed for
+  /// search and queued for embedding, so Ask and Pitch mode can find it.
+  int addNote({required String body, String? title, int? personId, String kind = 'general'}) =>
+      _core.notes.create(kind: kind, body: body, title: title, personId: personId);
+
+  /// The User's edit of a Note: its sections, search entries and embedding
+  /// are rebuilt from the new text.
+  void updateNote(int noteId, {required String body, String? title}) =>
+      _core.notes.update(noteId, body: body, title: title);
+
+  /// Deletes a Note. Its sections go with it, and their search entries and
+  /// vectors with them (schema triggers).
+  void deleteNote(int noteId) => _core.notes.delete(noteId);
 
   /// Records a Proof clip for one turn through the core: the quote is the
   /// turn's original words, the Passage and its English rewrite are linked,
@@ -718,6 +822,30 @@ class MemoryRepo {
   /// the platform layer (file_path null until then).
   int makeProofClip(int callId, TurnRow turn) =>
       _core.proofClips.create(callId: callId, tStartMs: turn.tStartMs, tEndMs: turn.tEndMs).id;
+
+  /// Proof clips whose audio is being cut by this process right now. A clip
+  /// with no file that is not in here was left by a cut that failed or by a
+  /// process that was killed mid-cut: it shows as failed, with Retry and
+  /// Delete, and never as "Cutting" forever. Kept per store, and empty on
+  /// every app start, so nothing from a dead process counts as still cutting.
+  static final _cuttingByStore = Expando<Set<int>>();
+  Set<int> get _cutting => _cuttingByStore[memory] ??= <int>{};
+
+  bool isCuttingProofClip(int id) => _cutting.contains(id);
+  void startCuttingProofClip(int id) => _cutting.add(id);
+  void endCuttingProofClip(int id) => _cutting.remove(id);
+
+  /// Deletes a Proof clip row. If it was the last pinned clip of a Call that a
+  /// clip pinned, the Call is unpinned again (as when it is unpinned). Returns
+  /// the clip's file path, for the caller to delete, or null.
+  String? deleteProofClip(int id) => memory.transaction(() {
+    final rows = memory.db.select('SELECT file_path FROM proof_clip WHERE id = ?', [id]);
+    if (rows.isEmpty) return null;
+    _core.proofClips.setPinned(id, false);
+    memory.db.execute('DELETE FROM proof_clip WHERE id = ?', [id]);
+    _cutting.remove(id);
+    return rows.first['file_path'] as String?;
+  });
 
   /// Story 80: an unpinned clip goes with its Call's audio after 30 days.
   /// Unpinning the last pinned clip also unpins a Call that a clip pinned.

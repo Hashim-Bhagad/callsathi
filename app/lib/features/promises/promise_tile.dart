@@ -42,6 +42,23 @@ class CitationChip extends StatelessWidget {
   }
 }
 
+/// True for a due time the core stores for a date with no time said: the
+/// last millisecond of that day in India (23:59:59.999 IST), so the
+/// Promise is not overdue until the day is over.
+bool isDateOnlyDue(int dueAtMs) {
+  final ist = DateTime.fromMillisecondsSinceEpoch(dueAtMs, isUtc: true).add(const Duration(hours: 5, minutes: 30));
+  return ist.hour == 23 && ist.minute == 59 && ist.second == 59 && ist.millisecond == 999;
+}
+
+/// The calendar slot for a Task: the time that was said, or for a date-only
+/// Promise 09:00 to 09:30 on that day, not a 23:59 slot that runs past
+/// midnight.
+({DateTime start, DateTime end}) calendarSlot(int dueAtMs) {
+  final due = DateTime.fromMillisecondsSinceEpoch(dueAtMs);
+  final start = isDateOnlyDue(dueAtMs) ? DateTime(due.year, due.month, due.day, 9) : due;
+  return (start: start, end: start.add(const Duration(minutes: 30)));
+}
+
 class PromiseTile extends ConsumerWidget {
   const PromiseTile({
     super.key,
@@ -76,12 +93,19 @@ class PromiseTile extends ConsumerWidget {
             Text(p.what, style: Theme.of(ctx).textTheme.titleMedium),
             if (p.dueAt != null) ...[
               const SizedBox(height: 6),
-              Text('Due ${formatDueDay(p.dueAt!)} ${formatClock(p.dueAt!)}', style: CsType.of(ctx).mono),
+              Text(
+                isDateOnlyDue(p.dueAt!)
+                    ? 'Due ${formatDueDay(p.dueAt!)}'
+                    : 'Due ${formatDueDay(p.dueAt!)} ${formatClock(p.dueAt!)}',
+                style: CsType.of(ctx).mono,
+              ),
             ],
             const SizedBox(height: 10),
             Text(
               toCalendar
-                  ? 'Your calendar opens with this filled in. You save it there.'
+                  ? p.isSample
+                        ? 'This is a Sample. Your calendar opens with it filled in, and nothing is added unless you save it there.'
+                        : 'Your calendar opens with this filled in. You save it there.'
                   : 'It is added to your Tasks here.',
             ),
           ],
@@ -104,11 +128,11 @@ class PromiseTile extends ConsumerWidget {
       }
       return;
     }
-    final start = DateTime.fromMillisecondsSinceEpoch(p.dueAt!);
+    final slot = calendarSlot(p.dueAt!);
     final opened = await api.openCalendarDraft(
       title: p.what,
-      start: start,
-      end: start.add(const Duration(minutes: 30)),
+      start: slot.start,
+      end: slot.end,
       description: 'Promised to ${p.personName} on a call on ${formatDayMonth(p.callStartedAt)}.',
     );
     if (opened) {
@@ -144,6 +168,22 @@ class PromiseTile extends ConsumerWidget {
       );
   }
 
+  void _reopen(BuildContext context, WidgetRef ref) {
+    final actions = ref.read(memoryActionsProvider);
+    actions.run((r) => r.setPromiseStatus(promise.id, 'open'));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: const Text('Open again.'),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () => actions.run((r) => r.setPromiseStatus(promise.id, 'done')),
+          ),
+        ),
+      );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final p = promise;
@@ -152,6 +192,7 @@ class PromiseTile extends ConsumerWidget {
     final now = appNow().millisecondsSinceEpoch;
     final overdue = p.isOpen && p.dueAt != null && p.dueAt! < now;
     final done = p.status == 'done';
+    final cancelled = p.status == 'cancelled';
     final confirmed = p.taskState == 'confirmed' || p.taskState == 'done' || p.userConfirmed;
     // Said in words, not only by the arrow: "You owe" on a call or Person
     // page, where the name is already in the header.
@@ -182,8 +223,8 @@ class PromiseTile extends ConsumerWidget {
                 Text(
                   p.what,
                   style: t.titleSmall?.copyWith(
-                    decoration: done ? TextDecoration.lineThrough : null,
-                    color: done ? Palette.grey500 : Palette.paper,
+                    decoration: done || cancelled ? TextDecoration.lineThrough : null,
+                    color: done || cancelled ? Palette.grey500 : Palette.paper,
                   ),
                 ),
                 const SizedBox(height: 3),
@@ -233,10 +274,18 @@ class PromiseTile extends ConsumerWidget {
               icon: const Icon(Icons.check_circle_outline),
               onPressed: () => _markDone(context, ref),
             )
-          else
+          else if (cancelled)
             const Padding(
               padding: EdgeInsets.all(12),
-              child: Icon(Icons.check_circle, size: 20, color: Palette.grey500, semanticLabel: 'Done'),
+              child: Icon(Icons.cancel_outlined, size: 20, color: Palette.grey500, semanticLabel: 'Cancelled'),
+            )
+          else
+            IconButton(
+              // A done Promise can be opened again after the Undo is gone.
+              key: ValueKey('reopen-${p.id}'),
+              tooltip: 'Done. Tap to open it again',
+              icon: const Icon(Icons.check_circle, size: 20, color: Palette.grey500),
+              onPressed: () => _reopen(context, ref),
             ),
         ],
       ),

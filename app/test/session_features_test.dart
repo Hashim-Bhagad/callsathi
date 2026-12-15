@@ -227,7 +227,7 @@ void main() {
     final db = container.read(memoryRepoProvider).memory.db;
     final callId = db.select('SELECT id FROM call WHERE source_key = ?', [SampleKeys.raju]).single['id'] as int;
     db.execute(
-      "INSERT INTO proof_clip(call_id, t_start_ms, t_end_ms, quote_original, pinned, created_at) VALUES (?, 1000, 4000, 'Parcel aaya hai', 1, 1)",
+      "INSERT INTO proof_clip(call_id, t_start_ms, t_end_ms, quote_original, file_path, pinned, created_at) VALUES (?, 1000, 4000, 'Parcel aaya hai', '/sample/proof/clip.m4a', 1, 1)",
       [callId],
     );
     final clipId = db.lastInsertRowId;

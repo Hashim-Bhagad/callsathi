@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../platform/audio_vault.dart';
 import '../theme/theme.dart';
 import '../theme/tokens.dart';
+import 'common.dart' show BusyMark;
 import 'format.dart';
 
 /// Plays a call's audio (a file path or a content:// URI) with just_audio.
@@ -33,11 +34,29 @@ class _CallAudioPlayerState extends State<CallAudioPlayer> {
   final _released = Completer<void>();
   String? _error;
 
+  /// Decrypting and opening the audio: Play waits, and a seek asked for in
+  /// the meantime (a tapped transcript line) is kept for when it is ready.
+  bool _loading = true;
+  ({int ms, bool play})? _pendingSeek;
+
   @override
   void initState() {
     super.initState();
     widget.controller?._state = this;
+    if (widget.seekToMs != null) _pendingSeek = (ms: widget.seekToMs!, play: true);
     unawaited(_load());
+  }
+
+  @override
+  void didUpdateWidget(CallAudioPlayer old) {
+    super.didUpdateWidget(old);
+    if (old.controller != widget.controller) {
+      if (old.controller?._state == this) old.controller?._state = null;
+      widget.controller?._state = this;
+    }
+    if (widget.seekToMs != null && widget.seekToMs != old.seekToMs) {
+      unawaited(_seek(widget.seekToMs!, play: true));
+    }
   }
 
   Future<void> _load() async {
@@ -46,7 +65,11 @@ class _CallAudioPlayerState extends State<CallAudioPlayer> {
         if (!mounted) return;
         final uri = plain.contains('://') ? Uri.parse(plain) : Uri.file(plain);
         await _player.setAudioSource(ja.AudioSource.uri(uri));
-        if (mounted && widget.seekToMs != null) await _seek(widget.seekToMs!, play: true);
+        if (!mounted) return;
+        setState(() => _loading = false);
+        final pending = _pendingSeek;
+        _pendingSeek = null;
+        if (pending != null) await _seek(pending.ms, play: pending.play);
         await _released.future;
       });
     } on AudioIntegrityException {
@@ -61,6 +84,10 @@ class _CallAudioPlayerState extends State<CallAudioPlayer> {
   }
 
   Future<void> _seek(int ms, {required bool play}) async {
+    if (_loading) {
+      _pendingSeek = (ms: ms, play: play);
+      return;
+    }
     await _player.seek(Duration(milliseconds: (ms - 1000).clamp(0, 1 << 31)));
     if (play) unawaited(_player.play());
   }
@@ -94,6 +121,14 @@ class _CallAudioPlayerState extends State<CallAudioPlayer> {
                     // play, so the button offers to play the call again.
                     final done = s.data?.processingState == ja.ProcessingState.completed;
                     final playing = (s.data?.playing ?? false) && !done;
+                    if (_loading) {
+                      return IconButton.filledTonal(
+                        key: const Key('audioLoading'),
+                        tooltip: 'Opening the audio',
+                        onPressed: null,
+                        icon: const BusyMark(size: 20),
+                      );
+                    }
                     return IconButton.filledTonal(
                       tooltip: done ? 'Play again' : (playing ? 'Pause' : 'Play'),
                       icon: Icon(done ? Icons.replay : (playing ? Icons.pause : Icons.play_arrow)),
@@ -109,10 +144,17 @@ class _CallAudioPlayerState extends State<CallAudioPlayer> {
                   },
                 ),
                 Expanded(
-                  child: Slider(
-                    value: max == 0 ? 0 : pos.inMilliseconds.clamp(0, max).toDouble(),
-                    max: max == 0 ? 1 : max,
-                    onChanged: max == 0 ? null : (v) => _player.seek(Duration(milliseconds: v.round())),
+                  // TalkBack reads where in the call it is ("02:14 of 04:12"),
+                  // not a percentage.
+                  child: Semantics(
+                    label: 'Audio position',
+                    child: Slider(
+                      value: max == 0 ? 0 : pos.inMilliseconds.clamp(0, max).toDouble(),
+                      max: max == 0 ? 1 : max,
+                      semanticFormatterCallback: (v) =>
+                          '${formatOffset(v.round())} of ${formatOffset(total.inMilliseconds)}',
+                      onChanged: max == 0 ? null : (v) => _player.seek(Duration(milliseconds: v.round())),
+                    ),
                   ),
                 ),
                 Text('${formatOffset(pos.inMilliseconds)} / ${formatOffset(total.inMilliseconds)}', style: mono),
