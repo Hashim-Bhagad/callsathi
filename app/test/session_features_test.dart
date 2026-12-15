@@ -147,7 +147,13 @@ void main() {
         .select('SELECT t.state, t.target FROM task t JOIN promise p ON p.id = t.promise_id WHERE p.what = ?', [what])
         .firstOrNull;
     Future<void> confirm(String what) async {
+      // A SnackBar left by the last confirm must not cover this row, and
+      // where the row sits depends on the time zone ("Today" vs a date).
+      tester.state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger).first).clearSnackBars();
+      await tester.pumpAndSettle();
       final row = find.ancestor(of: find.text(what), matching: find.byType(PromiseTile));
+      await tester.ensureVisible(row);
+      await tester.pumpAndSettle();
       await tester.tap(find.descendant(of: row, matching: find.widgetWithText(OutlinedButton, 'Confirm')));
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(TextButton, 'Open calendar'));

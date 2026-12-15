@@ -41,9 +41,10 @@ class AskExchange {
   final int? personId;
 
   /// What each cited id pointed to when it was cited (`p:ID` -> the
-  /// Passage's original text, `n:ID` -> the Note label). Row ids can be
-  /// reused after a delete or a reprocess; a changed fingerprint means the
-  /// id now names different evidence, so the exchange is dropped.
+  /// Passage's original text, `n:ID` -> the Note section's `noteEvidence`:
+  /// its Note, title, heading and body). Row ids can be reused after a
+  /// delete or a reprocess; a changed or missing fingerprint means the id
+  /// may now name different evidence, so the exchange is dropped.
   final Map<String, String> fingerprints;
 }
 
@@ -148,8 +149,7 @@ class AskConversation {
       for (final key in [for (final id in e.passageIds) 'p:$id', for (final id in e.noteSectionIds) 'n:$id']) {
         final current = now[key];
         if (current == null) return true;
-        final then = e.fingerprints[key];
-        if (then != null && then != current) return true;
+        if (e.fingerprints[key] != current) return true;
       }
       return e.personId != null && !lpe.contains(e.personId);
     }
@@ -179,7 +179,7 @@ class AskConversation {
 /// [answer] as the model will see it again: the guarded text with its
 /// citations as `[[p:ID]]` / `[[n:ID]]` markers and unverified numbers
 /// tagged, plus the cited ids and what each named (`p:ID` -> the Passage's
-/// original text, `n:ID` -> the Note label).
+/// original text, `n:ID` -> the Note section's `noteEvidence`).
 ({String text, Set<int> passageIds, Set<int> noteSectionIds, Map<String, String> fingerprints, Map<String, int> citeMs})
     markedAnswer(AskAnswer answer) {
   final p = <int>{}, n = <int>{};
@@ -199,7 +199,7 @@ class AskConversation {
           final passage = chip.kind == CitationKind.passage;
           (passage ? p : n).add(chip.id);
           final key = '${passage ? 'p' : 'n'}:${chip.id}';
-          final print = passage ? chip.quoteOriginal : chip.label;
+          final print = passage ? chip.quoteOriginal : chip.noteEvidence;
           if (print != null) prints[key] = print;
           if (passage && chip.tStartMs != null) ms[key] = chip.tStartMs!;
           buf.write('[[$key]]');

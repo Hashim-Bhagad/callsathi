@@ -9,9 +9,9 @@
 /// `text_original` only.
 library;
 
-export '../memory/ask_history.dart' show noteLabels;
+export '../memory/ask_history.dart' show noteEvidence, noteLabels;
 
-import '../memory/ask_history.dart' show noteLabels;
+import '../memory/ask_history.dart' show noteEvidence, noteLabels;
 import '../memory/database.dart';
 import '../retrieval/call_search.dart';
 import '../retrieval/models.dart';
@@ -34,6 +34,7 @@ class CitationChip {
     this.offsetLabel,
     this.tStartMs,
     this.quoteOriginal,
+    this.noteEvidence,
   });
 
   final CitationKind kind;
@@ -50,6 +51,11 @@ class CitationChip {
 
   /// The Passage's `text_original` (never the English rewrite).
   final String? quoteOriginal;
+
+  /// A Note section chip: what the id named when cited (its Note, title,
+  /// heading and body, see `noteEvidence`), read with the label. Ask
+  /// history fingerprints this, so an edited body is noticed.
+  final String? noteEvidence;
 
   int? get seekMs => tStartMs == null ? null : (tStartMs! > 1000 ? tStartMs! - 1000 : 0);
 
@@ -207,6 +213,7 @@ class AnswerGuard {
 
     final passages = {for (final h in search.loadPassages(citedPassages)) h.passageId: h};
     final notes = _loadNotes(citedNotes);
+    final noteRows = noteEvidence(db, citedNotes);
     final chips = <String, CitationChip>{};
     CitationChip? chipFor((String, int) ref, String claim) {
       final key = '${ref.$1}:${ref.$2}';
@@ -218,7 +225,10 @@ class AnswerGuard {
         if (h != null) chip = CitationChip.fromPassage(h, atMs: _turnSaying(h.passageId, claim));
       } else {
         final n = notes[ref.$2];
-        if (n != null) chip = CitationChip(kind: CitationKind.note, id: ref.$2, label: n);
+        final e = noteRows[ref.$2];
+        if (n != null) {
+          chip = CitationChip(kind: CitationKind.note, id: ref.$2, label: n, personId: e?.personId, noteEvidence: e?.text);
+        }
       }
       if (chip != null) chips[key] = chip;
       return chip;
