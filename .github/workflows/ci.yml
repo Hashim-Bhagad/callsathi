@@ -1,6 +1,18 @@
-# Runs analyze, every core and app test, and the Android APK build on
+# Runs analyze, the core and app tests, and the Android APK build on
 # GitHub's machines, so the dev laptop does not have to. Nothing here
 # needs an API key.
+#
+# Each job runs only when files it checks have changed:
+# - Core: the core package.
+# - App: the app or the core package.
+# - Android APK, on a pull request: only when the Android host, the Gradle
+#   setup or a dependency changes. Dart changes are already checked by
+#   analyze and the tests.
+# - Android APK, on main: after any app or core change, so main always has
+#   an APK to download.
+# A change to this file runs everything. A change to docs alone runs
+# nothing. To build an APK for any branch, run this workflow by hand:
+# `gh workflow run ci.yml --ref <branch>`.
 name: CI
 
 on:
@@ -15,13 +27,48 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: read
 
 env:
   FLUTTER_VERSION: 3.50.3
 
 jobs:
+  changes:
+    name: What changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      core: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.ci == 'true' || steps.filter.outputs.core == 'true' }}
+      app: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.ci == 'true' || steps.filter.outputs.app == 'true' }}
+      android: >-
+        ${{ github.event_name == 'workflow_dispatch'
+        || steps.filter.outputs.ci == 'true'
+        || steps.filter.outputs.android == 'true'
+        || (github.event_name == 'push' && steps.filter.outputs.app == 'true') }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          filters: |
+            ci:
+              - '.github/workflows/ci.yml'
+            core:
+              - 'packages/callsathi_core/**'
+            app:
+              - 'app/**'
+              - 'packages/callsathi_core/**'
+            android:
+              - 'app/android/**'
+              - 'app/pubspec.yaml'
+              - 'app/pubspec.lock'
+              - 'app/dart_defines.example.json'
+              - 'packages/callsathi_core/pubspec.yaml'
+
   core:
     name: Core (Dart)
+    needs: changes
+    if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -42,6 +89,8 @@ jobs:
 
   app:
     name: App (Flutter)
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -71,23 +120,59 @@ jobs:
     # the dev laptop never has to run a Gradle build. The APK uses the
     # example dart defines, so it has no API keys: use it to check the
     # build, not to test cloud features.
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults:
       run:
         working-directory: app
     steps:
+      # The runner's disk is nearly full after the Flutter SDK, the NDK and
+      # the build, so saving the Gradle cache used to fail with "No space
+      # left on device", and every build downloaded all of it again.
+      - name: Free disk space
+        working-directory: .
+        run: |
+          df -h /
+          for d in /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/share/swift; do
+            sudo rm -rf "$d" &
+          done
+          wait
+          df -h /
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
+      # Gradle's downloads (dependencies, wrapper, compiled build scripts).
+      # They change only when the Gradle files or the plugins change.
+      - name: Restore Gradle downloads
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            !~/.gradle/caches/build-cache-1
+          key: gradle-deps-${{ runner.os }}-${{ hashFiles('app/android/**/*.gradle.kts', 'app/android/gradle.properties', 'app/android/gradle/wrapper/gradle-wrapper.properties', 'app/pubspec.lock') }}
+          restore-keys: gradle-deps-${{ runner.os }}-
+      # Gradle's build cache: compiled plugins, dex files and stripped
+      # native libraries from the last build on main. Unchanged tasks are
+      # loaded from it instead of being run again.
+      - name: Restore the Gradle build cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-build-${{ runner.os }}-${{ github.sha }}
+          restore-keys: gradle-build-${{ runner.os }}-
+      - name: Turn on the Gradle build cache
+        run: echo 'org.gradle.caching=true' >> android/gradle.properties
       - run: flutter pub get
       - name: Build the profile APK (arm64)
         run: >-
@@ -106,3 +191,19 @@ jobs:
           name: callsathi-profile-apk-no-keys
           path: app/build/app/outputs/flutter-apk/app-profile.apk
           retention-days: 5
+      # Stop Gradle so no file is still changing while the caches are saved,
+      # and drop the build folder to leave room for them.
+      - name: Stop Gradle and free the build folder
+        if: always()
+        run: |
+          # Flutter writes gradlew during the build; it is not in git.
+          if [ -f android/gradlew ]; then (cd android && sh gradlew --stop) || true; fi
+          rm -f ~/.gradle/caches/modules-2/modules-2.lock ~/.gradle/caches/modules-2/gc.properties
+          rm -rf build
+          df -h /
+      - name: Save the Gradle build cache (main only)
+        if: success() && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-build-${{ runner.os }}-${{ github.sha }}
