@@ -16,6 +16,13 @@
 ///
 /// The file is 356 MB, so it downloads on Wi-Fi (or Ethernet) only, unless
 /// the User taps "Use mobile data" after seeing the size.
+///
+/// On a phone that can run the NPU model (Snapdragon SM8975, the iQOO 16),
+/// the NPU model downloads INSTEAD of int8: two files, `model.onnx` (314 bytes)
+/// and `model.bin` (645 MB), into one folder (see [ModelFiles.npuDir]), with
+/// the same Wi-Fi rule, resume and SHA-256 check for each. Override with
+/// `--dart-define=NPU_URL_BASE=https://huggingface.co/<repo>/resolve/<commit>/<folder>`
+/// (an empty string turns the NPU download off).
 library;
 
 import 'dart:async';
@@ -27,6 +34,14 @@ import 'package:crypto/crypto.dart';
 
 import 'model_files.dart';
 import 'platform_api.dart' show ModelDownloadProgress;
+
+/// One file of a model folder (the NPU model is model.onnx plus model.bin).
+class ModelPart {
+  const ModelPart({required this.url, required this.sha256Hex, required this.target});
+  final Uri url;
+  final String sha256Hex;
+  final Future<File> Function() target;
+}
 
 /// The download is waiting for Wi-Fi: the phone is on mobile data (or no
 /// network) and the User has not allowed mobile data.
@@ -50,6 +65,23 @@ abstract final class ModelDownload {
     defaultValue: 'https://huggingface.co/Hashim-Bhagad/voiceguard-xlsr-aasist-indic/resolve/ad9f1a070b0a9c75579e74c425c75f037b088594/xlsr-aasist-indic-v0.1-int8.onnx',
   );
 
+  /// The pinned folder of the NPU model on Hugging Face (a commit, never a
+  /// branch). `model.onnx` and `model.bin` sit under it. Empty: no download.
+  static const npuUrlBase = String.fromEnvironment(
+    'NPU_URL_BASE',
+    defaultValue: 'https://huggingface.co/Hashim-Bhagad/voiceguard-xlsr-aasist-indic/resolve/74e4e2f103f2ecb1d7b46e80453a4c648644ba7f/npu/sm8975-qairt2.53-fp16',
+  );
+
+  static bool get npuConfigured =>
+      isConfigured('$npuUrlBase/${ModelFiles.npuOnnxName}', ModelFiles.expectedNpuOnnxSha256) &&
+      isConfigured('$npuUrlBase/${ModelFiles.npuBinName}', ModelFiles.expectedNpuBinSha256);
+
+  /// Size of both NPU files together (644,726,784 + 314 bytes).
+  static const npuMegabytes = 645;
+
+  /// The download size shown to the User for the model this phone uses.
+  static int megabytesFor({required bool npu}) => npu ? npuMegabytes : xlsrMegabytes;
+
   /// A download needs both the URL and the pinned hash; it never runs unchecked.
   static bool get configured => isConfigured(xlsrUrl, ModelFiles.expectedXlsrSha256);
 
@@ -64,10 +96,7 @@ abstract final class ModelDownload {
   /// Downloads XLS-R if it is configured and not on the phone yet. Returns
   /// the new file, or null when there was nothing to do. One download at a time.
   /// Throws [ModelDownloadNeedsWifi] off Wi-Fi unless [allowMobileData].
-  static Future<File?> ensureXlsr({
-    void Function(ModelDownloadProgress)? onProgress,
-    bool allowMobileData = false,
-  }) {
+  static Future<File?> ensureXlsr({void Function(ModelDownloadProgress)? onProgress, bool allowMobileData = false}) {
     return _inFlight ??= () async {
       try {
         if (!configured) return null;
@@ -84,6 +113,85 @@ abstract final class ModelDownload {
         _inFlight = null;
       }
     }();
+  }
+
+  static Future<File?>? _npuInFlight;
+
+  /// Downloads the NPU model if it is configured and not on the phone yet.
+  /// Returns its model.onnx, or null when there was nothing to do.
+  static Future<File?> ensureNpu({void Function(ModelDownloadProgress)? onProgress, bool allowMobileData = false}) {
+    return _npuInFlight ??= () async {
+      try {
+        if (!npuConfigured) return null;
+        return await ensureFolder(
+          parts: [
+            ModelPart(
+              url: Uri.parse('$npuUrlBase/${ModelFiles.npuOnnxName}'),
+              sha256Hex: ModelFiles.expectedNpuOnnxSha256,
+              target: ModelFiles.npuOnnxTarget,
+            ),
+            ModelPart(
+              url: Uri.parse('$npuUrlBase/${ModelFiles.npuBinName}'),
+              sha256Hex: ModelFiles.expectedNpuBinSha256,
+              target: ModelFiles.npuBinTarget,
+            ),
+          ],
+          existing: ModelFiles.findNpu,
+          matches: ModelFiles.npuFileMatches,
+          allowMobileData: allowMobileData,
+          onUnmeteredNetwork: onWifi,
+          onProgress: onProgress,
+        );
+      } finally {
+        _npuInFlight = null;
+      }
+    }();
+  }
+
+  /// [ensureNpu] without the build constants, so tests can drive it. Nothing
+  /// to do when [existing] finds the model. Otherwise the network rule
+  /// applies once, then each part that does not [matches] its hash is
+  /// fetched. Progress counts all parts together, so the bar does not jump
+  /// back. Returns the first part's file.
+  static Future<File?> ensureFolder({
+    required List<ModelPart> parts,
+    required Future<File?> Function() existing,
+    required Future<bool> Function(File file, String sha256Hex) matches,
+    required bool allowMobileData,
+    required Future<bool> Function() onUnmeteredNetwork,
+    void Function(ModelDownloadProgress)? onProgress,
+    HttpClient? client,
+  }) async {
+    if (await existing() != null) return null;
+    if (!allowMobileData && !await onUnmeteredNetwork()) throw const ModelDownloadNeedsWifi();
+    final files = <File>[];
+    var done = 0;
+    for (final part in parts) {
+      final dest = await part.target();
+      if (await matches(dest, part.sha256Hex)) {
+        files.add(dest);
+        done += dest.lengthSync();
+        continue;
+      }
+      final base = done;
+      final f = await fetch(
+        url: part.url,
+        sha256Hex: part.sha256Hex,
+        dest: dest,
+        client: client,
+        onProgress: onProgress == null
+            ? null
+            : (p) => onProgress(
+                ModelDownloadProgress(
+                  receivedBytes: base + p.receivedBytes,
+                  totalBytes: p.totalBytes == null ? null : base + p.totalBytes!,
+                ),
+              ),
+      );
+      files.add(f);
+      done += f.lengthSync();
+    }
+    return files.first;
   }
 
   /// [ensureXlsr] without the build constants, so tests can drive it.

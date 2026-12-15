@@ -261,4 +261,74 @@ void main() {
       expect(few.toJson(), isEmpty);
     });
   });
+
+  group('NPU windows are their own group', () {
+    // int8 genuine windows near p 0.2, NPU genuine windows about 0.9 logit
+    // higher (as the AI Hub run measured). Mixed, the int8 fit would move up.
+    List<Row> rows(int id, String model, double Function() logit, {String? windowModel}) => [
+      for (var i = 0; i < 12; i++)
+        Row(id, model, 2000 * (i + 1), 'voice', 'human', {
+          'logit': logit(),
+          'model': windowModel ?? model,
+          'latency_ms': model == appNpuId ? 60 : 400,
+        }),
+    ];
+
+    final r = math.Random(5);
+    final int8Genuine = normal(r, logitOf(0.15));
+    double npuGenuine() => int8Genuine() + 0.9;
+    final csv = csvOf([
+      for (var id = 1; id <= 10; id++) ...rows(id, xlsr, int8Genuine),
+      for (var id = 11; id <= 20; id++) ...rows(id, appNpuId, npuGenuine),
+      for (var id = 21; id <= 24; id++) ...rows(id, xlsr, () => 4.0),
+      for (var id = 25; id <= 28; id++) ...rows(id, appNpuId, () => 4.0),
+    ]);
+    final calls = parseTrustCsv(csv);
+    final report = calibrate(calls, parseLabels('1-20,genuine\n21-28,clone'), holdoutFraction: 0);
+
+    test('each window keeps its model from numbers_json', () {
+      expect(calls[1]!.windows.every((w) => w.kind == WindowKind.int8), isTrue);
+      expect(calls[11]!.windows.every((w) => w.kind == WindowKind.npu), isTrue);
+    });
+
+    test('int8 and NPU windows are fitted apart, under their own ids', () {
+      final npu = report.npu!;
+      expect(report.groups.map((g) => g.kind), [WindowKind.int8, WindowKind.npu, WindowKind.weak]);
+      expect(report.strong.genuineWindows, hasLength(120));
+      expect(npu.genuineWindows, hasLength(120));
+      expect(report.strong.modelIds, {xlsr});
+      expect(npu.modelIds, {appNpuId});
+      expect(npu.thresholds!.tHi, greaterThan(report.strong.thresholds!.tHi));
+      expect(report.toJson().keys, containsAll([xlsr, appNpuId]));
+      final text = report.toText();
+      expect(text, contains('Threshold override for $appNpuId'));
+      expect(text, contains('XLS-R on the NPU: p50 60 ms'));
+    });
+
+    test('a call that fell from the NPU to int8 splits by window', () {
+      final mixed = parseTrustCsv(
+        csvOf([
+          Row(1, xlsr, 2000, 'voice', 'human', {'logit': -1.0, 'model': appNpuId}),
+          Row(1, xlsr, 4000, 'voice', 'human', {'logit': -2.0, 'model': xlsr}),
+        ]),
+      );
+      expect(mixed[1]!.windows.map((w) => w.kind), [WindowKind.npu, WindowKind.int8]);
+    });
+
+    test('an int8-only CSV has no NPU group', () {
+      final only = calibrate(
+        parseTrustCsv(csvOf([for (var id = 1; id <= 10; id++) ...rows(id, xlsr, int8Genuine)])),
+        parseLabels('1-10,genuine'),
+        holdoutFraction: 0,
+      );
+      expect(only.npu, isNull);
+      expect(only.groups, hasLength(2));
+    });
+
+    test('the seed policy gives the NPU model its own entry, like int8', () {
+      expect(TrustPolicy.seed.byModel[appNpuId], ModelThresholds.seed);
+      expect(TrustPolicy.seed.forModel(appNpuId), const ModelThresholds(tLo: 0.5, tHi: 0.8, offset: 0));
+      expect(TrustPolicy.seed.forModel(appXlsrId), ModelThresholds.seed);
+    });
+  });
 }

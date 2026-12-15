@@ -65,7 +65,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(OnPhoneAiScreen), findsOneWidget);
     expect(find.text('aasist-l-indic-v0.1'), findsOneWidget);
-    expect(find.text('Runs on the phone.'), findsOneWidget);
+    expect(find.text('Runs on the CPU.'), findsOneWidget);
     expect(find.text('SQLite3 Multiple Ciphers 2.7.1'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();

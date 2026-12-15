@@ -4,6 +4,41 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// CALLSATHI_EMULATOR=1 keeps x86_64 for an emulator test build (see packaging below).
+val emulatorBuild = System.getenv("CALLSATHI_EMULATOR") == "1"
+
+// VoiceGuard on the NPU (QNN HTP). The phone build swaps the plugin's
+// onnxruntime-android 1.28.0 for the QNN build of the same runtime: the same
+// ai.onnxruntime Java API and libonnxruntime.so, plus the QNN execution
+// provider, so flutter_onnxruntime keeps running AASIST-L and int8 on the CPU.
+// Both on the classpath would clash, so it is a substitution, not an addition.
+// The QNN AAR is arm64 only: the emulator build keeps plain onnxruntime-android.
+val ortQnn = "com.microsoft.onnxruntime:onnxruntime-android-qnn:1.29.0"
+// ORT 1.29's POM asks for qnn-runtime 2.42.0, whose HTP skels stop at V81.
+// 2.53.0 has libQnnHtpV85Skel.so for the iQOO 16 (SM8975) and matches the
+// QAIRT 2.53 that compiled the NPU model's context binary. ORT's QNN EP
+// accepts a newer minor QNN API (qnn_backend_manager.cc: "Major versions must
+// match. The interface's minor version must be greater OR equal").
+val qnnRuntime = "com.qualcomm.qti:qnn-runtime:2.53.0"
+// libQnnHtpPrepare.so (91.6 MB) builds graphs on the phone. A precompiled
+// context binary should not need it, but Qualcomm's QAIRT 2.53 tools guide
+// still lists it for running a serialized context, so it ships until a phone
+// run proves otherwise: CALLSATHI_QNN_PREPARE=0 drops it for that test.
+val keepQnnPrepare = System.getenv("CALLSATHI_QNN_PREPARE") != "0"
+
+if (!emulatorBuild) {
+    configurations.all {
+        resolutionStrategy {
+            dependencySubstitution {
+                substitute(module("com.microsoft.onnxruntime:onnxruntime-android"))
+                    .using(module(ortQnn))
+                    .because("VoiceGuard on the NPU needs ONNX Runtime with the QNN execution provider")
+            }
+            force(qnnRuntime)
+        }
+    }
+}
+
 android {
     namespace = "com.callsathi.app"
     // permission_handler 13 and flutter_local_notifications 23 need 37.
@@ -36,11 +71,26 @@ android {
     // (--target-platform android-x64): the ARM translation in x86_64
     // emulators crashes while loading libonnxruntime.so. sqlite-vec has no
     // x86_64 build there, so Memory uses the blob scan.
-    val emulatorBuild = System.getenv("CALLSATHI_EMULATOR") == "1"
     packaging {
         jniLibs {
             excludes += setOf("lib/armeabi-v7a/**", "lib/armeabi/**", "lib/x86/**")
-            if (!emulatorBuild) excludes += "lib/x86_64/**"
+            if (!emulatorBuild) {
+                excludes += "lib/x86_64/**"
+                // qnn-runtime ships every HTP generation, the old DSP and the
+                // GPU backend. The iQOO 16 needs libQnnHtp.so, libQnnSystem.so
+                // and the V85 stub and skel only.
+                excludes += setOf("lib/*/libQnnDsp*.so", "lib/*/libQnnGpu.so")
+                for (v in listOf("68", "69", "73", "75", "79", "81")) {
+                    excludes += setOf("lib/*/libQnnHtpV${v}Skel.so", "lib/*/libQnnHtpV${v}Stub.so")
+                }
+                if (!keepQnnPrepare) excludes += "lib/*/libQnnHtpPrepare.so"
+                // The DSP loads libQnnHtpV85Skel.so with fopen() from
+                // nativeLibraryDir (ADSP_LIBRARY_PATH), which cannot read
+                // inside the APK, so native libraries are extracted at install
+                // (microsoft/onnxruntime#31353; Qualcomm's ai-hub-apps set
+                // android:extractNativeLibs="true" for the same reason).
+                useLegacyPackaging = true
+            }
         }
     }
 
@@ -60,6 +110,13 @@ kotlin {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+    // The Kotlin NPU host (voiceguard/VoiceGuardNpu.kt) uses the ORT Java API.
+    if (emulatorBuild) {
+        implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
+    } else {
+        implementation(ortQnn)
+        implementation(qnnRuntime)
+    }
 }
 
 flutter {

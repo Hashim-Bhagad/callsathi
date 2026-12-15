@@ -12,6 +12,7 @@ import '../../data/providers.dart';
 import '../../guard/guard_service.dart' show GuardService;
 import '../../guard/mic_capture.dart' show MicInput;
 import '../../platform/accessibility_channel.dart';
+import '../../platform/adapters/npu_voiceguard_engine.dart';
 import '../../platform/adapters/overlay_sink.dart' show OverlayPath;
 import '../../platform/platform_api.dart';
 import '../../router/router.dart';
@@ -166,6 +167,8 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
               },
             ),
           ),
+          const SizedBox(height: 12),
+          const NpuDebugCard(),
           const SizedBox(height: 12),
           SectionCard(
             child: Column(
@@ -404,6 +407,87 @@ class _MistakesCard extends StatelessWidget {
             onPressed: onExport,
             icon: const Icon(Icons.ios_share, size: 18),
             label: const Text('Export all trust checks (CSV)'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Debug: the NPU switches. Read by the Guard at each call's model load.
+class NpuDebugCard extends StatefulWidget {
+  const NpuDebugCard({super.key, this.settings, this.channel = const NpuChannel()});
+
+  final NpuSettings? settings;
+  final NpuChannel channel;
+
+  @override
+  State<NpuDebugCard> createState() => _NpuDebugCardState();
+}
+
+class _NpuDebugCardState extends State<NpuDebugCard> {
+  NpuSettings? _settings;
+  bool? _useNpu;
+  bool? _any;
+  NpuProbe? _probe;
+
+  @override
+  void initState() {
+    super.initState();
+    _read();
+  }
+
+  Future<void> _read() async {
+    try {
+      final settings = _settings ??= widget.settings ?? NpuSettings();
+      final use = await settings.useNpu();
+      final any = await settings.anySnapdragon();
+      final probe = await widget.channel.probe(anySnapdragon: any);
+      if (mounted) setState(() => (_useNpu = use, _any = any, _probe = probe));
+    } on Object {
+      // No preferences store (tests): show the switches as unavailable.
+      if (mounted) setState(() => _probe = NpuProbe.unavailable);
+    }
+  }
+
+  Future<void> _set(Future<void> Function(NpuSettings s) write) async {
+    final settings = _settings;
+    if (settings == null) return;
+    await write(settings);
+    // A new choice gets a new try, so clear a remembered failure.
+    await settings.clearFailure();
+    GuardService.settingsChanged();
+    await _read();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final probe = _probe;
+    final soc = probe?.socModel ?? 'not reported';
+    return SectionCard(
+      child: Column(
+        children: [
+          SwitchListTile(
+            key: const Key('npuSwitch'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Use the NPU model'),
+            subtitle: Text(
+              probe == null
+                  ? 'Checking this phone'
+                  : (probe.supported ? 'This phone can run it ($soc).' : 'Not on this phone: ${probe.reason}.'),
+            ),
+            value: _useNpu ?? true,
+            onChanged: _useNpu == null ? null : (v) => _set((s) => s.setUseNpu(v)),
+          ),
+          SwitchListTile(
+            key: const Key('npuAnySnapdragonSwitch'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Try the NPU on any Snapdragon'),
+            subtitle: const Text(
+              'The model is built for SM8975. On other chips it will likely fail and fall back to the CPU.',
+            ),
+            value: _any ?? false,
+            onChanged: _any == null ? null : (v) => _set((s) => s.setAnySnapdragon(v)),
           ),
         ],
       ),

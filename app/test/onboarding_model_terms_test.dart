@@ -171,6 +171,37 @@ void main() {
     expectNoFakeWord(tester);
   });
 
+  testWidgets('On a phone that gets the NPU model, the Wi-Fi copy shows its 645 MB', (tester) async {
+    final api = _DownloadingApi(
+      const ModelCheckResult(
+        modelId: 'aasist-l-indic-v0.1',
+        executionProvider: 'CPU',
+        msPerWindow: 42,
+        downloadNeedsWifi: true,
+        downloadMegabytes: 645,
+      ),
+    )..finish.complete();
+    await pumpApp(tester, onboarded: false, platform: api);
+    await _toModelStep(tester);
+    await tester.tap(find.text('Run model check'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('The full voice model is 645 MB, so it downloads on Wi-Fi.'), findsOneWidget);
+    final mobile = find.byKey(const Key('modelUseMobileData'));
+    expect(find.descendant(of: mobile, matching: find.text('Use mobile data (645 MB)')), findsOneWidget);
+  });
+
+  testWidgets('Model check on the NPU says so', (tester) async {
+    final api = _DownloadingApi(
+      const ModelCheckResult(modelId: 'xlsr-aasist-indic-v0.1-fp16-npu', executionProvider: 'QNN_HTP', msPerWindow: 64),
+    )..finish.complete();
+    await pumpApp(tester, onboarded: false, platform: api);
+    await _toModelStep(tester);
+    await tester.tap(find.text('Run model check'));
+    await tester.pumpAndSettle();
+    expect(find.text('Runs on the NPU.'), findsOneWidget);
+    expect(find.text('64'), findsOneWidget);
+  });
+
   testWidgets('Model check says when XLS-R is over the 4 s limit', (tester) async {
     final api = _DownloadingApi(
       const ModelCheckResult(

@@ -49,6 +49,7 @@ class ModelCheckResult {
     this.error,
     this.downloadError,
     this.downloadNeedsWifi = false,
+    this.downloadMegabytes = 356,
     this.xlsrTooSlowMs,
   });
   final String modelId;
@@ -63,6 +64,10 @@ class ModelCheckResult {
   /// XLS-R is waiting for Wi-Fi (the User has not allowed mobile data); the
   /// check ran on AASIST-L instead.
   final bool downloadNeedsWifi;
+
+  /// Size of the model this phone downloads: 645 for the NPU model, 356 for
+  /// XLS-R int8.
+  final int downloadMegabytes;
 
   /// XLS-R took this long a window (over 4 s), so AASIST-L runs.
   final int? xlsrTooSlowMs;
@@ -84,6 +89,7 @@ class OnPhoneAiFacts {
     required this.executionProvider,
     this.sha256,
     this.msPerWindow,
+    this.lastWindowMs,
     this.windowsToday = 0,
     this.vectorIndex,
     this.cipherVersion,
@@ -92,7 +98,12 @@ class OnPhoneAiFacts {
   final String modelId;
   final String executionProvider;
   final String? sha256;
+
+  /// From the last model check.
   final int? msPerWindow;
+
+  /// The last window a call ran (null before the first call).
+  final int? lastWindowMs;
   final int windowsToday;
 
   /// XLS-R took this long a window (over 4 s), so AASIST-L runs.
@@ -339,12 +350,17 @@ class FakePlatformApi implements PlatformApi {
   Future<ModelCheckResult> runModelCheck({
     void Function(ModelDownloadProgress progress)? onDownloadProgress,
     bool allowMobileData = false,
-  }) async =>
-      const ModelCheckResult(modelId: 'aasist-l-indic-v0.1', executionProvider: 'CPU', msPerWindow: 42);
+  }) async => const ModelCheckResult(modelId: 'aasist-l-indic-v0.1', executionProvider: 'CPU', msPerWindow: 42);
+
+  /// What the On-phone AI screen reads.
+  OnPhoneAiFacts aiFacts = const OnPhoneAiFacts(
+    modelId: 'aasist-l-indic-v0.1',
+    executionProvider: 'CPU',
+    msPerWindow: 42,
+  );
 
   @override
-  Future<OnPhoneAiFacts> onPhoneAiFacts() async =>
-      const OnPhoneAiFacts(modelId: 'aasist-l-indic-v0.1', executionProvider: 'CPU', msPerWindow: 42);
+  Future<OnPhoneAiFacts> onPhoneAiFacts() async => aiFacts;
 
   /// Calendar composers opened, oldest first.
   final List<({String title, DateTime start, DateTime? end})> calendarDrafts = [];

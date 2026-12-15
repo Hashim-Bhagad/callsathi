@@ -23,10 +23,19 @@ import 'voice_state.dart';
 enum CallLabel { genuine, clone }
 
 /// One scored window from a `voice` trust event.
+/// Which model scored a window. Each kind is fitted on its own: the NPU
+/// build reads higher than int8, so mixing them would move both thresholds.
+enum WindowKind { int8, npu, weak }
+
 class CalWindow {
-  const CalWindow({required this.logit, required this.tMs, this.weak = false, this.latencyMs});
+  const CalWindow({required this.logit, required this.tMs, this.weak = false, this.latencyMs, this.modelId});
 
   final double logit;
+
+  /// The window's own model (`model` in numbers_json), when recorded.
+  final String? modelId;
+
+  WindowKind get kind => weak ? WindowKind.weak : (modelId == appNpuId ? WindowKind.npu : WindowKind.int8);
 
   /// Milliseconds from the start of the call.
   final int tMs;
@@ -51,6 +60,8 @@ class CalCall {
   bool livenessPassed = false;
 
   bool get lastWeak => windows.isNotEmpty && windows.last.weak;
+
+  WindowKind? get lastKind => windows.isEmpty ? null : windows.last.kind;
 }
 
 /// RFC 4180 rows: quoted fields may hold commas, quotes and line breaks.
@@ -134,6 +145,7 @@ Map<int, CalCall> parseTrustCsv(String text) {
         tMs: int.tryParse(row[cT]) ?? 0,
         weak: nums['weak'] == true,
         latencyMs: (nums['latency_ms'] as num?)?.round(),
+        modelId: nums['model'] as String?,
       ),
     );
   }
@@ -220,6 +232,7 @@ num? percentile(List<num> xs, double q) {
 class GroupFit {
   GroupFit({
     required this.name,
+    required this.kind,
     required this.modelIds,
     required this.genuineWindows,
     required this.thresholds,
@@ -227,8 +240,9 @@ class GroupFit {
     this.idsFromCsv = true,
   });
 
-  /// "XLS-R" or "AASIST-L".
+  /// "XLS-R", "XLS-R on the NPU" or "AASIST-L".
   final String name;
+  final WindowKind kind;
   final Set<String> modelIds;
   final List<double> genuineWindows;
 
@@ -260,7 +274,7 @@ CallOutcome replay(CalCall c, CallLabel label, TrustPolicy policy) {
   final tracker = VoiceStateTracker(policy: policy);
   for (final w in c.windows) {
     tracker.add(
-      VoiceScore(logit: w.logit, modelId: w.weak ? _weak : _strong, atMs: w.tMs, weakFallback: w.weak),
+      VoiceScore(logit: w.logit, modelId: _alias[w.kind]!, atMs: w.tMs, weakFallback: w.weak),
     );
     switch (tracker.state) {
       case VoiceState.ai:
@@ -279,13 +293,13 @@ CallOutcome replay(CalCall c, CallLabel label, TrustPolicy policy) {
   return o;
 }
 
-const _strong = 'xlsr';
-const _weak = 'aasist';
+const _alias = {WindowKind.int8: 'xlsr', WindowKind.npu: 'xlsr-npu', WindowKind.weak: 'aasist'};
 
 /// The app's model ids (`ModelFiles` in the app), used for a group when no
 /// call in the CSV ended on that model.
 const appXlsrId = 'xlsr-aasist-indic-v0.1-int8';
 const appAasistId = 'aasist-l-indic-v0.1';
+const appNpuId = npuXlsrModelId;
 
 class CalibrationReport {
   CalibrationReport({
@@ -310,8 +324,12 @@ class CalibrationReport {
   final double loRate;
   final int seed;
 
+  /// XLS-R int8 on the CPU.
   GroupFit get strong => groups.first;
   GroupFit get weak => groups.last;
+
+  /// XLS-R on the NPU, when the CSV has any NPU windows.
+  GroupFit? get npu => groups.where((g) => g.kind == WindowKind.npu).firstOrNull;
 
   /// `{model id: {t_lo, t_hi, c}}` for every fitted model.
   Map<String, Object?> toJson() => {
@@ -383,12 +401,16 @@ class CalibrationReport {
         '${strong.length}${strong.isEmpty ? '' : ' (calls ${ids(strong)})'}',
       );
       b.writeln('    Reached "might be AI-made": ${unsure.length}');
-      final ws = [for (final o in genuine) for (final w in o.call.windows) if (!w.weak) w.p];
-      final fit = this.strong.thresholds ?? ModelThresholds.seed;
-      b.writeln(
-        '    XLS-R windows: ${ws.length}; ${_pct(rateAtOrAbove(ws, fit.tHi))} at or above T_hi, '
-        '${_pct(rateAtOrAbove(ws, fit.tLo))} at or above T_lo.',
-      );
+      for (final g in groups) {
+        if (g.kind == WindowKind.weak) continue;
+        final ws = [for (final o in genuine) for (final w in o.call.windows) if (w.kind == g.kind) w.p];
+        if (g.kind == WindowKind.npu && ws.isEmpty) continue;
+        final fit = g.thresholds ?? ModelThresholds.seed;
+        b.writeln(
+          '    ${g.name} windows: ${ws.length}; ${_pct(rateAtOrAbove(ws, fit.tHi))} at or above T_hi, '
+          '${_pct(rateAtOrAbove(ws, fit.tLo))} at or above T_lo.',
+        );
+      }
     }
     if (clone.isNotEmpty) {
       final found = clone.where((o) => o.aiStrongSeen).toList();
@@ -416,11 +438,10 @@ class CalibrationReport {
 
     b.writeln('VoiceGuard time per window, all calls in the CSV:');
     for (final g in groups) {
-      final isWeak = identical(g, weak);
       final ms = [
         for (final c in calls.values)
           for (final w in c.windows)
-            if (w.weak == isWeak && w.latencyMs != null) w.latencyMs!,
+            if (w.kind == g.kind && w.latencyMs != null) w.latencyMs!,
       ];
       b.writeln(
         ms.isEmpty
@@ -455,20 +476,21 @@ CalibrationReport calibrate(
   };
   final held = holdOut(present, fraction: holdoutFraction, seed: seed);
 
-  GroupFit fit(String name, bool weak) {
+  GroupFit fit(String name, WindowKind kind, String appId) {
     final ps = [
       for (final e in present.entries)
         if (e.value == CallLabel.genuine && !held.contains(e.key))
           for (final w in calls[e.key]!.windows)
-            if (w.weak == weak) w.p,
+            if (w.kind == kind) w.p,
     ];
     final seen = {
       for (final c in calls.values)
-        if (c.windows.isNotEmpty && c.lastWeak == weak && c.modelId.isNotEmpty) c.modelId,
+        if (c.lastKind == kind && c.modelId.isNotEmpty) c.modelId,
     };
-    final ids = seen.isEmpty ? {weak ? appAasistId : appXlsrId} : seen;
+    final ids = seen.isEmpty ? {appId} : seen;
     GroupFit result(ModelThresholds? t, {bool saturated = false}) => GroupFit(
       name: name,
+      kind: kind,
       modelIds: ids,
       genuineWindows: ps,
       thresholds: t,
@@ -482,12 +504,16 @@ CalibrationReport calibrate(
     return result(ModelThresholds(tLo: math.min(lo, hi), tHi: hi));
   }
 
-  final strong = fit('XLS-R', false);
-  final weak = fit('AASIST-L', true);
+  final strong = fit('XLS-R', WindowKind.int8, appXlsrId);
+  // Only when the CSV holds NPU windows, so an int8-only fit reads as before.
+  final anyNpu = calls.values.any((c) => c.windows.any((w) => w.kind == WindowKind.npu));
+  final npu = anyNpu ? fit('XLS-R on the NPU', WindowKind.npu, appNpuId) : null;
+  final weak = fit('AASIST-L', WindowKind.weak, appAasistId);
   final policy = TrustPolicy(
     byModel: {
-      _strong: strong.thresholds ?? ModelThresholds.seed,
-      _weak: weak.thresholds ?? ModelThresholds.seed,
+      _alias[WindowKind.int8]!: strong.thresholds ?? ModelThresholds.seed,
+      _alias[WindowKind.npu]!: npu?.thresholds ?? ModelThresholds.seed,
+      _alias[WindowKind.weak]!: weak.thresholds ?? ModelThresholds.seed,
     },
   );
   final evalIds = held.isEmpty ? present.keys : held;
@@ -498,7 +524,7 @@ CalibrationReport calibrate(
     calls: calls,
     labels: labels,
     heldOut: held,
-    groups: [strong, weak],
+    groups: [strong, ?npu, weak],
     outcomes: outcomes,
     hiRate: hiRate,
     loRate: loRate,

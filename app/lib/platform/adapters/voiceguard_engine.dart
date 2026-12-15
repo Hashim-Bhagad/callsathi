@@ -13,7 +13,9 @@ import '../model_files.dart';
 /// Providers come from `--dart-define=VOICEGUARD_PROVIDERS=QNN,CPU` (default
 /// `CPU`). [executionProvider] reports the first requested provider that the
 /// runtime lists as available, so the On-phone AI screen never claims the NPU
-/// when the standard AAR (CPU only) is in the APK.
+/// when the standard AAR (CPU only) is in the APK. The NPU itself runs
+/// through `NpuVoiceGuardEngine` (`npu_voiceguard_engine.dart`), because the
+/// plugin's QNN option cannot pick the HTP backend.
 class OnnxVoiceGuardEngine implements VoiceGuardEngine {
   OnnxVoiceGuardEngine({
     OnnxRuntime? runtime,
@@ -38,7 +40,7 @@ class OnnxVoiceGuardEngine implements VoiceGuardEngine {
   ModelFile? _model;
   String? _sha256;
   String _provider = 'CPU';
-  int _windowsSinceFlush = 0;
+  late final WindowCounter _counter = WindowCounter(_prefs);
   int? lastMs;
 
   @override
@@ -112,29 +114,13 @@ class OnnxVoiceGuardEngine implements VoiceGuardEngine {
 
   // --- Facts for the On-phone AI screen ---
 
-  static const _windowsKeyPrefix = 'voiceguard.windows.';
   static const _lastCheckKey = 'voiceguard.lastCheck';
 
-  static String _todayKey() {
-    final d = DateTime.now();
-    return '$_windowsKeyPrefix${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-  }
+  Future<void> _countWindow() => _counter.count(modelId: modelId, provider: _provider, ms: lastMs);
 
-  Future<void> _countWindow() async {
-    _windowsSinceFlush++;
-    if (_windowsSinceFlush >= 10) await _flushCount();
-  }
+  Future<void> _flushCount() => _counter.flush();
 
-  Future<void> _flushCount() async {
-    if (_windowsSinceFlush == 0) return;
-    final key = _todayKey();
-    final n = (await _prefs.getInt(key)) ?? 0;
-    await _prefs.setInt(key, n + _windowsSinceFlush);
-    _windowsSinceFlush = 0;
-  }
-
-  static Future<int> windowsToday({SharedPreferencesAsync? prefs}) async =>
-      (await (prefs ?? SharedPreferencesAsync()).getInt(_todayKey())) ?? 0;
+  static Future<int> windowsToday({SharedPreferencesAsync? prefs}) => WindowCounter.windowsToday(prefs: prefs);
 
   /// Persists the last model check so other engines can show it.
   static Future<void> saveLastCheck(Map<String, Object?> facts, {SharedPreferencesAsync? prefs}) =>
@@ -174,4 +160,53 @@ class OnnxVoiceGuardEngine implements VoiceGuardEngine {
   /// The runtime's own provider name. QNN is reported as `QNN`, not
   /// `QNN_HTP`, until a profile shows the nodes on the HTP backend.
   static String _label(OrtProvider p) => p.name;
+}
+
+/// Windows checked today, and the last window (model, provider, ms), for the
+/// On-phone AI screen. Shared by the CPU and NPU engines. Written every 10
+/// windows and at unload, so a call costs a handful of preference writes.
+class WindowCounter {
+  WindowCounter(this._prefs);
+
+  final SharedPreferencesAsync _prefs;
+  int _sinceFlush = 0;
+  Map<String, Object?>? _last;
+
+  static const _windowsKeyPrefix = 'voiceguard.windows.';
+  static const lastWindowKey = 'voiceguard.lastWindow';
+
+  static String todayKey() {
+    final d = DateTime.now();
+    return '$_windowsKeyPrefix${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+  }
+
+  Future<void> count({required String modelId, required String provider, int? ms}) async {
+    _sinceFlush++;
+    _last = {'modelId': modelId, 'provider': provider, 'ms': ms, 'at': DateTime.now().millisecondsSinceEpoch};
+    if (_sinceFlush >= 10) await flush();
+  }
+
+  Future<void> flush() async {
+    if (_sinceFlush == 0) return;
+    final key = todayKey();
+    final n = (await _prefs.getInt(key)) ?? 0;
+    await _prefs.setInt(key, n + _sinceFlush);
+    _sinceFlush = 0;
+    final last = _last;
+    if (last != null) await _prefs.setString(lastWindowKey, jsonEncode(last));
+  }
+
+  static Future<int> windowsToday({SharedPreferencesAsync? prefs}) async =>
+      (await (prefs ?? SharedPreferencesAsync()).getInt(todayKey())) ?? 0;
+
+  /// The last window a call ran: modelId, provider, ms, at. Null before any.
+  static Future<Map<String, Object?>?> lastWindow({SharedPreferencesAsync? prefs}) async {
+    final s = await (prefs ?? SharedPreferencesAsync()).getString(lastWindowKey);
+    if (s == null) return null;
+    try {
+      return (jsonDecode(s) as Map).cast<String, Object?>();
+    } on FormatException {
+      return null;
+    }
+  }
 }

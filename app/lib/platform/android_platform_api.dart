@@ -21,7 +21,7 @@ import 'audio_clip.dart';
 import 'adapters/contacts_source.dart';
 import 'adapters/recording_source.dart';
 import 'accessibility_channel.dart';
-import 'adapters/model_switch.dart';
+import 'adapters/npu_voiceguard_engine.dart';
 import 'adapters/voiceguard_engine.dart';
 import 'local_log.dart';
 import 'model_download.dart';
@@ -352,21 +352,41 @@ class AndroidPlatformApi implements PlatformApi {
     void Function(ModelDownloadProgress progress)? onDownloadProgress,
     bool allowMobileData = false,
   }) async {
-    // A shared APK fetches XLS-R first (pinned to its Hugging Face commit
-    // and SHA-256), on Wi-Fi unless the User allowed mobile data. A failed or
-    // waiting download leaves the check on AASIST-L.
+    // A shared APK fetches its voice model first (pinned to its Hugging Face
+    // commit and SHA-256), on Wi-Fi unless the User allowed mobile data: the
+    // NPU model on a phone that can run it, else XLS-R int8. A failed or
+    // waiting download leaves the check on what is already on the phone.
+    final plan = await NpuPlan.decide();
     String? downloadError;
     var needsWifi = false;
-    try {
-      await ModelDownload.ensureXlsr(onProgress: onDownloadProgress, allowMobileData: allowMobileData);
-    } on ModelDownloadNeedsWifi {
-      needsWifi = true;
-    } on Object catch (e) {
-      downloadError = e.toString();
+    Future<void> download({required bool npu}) async {
+      try {
+        if (npu) {
+          await ModelDownload.ensureNpu(onProgress: onDownloadProgress, allowMobileData: allowMobileData);
+        } else {
+          await ModelDownload.ensureXlsr(onProgress: onDownloadProgress, allowMobileData: allowMobileData);
+        }
+        downloadError = null;
+        needsWifi = false;
+      } on ModelDownloadNeedsWifi {
+        needsWifi = true;
+      } on Object catch (e) {
+        downloadError = e.toString();
+      }
     }
-    final engine = SlowModelSwitch.onnx();
+
+    await download(npu: plan.wanted);
+    var downloadNpu = plan.wanted;
+    final engine = VoiceGuardChooser.device();
     try {
       await engine.load();
+      if (engine.npuWanted && !engine.onNpu && engine.npuError != null) {
+        // The NPU model did not load here (remembered): fetch int8 for the CPU.
+        downloadNpu = false;
+        await engine.unload();
+        await download(npu: false);
+        await engine.load();
+      }
       // Quiet noise (silence would be gated out on a real call; the model
       // still runs on it). The first run warms the session; the second is
       // timed. A timed XLS-R window over 4 s switches to AASIST-L, which is
@@ -393,6 +413,7 @@ class AndroidPlatformApi implements PlatformApi {
         sha256: engine.modelSha256,
         downloadError: downloadError,
         downloadNeedsWifi: needsWifi,
+        downloadMegabytes: ModelDownload.megabytesFor(npu: downloadNpu),
         xlsrTooSlowMs: engine.xlsrTooSlowMs,
       );
       await OnnxVoiceGuardEngine.saveLastCheck({
@@ -413,6 +434,7 @@ class AndroidPlatformApi implements PlatformApi {
         error: e.toString(),
         downloadError: downloadError,
         downloadNeedsWifi: needsWifi,
+        downloadMegabytes: ModelDownload.megabytesFor(npu: downloadNpu),
       );
     } finally {
       await engine.unload();
@@ -422,12 +444,17 @@ class AndroidPlatformApi implements PlatformApi {
   @override
   Future<OnPhoneAiFacts> onPhoneAiFacts() async {
     final last = await OnnxVoiceGuardEngine.lastCheck();
+    final window = await WindowCounter.lastWindow();
     final info = storeInfo?.call();
+    // A call's last window is newer news than the model check when it came later.
+    final useWindow = window != null && ((window['at'] as num?) ?? 0) >= ((last?['at'] as num?) ?? 0);
+    final facts = useWindow ? window : last;
     return OnPhoneAiFacts(
-      modelId: last?['modelId'] as String? ?? 'not checked yet',
-      executionProvider: last?['provider'] as String? ?? 'not checked yet',
-      sha256: last?['sha256'] as String?,
+      modelId: facts?['modelId'] as String? ?? 'not checked yet',
+      executionProvider: facts?['provider'] as String? ?? 'not checked yet',
+      sha256: (useWindow && window['modelId'] != last?['modelId']) ? null : last?['sha256'] as String?,
       msPerWindow: (last?['ms'] as num?)?.toInt(),
+      lastWindowMs: (window?['ms'] as num?)?.toInt(),
       xlsrTooSlowMs: (last?['xlsrTooSlowMs'] as num?)?.toInt(),
       windowsToday: await OnnxVoiceGuardEngine.windowsToday(),
       vectorIndex: vectorIndexName?.call(),

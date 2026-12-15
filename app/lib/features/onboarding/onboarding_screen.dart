@@ -8,7 +8,6 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../data/providers.dart';
-import '../../platform/model_download.dart' show ModelDownload;
 import '../../platform/platform_api.dart';
 import '../../router/router.dart';
 import '../../theme/theme.dart';
@@ -951,10 +950,7 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
                   _Fact('Provider', r.executionProvider),
                   if (r.sha256 != null) _Fact('SHA-256', '${r.sha256!.substring(0, 16)}…'),
                   const SizedBox(height: 8),
-                  Text(
-                    onNpu ? 'Runs on the NPU.' : 'Runs on the phone.',
-                    style: Theme.of(context).textTheme.bodyMedium,
-                  ),
+                  Text(onNpu ? 'Runs on the NPU.' : 'Runs on the CPU.', style: Theme.of(context).textTheme.bodyMedium),
                   if (r.xlsrTooSlowMs != null) ...[
                     const SizedBox(height: Space.sm),
                     Text(
@@ -986,7 +982,7 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
                 if (r.downloadNeedsWifi) ...[
                   const SizedBox(height: Space.sm),
                   Text(
-                    'The full voice model is ${ModelDownload.xlsrMegabytes} MB, so it downloads on Wi-Fi. '
+                    'The full voice model is ${r.downloadMegabytes} MB, so it downloads on Wi-Fi. '
                     'Until then, this check used the smaller built-in model (AASIST-L). '
                     'Connect to Wi-Fi and tap Run again, or use mobile data now.',
                     key: const Key('modelNeedsWifi'),
@@ -996,7 +992,7 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
                   OutlinedButton(
                     key: const Key('modelUseMobileData'),
                     onPressed: _running ? null : () => _run(allowMobileData: true),
-                    child: Text('Use mobile data (${ModelDownload.xlsrMegabytes} MB)'),
+                    child: Text('Use mobile data (${r.downloadMegabytes} MB)'),
                   ),
                 ],
               ],

@@ -4,6 +4,12 @@
 ///   `files/models/` (run-as) or `/sdcard/Android/data/com.callsathi.app/files/models/`.
 /// - AASIST-L (0.8 MB) ships in the APK as a Flutter asset and is copied to
 ///   `files/models/` on first use, so ONNX Runtime opens it from a path.
+/// - The NPU model (645 MB, for the Snapdragon SM8975 in the iQOO 16) is two
+///   files in a folder of their own, `files/models/<npuDirName>/model.onnx`
+///   and `model.bin`. model.onnx is one EPContext node that names
+///   `./model.bin`, and ONNX Runtime finds that file next to the model.onnx
+///   path, so the session is always opened from the path and model.bin is
+///   never renamed.
 library;
 
 import 'dart:convert';
@@ -34,6 +40,60 @@ abstract final class ModelFiles {
     'XLSR_SHA256',
     defaultValue: 'b2bc16f41eee06a4a345bdd549d6ec85f3945695f28660447181668ba2511f65',
   );
+
+  // --- The NPU model (QNN HTP, compiled by Qualcomm AI Hub with QAIRT 2.53
+  // for SM8975 / Hexagon v85, run as FP16). Pinned like the int8 file:
+  // Hugging Face Hashim-Bhagad/voiceguard-xlsr-aasist-indic, commit
+  // 74e4e2f1, folder npu/sm8975-qairt2.53-fp16/. Override with
+  // --dart-define=NPU_ONNX_SHA256=<hex> and NPU_BIN_SHA256=<hex>.
+
+  static const npuId = 'xlsr-aasist-indic-v0.1-fp16-npu';
+  static const npuDirName = 'xlsr-npu-sm8975-qairt2.53-fp16';
+  static const npuOnnxName = 'model.onnx';
+  static const npuBinName = 'model.bin';
+  static const npuOnnxBytes = 314;
+  static const npuBinBytes = 644726784;
+
+  static const _npuOnnxPin = 'daa639a5633cc409b02d5e5a829bb54c4f4d2afdf2bbcc1299deb8d42ead99b5';
+  static const _npuBinPin = '2cd8b24b767c2d5d97e7fc2a0ecbede06598730b45d99aaf8313ccefc7a9c5e8';
+  static const expectedNpuOnnxSha256 = String.fromEnvironment('NPU_ONNX_SHA256', defaultValue: _npuOnnxPin);
+  static const expectedNpuBinSha256 = String.fromEnvironment('NPU_BIN_SHA256', defaultValue: _npuBinPin);
+
+  /// The NPU model's own folder (app-private).
+  static Future<Directory> npuDir() async => Directory('${(await modelsDir()).path}/$npuDirName');
+
+  static Future<File> npuOnnxTarget() async => File('${(await npuDir()).path}/$npuOnnxName');
+  static Future<File> npuBinTarget() async => File('${(await npuDir()).path}/$npuBinName');
+
+  /// model.onnx of the NPU model when both files are on the phone and both
+  /// match their pinned hashes, else null. [dirs] is for tests.
+  static Future<File?> findNpu({void Function(String)? onWarning, List<Directory>? dirs}) async {
+    final candidates =
+        dirs ?? [await npuDir(), if (await externalModelsDir() case final ext?) Directory('${ext.path}/$npuDirName')];
+    for (final dir in candidates) {
+      final onnx = File('${dir.path}/$npuOnnxName');
+      final bin = File('${dir.path}/$npuBinName');
+      if (!onnx.existsSync() || !bin.existsSync()) continue;
+      if (await npuFileMatches(onnx, expectedNpuOnnxSha256) && await npuFileMatches(bin, expectedNpuBinSha256)) {
+        return onnx;
+      }
+      onWarning?.call('NPU model files do not match their pinned hashes; not using them');
+    }
+    return null;
+  }
+
+  /// One file of the NPU model has its pinned hash. The size is checked
+  /// first, so a wrong file costs no 645 MB read.
+  static Future<bool> npuFileMatches(File f, String sha256Hex) async {
+    if (!f.existsSync()) return false;
+    final pinnedSize = switch (sha256Hex.toLowerCase()) {
+      _npuOnnxPin => npuOnnxBytes,
+      _npuBinPin => npuBinBytes,
+      _ => null,
+    };
+    if (pinnedSize != null && f.lengthSync() != pinnedSize) return false;
+    return await sha256Of(f.path) == sha256Hex.toLowerCase();
+  }
 
   /// Where a downloaded XLS-R goes (app-private).
   static Future<File> xlsrDownloadTarget() async => File('${(await modelsDir()).path}/$xlsrId.onnx');
