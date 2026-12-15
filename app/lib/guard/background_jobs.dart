@@ -1,11 +1,12 @@
 /// workmanager jobs: the daily retention sweep, and a 15-minute watch that
-/// posts the 8 pm daily digest, drains the job queue and asks the User to
-/// turn protection back on when the Guard is not running (after a reboot or
-/// a kill). WorkManager re-arms its
-/// jobs after a reboot by itself.
+/// posts the 8 pm daily digest, drains the job queue and asks the User, once
+/// per outage, to turn protection back on when the Guard is not running
+/// (after a reboot or a kill). WorkManager re-arms its jobs after a reboot by
+/// itself.
 library;
 
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
@@ -61,44 +62,92 @@ abstract final class BackgroundJobs {
 /// workmanager's background entry point (its own engine).
 @pragma('vm:entry-point')
 void backgroundJobsDispatcher() {
-  Workmanager().executeTask((task, input) async {
-    const log = DevLog();
-    try {
-      switch (task) {
-        case BackgroundJobs.retentionTask:
-          final db = await openMemoryDatabase(KeystoreSecretStore());
-          try {
-            await runRetentionSweep(db, widget: HomeScreenWidgetRefresher(), log: log);
-          } finally {
-            db.close();
-          }
-        case BackgroundJobs.guardWatchTask:
-          // The 8 pm digest rides on this 15-minute watch (see daily_digest_job.dart).
-          try {
-            await DailyDigestJob.maybeShow(log: log);
-          } on Object catch (e) {
-            log.log('Digest', LogLevel.warn, 'daily digest failed: ${e.runtimeType}');
-          }
-          final running = await FlutterForegroundTask.isRunningService;
-          if (running) return true; // the Guard drains its own queue
-          // Reminder failures must not block durable local file cleanup.
-          try {
-            final wanted = await SharedPreferencesAsync().getBool(GuardService.wantedPrefKey) ?? false;
-            if (wanted) await LocalNotifier.showTurnOnProtection();
-          } on Object catch (e) {
-            log.log('Background', LogLevel.warn, 'protection reminder failed: ${e.runtimeType}');
-          }
-          final db = await openMemoryDatabase(KeystoreSecretStore());
-          try {
-            await drainJobQueue(db, log: log);
-          } finally {
-            db.close();
-          }
-      }
-      return true;
-    } on Object catch (e) {
-      log.log('Background', LogLevel.warn, '$task failed: ${e.runtimeType}');
-      return false;
+  Workmanager().executeTask((task, input) => runBackgroundTask(task));
+}
+
+/// One workmanager run. Always true: both tasks are periodic, and a `false`
+/// result makes WorkManager retry with exponential backoff up to 5 hours,
+/// which would push the 15-minute watch (and the 8 pm digest and the
+/// protection reminder riding on it) to a few runs a day while an error
+/// repeats (Jobs M2). The next tick is the retry. The one-off sweep shares
+/// [BackgroundJobs.retentionTask]; the daily run retries it.
+@visibleForTesting
+Future<bool> runBackgroundTask(String task, {GuardWatch? watch, Future<void> Function()? retention}) async {
+  const log = DevLog();
+  try {
+    switch (task) {
+      case BackgroundJobs.retentionTask:
+        await (retention ?? () => _retention(log))();
+      case BackgroundJobs.guardWatchTask:
+        await (watch ?? GuardWatch(log: log)).tick();
     }
-  });
+  } on Object catch (e) {
+    log.log('Background', LogLevel.warn, '$task failed: ${e.runtimeType}');
+  }
+  return true;
+}
+
+Future<void> _retention(Log log) async {
+  final db = await openMemoryDatabase(KeystoreSecretStore());
+  try {
+    await runRetentionSweep(db, widget: HomeScreenWidgetRefresher(), log: log);
+  } finally {
+    db.close();
+  }
+}
+
+/// The 15-minute watch: the 8 pm digest, then, while the Guard is off, the
+/// "turn on protection" reminder (once per outage) and the job queue.
+class GuardWatch {
+  GuardWatch({
+    required this.log,
+    Future<void> Function()? digest,
+    Future<bool> Function()? guardRunning,
+    Future<bool> Function()? wanted,
+    Future<void> Function()? drain,
+  }) : _digest = digest ?? (() => DailyDigestJob.maybeShow(log: log)),
+       _guardRunning = guardRunning ?? (() => FlutterForegroundTask.isRunningService),
+       _wanted = wanted ?? (() async => await SharedPreferencesAsync().getBool(GuardService.wantedPrefKey) ?? false),
+       _drain = drain ?? (() => _drainQueue(log));
+
+  final Log log;
+  final Future<void> Function() _digest;
+  final Future<bool> Function() _guardRunning;
+  final Future<bool> Function() _wanted;
+  final Future<void> Function() _drain;
+
+  Future<void> tick() async {
+    // The 8 pm digest rides on this watch (see daily_digest_job.dart).
+    try {
+      await _digest();
+    } on Object catch (e) {
+      log.log('Digest', LogLevel.warn, 'daily digest failed: ${e.runtimeType}');
+    }
+    if (await _guardRunning()) {
+      // A notice posted just before the app started the Guard goes (Jobs L2).
+      await ProtectionReminder.clear();
+      return; // the Guard drains its own queue
+    }
+    // Reminder failures must not block durable local file cleanup.
+    try {
+      if (await ProtectionReminder.remindOnce(wanted: await _wanted())) {
+        // The UI could have started or disabled protection during the post.
+        final running = await _guardRunning();
+        if (running || !await _wanted()) await ProtectionReminder.clear();
+        if (running) return;
+      }
+    } on Object catch (e) {
+      log.log('Background', LogLevel.warn, 'protection reminder failed: ${e.runtimeType}');
+    }
+    await _drain();
+  }
+
+  static Future<void> _drainQueue(Log log) async {
+    final db = await openMemoryDatabase(KeystoreSecretStore());
+    try {
+      await drainJobQueue(db, log: log);
+    } finally {
+      db.close();
+    }
+  }
 }

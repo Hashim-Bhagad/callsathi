@@ -110,6 +110,8 @@ abstract final class GuardService {
       send({GuardMsg.type: GuardMsg.appOpened});
       // Also for installs from before the mirror existed.
       await _mirrorWanted(true);
+      // A watch tick may have posted the notice just before this start (L2).
+      await ProtectionReminder.clear();
       return true;
     }
     if (!await Permission.microphone.isGranted) return false;
@@ -126,7 +128,8 @@ abstract final class GuardService {
     if (ok) {
       await SharedPreferencesAsync().setBool(wantedPrefKey, true);
       await _mirrorWanted(true);
-      await LocalNotifier.cancelTurnOnProtection();
+      // The Android service can be up even when the Guard engine fails.
+      // GuardTaskHandler clears the reminder once the brain is ready.
     }
     _set(await FlutterForegroundTask.isRunningService);
     return ok;
@@ -137,6 +140,7 @@ abstract final class GuardService {
     await _mirrorWanted(false);
     await FlutterForegroundTask.stopService();
     _set(false);
+    await ProtectionReminder.clear();
   }
 
   /// The same flag in the legacy SharedPreferences file, where the native
