@@ -2,133 +2,181 @@
 
 **Track:** Productivity · **Built for:** iQOO 16 · **Team:** daemon
 
-> A call companion for people whose work runs on phone calls. It checks whether the voice on the line is real, warns you about scams as they happen, and turns every call into searchable memory: tasks, recaps, promises and answers.
+> For people whose business runs on phone calls. CallSathi checks whether the voice on the line is real while you talk, and remembers what was said after you hang up.
 
-## The problem
+## Meet Rajesh
 
-A large share of India's work runs on phone calls. A tiles shop owner takes orders by phone. A property broker juggles buyers, sellers and site visits. A contractor calls plumbers, suppliers and clients all day. Delivery coordinators, recruiters, tutors and freelancers do the same.
+Rajesh, 46, supplies tiles and bathroom fittings in Pune. He has no sales team and no CRM. He has a phone.
 
-They have three problems in common:
+Builders, contractors, masons, transporters and shop owners all reach him the same way: they call. He takes about 60 calls a day, at a site, in traffic or while loading a tempo. His phone holds 3,200 contacts, including eleven people called Ramesh, and hundreds of callers he never saved. Every rate, quantity, date and address is said once, out loud, and then lives only in his head.
 
-1. **Everything lives in their head.** Prices, quantities, dates, addresses and promises are said once on a call and never written down. Most numbers are never saved, so "the mailman" or "the guy who quoted for the tiles" can't be found again.
-2. **Disputes and dropped balls.** "I said ₹500, not ₹700." "You promised Friday." Without a record, the one who remembers better wins.
-3. **The phone is the front door for scams.** Fake bank, courier and police calls are common, and voice cloning now lets a scammer sound like a boss or a relative from a few seconds of audio.
+Here is one Tuesday.
 
-Our complaint research for this hackathon kept finding the same pains: small businesses drowning in WhatsApp orders and calls, elderly parents falling for phone and UPI scams, and people losing track of documents, promises and deadlines.
+| Time | Today | With CallSathi |
+|---|---|---|
+| **9:10** | Mehta, a builder, calls. Rajesh can't recall last week's quote and says ₹52 a tile. It was ₹48. | Before he answers, a card shows their last call: "Quoted ₹48 a tile for 20 boxes. You owe him a sample by Tuesday." |
+| **11:30** | An unsaved number rings while he is driving, so he lets it go. It was the courier with his samples. | The card says "Probably: Raju, courier (2 calls, last on Dec 3)". Missed calls are ranked by what's pending. |
+| **1:15** | "Rajesh bhai, Mehta here, new number. Send ₹40,000 now, I'm stuck." It sounds exactly like Mehta. Rajesh pays. | The phone hears an AI-made voice asking for money. The screen turns red: **Likely scam**. Hang up and call Mehta on his saved number. |
+| **4:00** | A contractor insists, "You said ₹500, not ₹700." Rajesh has no proof, so he gives in. | He finds the call and shares the exact 10 seconds where they agreed on ₹700. |
+| **7:30** | He has promised Friday delivery to three customers and hasn't noticed. | CallSathi warns him that the three promises clash, and lists what's due tomorrow. |
+| **9:00** | "Who was that mason asking for anti-skid tiles?" He scrolls through 3,200 names. | He asks aloud, hears who it was and what they wanted, and sees the call it came from. |
 
-## Who it is for
+Rajesh doesn't need another app to type into. He needs his phone to remember what he already said on it.
 
-- **People whose income depends on many short calls:** shop owners, brokers, contractors, delivery and logistics coordinators, recruiters, field sales, freelancers.
-- **Families:** protecting elderly parents from scam calls.
+*Rajesh is an example. The problems are real, and the evidence is below.* Property brokers, wholesalers, contractors, recruiters, insurance agents and field sales teams live the same day. So do families trying to protect elderly parents from scam calls.
 
-**Why the trust check belongs in a productivity tool:** every unknown caller is a potential customer or a potential scam, and CallSathi tells you which before you waste the call or lose the money.
+## The evidence
 
-## Features
+**Calls are how small businesses in India reach people**
 
-### Before the call
-- **Caller brief.** When a known number rings, a card shows the last conversation in one line, open promises both ways and any money mentioned.
-- **Unknown-caller lookup.** A number that called before but was never saved shows as "Probably: Raju, courier (2 calls, last on Dec 3)".
-- **Missed-call triage.** Missed calls are ranked by what's pending with each person, not by time.
+- Among Indian micro-entrepreneurs who contact customers or suppliers by mobile, **52% of men and 57% of women use phone calls. Only 13% and 8% use instant messaging.** Calls are the top channel for both. ([GSMA survey, 2022, page 40](https://gsma.com/mobilefordevelopment/wp-content/uploads/2023/08/Understanding-women-micro-entrepreneurs-use-of-mobile-phones-for-business.pdf))
+- **67% of men and 62% of women** who use a mobile for business say they couldn't run it without one, or that it would be harder. (Same survey, page 33)
+- Only **39% of India's 7.92 crore small unincorporated businesses** used the internet for business in 2025. A web CRM won't reach the rest. ([MoSPI, 2025](https://www.mospi.gov.in/uploads/latestReleases/latest_release_1778063743760_e338f15d-195f-429f-892d-aa4155c7c4ce_Press_Note_ASUSE_2025_Report-English_%281%29.pdf))
+- The average mobile subscriber in India talks for **950 minutes a month**. ([TRAI, 2025-26](https://trai.gov.in/sites/default/files/2026-10/PR_No127of2026.pdf))
 
-### During the call
-- **AI-voice check.** A live meter shows whether the voice is AI-generated, from our VoiceGuard anti-spoofing model, fine-tuned on Indian languages (Hindi, English, Marathi, Tamil, Bengali). It runs on the phone itself. The full model scores 2.97% EER and 0.996 ROC-AUC on held-out test data. The smaller build that runs on the phone scores 5.42% EER and caught 13 of 16 voice clones our team made. Clone detection has been tested in English and Hindi so far.
-- **Scam check.** Flags scam talk in what the caller says: OTP or UPI PIN requests, "digital arrest", fake KYC, remote-access apps, and urgency or secrecy around a request for money. Urgency alone is normal in business, so it only raises a caution. It also checks their claims against known facts, such as "banks never ask for your OTP".
-- **Liveness challenge.** One tap shows a random phrase ("4-7-2-9 neela") for the caller to repeat. Clone pipelines lag and mispronounce.
-- **OTP shield.** If an OTP arrives during a risky call, a full-screen warning with haptics says not to read it out.
-- **Emergency-contact alert.** When a call reaches Likely scam, the one person the user chose, such as a family member, gets an SMS asking them to call.
-- **Detail chips.** Amounts, dates, phone numbers, addresses and quantities appear as chips during the call, and one tap saves them.
-- **Pitch mode.** A teleprompter of your notes highlights the section that matches what's being discussed. You can also ask for a quick AI answer or a web search mid-call.
+**The same phone line brings the scams**
 
-### After the call
-- **Transcript and summary.** A transcript as spoken (Hindi, English, Marathi, Tamil, or any mix of them), a three-line English summary, and who promised what.
-- **Tasks to calendar or to-do list.** Action items go to Google Calendar, Google Tasks or the phone's calendar, with the due date taken from the call.
-- **WhatsApp recap.** A ready message ("As discussed: 20 boxes by Friday, ₹12,000 total") opens in WhatsApp with one tap.
-- **Save the contact.** It suggests a name and role for unsaved numbers ("Raju – courier"), taken from the call.
-- **Promise tracker.** Open promises both ways ("You owe Mehta a quote", "Supplier owes delivery by Friday") live on a home-screen widget.
-- **Daily digest.** An evening notification lists who called, what's pending and what's due tomorrow.
-- **Clash check.** It warns you when promises conflict, for example "You promised Friday delivery to 3 customers."
+- **95%** of mobile users surveyed get unwanted calls every day, and **77%** get three or more. Someone like Rajesh can't ignore unknown numbers, because the next one may be a customer. ([LocalCircles, 2024](https://www.businesstoday.in/technology/news/story/95-indians-continue-to-get-unwanted-calls-daily-despite-regulatory-interventions-survey-443922-2024-09-02))
+- **47%** of Indian adults surveyed had faced an AI voice scam or knew someone who had. **69%** weren't sure they could tell an AI voice from a real one. ([McAfee, 2023](https://www.freepressjournal.in/business/ai-fake-voice-scams-hit-almost-50-indians-surveyed-by-mcafee))
+- Indians reported losing **₹22,495 crore** to cyber fraud in 2025, through calls and other channels. ([Home Ministry figures](https://www.dynamitenews.com/national/cyber-frauds-mount-to-rs22495-crore-in-2025-over-rs8000-crore-saved-through-rapid-response-system))
 
-### Memory: an agent over all your calls
-- **Search by role or topic.** Type "mailman" or "tiles" to find the person, their number and when you spoke, even if you never saved them.
-- **Ask across calls.** "What rate did the tile supplier quote?" gives the answer, quotes the line and jumps to that moment in the recording.
-- **Proof clip.** Share the exact 10-second audio clip where something was agreed, to settle disputes. Making a clip keeps that call's audio, so it isn't deleted after 30 days.
-- **Hands-free.** Ask by voice while driving, and the answer is read back to you.
+**People are already asking for this**
+
+- "I recieve calls from many unknown numbers who I don't end up saving as contacts. [...] when I try looking up for them in the search bar of recents, nothing shows up." ([Google Phone app forum, 2021](https://support.google.com/phoneapp/thread/109536819/how-do-i-search-for-recently-contacted-unsaved-numbers?hl=en))
+- "I am in dire need of call record application due to business." ([Google Phone app forum, 2022](https://support.google.com/phoneapp/thread/177602003/i-am-in-dire-need-of-call-record-application-due-to-business?hl=en))
+
+## 1. Innovation
+
+Every business call raises two questions: **is this person real, and what did we agree?** CallSathi answers both, in one app.
+
+**What exists today**
+
+- **Truecaller** names numbers and can record and summarise a call. Its AI-voice scanner was [launched in the US in 2024](https://www.helpnetsecurity.com/2024/05/29/truecaller-ai-call-scanner/) for paying users, who must tap a button during the call.
+- **Google's fake call detection**, [new in India this month](https://blog.google/security/new-android-security-features-dec-2026/), checks that a contact's phone [really placed the call](https://blog.google/security/android-fake-call-detection/). It needs Google's phone app on both sides, and it doesn't say whether the voice is AI. Its scam detection covers only certain Pixel and Samsung phones.
+- **CRMs** remember only what someone types in after each call. Rajesh won't.
+
+**What is new in CallSathi**
+
+1. **An AI-voice check that runs on the phone itself.** It starts on its own and works without internet, and the audio isn't uploaded for this check. Our model is fine-tuned on Hindi, English, Marathi, Tamil and Bengali. We found no other app in India that does this during ordinary phone calls.
+2. **One clear Trust level, with reasons.** It combines the voice, what the caller says and known facts, such as "banks never ask for your OTP". An AI voice alone is only "Be careful", because real businesses use AI callers too. An AI voice asking for money is "Likely scam".
+3. **Memory that searches by role, not just by name.** Type "mailman" and it finds the caller who said "dakiya", even if you never saved the number.
+4. **Answers with proof.** Every answer points to the call and the moment it came from. One tap turns that moment into a clip you can share.
+5. **Promises in both directions.** It tracks what you owe and what you're owed, and warns you when two promises clash.
+
+## 2. Mobile relevance
+
+Take away the phone and there is no product. The problem happens during a phone call, so the answer has to be there too.
+
+| What the phone does | What it makes possible |
+|---|---|
+| **On-device AI (NPU)** | Checks the live voice for signs of AI, every few seconds |
+| **Call screening** | Shows who is calling, and what's pending, before you answer |
+| **Microphone and accessibility service** | Keeps hearing the call on speakerphone, when Android mutes ordinary apps |
+| **The dialer's own recordings** | Clean audio of both sides after the call, with no speakerphone needed |
+| **Overlay and haptics** | The Trust level on top of the call screen, and a strong buzz when it matters |
+| **SMS** | A full-screen warning if an OTP arrives during a risky call, and an alert to one family member you choose |
+| **Voice in and out** | Ask a question while driving and hear the answer |
+| **Widget, calendar and contacts** | Open promises on the home screen, tasks with dates, and names for unsaved callers |
+| **Encrypted storage** | The memory of every call lives on the phone, not on our servers |
+
+## 3. Feasibility
+
+**An early Android build already runs.** You can [install it](https://github.com/Hashim-Bhagad/callsathi/releases/tag/v0.1.2), [read the code](https://github.com/Hashim-Bhagad/callsathi) and [watch the demo clips](https://github.com/Hashim-Bhagad/callsathi/releases/tag/v0.1.0-demo), which were recorded on an emulator.
+
+<table>
+  <tr>
+    <td align="center"><img src="../../app/test/screenshots/goldens/overlay_card_likely_scam.png" width="190" alt="Likely scam card during a call"><br><sub>During a scam call</sub></td>
+    <td align="center"><img src="../../app/test/screenshots/goldens/call_detail_business.png" width="190" alt="Summary and promises after a business call"><br><sub>After a business call</sub></td>
+    <td align="center"><img src="../../app/test/screenshots/goldens/ask_answer.png" width="190" alt="An answer with the call it came from"><br><sub>Asking across calls</sub></td>
+    <td align="center"><img src="../../app/test/screenshots/goldens/promises.png" width="190" alt="Promises both ways"><br><sub>Promises both ways</sub></td>
+  </tr>
+</table>
+
+*Screens from the current build, with sample data.*
+
+**What we know so far**
+
+| | Result |
+|---|---|
+| AI-voice model, full version | 2.97% equal error rate on 3,733 held-out clips |
+| AI-voice model, phone version | 5.42% equal error rate on 332 clips, and 13 of 16 voice clones made by our team caught |
+| Speed on the iQOO 16's chip | 60 ms on the NPU and 274 ms on the CPU for each 4 seconds of audio, on a hosted chip through Qualcomm AI Hub |
+| Code checks | 1,389 automated tests pass |
+| Running cost (estimate) | About ₹2.5 a call, mostly speech-to-text |
+
+**What we still have to prove.** The app installs and opens on a real Android phone, but we haven't tested it on live calls yet. Voice-clone detection has been tested in English and Hindi only. Prototype week starts with 20 real and 20 cloned test calls, which will set the final warning levels.
+
+**The main risks, and our answers**
+
+| Risk | Answer |
+|---|---|
+| Android mutes the microphone for ordinary apps during calls | An enabled accessibility service keeps it. If a phone blocks that too, the dialer's recording still feeds the memory after the call. |
+| A false alarm upsets a real customer | CallSathi never ends a call or calls anyone a scammer on voice alone. It shows its reasons and suggests calling back on a known number. |
+| Mixed Hindi, Marathi and English speech | Sarvam's speech AI is built for Indian languages and phone audio. |
+| The internet drops | The voice check keeps working. Transcripts and summaries wait until the phone is back online. |
+
+## 4. Real-world impact
+
+- **Who it helps first:** India has passed **10 crore registered small businesses** ([Ministry of MSME, October 2026](https://ddindia.co.in/2026/11/indias-msme-sector-crosses-10-crore-registrations-marks-major-milestone-in-formalisation-drive/)). We start with the ones who, like Rajesh, sell and settle everything by phone.
+- **What changes for them:** fewer wrong quotes, missed deliveries and lost disputes, and fewer payments sent to a voice that only sounds familiar.
+- **Nothing new to learn:** they keep using the phone's own dialer. There is nothing to type and no new number.
+- **Language:** it understands Hindi, English, Marathi and Tamil, including a mix in one sentence.
+- **Families:** when a call reaches "Likely scam", the one person you chose gets an SMS asking them to call you.
+
+**How it pays for itself**
+
+- **Free:** the Trust check and scam protection, because safety shouldn't depend on a subscription.
+- **Paid:** business memory, promises, recaps and the daily digest.
+- **Phone makers:** built into a phone, it gets direct call audio with no speakerphone, and gives buyers a reason to choose that phone.
+
+## Privacy: what stays on the phone
+
+- **The AI-voice check runs on the phone.** It works with no internet, and no audio is uploaded for it.
+- **Your call memory is stored only on the phone, encrypted.** We keep no copy of your calls, contacts or recordings.
+- **Two things do leave, and only after you agree on the first screen.** Call audio goes to Sarvam to be turned into text. Text goes to Fireworks AI to write summaries and answers, and it doesn't store it.
+- **People you mark as Private are never recorded.**
+- Recordings are deleted after 30 days unless you keep them. Recording is off until you turn it on, in line with India's DPDP Act 2023.
+
+## Every feature
+
+**Before the call**
+- **Caller brief:** the last conversation, open promises and the last amount mentioned.
+- **Unsaved callers:** "Probably: Raju, courier", worked out from past calls.
+- **Missed-call triage:** ranked by what's pending with each person.
+
+**During the call**
+- **AI-voice check** and **scam-talk check**, shown as one Trust level with reasons.
+- **Live check:** one tap shows random digits and a colour for the caller to repeat. That is much harder for a recording or a voice clone.
+- **OTP shield** and **emergency-contact alert.**
+- **Detail chips:** amounts, dates and phone numbers, saved with one tap.
+- **Pitch mode:** your notes follow the conversation, with quick answers from past calls.
+
+**After the call**
+- **Transcript and short English summary,** with who promised what.
+- **Tasks** to your calendar or to-do list, and a ready **WhatsApp recap.**
+- **Save the contact,** with a suggested name and role.
+- **Promise tracker** with a home-screen widget, a **clash check** and an evening **digest.**
+
+**Across all your calls**
+- **Search** by role, topic or name. **Ask** by text or voice, with the source call shown.
+- **Proof clip:** share the exact 10 seconds where something was agreed.
 
 ## How it works
 
-### Two audio lanes
-Android lets an accessibility service keep using the microphone during a call, while ordinary apps are muted. CallSathi uses this, along with the dialer's own recordings:
+1. **The phone rings.** Call screening gives us the number, and the caller brief appears from memory already on the phone.
+2. **You talk.** The phone checks the voice on every call except with Private people. If the number isn't saved, live speech-to-text also looks for scam talk.
+3. **You hang up.** The dialer's recording is transcribed with the speakers separated, then turned into a summary, tasks and promises.
+4. **You ask.** An AI agent searches your calls by meaning and by keyword, and answers only with what it can point to.
 
-- **Live lane, during calls with numbers you haven't saved.** Our accessibility service captures the microphone with the speaker on. The phone runs the AI-voice model on that audio. The same audio streams to Sarvam's speech-to-text for the scam check and the detail chips. If a saved contact sounds like an AI voice, one tap on "Check what they're saying" turns on the same scam check for that call.
-- **After-call lane.** The iQOO dialer's own recording gives clean audio from both sides. Sarvam transcribes it, separating the speakers and keeping the mixed language as spoken. From that we build the summary, tasks and recap, and add the call to memory.
-- **Before the phone rings.** Android's call-screening role gives us the number in time for the caller brief and the unknown-caller lookup.
+**Built with:** Flutter and Kotlin, our VoiceGuard model on ONNX Runtime, Sarvam Saaras v4 for speech, open models on Fireworks AI (DeepSeek V4.1 Flash, GLM 5.3 Flash and Qwen3 embeddings), and an encrypted SQLite database with vector search.
 
-### The memory agent (agentic RAG)
-Every call becomes a set of searchable passages, each tagged with the contact, speaker, time, amounts, dates and places. Each passage also gets a short English rewrite, so a search for "mailman" finds a call where someone said "dakiya". An AI agent plans each question and uses these tools:
+## The 3-minute demo
 
-| Tool | What it does |
-|---|---|
-| `search_calls` | Searches transcript passages by meaning and by keyword, filtered by contact, date or role |
-| `get_contact` | Looks up a person and their inferred role, including numbers you never saved |
-| `get_promises` | Lists open commitments, both ways |
-| `get_clip` | Returns the audio moment behind an answer |
-| `create_task` / `add_event` | Adds a task to the to-do list or an event to the calendar |
-| `draft_message` | Writes a WhatsApp or SMS recap |
-
-Every answer cites the call and the timestamp it came from, so the user can check it. During a call, the same agent retrieves from your notes and your past calls with that person, to drive pitch mode and the caller brief.
-
-## What the phone does
-
-Our own AI-voice model runs on the iQOO 16. Speech is transcribed by Sarvam, India's own speech AI, which is built for mixed-language phone audio.
-
-| Phone capability | Used for |
-|---|---|
-| **On-device AI** | The VoiceGuard AI-voice model, run on rolling 4-second windows of live call audio. We aim to run it on the iQOO 16's NPU, with the CPU as the fallback. |
-| **Telephony** | The call-screening role, call state and the call log |
-| **Audio** | During the call, the mic on speakerphone through our accessibility service; after the call, the dialer's recordings |
-| **Accessibility service** | Keeping the mic open during a call, and drawing the live overlay |
-| **SMS and notifications** | OTP shield, emergency-contact alert, daily digest |
-| **Overlays and haptics** | Live meters and the OTP warning |
-| **Calendar and contacts** | Tasks, events and saving contacts |
-| **Voice in and out** | Hands-free questions, with answers read aloud |
-| **Widget** | Pending promises on the home screen |
-| **Storage** | Call memory, kept encrypted on the phone |
-
-**Planned stack:**
-
-- **App:** Flutter, with one small native module for call screening.
-- **Speech-to-text:** Sarvam Saaras v4 API, covering Hindi, English, Marathi and Tamil, mixed languages and 8 kHz phone audio. It streams live and also transcribes after the call.
-- **AI-voice model:** VoiceGuard XLS-R + AASIST, exported to ONNX and run on the phone: int8 on the CPU now, and on the NPU if the iQOO 16 supports it.
-- **Memory agent:** an open language model (DeepSeek V4.1 Flash) on Fireworks AI with tool calling, which also writes the English rewrites.
-- **Memory search:** Qwen3 embeddings on Fireworks AI, searched with sqlite-vec plus SQLite's built-in keyword search, all inside one encrypted SQLite database on the phone.
-
-## Privacy
-
-- The AI-voice check runs on the phone, so it works even without network.
-- Call audio is sent to Sarvam only to be transcribed. The transcript text is sent to Fireworks AI to write summaries, tasks and search data, and to answer questions. Fireworks doesn't log or store prompts or outputs for open models by default. The first-run screen tells the user both.
-- Call memory is kept encrypted on the phone. Audio is deleted after 30 days unless the user pins the call.
-- Recording is opt-in, and the first-run screen explains it, in line with India's DPDP Act 2023.
-- **The trust check is a risk check, not an identity check.** We show a confidence level, never a flat "fake", and we always suggest calling back on the official number.
-
-## Why it's different
-
-- No consumer app we know of detects AI-cloned voices on regular phone calls in Indian languages.
-- No consumer app we know of lets you search past calls by role or topic and ask questions with cited answers.
-- Truecaller and the phone makers summarise calls. CallSathi does that and also acts on the call: tasks, recaps, a promise tracker and proof clips.
-
-## Business model
-
-- **Free:** The trust check and scam protection, for personal safety.
-- **Paid:** business memory, meaning search, recaps, the promise tracker and the daily digest. The target is India's tens of millions of small businesses and freelancers. Truecaller's paid plans show that people pay for call tools.
-- **Running cost:** about ₹250 a day for a heavy user with 100 calls a day, or about ₹2.5 a call. Speech-to-text is most of it; the Fireworks language models cost about ₹31 a day.
-- **Licence:** the VoiceGuard weights are licensed for non-commercial use (CC-BY-NC). A commercial release needs the model retrained on commercially licensed data.
-- **Partnership:** a pre-installed version on a phone maker's software gets direct access to call audio, with no speakerphone needed, and becomes a selling point for the phone.
-
-## Demo (3 minutes)
-1. **Scam call.** An unknown number calls with an AI-cloned voice: "This is SBI, your KYC expires today…". The AI-voice meter goes red and the scam flags light up. The caller fails the liveness challenge, an OTP arrives and the shield blocks it, and the emergency contact gets an alert.
-2. **Business call.** A teammate calls as a supplier: "20 boxes, ₹12,000, deliver Friday, site at Koramangala 5th block." Chips appear live. When the call ends, the summary, a Friday task, a WhatsApp recap and a new promise on the widget are ready.
-3. **Memory.** We search "tiles" and the supplier appears. We ask by voice, "What did he quote?", and hear "₹12,000 for 20 boxes", with the proof clip.
-4. **On-phone proof.** HackTracker shows our AI-voice model running on the phone during the call, on the NPU if the iQOO 16 runs it there.
+1. **The scam call.** A cloned voice asks for money. The screen turns red, the caller fails the Live check, an OTP arrives and the shield blocks it.
+2. **The business call.** "20 boxes, ₹12,000, deliver Friday." The summary, the task, the WhatsApp recap and the promise are ready after the call.
+3. **The memory.** "What did the tile supplier quote?" The answer comes back aloud, with the proof clip.
+4. **On the phone.** We show the AI-voice model running on the iQOO 16 during the call.
 
 ## Credits
-The AI-voice model is our VoiceGuard model, which we fine-tuned before the hackathon from open-source checkpoints: XLS-R by Meta, and AASIST by Clova AI. We use it as a pre-trained model with attribution. Its weights are CC-BY-NC-4.0. All app code is written during the hackathon.
+
+The AI-voice model is our own VoiceGuard, fine-tuned before the hackathon from open models: XLS-R by Meta and AASIST by Clova AI. Its weights are licensed for non-commercial use (CC-BY-NC-4.0), so a commercial release needs retraining on commercially licensed data. All app code is written during the hackathon.
