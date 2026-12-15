@@ -191,9 +191,10 @@ class IngestCommitter {
     final writtenPassages = _writePassages(callId, call.personId, chunks, byIdx, const {});
     // What an earlier digest found no longer stands: only the transcript
     // does. The User's confirmed Promises and saved details stay, and so
-    // does a live draft summary (never a digest's).
+    // does a live draft summary (never a digest's), and Promises the User
+    // marked done or cancelled.
     db.execute('DELETE FROM entity WHERE call_id = ? AND user_saved = 0', [callId]);
-    db.execute('DELETE FROM promise WHERE call_id = ? AND user_confirmed = 0', [callId]);
+    db.execute("DELETE FROM promise WHERE call_id = ? AND user_confirmed = 0 AND status = 'open'", [callId]);
     db.execute(
       'UPDATE call SET ingest_state = ?, proc_version = ?, user_speaker_id = NULL, speaker_confidence = NULL, '
       'summary_en = CASE WHEN summary_is_draft = 1 THEN summary_en ELSE NULL END, recap_draft = NULL, '
@@ -313,15 +314,46 @@ class IngestCommitter {
               duePhrase: prev.duePhrase ?? p.duePhrase,
             );
     }
-    final ids = <int>[];
+    // A new digest can move a Promise to another turn, or mention it
+    // twice. Keep the User's decision even if the extraction key changed.
+    final actedOn = {
+      for (final p in store.promises.forCall(c.id))
+        if (p.status != 'open' || p.userConfirmed) (p.owedBy, _normWhat(p.what)): p,
+    };
+    // Move these rows before any upserts. A different commitment can
+    // take the old turn, regardless of which one the model lists first.
+    final matched = <int>{};
+    final pending = <String, DigestPromise>{};
     for (final e in merged.entries) {
+      final p = e.value;
+      final previous = actedOn[(p.owedBy, _normWhat(p.what))];
+      if (previous != null) {
+        if (!matched.add(previous.id)) continue;
+        if (previous.extractionKey != e.key) {
+          // An old draft at this key would otherwise become a second
+          // copy. Never displace a row the User has acted on.
+          db.execute(
+            "DELETE FROM promise WHERE extraction_key = ? AND user_confirmed = 0 AND status = 'open'",
+            [e.key],
+          );
+          db.execute(
+            'UPDATE OR IGNORE promise SET extraction_key = ?, turn_idx = ?, passage_id = ? WHERE id = ?',
+            [e.key, p.turnIdx, passageOfTurn(p.turnIdx), previous.id],
+          );
+          if (db.updatedRows == 0) continue;
+        }
+        if (previous.status != 'open') continue;
+      }
+      pending[e.key] = p;
+    }
+    final ids = <int>[];
+    for (final e in pending.entries) {
       final p = e.value;
       var amount = p.amountPaise;
       // The model gave rupees where the same turn's amount says paise.
       final said = turnAmounts[p.turnIdx] ?? const [];
       if (amount != null && said.any((paise) => paise == amount! * 100)) amount = amount * 100;
-      final due = resolveDuePhrase(p.duePhrase, c.startedAt) ?? parseIsoDate(p.dueDate);
-      final dueAt = due == null ? null : endOfIstDayMs(due);
+      final dueAt = resolveDueAtMs(p.duePhrase, p.dueDate, c.startedAt);
       // Said again on a later call ("kal tak bhej dunga" twice): the open
       // Promise from the earlier call stands, so it is not listed twice.
       if (_openElsewhere(c, p.owedBy.wire, p.what, amount, dueAt)) continue;
@@ -339,9 +371,13 @@ class IngestCommitter {
       );
       ids.add(db.select('SELECT id FROM promise WHERE extraction_key = ?', [e.key]).first['id'] as int);
     }
-    // Promises from an earlier digest that this one no longer finds go, unless the User confirmed them.
+    // Promises from an earlier digest that this one no longer finds go,
+    // unless the User confirmed them or marked them done or cancelled.
     final keep = ids.isEmpty ? '-1' : ids.join(',');
-    db.execute('DELETE FROM promise WHERE call_id = ? AND user_confirmed = 0 AND id NOT IN ($keep)', [c.id]);
+    db.execute(
+      "DELETE FROM promise WHERE call_id = ? AND user_confirmed = 0 AND status = 'open' AND id NOT IN ($keep)",
+      [c.id],
+    );
     for (final id in ids) {
       syncTaskForPromise(db, id);
     }
@@ -351,8 +387,7 @@ class IngestCommitter {
   /// Call: same side, same amount and due day, and the same words once case,
   /// spaces and end punctuation are set aside.
   bool _openElsewhere(CallRow c, String owedBy, String what, int? amount, int? dueAt) {
-    String norm(String s) => s.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').replaceAll(RegExp(r'[\s.!]+$'), '').trim();
-    final want = norm(what);
+    final want = _normWhat(what);
     // Only a firm one stands in: a Possible Promise, one that needs review,
     // or one from the Sample or a replay never hides a new firm Promise.
     final rows = store.m.db.select(
@@ -361,7 +396,7 @@ class IngestCommitter {
       'AND (pr.user_confirmed = 1 OR (pr.confidence >= ? AND pr.needs_review = 0)) AND oc.is_sample = 0 AND oc.is_replay = 0',
       [c.personId, c.id, owedBy, amount, dueAt, firmPromiseConfidence],
     );
-    return rows.any((r) => norm(r['what'] as String) == want);
+    return rows.any((r) => _normWhat(r['what'] as String) == want);
   }
 
   /// Embedding text and passage_fts rows (rewrite, keywords, Person text,
@@ -420,3 +455,6 @@ String callTitle(PersonRow person, CallRow call) {
   };
   return 'Call with $name ($tags), ${formatLongDate(call.startedAt)}, $dir';
 }
+
+/// A Promise's words with case, spaces and end punctuation set aside.
+String _normWhat(String s) => s.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').replaceAll(RegExp(r'[\s.!?,।]+$'), '').trim();

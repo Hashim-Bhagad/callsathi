@@ -264,6 +264,25 @@ void main() {
       expect(h.store.promises.openLists().youOwe, isEmpty);
     });
 
+    test('Feat L2: the widget leaves out Promises from Sample and replay Calls', () async {
+      final h = Harness();
+      final id = await h.ingest(contact: rameshContact);
+      expect(h.widget.last!.youOwe, 1);
+      // Debug "Seed sample Memory" writes Sample rows into the real store.
+      h.m.db.execute('UPDATE call SET is_sample = 1 WHERE id = ?', [id]);
+      await h.store.promises.refreshWidget(h.widget);
+      expect(h.widget.last!.youOwe, 0);
+      expect(h.widget.last!.owedToYou, 0);
+      expect(h.widget.last!.nextThree, isEmpty);
+
+      h.m.db.execute('UPDATE call SET is_sample = 0, is_replay = 1 WHERE id = ?', [id]);
+      await h.store.promises.refreshWidget(h.widget);
+      expect(h.widget.last!.youOwe, 0);
+      expect(h.store.promises.nextThree(), isEmpty);
+      // The Promises screen lists are unchanged.
+      expect(h.store.promises.openLists().youOwe, hasLength(1));
+    });
+
     test('Notes are split into sections and searchable', () {
       final h = Harness();
       final id = h.store.notes.create(

@@ -702,7 +702,14 @@ class MemoryRepo {
     }
     memory.transaction(() {
       final task = memory.db.select('SELECT state, target, external_ref FROM task WHERE promise_id = ?', [promiseId]);
-      memory.db.execute('UPDATE promise SET status = ? WHERE id = ?', [status, promiseId]);
+      // Done is the User's own word on it, so it also counts as confirmed:
+      // a later digest of the Call keeps the row and never brings it back
+      // as open. Mark done shows only on firm Promises, so Undo leaving it
+      // confirmed changes nothing the User sees.
+      memory.db.execute(
+        "UPDATE promise SET status = ?, user_confirmed = CASE WHEN ? = 'done' THEN 1 ELSE user_confirmed END WHERE id = ?",
+        [status, status, promiseId],
+      );
       // The Caller brief lists open Promises: rebuild it either way.
       final owner = memory.db.select('SELECT person_id FROM promise WHERE id = ?', [promiseId]);
       if (owner.isNotEmpty) _core.refresher.refresh(owner.first['person_id'] as int);
