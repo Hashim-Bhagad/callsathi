@@ -56,6 +56,15 @@ Some items appear in more than one source: NPU export, model download, AES-GCM a
 | Ask history reviews, PRs #7 and #9 | Two more review rounds on saved Ask history (Neon) found 1 High, 3 Medium and 6 Low problems. All are fixed. Saved turns get ids that are never reused. An erase in the middle of an answer is recorded, so the late answer is dropped. A cited sentence is shown only when the Passage it points to still holds the quote. |
 | CI speed, PRs #8 and #10 | Each CI job runs only when its files change. The APK builds on a PR only for Android, pubspec or CI changes, and always on `main`. Gradle downloads and build outputs are cached from `main`. A profile APK build went from about 16 minutes to 6 or 7. Runs on `main` are never cancelled. |
 | Area reviews and fixes, PRs #11 to #15 | Three read-only reviews by Gemini 4 Neon covered the screens (3 Critical, 11 High, 14 Medium, 5 Low), the live call path (8 High, 9 Medium, 6 Low) and the after-call pipeline with Memory (1 Critical, 11 High, 16 Medium, 10 Low). Kiro fixed them in four PRs, plus a follow-up PR that wires the new core calls into the app. Every fix has a test, and many were checked by removing the fix and watching the test fail. The Critical ones: a Note written before the first call was lost (C3, screens); onboarding could trap the User when protection could not start (C1, screens); a failed contact read could wipe the Private people list (C2, screens); and one dialer recording could be attached to two Calls (C1, after-call), fixed with migration `_v6`. Left open on purpose: see "Open after the reviews" below. |
+| Re-checks of those fixes, PRs #17 to #20 | A second reviewer re-checked #11 to #15 and found more. The serious ones: two hits that Tier 2 had already cleared could still turn a genuine call into "Likely scam" after a timeout (#17), and the Private resync could erase a contact who only shares a number with a Private one (#18). Also fixed: log lines lost when two engines wrote at once (#19), and a recording attached to the wrong Call by its file name (#20). |
+| 16 KB memory pages, PR #21 | The sqlite-vec library was the one native library not aligned to 16 KB pages, which put the whole app in compatibility mode on phones with a 16 KB kernel. It is now built from pinned source by `tool/build_sqlite_vec_android.sh`, and CI fails if any library in the APK is misaligned. |
+| Release build check, PR #22 | `.github/workflows/release-smoke.yml` builds the release APK without keys and checks that the five NPU and ONNX Runtime libraries are in it. The first run passed. |
+| Background jobs, PR #23 | A job that keeps failing stops after 8 attempts and its Call shows "Try again". While offline, the idle Guard no longer wakes every second for an upload it can't send. |
+| Two Android plugins kept in the repo, PR #24 (you approved) | `flutter_overlay_window` 1.0.2 and `flutter_foreground_task` 11.0.3 are in `third_party/` with small patches. `third_party/README.md` lists each patch and why it exists. |
+| Notifications, PR #25 | Recaps are hidden on a secure lock screen and the scam warning is not. The "Tap to turn on call protection" notice shows once per outage, and also after an app update. The daily digest is checked when the app opens and every hour from the Guard. |
+| Amounts, Promises and the digest, PR #26 | Amounts such as "saadhe teen hazaar" and "pachpan hazaar" are read correctly, and an unclear phrase uses the model's value. Done and cancelled Promises stay that way when a Call is digested again. A time said in the Call sets the due time. The digest never shows a bare number. |
+| Key proxy, PR #27 | `tools/cloud_proxy` is a Cloudflare Worker that holds the Fireworks and Sarvam keys, so a public APK carries only an app token. On Dec 15 it ran on a laptop and the app's own clients used it against the real providers: chat, embeddings, voice Ask, the realtime socket and a batch job all worked. It is not deployed yet. |
+| App start, People, sharing and Debug, PR #28 | If the phone's key store fails, the app says so and offers the log instead of staying on the launch screen. A shared Proof clip has a neutral file name and marks a guessed name as "Probably". Debug says what the Guard did with a replay. |
 
 ## Still partial
 
@@ -92,12 +101,10 @@ Some items appear in more than one source: NPU export, model download, AES-GCM a
 ## Open after the reviews
 
 These were left as they are on purpose. Each needs a frozen file, a decision or a phone:
-- **Notifications are not cancelled when a Person is erased.** The frozen `Notifier` port has no cancel.
-- **Vector length is not checked** in the frozen `fireworks.dart`, and Notes are not embedded again when the embedding model changes, because `note_section` has no version column.
+- **Notes are not embedded again when the embedding model changes,** because `note_section` has no version column.
 - **The 15-minute WorkManager watch** stays as it is, because it also carries the 8 pm digest.
 - **Without Contacts access,** a number newly added to a Private contact is matched only once access returns.
 - **"Audio declined" is not remembered** across a Guard restart. It needs a new column.
-- **Log rotation** is not coordinated across the app and Guard engines.
 - **The home-screen widget's midnight redraw** reuses the stored lines without running Dart. The lines carry their own dates, so nothing on them goes stale.
 
 ## Needs a phone before the Final

@@ -212,6 +212,10 @@ All Memory lives in one encrypted SQLite file on the phone. There is no backend 
   - Brain to overlay: live state is pushed at 5 Hz or less over an isolate port.
   - App to brain: foreground-task messaging.
 - **The Guard service is started only from the UI** (end of onboarding, every app open, a notification tap or the widget), because Android won't start a microphone foreground service from the background.
+- **Notifications on the lock screen:**
+  - A recap names people and quotes the call, so it never shows on a secure lock screen. The calls summary and the daily digest follow the same rule.
+  - The after-call scam warning does show there, because it is a safety alert. Its text is fixed: no name, number, amount or words from the call.
+  - A recap for a call that ended more than 30 minutes ago posts without sound.
 - **Shared DTOs, frozen on day 1:** CallEvent, TranscriptEvent, CallEnded, AgentStep and TrustState. TrustState is { level, reasons[], meter[], chips[], banner }.
 
 ### Call pipeline
