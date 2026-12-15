@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- BRAND: amber on black. ink-1 behind the icon so it holds on dark wallpapers. -->
+    <color name="ic_launcher_background">#FF111111</color>
+    <!-- ink-0, the app background: no white flash before the first frame. -->
+    <color name="launch_background">#FF050505</color>
+</resources>

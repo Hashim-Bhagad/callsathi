@@ -1,0 +1,21 @@
+{
+  "kotlin": "https://svgl.app/library/kotlin.svg",
+  "dart": "https://svgl.app/library/dart.svg",
+  "flutter": "https://svgl.app/library/flutter.svg",
+  "qualcomm": "https://cdn.jsdelivr.net/gh/gilbarbara/logos/logos/qualcomm.svg",
+  "sqlite": "https://svgl.app/library/sqlite.svg",
+  "gemini": "https://svgl.app/library/gemini.svg",
+  "onnxruntime": "https://raw.githubusercontent.com/microsoft/onnxruntime/main/docs/images/ONNX_Runtime_icon.png",
+  "sarvam": "https://www.sarvam.ai/favicon.svg",
+  "caller": "https://cdn.jsdelivr.net/npm/lucide-static/icons/phone-incoming.svg",
+  "mic": "https://cdn.jsdelivr.net/npm/lucide-static/icons/mic.svg",
+  "keystore": "https://cdn.jsdelivr.net/npm/lucide-static/icons/key-round.svg",
+  "dialer": "https://cdn.jsdelivr.net/npm/lucide-static/icons/file-audio.svg",
+  "ring": "https://cdn.jsdelivr.net/npm/lucide-static/icons/audio-lines.svg",
+  "live": "https://cdn.jsdelivr.net/npm/lucide-static/icons/radio.svg",
+  "siren": "https://cdn.jsdelivr.net/npm/lucide-static/icons/siren.svg",
+  "scam": "https://cdn.jsdelivr.net/npm/lucide-static/icons/text-search.svg",
+  "bot": "https://cdn.jsdelivr.net/npm/lucide-static/icons/bot.svg",
+  "call": "https://cdn.jsdelivr.net/npm/lucide-static/icons/phone-call.svg",
+  "cloud": "https://cdn.jsdelivr.net/npm/lucide-static/icons/cloud.svg"
+}

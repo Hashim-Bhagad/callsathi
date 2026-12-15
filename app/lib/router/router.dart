@@ -1,0 +1,143 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../data/providers.dart';
+import '../features/calls/call_detail_screen.dart';
+import '../features/calls/calls_screen.dart';
+import '../features/debug/debug_screen.dart';
+import '../features/memory/ask_history_screen.dart';
+import '../features/memory/ask_screen.dart';
+import '../features/memory/notes_screen.dart';
+import '../features/memory/people_screen.dart';
+import '../features/memory/person_screen.dart';
+import '../features/onboarding/onboarding_screen.dart';
+import '../features/promises/promises_screen.dart';
+import '../features/settings/on_phone_ai_screen.dart';
+import '../features/settings/settings_screen.dart';
+import '../features/shell.dart';
+import '../ui/common.dart';
+
+abstract final class Routes {
+  static const onboarding = '/onboarding';
+  static const calls = '/calls';
+  static String call(int id, {int? atMs}) => atMs == null ? '/calls/$id' : '/calls/$id?t=$atMs';
+  static const memory = '/memory';
+  static const people = '/memory/people';
+  static String person(int id) => '/memory/people/$id';
+  static const notes = '/memory/notes';
+  static String noteSection(int sectionId) => '/memory/notes?section=$sectionId';
+  static const askHistory = '/memory/history';
+  static String askConversation(String id) => '/memory/history/${Uri.encodeComponent(id)}';
+  static const promises = '/promises';
+  static const settings = '/settings';
+  static const onPhoneAi = '/settings/on-phone-ai';
+  static const debug = '/debug';
+}
+
+final _rootKey = GlobalKey<NavigatorState>(debugLabel: 'root');
+
+final routerProvider = Provider<GoRouter>((ref) {
+  final router = GoRouter(
+    navigatorKey: _rootKey,
+    initialLocation: Routes.calls,
+    // A link to a page that isn't here (an old widget or notification link).
+    errorBuilder: (context, state) => const _NotFound(),
+    redirect: (context, state) {
+      // Read, not watch: the router must survive onboarding finishing.
+      final onboarded = ref.read(profileProvider).onboarded;
+      final atOnboarding = state.matchedLocation == Routes.onboarding;
+      if (!onboarded && !atOnboarding) return Routes.onboarding;
+      if (onboarded && atOnboarding) return Routes.calls;
+      return null;
+    },
+    routes: [
+      GoRoute(path: Routes.onboarding, builder: (_, _) => const OnboardingScreen()),
+      StatefulShellRoute.indexedStack(
+        builder: (context, state, shell) => AppShell(shell: shell),
+        branches: [
+          StatefulShellBranch(routes: [
+            GoRoute(
+              path: Routes.calls,
+              builder: (_, _) => const CallsScreen(),
+              routes: [
+                GoRoute(
+                  path: ':id',
+                  parentNavigatorKey: _rootKey,
+                  builder: (_, s) => CallDetailScreen(
+                    // A bad id shows the "no longer in Memory" state instead of crashing.
+                    callId: int.tryParse(s.pathParameters['id']!) ?? -1,
+                    seekToMs: int.tryParse(s.uri.queryParameters['t'] ?? ''),
+                  ),
+                ),
+              ],
+            ),
+          ]),
+          StatefulShellBranch(routes: [
+            GoRoute(
+              path: Routes.memory,
+              builder: (_, state) => AskScreen(personId: int.tryParse(state.uri.queryParameters['person'] ?? '')),
+              routes: [
+                GoRoute(
+                  path: 'people',
+                  parentNavigatorKey: _rootKey,
+                  builder: (_, _) => const PeopleScreen(),
+                  routes: [
+                    GoRoute(
+                      path: ':id',
+                      parentNavigatorKey: _rootKey,
+                      builder: (_, s) => PersonScreen(personId: int.tryParse(s.pathParameters['id']!) ?? -1),
+                    ),
+                  ],
+                ),
+                GoRoute(
+                  path: 'history',
+                  parentNavigatorKey: _rootKey,
+                  builder: (_, _) => const AskHistoryScreen(),
+                  routes: [
+                    GoRoute(
+                      path: ':id',
+                      parentNavigatorKey: _rootKey,
+                      builder: (_, s) => AskConversationScreen(conversationId: s.pathParameters['id']!),
+                    ),
+                  ],
+                ),
+                GoRoute(
+                  path: 'notes',
+                  parentNavigatorKey: _rootKey,
+                  builder: (_, s) => NotesScreen(focusSectionId: int.tryParse(s.uri.queryParameters['section'] ?? '')),
+                ),
+              ],
+            ),
+          ]),
+          StatefulShellBranch(routes: [
+            GoRoute(path: Routes.promises, builder: (_, _) => const PromisesScreen()),
+          ]),
+        ],
+      ),
+      GoRoute(
+        path: Routes.settings,
+        builder: (_, _) => const SettingsScreen(),
+        routes: [GoRoute(path: 'on-phone-ai', builder: (_, _) => const OnPhoneAiScreen())],
+      ),
+      GoRoute(path: Routes.debug, builder: (_, _) => const DebugScreen()),
+    ],
+  );
+  ref.onDispose(router.dispose);
+  return router;
+});
+
+class _NotFound extends StatelessWidget {
+  const _NotFound();
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(),
+        body: EmptyState(
+          icon: Icons.link_off,
+          title: "This page isn't here",
+          body: 'The link may be from an older version of CallSathi.',
+          action: TextButton(onPressed: () => context.go(Routes.calls), child: const Text('Go to Calls')),
+        ),
+      );
+}

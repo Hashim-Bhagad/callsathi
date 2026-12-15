@@ -1,0 +1,355 @@
+/// The ingest commit (SPEC "Ingest commit"): ONE transaction writes turns,
+/// Passages, passage_fts, entities, Promises, Tasks, the Person merge,
+/// profile_text, person_fts and the brief, after checking that the Call still
+/// exists with the same `ingest_rev`.
+library;
+
+import 'dart:convert';
+
+import '../dto/enums.dart';
+import '../llm/fireworks.dart';
+import '../memory/keys.dart';
+import '../memory/models.dart';
+import '../memory/people.dart';
+import '../memory/repositories.dart';
+import '../memory/tasks.dart';
+import '../memory/values.dart';
+import 'chunker.dart';
+import 'digest.dart';
+import 'stt.dart';
+
+/// Below this, speakers are stored as unknown and Promises need review.
+const double speakerConfidenceThreshold = 0.7;
+
+class IngestCommitter {
+  IngestCommitter(this.store);
+  final MemoryStore store;
+
+  /// True when the Call exists and still has [rev]. A late result for a
+  /// deleted or reprocessed Call fails this and writes nothing.
+  bool isCurrent(int callId, int rev) =>
+      store.m.db.select('SELECT 1 FROM call WHERE id = ? AND ingest_rev = ?', [callId, rev]).isNotEmpty;
+
+  /// Stores speech-to-text turns unchanged (speakers unknown until the digest).
+  bool storeTurns(int callId, int rev, List<SttTurn> turns) => store.tx(() {
+    if (!isCurrent(callId, rev)) return false;
+    final db = store.m.db;
+    db.execute('DELETE FROM turn WHERE call_id = ?', [callId]);
+    if (turns.isNotEmpty) {
+      final stmt = db.prepare(
+        'INSERT INTO turn(call_id, idx, speaker_id, speaker, t_start_ms, t_end_ms, text_original) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      );
+      try {
+        for (final (i, t) in turns.indexed) {
+          stmt.execute([callId, i, t.speakerId, 'unknown', t.startMs, t.endMs, t.text]);
+        }
+      } finally {
+        stmt.close();
+      }
+    }
+    return true;
+  });
+
+  /// Writes the digest. Returns false (writing nothing) when the Call is gone
+  /// or its rev changed.
+  bool commitDigest({
+    required int callId,
+    required int rev,
+    required List<Chunk> chunks,
+    required DigestOutput out,
+    required String procVersion,
+  }) => store.tx(() {
+    if (!isCurrent(callId, rev)) return false;
+    final db = store.m.db;
+    final call = store.calls.byId(callId)!;
+    final turns = store.calls.turns(callId);
+    final byIdx = {for (final t in turns) t.idx: t};
+    final known = out.speakerConfidence >= speakerConfidenceThreshold && out.userSpeakerId != 'unknown';
+
+    // Turns: speaker labels only (text stays as spoken).
+    if (!known) {
+      db.execute("UPDATE turn SET speaker = 'unknown' WHERE call_id = ?", [callId]);
+    } else {
+      db.execute("UPDATE turn SET speaker = CASE WHEN speaker_id = ? THEN 'user' ELSE 'other' END WHERE call_id = ?", [
+        out.userSpeakerId,
+        callId,
+      ]);
+    }
+
+    final writtenPassages = _writePassages(callId, call.personId, chunks, byIdx, {
+      for (final p in out.passages) p.id: p,
+    });
+    final passageIds = {for (final p in writtenPassages) p.idx: p.id};
+    int? passageOfTurn(int turnIdx) {
+      for (final c in chunks) {
+        if (turnIdx >= c.turnFrom && turnIdx <= c.turnTo) return passageIds[c.idx];
+      }
+      return null;
+    }
+
+    // Entities. Amounts in paise, parsed in Dart from what was said when possible.
+    db.execute('DELETE FROM entity WHERE call_id = ? AND user_saved = 0', [callId]);
+    final turnAmounts = <int, List<int>>{};
+    final op = out.otherParty;
+    if (out.entities.isNotEmpty || op != null) {
+      final insEntity = db.prepare(
+        'INSERT INTO entity(passage_id, call_id, turn_idx, kind, raw_text, value_num, unit, value_date, t_ms) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      );
+      try {
+        for (final e in out.entities) {
+          num? value = e.valueNum;
+          var unit = e.unit;
+          String? date = e.valueDate;
+          if (e.kind == EntityKind.amount) {
+            value = parseAmountPaise(e.rawText) ?? e.valueNum;
+            unit = 'paise';
+            if (value != null) turnAmounts.putIfAbsent(e.turnIdx, () => []).add(value.round());
+          } else if (e.kind == EntityKind.date) {
+            final iso = parseIsoDate(e.valueDate);
+            date = iso != null ? isoDate(iso) : _iso(resolveDuePhrase(e.rawText, call.startedAt));
+          }
+          insEntity.execute([
+            passageIds[e.passageId],
+            callId,
+            e.turnIdx,
+            e.kind.wire,
+            e.rawText,
+            value,
+            unit,
+            date,
+            byIdx[e.turnIdx]?.tStartMs,
+          ]);
+        }
+
+        // What the Other party said about themselves (Person merge input).
+        if (op != null) {
+          final ev = op.evidenceTurnIdx;
+          final self = known && ev != null && byIdx[ev]?.speakerId != null && byIdx[ev]!.speakerId != out.userSpeakerId;
+          final unit = self ? OtherPartyUnit.selfIntro : OtherPartyUnit.said;
+          final evPassage = ev == null ? null : passageOfTurn(ev);
+          final evMs = ev == null ? null : byIdx[ev]?.tStartMs;
+          for (final (kind, text) in [
+            (EntityKind.name, op.nameSaid),
+            (EntityKind.role, op.role),
+            (EntityKind.org, op.org),
+          ]) {
+            if (text == null || text.trim().isEmpty) continue;
+            insEntity.execute([evPassage, callId, ev, kind.wire, text.trim(), op.confidence, unit, null, evMs]);
+          }
+        }
+      } finally {
+        insEntity.close();
+      }
+    }
+
+    _writePromises(call, out, known, passageOfTurn, turnAmounts);
+
+    // Scam signals, each quoted from the original turn. Signals in the
+    // User's own turns never count against the Other party.
+    final signals = [
+      for (final s in out.scamSignals)
+        if (!(known && byIdx[s.turnIdx]?.speakerId == out.userSpeakerId))
+          ScamSignal(category: s.category, turnIdx: s.turnIdx, quote: byIdx[s.turnIdx]?.textOriginal),
+    ];
+
+    db.execute(
+      'UPDATE call SET user_speaker_id = ?, speaker_confidence = ?, summary_en = ?, summary_is_draft = 0, recap_draft = ?, '
+      'scam_signals_json = ?, ingest_state = ?, proc_version = ? WHERE id = ?',
+      [
+        out.userSpeakerId, out.speakerConfidence, jsonEncode(out.summary), out.recapDraft, //
+        jsonEncode([for (final s in signals) s.toJson()]), IngestState.indexed.wire, procVersion, callId,
+      ],
+    );
+
+    store.refresher.refresh(call.personId);
+    _writeSearchText(call, writtenPassages);
+    return true;
+  });
+
+  /// Both digest attempts failed: keep the transcript searchable by its
+  /// original words and flag the Call "Needs reprocessing". [failedDigestVersion]
+  /// is stored as its proc_version, so the same digest is not tried again
+  /// until the digest version changes.
+  bool commitTranscriptOnly({
+    required int callId,
+    required int rev,
+    required List<Chunk> chunks,
+    String? failedDigestVersion,
+  }) => store.tx(() {
+    if (!isCurrent(callId, rev)) return false;
+    final db = store.m.db;
+    final call = store.calls.byId(callId)!;
+    final byIdx = {for (final t in store.calls.turns(callId)) t.idx: t};
+    db.execute("UPDATE turn SET speaker = 'unknown' WHERE call_id = ?", [callId]);
+    final writtenPassages = _writePassages(callId, call.personId, chunks, byIdx, const {});
+    db.execute('UPDATE call SET ingest_state = ?, proc_version = ? WHERE id = ?', [
+      IngestState.needsReprocessing.wire,
+      failedDigestVersion,
+      callId,
+    ]);
+    store.refresher.refresh(call.personId);
+    _writeSearchText(call, writtenPassages);
+    return true;
+  });
+
+  List<_WrittenPassage> _writePassages(
+    int callId,
+    int personId,
+    List<Chunk> chunks,
+    Map<int, TurnRow> byIdx,
+    Map<int, DigestPassage> digest,
+  ) {
+    final db = store.m.db;
+    db.execute('DELETE FROM passage WHERE call_id = ?', [callId]); // the trigger clears passage_fts
+    if (chunks.isEmpty) return const [];
+    final out = <_WrittenPassage>[];
+    final stmt = db.prepare(
+      'INSERT INTO passage(call_id, person_id, idx, turn_from, turn_to, t_start_ms, t_end_ms, text_original, rewrite_en, keywords_en) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+    try {
+      for (final c in chunks) {
+        final original = [
+          for (var i = c.turnFrom; i <= c.turnTo; i++)
+            if (byIdx[i] != null) byIdx[i]!.textOriginal,
+        ].join('\n');
+        final d = digest[c.idx];
+        final kw = d?.keywordsEn.join(' ');
+        stmt.execute([callId, personId, c.idx, c.turnFrom, c.turnTo, c.startMs, c.endMs, original, d?.rewriteEn, kw]);
+        out.add(_WrittenPassage(db.lastInsertRowId, c.idx, original, d?.rewriteEn, kw ?? ''));
+      }
+    } finally {
+      stmt.close();
+    }
+    return out;
+  }
+
+  void _writePromises(
+    CallRow c,
+    DigestOutput out,
+    bool speakersKnown,
+    int? Function(int turnIdx) passageOfTurn,
+    Map<int, List<int>> turnAmounts,
+  ) {
+    final db = store.m.db;
+    // One row per extraction key; two commitments in one turn by one side merge.
+    final merged = <String, DigestPromise>{};
+    for (final p in out.promises) {
+      final key = extractionKey(c.id, p.turnIdx, p.owedBy);
+      final prev = merged[key];
+      merged[key] = prev == null
+          ? p
+          : DigestPromise(
+              owedBy: p.owedBy,
+              what: '${prev.what}; ${p.what}',
+              turnIdx: p.turnIdx,
+              confidence: prev.confidence > p.confidence ? prev.confidence : p.confidence,
+              amountPaise: prev.amountPaise ?? p.amountPaise,
+              dueDate: prev.dueDate ?? p.dueDate,
+              duePhrase: prev.duePhrase ?? p.duePhrase,
+            );
+    }
+    final ids = <int>[];
+    for (final e in merged.entries) {
+      final p = e.value;
+      var amount = p.amountPaise;
+      // The model gave rupees where the same turn's amount says paise.
+      final said = turnAmounts[p.turnIdx] ?? const [];
+      if (amount != null && said.any((paise) => paise == amount! * 100)) amount = amount * 100;
+      final due = resolveDuePhrase(p.duePhrase, c.startedAt) ?? parseIsoDate(p.dueDate);
+      final dueAt = due == null ? null : endOfIstDayMs(due);
+      // Said again on a later call ("kal tak bhej dunga" twice): the open
+      // Promise from the earlier call stands, so it is not listed twice.
+      if (_openElsewhere(c, p.owedBy.wire, p.what, amount, dueAt)) continue;
+      db.execute(
+        'INSERT INTO promise(call_id, person_id, passage_id, turn_idx, owed_by, what, amount_paise, due_at, due_phrase, '
+        'confidence, needs_review, extraction_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
+        'ON CONFLICT(extraction_key) DO UPDATE SET passage_id = excluded.passage_id, turn_idx = excluded.turn_idx, '
+        'what = excluded.what, amount_paise = excluded.amount_paise, due_at = excluded.due_at, due_phrase = excluded.due_phrase, '
+        'confidence = excluded.confidence, '
+        'needs_review = CASE WHEN promise.user_confirmed = 1 THEN 0 ELSE excluded.needs_review END',
+        [
+          c.id, c.personId, passageOfTurn(p.turnIdx), p.turnIdx, p.owedBy.wire, p.what, amount, //
+          dueAt, p.duePhrase, p.confidence, speakersKnown ? 0 : 1, e.key,
+        ],
+      );
+      ids.add(db.select('SELECT id FROM promise WHERE extraction_key = ?', [e.key]).first['id'] as int);
+    }
+    // Promises from an earlier digest that this one no longer finds go, unless the User confirmed them.
+    final keep = ids.isEmpty ? '-1' : ids.join(',');
+    db.execute('DELETE FROM promise WHERE call_id = ? AND user_confirmed = 0 AND id NOT IN ($keep)', [c.id]);
+    for (final id in ids) {
+      syncTaskForPromise(db, id);
+    }
+  }
+
+  /// Whether this Person already has the same open Promise from another
+  /// Call: same side, same amount and due day, and the same words once case,
+  /// spaces and end punctuation are set aside.
+  bool _openElsewhere(CallRow c, String owedBy, String what, int? amount, int? dueAt) {
+    String norm(String s) => s.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').replaceAll(RegExp(r'[\s.!]+$'), '').trim();
+    final want = norm(what);
+    final rows = store.m.db.select(
+      "SELECT what FROM promise WHERE person_id = ? AND call_id <> ? AND status = 'open' AND owed_by = ? "
+      'AND amount_paise IS ? AND due_at IS ?',
+      [c.personId, c.id, owedBy, amount, dueAt],
+    );
+    return rows.any((r) => norm(r['what'] as String) == want);
+  }
+
+  /// Embedding text and passage_fts rows (rewrite, keywords, Person text,
+  /// original), written after the Person merge so the names are current. The
+  /// Person text of their older Passages is refreshed too (only for rows whose
+  /// person_text actually differs, avoiding unnecessary FTS5 re-indexing).
+  void _writeSearchText(CallRow call, List<_WrittenPassage> passages) {
+    final db = store.m.db;
+    final person = store.people.byId(call.personId)!;
+    final personText = passagePersonText(person);
+    final title = callTitle(person, call);
+    if (passages.isNotEmpty) {
+      final updEmbed = db.prepare('UPDATE passage SET embed_text = ? WHERE id = ?');
+      final insFts = db.prepare(
+        'INSERT INTO passage_fts(rowid, rewrite_en, keywords_en, person_text, text_original) VALUES (?, ?, ?, ?, ?)',
+      );
+      try {
+        for (final p in passages) {
+          if (p.rewriteEn != null) {
+            updEmbed.execute([
+              EmbedText.passage(callTitle: title, rewriteEn: p.rewriteEn!, keywords: p.keywordsEn),
+              p.id,
+            ]);
+          }
+          insFts.execute([p.id, p.rewriteEn ?? '', p.keywordsEn, personText, p.textOriginal]);
+        }
+      } finally {
+        updEmbed.close();
+        insFts.close();
+      }
+    }
+    refreshPassagePersonText(store.m, person, exceptCallId: call.id);
+  }
+
+  static String? _iso(DateTime? d) => d == null ? null : isoDate(d);
+}
+
+class _WrittenPassage {
+  const _WrittenPassage(this.id, this.idx, this.textOriginal, this.rewriteEn, this.keywordsEn);
+  final int id;
+  final int idx;
+  final String textOriginal;
+  final String? rewriteEn;
+  final String keywordsEn;
+}
+
+/// "Call with Raju (courier, unsaved), 3 Dec 2026, incoming"
+String callTitle(PersonRow person, CallRow call) {
+  final name = person.displayName?.isNotEmpty == true ? person.displayName! : 'an unsaved number';
+  final tags = [if (person.role != null) person.role!, person.isSavedContact ? 'saved' : 'unsaved'].join(', ');
+  final dir = switch (call.direction) {
+    CallDirection.incoming => 'incoming',
+    CallDirection.outgoing => 'outgoing',
+    CallDirection.missed => 'missed',
+  };
+  return 'Call with $name ($tags), ${formatLongDate(call.startedAt)}, $dir';
+}

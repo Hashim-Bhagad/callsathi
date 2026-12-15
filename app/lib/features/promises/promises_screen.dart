@@ -1,0 +1,120 @@
+import 'package:callsathi_core/callsathi_core.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../data/models.dart';
+import '../../data/providers.dart';
+import '../../theme/theme.dart';
+import '../../theme/tokens.dart';
+import '../../ui/common.dart';
+import '../../ui/format.dart';
+import '../../ui/trust.dart';
+import '../shell.dart';
+import 'promise_tile.dart';
+import '../../data/clock.dart';
+
+enum _Side { youOwe, owedToYou }
+
+/// Days on which the User promised something to 2 or more different People
+/// (user story 84). Returns day start ms -> Person names.
+Map<int, List<String>> findClashes(List<PromiseRow> promises) {
+  final byDay = <int, Set<String>>{};
+  for (final p in promises) {
+    if (p.owedBy != OwedBy.user || !p.isOpen || p.dueAt == null || p.isPossible) continue;
+    final d = DateTime.fromMillisecondsSinceEpoch(p.dueAt!);
+    final day = DateTime(d.year, d.month, d.day).millisecondsSinceEpoch;
+    (byDay[day] ??= {}).add(p.personName);
+  }
+  return {
+    for (final e in byDay.entries)
+      if (e.value.length >= 2) e.key: e.value.toList()..sort(),
+  };
+}
+
+class PromisesScreen extends ConsumerStatefulWidget {
+  const PromisesScreen({super.key});
+
+  @override
+  ConsumerState<PromisesScreen> createState() => _PromisesScreenState();
+}
+
+class _PromisesScreenState extends ConsumerState<PromisesScreen> {
+  _Side _side = _Side.youOwe;
+
+  @override
+  Widget build(BuildContext context) {
+    final all = ref.watch(openPromisesProvider);
+    final youOwe = all.where((p) => p.owedBy == OwedBy.user && !p.isPossible).toList();
+    final owed = all.where((p) => p.owedBy == OwedBy.other && !p.isPossible).toList();
+    final list = _side == _Side.youOwe ? youOwe : owed;
+    final clashes = findClashes(all);
+    final now = appNow().millisecondsSinceEpoch;
+    final overdue = list.where((p) => p.dueAt != null && p.dueAt! < now).length;
+    final next = list.where((p) => p.dueAt != null && p.dueAt! >= now).map((p) => p.dueAt!).fold<int?>(
+        null, (a, b) => a == null || b < a ? b : a);
+    final t = Theme.of(context).textTheme;
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Promises'), actions: const [SettingsAction(), SizedBox(width: 4)]),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 100),
+        children: [
+          // The counts live on the switch itself: one place to read them, one place to tap.
+          SegmentedButton<_Side>(
+            showSelectedIcon: false,
+            segments: [
+              ButtonSegment(value: _Side.youOwe, icon: const Icon(Icons.arrow_outward, size: 16), label: Text('You owe (${youOwe.length})')),
+              ButtonSegment(value: _Side.owedToYou, icon: const Icon(Icons.south_west, size: 16), label: Text('Owed to you (${owed.length})')),
+            ],
+            selected: {_side},
+            onSelectionChanged: (s) => setState(() => _side = s.first),
+          ),
+          if (_side == _Side.youOwe)
+            for (final e in clashes.entries) ...[
+              const SizedBox(height: 12),
+              InfoBanner(
+                icon: Icons.event_busy_outlined,
+                color: Palette.yellow400,
+                text: 'Possible clash: ${formatWeekday(e.key)} is promised to ${e.value.length} people '
+                    '(${e.value.join(', ')}).',
+              ),
+            ],
+          if (list.isNotEmpty && (overdue > 0 || next != null)) ...[
+            const SizedBox(height: 16),
+            Text(
+              [
+                if (overdue > 0) '$overdue overdue',
+                if (next != null) 'Next due ${formatDueDay(next)}',
+              ].join(' · '),
+              style: CsType.of(context).mono.copyWith(fontSize: 12, color: overdue > 0 ? Palette.paper : Palette.grey500),
+            ),
+          ],
+          const SizedBox(height: 8),
+          if (list.isEmpty)
+            EmptyState(
+              icon: Icons.handshake_outlined,
+              title: _side == _Side.youOwe ? 'You owe nothing right now' : 'Nobody owes you anything right now',
+              body: 'Promises from your calls show up here, next due first.',
+            )
+          else
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                child: Column(children: [
+                  for (final (i, p) in list.indexed) ...[
+                    if (i > 0) const Divider(),
+                    PromiseTile(key: ValueKey('promise-${p.id}'), promise: p, showPerson: true),
+                  ],
+                ]),
+              ),
+            ),
+          if (list.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text('Tap a chip to open the call where it was promised.', style: t.bodySmall),
+          ],
+        ],
+      ),
+    );
+  }
+}
+

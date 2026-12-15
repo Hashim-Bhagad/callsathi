@@ -1,0 +1,281 @@
+/// Person merge, profile text, person_fts and the Caller brief, all plain Dart
+/// (FINAL_PLAN 4.3). Rebuilt inside the ingest transaction after every Call.
+library;
+
+import 'dart:convert';
+
+import 'package:collection/collection.dart';
+
+import '../dto/live.dart';
+import '../ports/ports.dart';
+import 'database.dart';
+import 'models.dart';
+import 'tasks.dart';
+import 'values.dart';
+
+/// Lowest confidence at which an inferred role or organisation is used.
+const double roleConfidenceThreshold = 0.7;
+
+/// Entity `unit` markers for what the digest said about the Other party.
+abstract final class OtherPartyUnit {
+  /// Said or implied during the call.
+  static const said = 'other_party';
+
+  /// The Other party introduced themselves (the evidence turn is theirs).
+  static const selfIntro = 'other_party_self';
+}
+
+/// The Person words in each of their Passages' passage_fts `person_text`:
+/// name, role, organisation and aliases.
+String passagePersonText(PersonRow p) => [p.displayName, p.role, p.org, ...p.aliases].whereType<String>().join(' ');
+
+/// Rewrites `person_text` in passage_fts for every Passage of [personId],
+/// touching only rows whose text differs (each write re-indexes the row).
+/// [exceptCallId] skips one Call's Passages. Call inside a transaction.
+void refreshPassagePersonText(MemoryDatabase m, PersonRow p, {int? exceptCallId}) => m.db.execute(
+  'UPDATE passage_fts SET person_text = ?1 '
+  'WHERE rowid IN (SELECT id FROM passage WHERE person_id = ?2 AND call_id IS NOT ?3) '
+  'AND person_text IS NOT ?1',
+  [passagePersonText(p), p.id, exceptCallId],
+);
+
+class PersonRefresher {
+  PersonRefresher(this._m, this._clock);
+
+  final MemoryDatabase _m;
+  final Clock _clock;
+
+  PersonRow? load(int personId) {
+    final rows = _m.db.select('SELECT * FROM person WHERE id = ?', [personId]);
+    return rows.isEmpty ? null : PersonRow.fromRow(rows.first);
+  }
+
+  /// Recomputes stats, the merged name, role, org and aliases, profile_text,
+  /// the person_fts row and brief_json. Call inside a transaction.
+  void refresh(int personId) {
+    final before = load(personId);
+    if (before == null) return;
+    _refreshStats(personId);
+    _merge(before);
+    final p = load(personId)!;
+    final profile = profileTextFor(p);
+    final brief = buildBrief(p);
+    _m.db.execute('UPDATE person SET profile_text = ?, updated_at = ?, brief_json = ? WHERE id = ?', [
+      profile,
+      _clock.nowMs(),
+      jsonEncode(brief.toJson()),
+      personId,
+    ]);
+    _m.db.execute('DELETE FROM person_fts WHERE rowid = ?', [personId]);
+    _m.db.execute(
+      'INSERT INTO person_fts(rowid, display_name, role, org, aliases, profile_text) VALUES (?, ?, ?, ?, ?, ?)',
+      [personId, p.displayName ?? '', p.role ?? '', p.org ?? '', p.aliases.join(' '), profile],
+    );
+  }
+
+  void _refreshStats(int personId) {
+    // Provisional Calls (still ringing or never finalised) are not counted.
+    final row = _m.db.select(
+      'SELECT count(*) AS n, min(started_at) AS f, max(started_at) AS l '
+      'FROM call WHERE person_id = ? AND ended_at IS NOT NULL',
+      [personId],
+    ).first;
+    _m.db.execute('UPDATE person SET call_count = ?, first_call_at = ?, last_call_at = ? WHERE id = ?', [
+      row['n'],
+      row['f'],
+      row['l'],
+      personId,
+    ]);
+  }
+
+  void _merge(PersonRow p) {
+    final names = <({String text, double conf, String unit, int callId, int startedAt})>[];
+    final roles = <({String text, double conf, String unit, int callId, int startedAt})>[];
+    final orgs = <({String text, double conf, String unit, int callId, int startedAt})>[];
+    final wantRole = p.roleSource != 'user';
+
+    final rows = _m.db.select(
+      wantRole
+          ? "SELECT e.kind, e.raw_text, e.value_num, e.unit, c.id AS call_id, c.started_at FROM entity e "
+                "JOIN call c ON c.id = e.call_id WHERE c.person_id = ? AND e.kind IN ('name', 'role', 'org') "
+                'AND e.unit IN (?, ?) ORDER BY c.started_at, e.id'
+          : "SELECT e.kind, e.raw_text, e.value_num, e.unit, c.id AS call_id, c.started_at FROM entity e "
+                "JOIN call c ON c.id = e.call_id WHERE c.person_id = ? AND e.kind IN ('name', 'org') "
+                'AND e.unit IN (?, ?) ORDER BY c.started_at, e.id',
+      [p.id, OtherPartyUnit.said, OtherPartyUnit.selfIntro],
+    );
+    for (final r in rows) {
+      final text = _clean(r['raw_text'] as String);
+      if (text.isEmpty) continue;
+      final conf = (r['value_num'] as num?)?.toDouble() ?? 0;
+      final entry = (
+        text: text,
+        conf: conf,
+        unit: r['unit'] as String,
+        callId: r['call_id'] as int,
+        startedAt: r['started_at'] as int,
+      );
+      switch (r['kind'] as String) {
+        case 'name':
+          names.add(entry);
+        case 'role':
+          if (conf >= roleConfidenceThreshold) roles.add(entry);
+        case 'org':
+          if (conf >= roleConfidenceThreshold) orgs.add(entry);
+      }
+    }
+
+    final groups = groupBy(names, (n) => n.text.toLowerCase());
+
+    String? name = p.displayName;
+    double? nameConf = p.nameConfidence;
+    String? evidence = p.nameEvidence;
+    if (p.nameSource == 'inferred' && groups.isNotEmpty) {
+      // Most frequent name said (by number of Calls); ties go to the latest.
+      final best = groups.entries.reduce((a, b) {
+        final ca = a.value.map((n) => n.callId).toSet().length, cb = b.value.map((n) => n.callId).toSet().length;
+        if (ca != cb) return ca > cb ? a : b;
+        return a.value.last.startedAt >= b.value.last.startedAt ? a : b;
+      });
+      name = best.value.last.text;
+      nameConf = best.value.map((n) => n.conf).max;
+      if (best.value.any((n) => n.unit == OtherPartyUnit.selfIntro)) {
+        evidence = 'self_intro';
+      } else if (best.value.map((n) => n.callId).toSet().length >= 2) {
+        evidence = 'agreeing_calls';
+      } else {
+        evidence = null;
+      }
+    }
+
+    final aliases = <String>{
+      for (final g in groups.values)
+        if (g.last.text.toLowerCase() != (name ?? '').toLowerCase()) g.last.text,
+    }.toList()..sort();
+
+    var role = p.role, roleConf = p.roleConfidence;
+    if (wantRole && roles.isNotEmpty) {
+      role = roles.last.text.toLowerCase();
+      roleConf = roles.last.conf;
+    }
+    final org = orgs.isNotEmpty ? orgs.last.text : p.org;
+
+    _m.db.execute(
+      'UPDATE person SET display_name = ?, name_confidence = ?, name_evidence = ?, aliases_json = ?, role = ?, '
+      "role_confidence = ?, role_source = CASE WHEN role_source = 'user' THEN 'user' WHEN ? IS NULL THEN role_source "
+      "ELSE 'inferred' END, org = ? WHERE id = ?",
+      [name, nameConf, evidence, jsonEncode(aliases), role, roleConf, role, org, p.id],
+    );
+  }
+
+  /// "Raju, courier, unsaved. Works with BlueDart. Also called Raju bhai. 2 calls, last on Dec 3."
+  String profileTextFor(PersonRow p) {
+    final b = StringBuffer(p.displayName?.isNotEmpty == true ? p.displayName! : 'Unsaved number');
+    if (p.role != null) b.write(', ${p.role}');
+    b.write(p.isSavedContact ? ', saved contact.' : ', unsaved.');
+    if (p.org != null) b.write(' Works with ${p.org}.');
+    if (p.aliases.isNotEmpty) b.write(' Also called ${p.aliases.join(', ')}.');
+    if (p.callCount > 0) {
+      b.write(' ${p.callCount} ${p.callCount == 1 ? 'call' : 'calls'}');
+      if (p.lastCallAt != null) b.write(', last on ${formatDay(p.lastCallAt!)}');
+      b.write('.');
+    }
+    return b.toString();
+  }
+
+  /// The Caller brief for [p] (FINAL_PLAN 2.1).
+  CallerBrief buildBrief(PersonRow p) {
+    final name = p.displayName;
+    final hasName = name != null && name.isNotEmpty;
+    final nameAndRole = hasName ? (p.role == null ? name : '$name, ${p.role}') : null;
+    final BriefKind kind;
+    final String title;
+    if (hasName && (p.isSavedContact || p.nameSource == 'user')) {
+      kind = BriefKind.known;
+      title = nameAndRole!;
+    } else if (hasName && p.nameEvidence != null) {
+      kind = BriefKind.probably;
+      title = 'Probably: $nameAndRole';
+    } else if (p.callCount == 0) {
+      // Only a provisional Call so far: still a brand-new number.
+      kind = BriefKind.newNumber;
+      title = 'New number';
+    } else {
+      kind = BriefKind.known;
+      title = p.role == null ? 'Unsaved number' : 'Unsaved number, ${p.role}';
+    }
+    final subtitle = p.callCount == 0
+        ? null
+        : '${p.callCount} ${p.callCount == 1 ? 'call' : 'calls'}'
+              '${p.lastCallAt == null ? '' : ', last on ${formatDay(p.lastCallAt!)}'}';
+
+    String? lastCallLine;
+    final last = _m.db.select(
+      'SELECT started_at, summary_en FROM call WHERE person_id = ? AND summary_en IS NOT NULL '
+      'ORDER BY started_at DESC LIMIT 1',
+      [p.id],
+    );
+    if (last.isNotEmpty) {
+      final lines = [for (final s in jsonDecode(last.first['summary_en'] as String) as List) s as String];
+      final what = lines.length > 1 ? lines[1] : (lines.isEmpty ? null : lines.first);
+      if (what != null) lastCallLine = '${formatDay(last.first['started_at'] as int)}: $what';
+    }
+
+    final promises = _m.db.select(
+      "SELECT owed_by, what, due_at FROM promise WHERE person_id = ? AND status = 'open' "
+      'AND (confidence >= ? OR user_confirmed = 1) ORDER BY due_at IS NULL, due_at, id',
+      [p.id, firmPromiseConfidence],
+    );
+    String line(Map<String, Object?> r) =>
+        r['due_at'] == null ? r['what'] as String : '${r['what']}, by ${formatDay(r['due_at'] as int)}';
+
+    String? lastAmountLine;
+    final amount = _m.db.select(
+      "SELECT e.value_num, c.started_at FROM entity e JOIN call c ON c.id = e.call_id WHERE c.person_id = ? "
+      "AND e.kind = 'amount' AND e.unit = 'paise' AND e.value_num IS NOT NULL ORDER BY c.started_at DESC, e.id DESC LIMIT 1",
+      [p.id],
+    );
+    if (amount.isNotEmpty) {
+      lastAmountLine =
+          '${formatRupees((amount.first['value_num'] as num).round())} on '
+          '${formatDay(amount.first['started_at'] as int)}';
+    }
+
+    return CallerBrief(
+      kind: kind,
+      personId: p.id,
+      title: title,
+      subtitle: subtitle,
+      lastCallLine: lastCallLine,
+      youOwe: [
+        for (final r in promises)
+          if (r['owed_by'] == 'user') line(r),
+      ].take(3).toList(),
+      owedToYou: [
+        for (final r in promises)
+          if (r['owed_by'] == 'other') line(r),
+      ].take(3).toList(),
+      lastAmountLine: lastAmountLine,
+      callCount: p.callCount,
+      lastCallAtMs: p.lastCallAt,
+      isSavedContact: p.isSavedContact,
+    );
+  }
+
+  static String _clean(String s) => s.trim().replaceAll(RegExp(r'\s+'), ' ');
+}
+
+/// Ring-time lookup: one indexed read on `person_phone`, no model call.
+///
+/// Run the Private gate BEFORE this. For a Saved contact with no Memory yet,
+/// pass [contact] so the brief shows their name instead of "New number".
+CallerBrief briefForNumber(MemoryDatabase m, String number, {SavedContactInfo? contact}) {
+  final rows = m.db.select(
+    'SELECT p.brief_json FROM person_phone pp JOIN person p ON p.id = pp.person_id WHERE pp.e164 = ?',
+    [normaliseOrRaw(number)],
+  );
+  final json = rows.isEmpty ? null : rows.first['brief_json'] as String?;
+  if (json != null) return CallerBrief.fromJson((jsonDecode(json) as Map).cast());
+  if (contact != null) return CallerBrief(kind: BriefKind.known, title: contact.displayName, isSavedContact: true);
+  return CallerBrief.newNumber;
+}

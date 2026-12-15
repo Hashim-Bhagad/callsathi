@@ -1,0 +1,193 @@
+import 'package:callsathi_core/ask.dart' show chooseVectorIndex;
+import 'package:callsathi_core/brain.dart';
+import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart';
+import 'package:callsathi_core/trust.dart' show ModelThresholds, TrustPolicy;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../data/api_keys.dart';
+import '../data/cloud_clients.dart';
+import '../data/memory_repo.dart' show MemoryRepo;
+import '../data/providers.dart' show ProfileKeys, sarvamLanguageCode;
+import '../platform/adapters/call_log_source.dart';
+import '../platform/adapters/connectivity.dart';
+import '../platform/adapters/contacts_source.dart';
+import '../platform/adapters/model_switch.dart';
+import '../platform/adapters/notifier.dart';
+import '../platform/adapters/overlay_sink.dart';
+import '../platform/adapters/recording_source.dart';
+import '../platform/adapters/secret_store.dart';
+import '../platform/adapters/sms_gateway.dart';
+import '../platform/adapters/vault_stt.dart';
+import '../platform/adapters/widget_refresher.dart';
+import '../platform/audio_vault.dart';
+import '../platform/phone_numbers.dart';
+import '../platform/storage.dart';
+import 'guard_brain.dart';
+import 'mic_capture.dart';
+import 'speaker_watch.dart';
+
+/// Construct all resources in the Guard engine. Failure to load encrypted
+/// Memory or its privacy key must leave the mic completely unbound.
+Future<GuardBrain> createGuardBrain({
+  required OverlayWindowSink overlay,
+  required void Function(Map<String, Object?>) sendToApp,
+  required Log log,
+}) async {
+  final secrets = KeystoreSecretStore();
+  final db = await openMemoryDatabase(secrets);
+  DeviceConnectivity? network;
+  FireworksClient? fireworks;
+  SarvamBatchClient? batch;
+  Future<void> close() async {
+    fireworks?.close();
+    batch?.close();
+    try {
+      await network?.dispose();
+    } finally {
+      db.close();
+    }
+  }
+
+  try {
+    final gate = await PrivateGate.open(db, secrets);
+    final store = MemoryStore(db, gate: gate);
+    final prefs = await SharedPreferences.getInstance();
+    overlay.selection = () => OverlayPath.selected(prefs);
+    final connectivity = network = DeviceConnectivity();
+    final client = fireworks = CloudClients.fireworks();
+    final stt = batch = CloudClients.sarvamBatch();
+    final llm = ApiKeys.hasFireworks ? client : _UnavailableLlm();
+    RealtimeTranscriber realtime() {
+      if (!ApiKeys.hasSarvam) throw StateError('Transcription unavailable');
+      return CloudClients.sarvamRealtime(clock: store.clock, log: log);
+    }
+
+    final pipeline = AfterCallPipeline(
+      store: store,
+      recordings: _GuardRecordings(prefs),
+      stt: VaultStt(stt, AudioVault.device),
+      files: AudioVault.device,
+      llm: llm,
+      embeddings: CloudClients.embeddings(client),
+      vectors: await chooseVectorIndex(db, forceBlob: ApiKeys.forceBlobIndex, log: log),
+      connectivity: _IngestConnectivity(connectivity, prefs),
+      notifier: LocalNotifier(),
+      widget: HomeScreenWidgetRefresher(),
+      log: log,
+    );
+    final guard = GuardBrain(
+      pipeline: pipeline,
+      scheduler: SystemScheduler(),
+      contacts: DeviceContactsSource(),
+      callLog: DeviceCallLogSource(),
+      files: VaultCaptureFiles(AudioVault.device),
+      voiceGuard: SlowModelSwitch.onnx(log: log),
+      realtimeFactory: realtime,
+      llm: llm,
+      sms: TelephonySmsGateway(),
+      overlay: overlay,
+      connectivity: connectivity,
+      settings: guardSettings(prefs, db),
+      readSettings: () async {
+        // The app writes the legacy SharedPreferences store in its engine.
+        await prefs.reload();
+        return guardSettings(prefs, db);
+      },
+      pcm: GuardPcmSource(prefs),
+      speaker: SpeakerWatch(),
+      sendToApp: sendToApp,
+      log: log,
+      closeResources: close,
+      sendToOverlay: overlay.sendExtra,
+    );
+    overlay.scope = () => (token: guard.token, challengeId: guard.challengeId, pitchMode: guard.pitchMode);
+    return guard;
+  } catch (_) {
+    await close();
+    rethrow;
+  }
+}
+
+GuardSettings guardSettings(SharedPreferences prefs, MemoryDatabase db) {
+  final language = sarvamLanguageCode(prefs.getString(ProfileKeys.language) ?? '');
+  final profile = UserProfile(
+    name: prefs.getString(ProfileKeys.name),
+    languageCode: language,
+    businessTerms: prefs.getStringList(ProfileKeys.terms) ?? const [],
+  );
+  return (
+    recordingAllowed: prefs.getBool(ProfileKeys.recordingOptIn) ?? false,
+    brain: BrainSettings(
+      userName: profile.name ?? '',
+      emergencyContactE164: toE164(prefs.getString(ProfileKeys.emergencyE164)),
+      languageCode: profile.languageCode,
+      livenessLanguage: language.split('-').first,
+      keyterms: buildKeyterms(db, profile),
+      policy: _policy(db),
+      allowSavedOptIn: true,
+      // Tier 2 every 20 s (FINAL_PLAN 6.2). TrustSession runs it only on a
+      // streamed call with an Unsaved person; its replies also fill the chips.
+      periodicConfirm: true,
+      pitchMode: prefs.getBool(ProfileKeys.pitchMode) ?? false,
+    ),
+  );
+}
+
+TrustPolicy _policy(MemoryDatabase db) {
+  var policy = TrustPolicy.seed;
+  try {
+    policy = TrustPolicy.decode(db.getMeta(TrustPolicy.metaKey));
+    for (final entry in MemoryRepo(db).policyOverrides().entries) {
+      final thresholds = ModelThresholds.fromJson((entry.value as Map).cast<String, Object?>());
+      policy = policy.withModel(entry.key, thresholds);
+    }
+  } on FormatException {
+    // Keep the last valid policy when a Debug override is out of range.
+  } on TypeError {
+    // Ignore malformed Debug settings.
+  }
+  return policy;
+}
+
+/// Leave remote work queued without either key. Recording discovery and
+/// cleanup still run locally, and Sarvam live needs only its own key.
+class _IngestConnectivity implements Connectivity {
+  _IngestConnectivity(this.network, this.prefs);
+  final Connectivity network;
+  final SharedPreferences prefs;
+  @override
+  bool get isOnline =>
+      ApiKeys.hasFireworks &&
+      ApiKeys.hasSarvam &&
+      prefs.getBool(ProfileKeys.recordingOptIn) == true &&
+      network.isOnline;
+  @override
+  Stream<bool> get changes => network.changes.map((_) => isOnline);
+}
+
+class _GuardRecordings extends DeviceRecordingSource {
+  _GuardRecordings(this.settings);
+  final SharedPreferences settings;
+  @override
+  Future<List<RecordingCandidate>> query({required int fromMs, required int toMs}) async {
+    await settings.reload();
+    if (settings.getBool(ProfileKeys.recordingOptIn) != true) return const [];
+    return super.query(fromMs: fromMs, toMs: toMs);
+  }
+}
+
+class _UnavailableLlm implements LlmClient {
+  @override
+  Future<ChatResult> chat({
+    required String model,
+    required List<Map<String, dynamic>> messages,
+    List<Map<String, dynamic>>? tools,
+    Map<String, dynamic>? jsonSchema,
+    String schemaName = 'output',
+    double temperature = 0.2,
+    int? maxTokens,
+    String? reasoningEffort,
+    Duration? timeout,
+  }) async => throw ApiError(0, 'Confirmation unavailable');
+}

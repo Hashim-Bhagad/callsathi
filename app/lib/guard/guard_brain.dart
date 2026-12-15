@@ -1,0 +1,430 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:callsathi_core/ask.dart' show AgentBudget, AskOutcome, AskService;
+import 'package:callsathi_core/brain.dart';
+import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart' show AfterCallPipeline, PersonLifecycle, RetentionResult;
+
+import '../overlay/overlay_protocol.dart';
+import '../platform/audio_vault.dart';
+import 'guard_protocol.dart';
+import 'mic_capture.dart';
+import 'speaker_watch.dart';
+
+typedef GuardSettings = ({BrainSettings brain, bool recordingAllowed});
+
+/// One instance per foreground engine. The core serialises mic commands,
+/// owns the phone state machine, and presents live views through OverlaySink.
+class GuardBrain implements CaptureControl {
+  GuardBrain({
+    required AfterCallPipeline pipeline,
+    required BrainScheduler scheduler,
+    required ContactsSource contacts,
+    required CallLogSource callLog,
+    required CaptureFiles files,
+    required VoiceGuardEngine voiceGuard,
+    required RealtimeFactory realtimeFactory,
+    required LlmClient llm,
+    required SmsGateway sms,
+    required OverlaySink overlay,
+    required Connectivity connectivity,
+    required GuardSettings settings,
+    required this.readSettings,
+    required this.pcm,
+    required this.speaker,
+    required this.sendToApp,
+    this.log = const NullLog(),
+    this.closeResources,
+    this.sendToOverlay,
+  }) : _settings = settings,
+       _clock = pipeline.store.clock,
+       _pipeline = pipeline {
+    _replay = ReplaySandbox(clock: _clock, realtimeFactory: realtimeFactory, llm: llm);
+    _brain = CallBrain(
+      memory: pipeline.store,
+      scheduler: scheduler,
+      contacts: contacts,
+      callLog: callLog,
+      capture: this,
+      files: files,
+      voiceGuard: voiceGuard,
+      realtimeFactory: () {
+        if (!_settings.recordingAllowed) throw const CaptureDeclined();
+        return realtimeFactory();
+      },
+      llm: llm,
+      sms: sms,
+      overlay: overlay,
+      connectivity: connectivity,
+      settings: settings.brain,
+      afterCall: pipeline,
+      // SPEC story 63: a Draft summary from the live text, replaced by the full one.
+      liveDraft: LiveDraftSummarizer(llm, log: log),
+      replay: _replay,
+      log: log,
+    );
+    // Covers provisional calls, reconciliation, trust events and every
+    // ingestion commit. The replay database has no listener.
+    _commits = pipeline.store.m.db.commits.listen((_) => _changed());
+  }
+
+  final Future<GuardSettings> Function() readSettings;
+  final PcmSource pcm;
+  final SpeakerWatch speaker;
+  final void Function(Map<String, Object?>) sendToApp;
+  final Log log;
+  final Future<void> Function()? closeResources;
+
+  /// Extra Guard -> overlay messages (Quick answer). Sent only while shown.
+  final void Function(Map<String, Object?>)? sendToOverlay;
+  final AfterCallPipeline _pipeline;
+  AskService? _ask;
+  String? _quickAnswering;
+
+  /// Pitch mode is on, so the overlay offers Quick answer.
+  bool get pitchMode => _settings.brain.pitchMode;
+
+  /// Ask over the Guard's own Memory connection, with the 5 s Quick answer
+  /// budget. Built on first use.
+  AskService get _quickAsk => _ask ??= AskService(
+    db: _pipeline.store.m,
+    index: _pipeline.vectors,
+    embeddings: _pipeline.embeddings,
+    llm: _brain.llm,
+    connectivity: _brain.connectivity,
+    clock: _clock,
+    log: log,
+    budget: const AgentBudget(fallbackAfter: Duration(seconds: 4), hardLimit: Duration(seconds: 5)),
+  );
+  final Clock _clock;
+  late final ReplaySandbox _replay;
+  late final CallBrain _brain;
+  late final StreamSubscription<void> _commits;
+  GuardSettings _settings;
+  StreamSubscription<Uint8List>? _frames;
+  (String, int)? _capture;
+  bool _disposed = false;
+  Future<void> _settingsRead = Future.value();
+  Future<void> _stopping = Future.value();
+  int _phoneRevision = 0;
+  int _lastNotice = -1000;
+  void Function()? _cancelNotice;
+
+  String? get token => _brain.token;
+  int? get challengeId => _brain.challengeId;
+
+  Future<void> startGuard(PhoneSnapshot? snapshot) async {
+    await _brain.start(currentPhoneState: snapshot);
+    // A sweep the app asked for while the Guard was still starting is lost,
+    // so the Guard sweeps once at start too (still at most once an hour).
+    unawaited(
+      _sweep(throttled: false).then<void>(
+        (_) {},
+        onError: (Object e) => log.log('Retention', LogLevel.warn, 'retention sweep failed: ${e.runtimeType}'),
+      ),
+    );
+  }
+
+  void _changed() {
+    if (_disposed || _cancelNotice != null) return;
+    final now = _brain.scheduler.elapsedMs();
+    final remaining = _lastNotice + 1000 - now;
+    if (remaining > 0) {
+      _cancelNotice = _brain.scheduler.schedule(Duration(milliseconds: remaining), () {
+        _cancelNotice = null;
+        _changed();
+      });
+      return;
+    }
+    _lastNotice = now;
+    sendToApp({GuardMsg.type: GuardMsg.memoryChanged});
+  }
+
+  void onCallEvent(CallEvent event) {
+    if (_disposed) return;
+    _phoneRevision++;
+    _brain.onCallEvent(event);
+  }
+
+  @override
+  Future<void> start({required String token, required int audioEpoch}) async {
+    final id = (token, audioEpoch);
+    bool current() =>
+        !_disposed && _brain.phase == BrainPhase.active && _brain.token == token && _brain.audioEpoch == audioEpoch;
+    await _stopping;
+    await _reload();
+    if (!current()) return;
+    // Profile I/O yielded. Revalidate the DB gate immediately before
+    // requesting the hardware in case the app just erased this Person.
+    _brain.onCommand(const PrivacyChanged());
+    if (!current()) return;
+    if (!_settings.recordingAllowed) throw const CaptureDeclined();
+    try {
+      // Do not publish the capture until the recorder finishes opening.
+      // A revocation during start must stop it *after* it actually opens.
+      final stream = await pcm.start();
+      _capture = id;
+      if (!current() || !_settings.recordingAllowed) {
+        await stop(token: token, audioEpoch: audioEpoch);
+        return;
+      }
+      speaker.start((on) {
+        if (_capture == id && current()) {
+          _brain.onCallEvent(CallEvent.speaker(on: on, tsMs: _clock.nowMs()));
+        }
+      });
+      _frames = stream.listen(
+        (chunk) {
+          final at = _clock.nowMs();
+          if (!current() || _capture != id || !_settings.recordingAllowed) return;
+          _brain.onPcm(chunk, token: token, audioEpoch: audioEpoch, capturedAtMs: at);
+        },
+        onError: (Object _) {
+          log.log('Guard', LogLevel.warn, 'Microphone stream failed');
+        },
+        onDone: () {
+          if (_capture == id) {
+            _frames = null;
+            _reportMic();
+          }
+        },
+      );
+      _reportMic();
+    } catch (_) {
+      _capture = id;
+      await stop(token: token, audioEpoch: audioEpoch);
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> stop({required String token, required int audioEpoch}) {
+    if (_capture != (token, audioEpoch)) return _stopping;
+    _capture = null;
+    return _stopping = _releaseMic();
+  }
+
+  void _reportMic() {
+    if (pcm case GuardPcmSource source) {
+      try {
+        sendToApp({GuardMsg.type: GuardMsg.micStatus, 'source': _frames == null ? null : source.active?.label});
+      } catch (_) {
+        // Closing Debug or the app must never interrupt capture or release.
+      }
+    }
+  }
+
+  Future<void> _releaseMic() async {
+    speaker.stop();
+    final frames = _frames;
+    _frames = null;
+    _reportMic();
+    try {
+      try {
+        await frames?.cancel();
+      } finally {
+        await pcm.stop();
+      }
+    } catch (_) {
+      log.log('Guard', LogLevel.warn, 'Microphone shutdown failed');
+    }
+  }
+
+  // Preferences are cached per engine. Serialize reloads so an older
+  // read never overwrites a more recent opt-out.
+  Future<void> _reload() {
+    final read = _settingsRead.then((_) => _applySettings());
+    _settingsRead = read.catchError((Object _) {});
+    return read;
+  }
+
+  Future<void> _applySettings() async {
+    if (_disposed) return;
+    final next = await readSettings();
+    if (_disposed) return;
+    _settings = next;
+    _brain.onCommand(SettingsChanged(next.brain));
+    final id = _capture;
+    if (!next.recordingAllowed && id != null) {
+      await stop(token: id.$1, audioEpoch: id.$2);
+    }
+  }
+
+  void onSms(SmsSignal signal) => _brain.onSms(signal);
+
+  Future<void> onAppMessage(Map<String, Object?> msg) async {
+    if (_disposed) return;
+    try {
+      switch (msg[GuardMsg.type]) {
+        case GuardMsg.appOpened:
+          _brain.onCommand(const AppOpened());
+          _brain.onCommand(const PrivacyChanged());
+          await _reload();
+        case GuardMsg.privacyChanged:
+          _brain.onCommand(const PrivacyChanged());
+          await _reload();
+        case GuardMsg.micStatus:
+          _reportMic();
+        case GuardMsg.settingsChanged:
+          await _reload();
+        case GuardMsg.sweepRetention:
+          await sweepRetention();
+        case GuardMsg.replay:
+          final path = msg[GuardMsg.replayPath];
+          if (path is! String || path.isEmpty) return;
+          try {
+            if (_brain.phase != BrainPhase.idle) return;
+            final revision = _phoneRevision;
+            await _reload();
+            if (_disposed || revision != _phoneRevision) return;
+            final wav = await File(path).readAsBytes();
+            if (_disposed || revision != _phoneRevision || _brain.phase != BrainPhase.idle) return;
+            // Fictional NANP 555 number. ReplaySandbox owns its own DB and SMS.
+            _brain.replayWav(wav, e164: '+12025550100');
+          } finally {
+            await AudioVault.device.releaseImport(path);
+          }
+        default:
+          onAction(msg);
+      }
+    } catch (_) {
+      log.log('Guard', LogLevel.warn, 'Guard request unavailable');
+    }
+  }
+
+  void onAction(Map<String, Object?> msg) {
+    final token = msg['token'];
+    if (token is! String || token.isEmpty) return;
+    switch (msg['action'] ?? msg[GuardMsg.type]) {
+      case OverlayActions.startLiveCheck || OverlayActions.startLiveness:
+        _brain.onCommand(StartLiveCheck(token));
+      case OverlayActions.checkWhatTheyAreSaying:
+        _brain.onCommand(CheckWhatTheyAreSaying(token));
+      case OverlayActions.quickAnswer:
+        unawaited(quickAnswer(token));
+      case OverlayActions.saveChip:
+        final data = msg['data'];
+        if (data is Map) saveChip(token, data.cast<String, Object?>());
+      case OverlayActions.livenessResult || 'submitManualLiveness':
+        final challenge = msg['challengeId'];
+        final data = msg['data'];
+        final repeated = data is Map ? data['passed'] : msg['repeated'];
+        if (challenge is int && repeated is bool) {
+          _brain.onCommand(SubmitManualLiveness(token, challengeId: challenge, repeated: repeated));
+        }
+    }
+  }
+
+  /// When [sweepRetention] last ran (monotonic scheduler ms).
+  int? _lastSweepMs;
+
+  /// App open asks for this: deletes audio past its 30 days unless pinned,
+  /// and unpinned Proof clips of expired calls, on the Guard's own Memory
+  /// connection (the brain writes call data; the app engine only writes User
+  /// actions). At most once an hour, and never during a call. The commit
+  /// listener tells the app to re-read. Null when skipped.
+  Future<RetentionResult?> sweepRetention() => _sweep(throttled: true);
+
+  /// [throttled] false: the one sweep at Guard start, which does not use up
+  /// the app's hourly turn.
+  Future<RetentionResult?> _sweep({required bool throttled}) async {
+    if (_disposed || _brain.phase != BrainPhase.idle) return null;
+    if (throttled) {
+      final now = _brain.scheduler.elapsedMs();
+      final last = _lastSweepMs;
+      if (last != null && now - last < const Duration(hours: 1).inMilliseconds) return null;
+      _lastSweepMs = now;
+    }
+    final r = await PersonLifecycle(
+      store: _pipeline.store,
+      files: _pipeline.files,
+      vectors: _pipeline.vectors,
+      widget: _pipeline.widget,
+      log: log,
+    ).sweepRetention();
+    log.log('Retention', LogLevel.info, 'retention sweep: ${r.audioDeleted} audio, ${r.clipsDeleted} clips deleted');
+    return r;
+  }
+
+  /// A detail chip ("₹12,000", "Friday") tapped on the overlay: kept as a
+  /// chip Note on the live call and its Person, once.
+  void saveChip(String token, Map<String, Object?> data) {
+    // The label adds the day to a relative date ("kal · 16 Dec").
+    final label = data['label'];
+    final raw = label is String && label.trim().isNotEmpty ? label : data['rawText'];
+    if (_disposed || raw is! String || raw.trim().isEmpty) return;
+    final live = _brain.liveCallFor(token);
+    if (live == null) return;
+    final kind = data['kind'];
+    final title = kind is String && kind.isNotEmpty
+        ? '${kind[0].toUpperCase()}${kind.substring(1)} from the call'
+        : null;
+    final store = _pipeline.store;
+    try {
+      final dupe = store.m.db.select("SELECT 1 FROM note WHERE kind = 'chip' AND call_id = ? AND body = ?", [
+        live.callId,
+        raw.trim(),
+      ]);
+      if (dupe.isNotEmpty) return;
+      store.notes.create(kind: 'chip', body: raw.trim(), title: title, personId: live.personId, callId: live.callId);
+    } on Object catch (e) {
+      log.log('Guard', LogLevel.warn, 'chip not saved: ${e.runtimeType}');
+    }
+  }
+
+  /// Pitch mode "Quick answer": Ask on the caller's latest words, bound to
+  /// their Person, within 5 s. One at a time; a late answer for an ended or
+  /// different call is dropped.
+  Future<void> quickAnswer(String token) async {
+    if (_disposed || _quickAnswering == token) return;
+    void send(QuickAnswerView v) {
+      if (_disposed || _brain.token != token) return;
+      sendToOverlay?.call({OverlayMsg.type: OverlayMsg.quickAnswer, 'token': token, 'answer': v.toJson()});
+    }
+
+    final query = _brain.quickAnswerQuery(token);
+    if (query == null || !_brain.connectivity.isOnline) {
+      send(const QuickAnswerView(QuickAnswerState.unavailable));
+      return;
+    }
+    _quickAnswering = token;
+    send(const QuickAnswerView(QuickAnswerState.working));
+    try {
+      final a = await _quickAsk.ask(query.question, personId: query.personId).answer;
+      send(
+        a.outcome == AskOutcome.answered
+            ? QuickAnswerView(QuickAnswerState.answered, text: a.text, source: a.citations.firstOrNull?.label)
+            : const QuickAnswerView(QuickAnswerState.notFound),
+      );
+    } catch (_) {
+      log.log('Guard', LogLevel.warn, 'Quick answer unavailable');
+      send(const QuickAnswerView(QuickAnswerState.unavailable));
+    } finally {
+      if (_quickAnswering == token) _quickAnswering = null;
+    }
+  }
+
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    _cancelNotice?.call();
+    await _commits.cancel();
+    try {
+      await _brain.dispose();
+      await _settingsRead;
+      await _stopping;
+      // Join an already running ingest before closing its SQLite connection.
+      // The disposed brain will never start a new drain.
+      await _brain.drainDueJobs();
+    } finally {
+      _replay.close();
+      try {
+        await pcm.dispose();
+      } finally {
+        await closeResources?.call();
+      }
+    }
+  }
+}

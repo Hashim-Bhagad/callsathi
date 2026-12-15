@@ -1,0 +1,12 @@
+/// Every live side effect requires a current, identified, non-Private session,
+/// and every persistent asynchronous result requires a surviving Call with
+/// the expected identity and revision.
+library;
+
+export 'src/brain/brain.dart' show CallBrain;
+export 'src/brain/session.dart' show BrainPhase;
+export 'src/brain/capture_files.dart' show IoCaptureFiles;
+export 'src/ingest/live_draft.dart' show LiveDraftSummarizer;
+export 'src/brain/ports.dart';
+export 'src/brain/replay.dart' show ReplaySandbox, ReplaySmsGateway;
+export 'src/trust/otp_shield.dart' show SmsSignal;

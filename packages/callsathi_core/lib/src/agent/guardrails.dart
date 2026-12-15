@@ -1,0 +1,467 @@
+/// Citation and number guardrails (FINAL_PLAN 5.4).
+///
+/// 1. The model cites `[[p:ID]]` (Passages) or `[[n:ID]]` (Note sections).
+/// 2. Ids not in this turn's tool results are dropped.
+/// 3. No surviving citation means no answer.
+/// 4. Every number must appear in a cited Passage's text or entities (or its
+///    Promise, or its Call date); otherwise it is tagged unverified.
+/// Chips carry the Person, date and offset, and quotes come from
+/// `text_original` only.
+library;
+
+export '../memory/ask_history.dart' show noteLabels;
+
+import '../memory/ask_history.dart' show noteLabels;
+import '../memory/database.dart';
+import '../retrieval/call_search.dart';
+import '../retrieval/models.dart';
+import '../retrieval/models.dart' as labels show offsetLabel;
+import 'tools.dart';
+
+enum CitationKind { passage, note }
+
+/// A citation chip: "Raju · 3 Dec · 02:14". Tapping opens Call detail and
+/// plays from [seekMs] (one second before the Passage).
+class CitationChip {
+  const CitationChip({
+    required this.kind,
+    required this.id,
+    required this.label,
+    this.callId,
+    this.personId,
+    this.personName,
+    this.dateLabel,
+    this.offsetLabel,
+    this.tStartMs,
+    this.quoteOriginal,
+  });
+
+  final CitationKind kind;
+
+  /// Passage id or Note section id.
+  final int id;
+  final String label;
+  final int? callId;
+  final int? personId;
+  final String? personName;
+  final String? dateLabel;
+  final String? offsetLabel;
+  final int? tStartMs;
+
+  /// The Passage's `text_original` (never the English rewrite).
+  final String? quoteOriginal;
+
+  int? get seekMs => tStartMs == null ? null : (tStartMs! > 1000 ? tStartMs! - 1000 : 0);
+
+  /// [atMs] moves the chip from the Passage start to the turn inside it
+  /// that says the claim (see [AnswerGuard.check]).
+  factory CitationChip.fromPassage(PassageHit h, {int? atMs}) {
+    final t = atMs ?? h.tStartMs;
+    return CitationChip(
+      kind: CitationKind.passage,
+      id: h.passageId,
+      label: citationLabel(h.personName, h.callStartedAt, t),
+      callId: h.callId,
+      personId: h.personId,
+      personName: h.personName,
+      dateLabel: shortDate(h.callStartedAt),
+      offsetLabel: labels.offsetLabel(t),
+      tStartMs: t,
+      quoteOriginal: h.textOriginal,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'kind': kind.name,
+    'id': id,
+    'label': label,
+    if (callId != null) 'call_id': callId,
+    if (tStartMs != null) 't_start_ms': tStartMs,
+    if (seekMs != null) 'seek_ms': seekMs,
+  };
+}
+
+/// One piece of a rendered answer.
+sealed class AnswerPart {
+  const AnswerPart();
+}
+
+class TextPart extends AnswerPart {
+  const TextPart(this.text);
+  final String text;
+}
+
+class CitationPart extends AnswerPart {
+  const CitationPart(this.chip);
+  final CitationChip chip;
+}
+
+/// A number that no cited Passage supports; shown tagged "unverified".
+class UnverifiedNumberPart extends AnswerPart {
+  const UnverifiedNumberPart(this.text);
+  final String text;
+}
+
+class GuardedAnswer {
+  const GuardedAnswer({
+    required this.hasCitation,
+    required this.parts,
+    required this.citations,
+    required this.unverifiedNumbers,
+    required this.droppedCitationIds,
+  });
+
+  final bool hasCitation;
+  final List<AnswerPart> parts;
+
+  /// Unique, in first-cited order.
+  final List<CitationChip> citations;
+  final List<String> unverifiedNumbers;
+  final List<String> droppedCitationIds;
+
+  /// Plain text: citations removed, unverified numbers followed by
+  /// "(unverified)".
+  String get text {
+    final b = StringBuffer();
+    for (final p in parts) {
+      switch (p) {
+        case TextPart(:final text):
+          b.write(text);
+        case UnverifiedNumberPart(:final text):
+          b.write('$text (unverified)');
+        case CitationPart():
+          break;
+      }
+    }
+    return b
+        .toString()
+        .replaceAllMapped(RegExp(r'[ \t]+([.,;:!?])'), (m) => m[1]!)
+        .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+        .trim();
+  }
+}
+
+final citationPattern = RegExp(r'\[\[\s*([pn])\s*:\s*(\d+)\s*\]\]');
+
+// Time of day / offset first (02:14), then money and plain numbers with
+// Indian or Western grouping, an optional decimal part and a k / lakh /
+// crore multiplier.
+final _numberPattern = RegExp(
+  r'(?<![\p{L}\p{N}.,:])'
+  r'(?:(\d{1,2}:\d{2}(?::\d{2})?)'
+  r'|(?:₹|rs\.?\s?|inr\s?)?(\d+(?:,\d+)*(?:\.\d+)?)(?:\s?(k|lakh|lakhs|lac|crore|crores|cr)\b)?)'
+  r'(?![\p{L}\p{N}])',
+  caseSensitive: false,
+  unicode: true,
+);
+
+/// Numeric values in [text] (for the verified set).
+Set<double> numbersIn(String text) {
+  final out = <double>{};
+  for (final m in _numberPattern.allMatches(text)) {
+    final v = _valueOf(m);
+    if (v != null) out.add(v);
+  }
+  return out;
+}
+
+double? _valueOf(RegExpMatch m) {
+  if (m.group(1) != null) return null; // times are checked as text
+  final base = double.tryParse(m.group(2)!.replaceAll(',', ''));
+  if (base == null) return null;
+  final mult = switch (m.group(3)?.toLowerCase()) {
+    'k' => 1e3,
+    'lakh' || 'lakhs' || 'lac' => 1e5,
+    'crore' || 'crores' || 'cr' => 1e7,
+    _ => 1.0,
+  };
+  return base * mult;
+}
+
+class AnswerGuard {
+  AnswerGuard({required this.db, required this.search});
+  final MemoryDatabase db;
+  final CallSearch search;
+
+  GuardedAnswer check(String raw, TurnContext ctx) {
+    final cleaned = raw.replaceAll(RegExp(r'<think>[\s\S]*?</think>'), '');
+    final segments = <Object>[]; // String or (kind, id)
+    final dropped = <String>[];
+    var last = 0;
+    final citedPassages = <int>[];
+    final citedNotes = <int>[];
+    for (final m in citationPattern.allMatches(cleaned)) {
+      segments.add(cleaned.substring(last, m.start));
+      last = m.end;
+      final kind = m.group(1)!;
+      final id = int.parse(m.group(2)!);
+      final allowed = kind == 'p' ? ctx.passageIds.contains(id) : ctx.noteSectionIds.contains(id);
+      if (!allowed) {
+        dropped.add('$kind:$id');
+        continue;
+      }
+      segments.add((kind, id));
+      (kind == 'p' ? citedPassages : citedNotes).add(id);
+    }
+    segments.add(cleaned.substring(last));
+
+    final passages = {for (final h in search.loadPassages(citedPassages)) h.passageId: h};
+    final notes = _loadNotes(citedNotes);
+    final chips = <String, CitationChip>{};
+    CitationChip? chipFor((String, int) ref, String claim) {
+      final key = '${ref.$1}:${ref.$2}';
+      final existing = chips[key];
+      if (existing != null) return existing;
+      CitationChip? chip;
+      if (ref.$1 == 'p') {
+        final h = passages[ref.$2];
+        if (h != null) chip = CitationChip.fromPassage(h, atMs: _turnSaying(h.passageId, claim));
+      } else {
+        final n = notes[ref.$2];
+        if (n != null) chip = CitationChip(kind: CitationKind.note, id: ref.$2, label: n);
+      }
+      if (chip != null) chips[key] = chip;
+      return chip;
+    }
+
+    final pools = _evidence(passages.values, citedNotes);
+    final all = _NumberPool()..addAllFrom(pools.values);
+    // The claim a citation backs is the text run just before it. Chips are
+    // made first so their turn times also verify a time in the answer.
+    String claimAt(int i) => i > 0 && segments[i - 1] is String ? segments[i - 1] as String : '';
+    for (final (i, s) in segments.indexed) {
+      if (s is (String, int)) chipFor(s, claimAt(i));
+    }
+    final verifiedTimes = {
+      for (final h in passages.values) offsetLabel(h.tStartMs),
+      for (final c in chips.values)
+        if (c.tStartMs != null) offsetLabel(c.tStartMs!),
+    };
+    // Each text run is checked against the sources cited right after it (the
+    // claim's own evidence); a run with no citation of its own falls back to
+    // everything the answer cites.
+    final scopes = <int, _NumberPool>{};
+    for (var i = 0; i < segments.length; i++) {
+      if (segments[i] is! String) continue;
+      final own = _NumberPool();
+      var cited = false;
+      for (var j = i + 1; j < segments.length && segments[j] is (String, int); j++) {
+        final (kind, id) = segments[j] as (String, int);
+        final pool = pools['$kind:$id'];
+        if (pool != null) {
+          own.addAllFrom([pool]);
+          cited = true;
+        }
+      }
+      scopes[i] = cited ? own : all;
+    }
+    final parts = <AnswerPart>[];
+    final unverified = <String>[];
+    for (final (i, s) in segments.indexed) {
+      if (s is (String, int)) {
+        final chip = chipFor(s, claimAt(i));
+        if (chip != null) {
+          parts.add(CitationPart(chip));
+        } else {
+          dropped.add('${s.$1}:${s.$2}');
+        }
+        continue;
+      }
+      final text = s as String;
+      var pos = 0;
+      final scope = scopes[i]!;
+      for (final m in _numberPattern.allMatches(text)) {
+        final ok = m.group(1) != null
+            ? verifiedTimes.contains(m.group(1)!.padLeft(5, '0'))
+            : scope.verifies(_valueOf(m), inDateContext: _inDateContext(text, m));
+        if (ok) continue;
+        if (m.start > pos) parts.add(TextPart(text.substring(pos, m.start)));
+        parts.add(UnverifiedNumberPart(m.group(0)!));
+        unverified.add(m.group(0)!);
+        pos = m.end;
+      }
+      if (pos < text.length) parts.add(TextPart(text.substring(pos)));
+    }
+    final merged = <AnswerPart>[];
+    for (final p in parts) {
+      if (p is TextPart && merged.isNotEmpty && merged.last is TextPart) {
+        merged[merged.length - 1] = TextPart((merged.last as TextPart).text + p.text);
+      } else {
+        merged.add(p);
+      }
+    }
+    return GuardedAnswer(
+      hasCitation: chips.isNotEmpty,
+      parts: merged,
+      citations: chips.values.toList(),
+      unverifiedNumbers: unverified,
+      droppedCitationIds: dropped,
+    );
+  }
+
+  /// Start of the turn in Passage [passageId] that best says [claim], so the
+  /// chip opens the call at that line, not at the Passage start. Shared
+  /// numbers count most ("450"), then shared words; ties go to the earlier
+  /// turn. Null when no turn shares anything with the claim.
+  int? _turnSaying(int passageId, String claim) {
+    final nums = numbersIn(claim);
+    final words = _words(claim);
+    if (nums.isEmpty && words.isEmpty) return null;
+    // Numbers said in words ("barah hazaar") come from the turn's entities.
+    final spoken = <int, Set<double>>{};
+    for (final e in db.db.select(
+      'SELECT turn_idx, value_num, unit FROM entity WHERE passage_id = ? AND turn_idx IS NOT NULL AND value_num IS NOT NULL',
+      [passageId],
+    )) {
+      final v = (e['value_num'] as num).toDouble();
+      spoken.putIfAbsent(e['turn_idx'] as int, () => {}).add(e['unit'] == 'paise' ? v / 100 : v);
+    }
+    int? best;
+    var bestScore = 0;
+    for (final r in db.db.select(
+      'SELECT t.idx, t.t_start_ms, t.text_original FROM turn t JOIN passage p ON p.call_id = t.call_id '
+      'WHERE p.id = ? AND t.idx BETWEEN p.turn_from AND p.turn_to ORDER BY t.idx',
+      [passageId],
+    )) {
+      final text = r['text_original'] as String;
+      final said = {...numbersIn(text), ...?spoken[r['idx'] as int]};
+      final score = 3 * said.intersection(nums).length + _words(text).intersection(words).length;
+      if (score > bestScore) {
+        bestScore = score;
+        best = r['t_start_ms'] as int;
+      }
+    }
+    return best;
+  }
+
+  static const _stop = {
+    'the',
+    'and',
+    'with',
+    'what',
+    'did',
+    'was',
+    'were',
+    'your',
+    'you',
+    'call',
+    'for',
+    'that',
+    'this',
+    'from',
+    'has',
+    'have',
+    'had',
+    'are',
+    'not',
+    'but',
+    'his',
+    'her',
+    'their',
+    'they',
+    'will',
+    'said',
+    'about',
+  };
+
+  static Set<String> _words(String text) => {
+    for (final m in RegExp(r'[\p{L}]{3,}', unicode: true).allMatches(text.toLowerCase()))
+      if (!_stop.contains(m.group(0))) m.group(0)!,
+  };
+
+  /// Numbers each cited source supports, keyed `p:ID` / `n:ID`. Amounts are
+  /// in rupees (Promise and entity amounts are stored in paise); date parts
+  /// (day, month, year) are kept apart and only back a number written as a
+  /// date, so "20 boxes" is not verified by a call on the 20th.
+  Map<String, _NumberPool> _evidence(Iterable<PassageHit> passages, List<int> noteIds) {
+    final out = <String, _NumberPool>{};
+    final ids = <int>[];
+    for (final h in passages) {
+      final pool = out.putIfAbsent('p:${h.passageId}', _NumberPool.new);
+      ids.add(h.passageId);
+      pool.numbers.addAll(numbersIn(h.textOriginal));
+      if (h.rewriteEn != null) pool.numbers.addAll(numbersIn(h.rewriteEn!));
+      for (final e in h.entities) {
+        final v = e.valueNum;
+        if (v != null) pool.numbers.add(e.unit == 'paise' ? v / 100 : v);
+        pool.numbers.addAll(numbersIn(e.rawText));
+        if (e.valueDate != null) pool.dates.addAll(_dateParts(e.valueDate!));
+      }
+      final d = DateTime.fromMillisecondsSinceEpoch(h.callStartedAt);
+      pool.dates.addAll([d.year.toDouble(), d.month.toDouble(), d.day.toDouble()]);
+    }
+    if (ids.isNotEmpty) {
+      for (final r in db.db.select(
+        'SELECT passage_id, amount_paise, due_at FROM promise WHERE passage_id IN (${List.filled(ids.length, '?').join(',')})',
+        ids,
+      )) {
+        final pool = out['p:${r['passage_id']}']!;
+        final paise = r['amount_paise'] as int?;
+        if (paise != null) pool.numbers.add(paise / 100);
+        final due = r['due_at'] as int?;
+        if (due != null) {
+          final d = DateTime.fromMillisecondsSinceEpoch(due);
+          pool.dates.addAll([d.year.toDouble(), d.month.toDouble(), d.day.toDouble()]);
+        }
+      }
+    }
+    if (noteIds.isNotEmpty) {
+      for (final r in db.db.select(
+        'SELECT id, heading, body FROM note_section WHERE id IN (${List.filled(noteIds.length, '?').join(',')})',
+        noteIds,
+      )) {
+        out
+            .putIfAbsent('n:${r['id']}', _NumberPool.new)
+            .numbers
+            .addAll(numbersIn('${r['heading'] ?? ''} ${r['body']}'));
+      }
+    }
+    return out;
+  }
+
+  static const _month = r'(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*';
+  static const _weekday = r'(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*';
+  // "9 Dec", "9th of December", "9/12": the month right after the number.
+  static final _dateAfter = RegExp('^(?:st|nd|rd|th)?\\s*(?:of\\s+)?$_month\\b|^/\\d', caseSensitive: false);
+  // "Dec 9", "Friday, the 9", "9/12" (second part): the month right before.
+  static final _dateBefore = RegExp('(?:\\b$_month\\.?|\\b$_weekday,?(?:\\s+the)?)\\s*\$|\\d/\$', caseSensitive: false);
+
+  /// "9 Dec", "Dec 9", "the 9th", "9/12", "2026": numbers a date part may
+  /// back. The month or weekday must touch the number, so "on 3 Dec for 3
+  /// boxes" does not lend the date to the boxes.
+  static bool _inDateContext(String text, RegExpMatch m) {
+    final v = _valueOf(m);
+    if (v != null && v >= 1900 && v <= 2100 && v == v.roundToDouble()) return true;
+    final after = text.substring(m.end, (m.end + 16).clamp(0, text.length));
+    final before = text.substring((m.start - 16).clamp(0, text.length), m.start);
+    return _dateAfter.hasMatch(after) || _dateBefore.hasMatch(before);
+  }
+
+  static Iterable<double> _dateParts(String iso) sync* {
+    for (final p in iso.split(RegExp(r'[-T:]'))) {
+      final v = double.tryParse(p);
+      if (v != null) yield v;
+    }
+  }
+
+  Map<int, String> _loadNotes(List<int> ids) => noteLabels(db, ids);
+}
+
+/// The numbers one source (or a claim's sources) supports.
+class _NumberPool {
+  final numbers = <double>{};
+  final dates = <double>{};
+
+  void addAllFrom(Iterable<_NumberPool> pools) {
+    for (final p in pools) {
+      numbers.addAll(p.numbers);
+      dates.addAll(p.dates);
+    }
+  }
+
+  bool verifies(double? v, {required bool inDateContext}) {
+    if (v == null) return true;
+    bool hit(Set<double> s) => s.any((x) => (x - v).abs() < 1e-6);
+    return hit(numbers) || (inDateContext && hit(dates));
+  }
+}

@@ -1,0 +1,1038 @@
+/// First run, in the FINAL_PLAN 7 order: hero and consent, You, Private
+/// people, permissions, dialer recording check, Emergency contact, model check.
+library;
+
+import 'package:callsathi_core/callsathi_core.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../data/providers.dart';
+import '../../platform/model_download.dart' show ModelDownload;
+import '../../platform/platform_api.dart';
+import '../../router/router.dart';
+import '../../theme/theme.dart';
+import '../../theme/tokens.dart';
+import '../../ui/common.dart';
+import '../../ui/format.dart';
+import '../../ui/pixel_voice_bars.dart';
+import '../../ui/trust.dart' show InfoBanner;
+import '../settings/permissions_list.dart';
+
+class OnboardingScreen extends ConsumerStatefulWidget {
+  const OnboardingScreen({super.key});
+
+  static const stepCount = 7;
+
+  @override
+  ConsumerState<OnboardingScreen> createState() => _OnboardingScreenState();
+}
+
+class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
+  int _step = 0;
+
+  void _next() => setState(() => _step = (_step + 1).clamp(0, OnboardingScreen.stepCount - 1));
+  void _back() => setState(() => _step = (_step - 1).clamp(0, OnboardingScreen.stepCount - 1));
+
+  Future<void> _finish() async {
+    await ref.read(profileProvider.notifier).completeOnboarding();
+    if (mounted) context.go(Routes.calls);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final steps = <Widget>[
+      _HeroStep(onNext: _next),
+      _YouStep(onNext: _next),
+      _PrivateStep(onNext: _next),
+      _PermissionsStep(onNext: _next),
+      _RecordingStep(onNext: _next),
+      _EmergencyStep(onNext: _next),
+      _ModelStep(onDone: _finish),
+    ];
+    return PopScope(
+      canPop: _step == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _back();
+      },
+      child: Scaffold(
+        body: SafeArea(
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 8, 20, 4),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 48,
+                      child: _step == 0
+                          ? const Padding(padding: EdgeInsets.only(left: 12), child: CallSathiLogo(size: 24))
+                          : IconButton(tooltip: 'Back', icon: const Icon(Icons.arrow_back), onPressed: _back),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _StepCells(current: _step, total: OnboardingScreen.stepCount),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: AnimatedSwitcher(
+                  duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 180),
+                  child: KeyedSubtree(key: ValueKey(_step), child: steps[_step]),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Progress as a row of pixel cells (no "1 / 7" counter).
+class _StepCells extends StatelessWidget {
+  const _StepCells({required this.current, required this.total});
+  final int current;
+  final int total;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: 'Step ${current + 1} of $total',
+      child: Row(
+        children: [
+          for (var i = 0; i < total; i++) ...[
+            Expanded(
+              child: Container(
+                height: 4,
+                decoration: BoxDecoration(
+                  // Done steps dim, the current step is full amber, the rest are ink.
+                  color: i == current
+                      ? Palette.amber500
+                      : i < current
+                      ? Palette.amber500.withValues(alpha: 0.45)
+                      : Palette.ink4,
+                  borderRadius: BorderRadius.circular(1),
+                ),
+              ),
+            ),
+            if (i < total - 1) const SizedBox(width: 4),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Title, body and one filled action at the bottom.
+class _StepScaffold extends StatelessWidget {
+  const _StepScaffold({
+    required this.title,
+    this.intro,
+    required this.children,
+    required this.primaryLabel,
+    required this.onPrimary,
+    this.secondary,
+    this.hint,
+    this.busy = false,
+  });
+  final String title;
+  final String? intro;
+  final List<Widget> children;
+  final String primaryLabel;
+  final VoidCallback? onPrimary;
+  final Widget? secondary;
+
+  /// Says why the primary action is not ready yet ("Run the model check first.").
+  final String? hint;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return Column(
+      children: [
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(Space.gutter, Space.xl, Space.gutter, Space.xxl),
+            children: [
+              Semantics(header: true, child: Text(title, style: t.headlineMedium)),
+              if (intro != null) ...[
+                const SizedBox(height: Space.sm),
+                Text(intro!, style: t.bodyMedium?.copyWith(color: Palette.grey500)),
+              ],
+              const SizedBox(height: Space.xxl),
+              ...children,
+            ],
+          ),
+        ),
+        Container(
+          decoration: const BoxDecoration(
+            border: Border(top: BorderSide(color: Palette.separator)),
+          ),
+          padding: const EdgeInsets.fromLTRB(Space.gutter, Space.md, Space.gutter, Space.lg),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (hint != null && onPrimary == null && !busy) ...[
+                Text(hint!, style: t.bodySmall, textAlign: TextAlign.center),
+                const SizedBox(height: Space.sm),
+              ],
+              PrimaryAction(label: primaryLabel, onPressed: onPrimary, busy: busy),
+              if (secondary != null) ...[const SizedBox(height: Space.xs), secondary!],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------- 1. Hero
+
+class _HeroStep extends ConsumerWidget {
+  const _HeroStep({required this.onNext});
+  final VoidCallback onNext;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = Theme.of(context).textTheme;
+    final hero = CsType.of(context).hero;
+    final optIn = ref.watch(profileProvider).recordingOptIn;
+    const points = <(IconData, String)>[
+      (Icons.toggle_on_outlined, 'Recording is your choice. CallSathi uses call audio only if you turn it on below.'),
+      (Icons.graphic_eq, 'Call audio goes to Sarvam to be turned into text.'),
+      (Icons.notes, "Transcript text goes to Fireworks AI, which doesn't store it."),
+      (Icons.lock_outline, 'Your Memory stays encrypted on this phone.'),
+      (Icons.auto_delete_outlined, 'Audio is deleted after 30 days unless you pin the call.'),
+      (Icons.gavel_outlined, "Your data is handled under India's DPDP Act 2023."),
+    ];
+    return Column(
+      children: [
+        Expanded(
+          child: Stack(
+            children: [
+              const Positioned.fill(child: FilmGrain()),
+              ListView(
+                padding: const EdgeInsets.fromLTRB(20, 28, 20, 24),
+                children: [
+                  const PixelVoiceBars(bars: 22, rows: 6, cell: 6, gap: 3, semanticLabel: 'Listening'),
+                  const SizedBox(height: 28),
+                  Text("Knows who's real.", style: hero),
+                  Text('Remembers every call.', style: hero.copyWith(color: Palette.amber500)),
+                  const SizedBox(height: 16),
+                  Text('A call companion for people whose work runs on phone calls.', style: t.bodyLarge),
+                  const SizedBox(height: 28),
+                  const Eyebrow('Before you start'),
+                  const SizedBox(height: 10),
+                  for (final (icon, text) in points)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(icon, size: 18, color: Palette.grey500),
+                          const SizedBox(width: 12),
+                          Expanded(child: Text(text, style: t.bodyMedium)),
+                        ],
+                      ),
+                    ),
+                  const SizedBox(height: 12),
+                  Card(
+                    child: SwitchListTile(
+                      value: optIn,
+                      onChanged: (v) => ref.read(profileProvider.notifier).setRecordingOptIn(v),
+                      title: const Text('Use call audio'),
+                      subtitle: const Text(
+                        'Checks voices during calls and keeps what was said in Memory. Off until you turn it on.',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+          child: PrimaryAction(label: 'I agree, continue', onPressed: onNext),
+        ),
+      ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------- 2. You
+
+class _YouStep extends ConsumerStatefulWidget {
+  const _YouStep({required this.onNext});
+  final VoidCallback onNext;
+
+  @override
+  ConsumerState<_YouStep> createState() => _YouStepState();
+}
+
+class _YouStepState extends ConsumerState<_YouStep> {
+  static const languages = ['Hindi', 'English', 'Marathi', 'Tamil', 'Bengali', 'Gujarati', 'Telugu', 'Kannada'];
+  late final TextEditingController _name;
+  late final TextEditingController _business;
+  final _term = TextEditingController();
+  final _termFocus = FocusNode();
+  late String _language;
+  late List<String> _terms;
+
+  @override
+  void initState() {
+    super.initState();
+    final p = ref.read(profileProvider);
+    _name = TextEditingController(text: p.name);
+    _business = TextEditingController(text: p.business);
+    _language = p.language;
+    _terms = [...p.terms];
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _business.dispose();
+    _term.dispose();
+    _termFocus.dispose();
+    super.dispose();
+  }
+
+  void _addTerm() {
+    final v = _term.text.trim();
+    if (v.isEmpty || _terms.length >= UserProfile.maxTerms || _terms.contains(v)) return;
+    setState(() => _terms.add(v));
+    _term.clear();
+  }
+
+  Future<void> _save() async {
+    _addTerm();
+    await ref
+        .read(profileProvider.notifier)
+        .saveAboutYou(name: _name.text, business: _business.text, language: _language, terms: _terms);
+    widget.onNext();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final full = _terms.length >= UserProfile.maxTerms;
+    return _StepScaffold(
+      title: 'About you',
+      intro: 'Summaries use your name, and transcripts spell your product names right.',
+      primaryLabel: 'Continue',
+      onPrimary: _save,
+      children: [
+        TextField(
+          controller: _name,
+          textCapitalization: TextCapitalization.words,
+          textInputAction: TextInputAction.next,
+          autofillHints: const [AutofillHints.name],
+          decoration: const InputDecoration(labelText: 'Your name', helperText: 'Summaries call you by this name'),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _business,
+          textCapitalization: TextCapitalization.sentences,
+          textInputAction: TextInputAction.next,
+          decoration: const InputDecoration(labelText: 'Your business', hintText: 'Tiles and sanitaryware shop'),
+        ),
+        const SizedBox(height: 12),
+        DropdownMenu<String>(
+          initialSelection: _language,
+          expandedInsets: EdgeInsets.zero,
+          label: const Text('Main language on calls'),
+          dropdownMenuEntries: [for (final l in languages) DropdownMenuEntry(value: l, label: l)],
+          onSelected: (v) => setState(() => _language = v ?? _language),
+        ),
+        const SizedBox(height: 24),
+        Eyebrow(
+          'Business terms',
+          trailing: Text('${_terms.length} of ${UserProfile.maxTerms}', style: CsType.of(context).label),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          key: const Key('termField'),
+          controller: _term,
+          focusNode: _termFocus,
+          enabled: !full,
+          textInputAction: TextInputAction.done,
+          // Handling Enter here stops the default unfocus, so the next term can be typed straight away.
+          onEditingComplete: () {
+            _addTerm();
+            if (_terms.length < UserProfile.maxTerms) _termFocus.requestFocus();
+          },
+          textCapitalization: TextCapitalization.words,
+          decoration: InputDecoration(
+            hintText: full ? 'You have added all 20' : 'Kajaria, vitrified, GVT',
+            helperText: full ? null : 'Product and brand names. Press enter to add each one.',
+            suffixIcon: IconButton(tooltip: 'Add term', icon: const Icon(Icons.add), onPressed: full ? null : _addTerm),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final term in _terms)
+              InputChip(
+                label: Text(term),
+                deleteButtonTooltipMessage: 'Remove $term',
+                onDeleted: () => setState(() => _terms.remove(term)),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------- 3. Private people
+
+/// Multi-select over Saved contacts, starred ones pre-ticked. Shared with Settings.
+class PrivatePeoplePicker extends ConsumerStatefulWidget {
+  const PrivatePeoplePicker({super.key, required this.builder});
+
+  /// Gets the list and a save callback so the host chooses its own button.
+  /// The callback returns false when the User cancelled (nothing saved).
+  final Widget Function(BuildContext context, Widget list, Future<bool> Function() save) builder;
+
+  @override
+  ConsumerState<PrivatePeoplePicker> createState() => _PrivatePeoplePickerState();
+}
+
+class _PrivatePeoplePickerState extends ConsumerState<PrivatePeoplePicker> with WidgetsBindingObserver {
+  /// Null while Contacts is not allowed: the list asks for it first, since
+  /// without it the phone hands back no contacts at all.
+  late Future<List<SavedContactInfo>?> _contacts = _load();
+  Set<String>? _selected;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// Back from system Settings, where a refused Contacts is turned on.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    _contacts.then((list) {
+      if (list == null && mounted) setState(_reload);
+    });
+  }
+
+  Future<List<SavedContactInfo>?> _load() async {
+    final api = ref.read(platformApiProvider);
+    final status = (await api.permissionStatuses())[PermissionItem.contacts];
+    if (status != PermissionStatusView.granted) return null;
+    return api.savedContacts();
+  }
+
+  Future<void> _allowContacts() async {
+    final api = ref.read(platformApiProvider);
+    await api.request(PermissionItem.contacts);
+    if (mounted) setState(_reload);
+  }
+
+  void _reload() {
+    _contacts = _load();
+  }
+
+  Future<bool> _save() async {
+    final keys = _selected?.toList() ?? const <String>[];
+    final picked = keys.isEmpty
+        ? const <SavedContactInfo>[]
+        : (await _contacts.catchError((Object _) => <SavedContactInfo>[]) ?? const <SavedContactInfo>[]);
+    final contacts = [
+      for (final c in picked)
+        if (keys.contains(c.lookupKey)) c,
+    ];
+    final profile = ref.read(profileProvider.notifier);
+    // Someone already in Memory: making them Private erases what it has.
+    final known = profile.newlyPrivatePeople(keys, contacts: contacts).length;
+    if (known > 0) {
+      if (!mounted) return false;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Erase what Memory has about them?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                known == 1
+                    ? 'One person you picked already has calls in Memory. Making them Private erases those calls, '
+                          'Promises and Notes.'
+                    : '$known people you picked already have calls in Memory. Making them Private erases those calls, '
+                          'Promises and Notes.',
+              ),
+              const SizedBox(height: 12),
+              // As on a Person's page: the dialer's copies are not CallSathi's to delete.
+              Text(
+                'Your dialer keeps its own copy of call recordings. Delete those there too.',
+                style: Theme.of(ctx).textTheme.bodySmall?.copyWith(color: Palette.paper),
+              ),
+              const SizedBox(height: 8),
+              TextButton.icon(
+                key: const Key('privateOpenDialerFolder'),
+                onPressed: () => ref.read(platformApiProvider).openDialerRecordingsFolder(),
+                icon: const Icon(Icons.folder_open_outlined, size: 18),
+                label: const Text("Open the dialer's recordings"),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            TextButton(
+              key: const Key('privateEraseConfirm'),
+              style: TextButton.styleFrom(foregroundColor: Palette.red500),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Erase and save'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) return false;
+    }
+    await profile.setPrivateKeys(keys, contacts: contacts);
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = FutureBuilder<List<SavedContactInfo>?>(
+      future: _contacts,
+      builder: (context, snap) {
+        if (snap.hasError) {
+          return const EmptyState(
+            icon: Icons.contacts_outlined,
+            title: "Can't read your contacts",
+            body: 'You can add Private people later in Settings.',
+          );
+        }
+        if (snap.connectionState != ConnectionState.done) {
+          return const Padding(padding: EdgeInsets.all(24), child: LinearProgressIndicator());
+        }
+        if (snap.data == null) {
+          return EmptyState(
+            icon: Icons.contacts_outlined,
+            title: 'Allow Contacts to pick them',
+            body: 'CallSathi lists your Saved contacts here so you can tick family and friends.',
+            action: FilledButton.tonal(
+              key: const Key('privateAllowContacts'),
+              onPressed: _allowContacts,
+              child: const Text('Allow Contacts'),
+            ),
+          );
+        }
+        final contacts = [...snap.data!]
+          ..sort((a, b) {
+            if (a.starred != b.starred) return a.starred ? -1 : 1;
+            return a.displayName.compareTo(b.displayName);
+          });
+        final profile = ref.read(profileProvider);
+        final saved = profile.privateKeys;
+        // Starred are pre-ticked only until a choice is saved (FINAL_PLAN 7, onboarding step 3).
+        _selected ??= {
+          ...saved,
+          if (!profile.privateChosen) ...[
+            for (final c in contacts)
+              if (c.starred) c.lookupKey,
+          ],
+        };
+        if (contacts.isEmpty) {
+          return const EmptyState(
+            icon: Icons.contacts_outlined,
+            title: 'No Saved contacts yet',
+            body: 'Contacts you save on this phone show up here.',
+          );
+        }
+        return Card(
+          child: Column(
+            children: [
+              for (final c in contacts)
+                CheckboxListTile(
+                  value: _selected!.contains(c.lookupKey),
+                  onChanged: (v) => setState(() => v! ? _selected!.add(c.lookupKey) : _selected!.remove(c.lookupKey)),
+                  title: Text(c.displayName),
+                  subtitle: c.numbersE164.isEmpty
+                      ? null
+                      : Text(
+                          formatPhone(c.numbersE164.first),
+                          style: CsType.of(context).mono.copyWith(color: Palette.grey500, fontSize: 12),
+                        ),
+                  secondary: c.starred ? const Icon(Icons.star_outline, size: 18) : null,
+                  controlAffinity: ListTileControlAffinity.trailing,
+                ),
+            ],
+          ),
+        );
+      },
+    );
+    return widget.builder(context, list, _save);
+  }
+}
+
+class _PrivateStep extends StatelessWidget {
+  const _PrivateStep({required this.onNext});
+  final VoidCallback onNext;
+
+  @override
+  Widget build(BuildContext context) {
+    return PrivatePeoplePicker(
+      builder: (context, list, save) => _StepScaffold(
+        title: 'Private people',
+        intro:
+            'Pick family and friends. Their calls are ignored completely: no Trust check, no recording, nothing stored. '
+            'Starred contacts are ticked for you.',
+        // Saves the ticks too; "Save" read wrong with nobody to pick.
+        primaryLabel: 'Continue',
+        onPrimary: () async {
+          if (await save()) onNext();
+        },
+        children: [list],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------- 4. Permissions
+
+class _PermissionsStep extends StatelessWidget {
+  const _PermissionsStep({required this.onNext});
+  final VoidCallback onNext;
+
+  @override
+  Widget build(BuildContext context) {
+    return _StepScaffold(
+      title: 'Permissions',
+      intro:
+          'Each row says why CallSathi needs it and shows its live status. Tap a row to allow it. '
+          'You can fix any of these later in Settings.',
+      primaryLabel: 'Continue',
+      onPrimary: onNext,
+      // Sending SMS is asked only on the Emergency contact step.
+      children: const [
+        PermissionsList(exclude: {PermissionItem.smsSend}),
+      ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------- 5. Dialer recording
+
+class _RecordingStep extends ConsumerStatefulWidget {
+  const _RecordingStep({required this.onNext});
+  final VoidCallback onNext;
+
+  @override
+  ConsumerState<_RecordingStep> createState() => _RecordingStepState();
+}
+
+class _RecordingStepState extends ConsumerState<_RecordingStep> {
+  RecordingCheckResult? _result;
+  bool _busy = false;
+
+  Future<void> _find() async {
+    setState(() => _busy = true);
+    final r = await ref.read(platformApiProvider).findNewestRecording();
+    if (mounted) setState(() => (_result = r, _busy = false));
+  }
+
+  Future<void> _pick() async {
+    final uri = await ref.read(platformApiProvider).pickRecordingsFolder();
+    if (uri != null) await ref.read(profileProvider.notifier).setRecordingFolder(uri);
+    if (uri != null) await _find();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final folder = ref.watch(profileProvider).recordingFolder;
+    final optIn = ref.watch(profileProvider).recordingOptIn;
+    final found = _result?.newestFileName;
+    return _StepScaffold(
+      title: 'Dialer recordings',
+      intro: optIn ? "Your dialer's own recording has both voices clearly. CallSathi reads it after each call." : "Your dialer's own recording has both voices clearly. CallSathi reads it after each call once you turn this on.",
+      primaryLabel: 'Continue',
+      onPrimary: widget.onNext,
+      children: [
+        // The same switch as the first screen, where it matters: off, Memory
+        // keeps only call details, so the steps below would do nothing.
+        Card(
+          child: SwitchListTile(
+            value: optIn,
+            onChanged: (v) => ref.read(profileProvider.notifier).setRecordingOptIn(v),
+            title: const Text('Use call audio'),
+            subtitle: Text(
+              optIn
+                  ? 'On. Call audio goes to Sarvam to be turned into text.'
+                  : 'Off. No voice checks, and Memory keeps only who called and when.',
+            ),
+          ),
+        ),
+        // Off, there is nothing to set up: the dialer steps show once it is on.
+        if (optIn) ...[
+          const SizedBox(height: 12),
+          Card(
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.settings_phone_outlined),
+                  title: const Text('Turn on auto-record in your dialer'),
+                  subtitle: const Text('Opens the dialer setting if your phone has one'),
+                  trailing: const Icon(Icons.open_in_new, size: 18),
+                  onTap: () => ref.read(platformApiProvider).openDialerRecordingSettings(),
+                ),
+                const Divider(),
+                ListTile(
+                  leading: const Icon(Icons.search),
+                  title: const Text('Find my newest recording'),
+                  subtitle: _busy ? const Text('Looking in your recordings') : null,
+                  trailing: _busy
+                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                      : null,
+                  onTap: _busy ? null : _find,
+                ),
+                const Divider(),
+                ListTile(
+                  leading: const Icon(Icons.folder_open_outlined),
+                  title: const Text('Pick the recordings folder'),
+                  subtitle: folder == null
+                      ? const Text('Only if the search finds nothing')
+                      : Text('Folder chosen', style: t.bodySmall),
+                  onTap: _pick,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          if (found != null)
+            InfoBanner(
+              icon: Icons.check_circle_outline,
+              iconColor: Palette.mint400,
+              text:
+                  'Found: $found'
+                  '${_result!.newestCreatedAtMs == null ? '' : ' (${formatWhen(_result!.newestCreatedAtMs!)})'}',
+            )
+          else if (_result != null)
+            InfoBanner(
+              icon: Icons.info_outline,
+              text: _result!.error ?? 'No recording found yet. Make a short test call, or pick the folder.',
+            ),
+        ],
+      ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------- 6. Emergency contact
+
+/// Single-select over Saved contacts. Shared with Settings.
+class EmergencyContactPicker extends ConsumerStatefulWidget {
+  const EmergencyContactPicker({super.key, required this.builder});
+  final Widget Function(BuildContext context, Widget list, Future<bool> Function() save, bool hasChoice) builder;
+
+  @override
+  ConsumerState<EmergencyContactPicker> createState() => _EmergencyContactPickerState();
+}
+
+class _EmergencyContactPickerState extends ConsumerState<EmergencyContactPicker> {
+  late final Future<List<SavedContactInfo>> _contacts = ref.read(platformApiProvider).savedContacts();
+  late String? _e164 = ref.read(profileProvider).emergencyE164;
+  String? _name;
+
+  /// Saves the choice and asks to send SMS (only here). Returns false if sending was refused.
+  Future<bool> _save() async {
+    if (_e164 == null) return true;
+    final status = await ref.read(platformApiProvider).request(PermissionItem.smsSend);
+    await ref
+        .read(profileProvider.notifier)
+        .setEmergencyContact(_name ?? ref.read(profileProvider).emergencyName, _e164);
+    return status == PermissionStatusView.granted;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = FutureBuilder<List<SavedContactInfo>>(
+      future: _contacts,
+      builder: (context, snap) {
+        if (snap.hasError) {
+          return const EmptyState(
+            icon: Icons.contacts_outlined,
+            title: "Can't read your contacts",
+            body: 'Allow Contacts in Settings, then choose an Emergency contact there.',
+          );
+        }
+        if (!snap.hasData) return const Padding(padding: EdgeInsets.all(24), child: LinearProgressIndicator());
+        final options = [
+          for (final c in snap.data!)
+            for (final n in c.numbersE164.take(1)) (c.displayName, n),
+        ];
+        if (options.isEmpty) {
+          return const EmptyState(icon: Icons.contacts_outlined, title: 'No Saved contacts with a number yet');
+        }
+        return Card(
+          child: RadioGroup<String>(
+            groupValue: _e164,
+            onChanged: (v) => setState(() {
+              _e164 = v;
+              _name = options.firstWhere((o) => o.$2 == v).$1;
+            }),
+            child: Column(
+              children: [
+                for (final (name, e164) in options)
+                  RadioListTile<String>(
+                    value: e164,
+                    title: Text(name),
+                    subtitle: Text(
+                      formatPhone(e164),
+                      style: CsType.of(context).mono.copyWith(color: Palette.grey500, fontSize: 12),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    return widget.builder(context, list, _save, _e164 != null);
+  }
+}
+
+class _EmergencyStep extends StatelessWidget {
+  const _EmergencyStep({required this.onNext});
+  final VoidCallback onNext;
+
+  @override
+  Widget build(BuildContext context) {
+    return EmergencyContactPicker(
+      builder: (context, list, save, hasChoice) => _StepScaffold(
+        title: 'Emergency contact',
+        intro:
+            'Optional. If a Trust check says Likely scam for 5 seconds, this one person gets an SMS with the top reason '
+            'and the number. Nothing else sends it. CallSathi asks to send SMS now, only for this.',
+        primaryLabel: 'Save and allow SMS',
+        onPrimary: hasChoice
+            ? () async {
+                final ok = await save();
+                if (!ok && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        "Sending SMS is off, so CallSathi can't text your Emergency contact. "
+                        'You can allow Send SMS in Settings, under Permissions.',
+                      ),
+                    ),
+                  );
+                }
+                onNext();
+              }
+            : null,
+        hint: 'Pick one person, or skip for now.',
+        secondary: TextButton(onPressed: onNext, child: const Text('Skip for now')),
+        children: [list],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------- 7. Model check
+
+class _ModelStep extends ConsumerStatefulWidget {
+  const _ModelStep({required this.onDone});
+  final Future<void> Function() onDone;
+
+  @override
+  ConsumerState<_ModelStep> createState() => _ModelStepState();
+}
+
+class _ModelStepState extends ConsumerState<_ModelStep> {
+  ModelCheckResult? _result;
+  bool _running = false;
+  ModelDownloadProgress? _download;
+  bool _starting = false;
+  String? _startError;
+
+  Future<void> _run({bool allowMobileData = false}) async {
+    setState(() => (_running = true, _download = null));
+    ModelCheckResult r;
+    try {
+      r = await ref
+          .read(platformApiProvider)
+          .runModelCheck(
+            allowMobileData: allowMobileData,
+            onDownloadProgress: (p) {
+              if (mounted) setState(() => _download = p);
+            },
+          );
+    } on Object catch (e) {
+      r = ModelCheckResult(modelId: 'aasist-l-indic-v0.1', executionProvider: 'none', msPerWindow: 0, error: '$e');
+    }
+    if (mounted) setState(() => (_result = r, _running = false, _download = null));
+  }
+
+  Future<void> _start() async {
+    setState(() => (_starting = true, _startError = null));
+    bool ok;
+    try {
+      ok = await ref.read(platformApiProvider).startProtection();
+    } on Object {
+      ok = false;
+    }
+    if (!mounted) return;
+    if (!ok) {
+      setState(
+        () => (_starting = false, _startError = "Call protection didn't start. Check the permissions, then try again."),
+      );
+      return;
+    }
+    await widget.onDone();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = _result;
+    final readout = CsType.of(context).readout;
+    final onNpu = r != null && RegExp('qnn|npu|htp', caseSensitive: false).hasMatch(r.executionProvider);
+    return _StepScaffold(
+      title: 'Model check',
+      intro: 'Runs one VoiceGuard window on this phone, so you can see the on-phone AI really works.',
+      primaryLabel: 'Start call protection',
+      onPrimary: r == null || _starting ? null : _start,
+      busy: _starting,
+      hint: 'Run the model check first.',
+      children: [
+        OutlinedButton.icon(
+          onPressed: _running ? null : _run,
+          icon: _running
+              ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.play_arrow),
+          label: Text(_running ? 'Checking' : (r == null ? 'Run model check' : 'Run again')),
+        ),
+        if (_running && _download != null) ...[
+          const SizedBox(height: Space.md),
+          LinearProgressIndicator(key: const Key('modelDownloadBar'), value: _download!.fraction),
+          const SizedBox(height: Space.xs),
+          Text(_downloadLabel(_download!), style: Theme.of(context).textTheme.bodySmall),
+        ],
+        const SizedBox(height: Space.xl),
+        if (r != null)
+          SectionCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Eyebrow(r.error == null ? 'Model check passed' : 'Model check failed'),
+                const SizedBox(height: 12),
+                if (r.error == null) ...[
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text('${r.msPerWindow}', style: readout),
+                      const SizedBox(width: 6),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Text('ms per window', style: CsType.of(context).label),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  _Fact('Model', r.modelId),
+                  _Fact('Provider', r.executionProvider),
+                  if (r.sha256 != null) _Fact('SHA-256', '${r.sha256!.substring(0, 16)}…'),
+                  const SizedBox(height: 8),
+                  Text(
+                    onNpu ? 'Runs on the NPU.' : 'Runs on the phone.',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                  if (r.xlsrTooSlowMs != null) ...[
+                    const SizedBox(height: Space.sm),
+                    Text(
+                      'XLS-R took ${r.xlsrTooSlowMs} ms a window on this phone, over the 4 s limit, '
+                      'so CallSathi uses AASIST-L.',
+                      key: const Key('modelXlsrTooSlow'),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ] else ...[
+                  Text("The voice model didn't run on this phone.", style: Theme.of(context).textTheme.bodyMedium),
+                  const SizedBox(height: Space.xs),
+                  Text(r.error!, style: CsType.of(context).mono.copyWith(color: Palette.grey500, fontSize: 12)),
+                  const SizedBox(height: Space.sm),
+                  Text(
+                    'Run it again. If it still fails, protection can start, but the voice check will not run.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+                if (r.downloadError != null) ...[
+                  const SizedBox(height: Space.sm),
+                  Text(
+                    'The voice model download failed, so this check used the smaller built-in model (AASIST-L). '
+                    'Tap Run again to try the download again.',
+                    key: const Key('modelDownloadFailed'),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+                if (r.downloadNeedsWifi) ...[
+                  const SizedBox(height: Space.sm),
+                  Text(
+                    'The full voice model is ${ModelDownload.xlsrMegabytes} MB, so it downloads on Wi-Fi. '
+                    'Until then, this check used the smaller built-in model (AASIST-L). '
+                    'Connect to Wi-Fi and tap Run again, or use mobile data now.',
+                    key: const Key('modelNeedsWifi'),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: Space.sm),
+                  OutlinedButton(
+                    key: const Key('modelUseMobileData'),
+                    onPressed: _running ? null : () => _run(allowMobileData: true),
+                    child: Text('Use mobile data (${ModelDownload.xlsrMegabytes} MB)'),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        if (_startError != null) ...[
+          const SizedBox(height: Space.md),
+          InfoBanner(icon: Icons.error_outline, text: _startError!),
+        ],
+      ],
+    );
+  }
+}
+
+/// "Downloading the voice model: 120 of 356 MB", in whole megabytes.
+String _downloadLabel(ModelDownloadProgress p) {
+  int mb(int bytes) => (bytes / 1000000).round();
+  final total = p.totalBytes;
+  return total == null || total == 0
+      ? 'Downloading the voice model: ${mb(p.receivedBytes)} MB so far'
+      : 'Downloading the voice model: ${mb(p.receivedBytes)} of ${mb(total)} MB';
+}
+
+class _Fact extends StatelessWidget {
+  const _Fact(this.label, this.value);
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 3),
+    child: Row(
+      children: [
+        SizedBox(width: 92, child: Text(label.toUpperCase(), style: CsType.of(context).label)),
+        Expanded(child: Text(value, style: CsType.of(context).mono)),
+      ],
+    ),
+  );
+}

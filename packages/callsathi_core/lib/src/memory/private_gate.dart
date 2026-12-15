@@ -1,0 +1,83 @@
+/// The Private gate (SPEC "Private gate first"): HMAC-SHA256 of the E.164
+/// number, keyed by a Keystore key, checked before anything else.
+///
+/// A Private person leaves no trace in Memory apart from these HMACs and the
+/// Saved contact lookup keys used to re-hash their numbers.
+library;
+
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+
+import '../ports/ports.dart';
+import 'database.dart';
+import 'tx.dart';
+import 'values.dart';
+
+class PrivateGate {
+  PrivateGate._(this._m, this._hmac);
+
+  /// Loads the key once, so [isPrivate] is synchronous at ring time.
+  static Future<PrivateGate> open(MemoryDatabase m, SecretStore secrets) async =>
+      PrivateGate.withKey(m, await secrets.privateNumberKey());
+
+  factory PrivateGate.withKey(MemoryDatabase m, Uint8List key) => PrivateGate._(m, Hmac(sha256, key));
+
+  final MemoryDatabase _m;
+  final Hmac _hmac;
+
+  /// Hex HMAC of the normalised number.
+  String hmacOf(String number) => _hmac.convert(utf8.encode(normaliseOrRaw(number))).toString();
+
+  /// Checked first on every call event and every call-log entry.
+  bool isPrivate(String number) =>
+      _m.db.select('SELECT 1 FROM private_number WHERE hmac = ?', [hmacOf(number)]).isNotEmpty;
+
+  bool isPrivateContact(String lookupKey) =>
+      _m.db.select('SELECT 1 FROM private_contact WHERE lookup_key = ?', [lookupKey]).isNotEmpty;
+
+  void addNumbers(Iterable<String> numbers) => inTx(_m, () {
+        for (final n in numbers) {
+          _m.db.execute('INSERT OR IGNORE INTO private_number(hmac) VALUES (?)', [hmacOf(n)]);
+        }
+      });
+
+  void removeNumbers(Iterable<String> numbers) => inTx(_m, () {
+        for (final n in numbers) {
+          _m.db.execute('DELETE FROM private_number WHERE hmac = ?', [hmacOf(n)]);
+        }
+      });
+
+  /// Onboarding pick (no Memory exists for them yet). To exclude someone who
+  /// already has Memory, use `PersonLifecycle.markPrivate`, which erases it.
+  void addContact(SavedContactInfo contact) => inTx(_m, () {
+        _m.db.execute('INSERT OR IGNORE INTO private_contact(lookup_key) VALUES (?)', [contact.lookupKey]);
+        addNumbers(contact.numbersE164);
+      });
+
+  void removeContact(SavedContactInfo contact) => inTx(_m, () {
+        _m.db.execute('DELETE FROM private_contact WHERE lookup_key = ?', [contact.lookupKey]);
+        removeNumbers(contact.numbersE164);
+      });
+
+  /// Re-hashes the numbers of every Private Saved contact (run on app open and
+  /// when contacts change), so a new number added to a Private contact is
+  /// gated too. Old HMACs are kept. Returns how many new HMACs were added.
+  Future<int> resyncContacts(ContactsSource contacts) async {
+    final keys = {for (final r in _m.db.select('SELECT lookup_key FROM private_contact')) r['lookup_key'] as String};
+    if (keys.isEmpty) return 0;
+    final all = await contacts.all();
+    return inTx(_m, () {
+      var added = 0;
+      for (final c in all) {
+        if (!keys.contains(c.lookupKey)) continue;
+        for (final n in c.numbersE164) {
+          _m.db.execute('INSERT OR IGNORE INTO private_number(hmac) VALUES (?)', [hmacOf(n)]);
+          added += _m.db.updatedRows;
+        }
+      }
+      return added;
+    });
+  }
+}

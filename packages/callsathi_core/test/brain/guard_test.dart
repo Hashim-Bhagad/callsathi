@@ -1,0 +1,336 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:callsathi_core/brain.dart';
+import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart';
+import 'package:test/test.dart';
+import '../ingest/harness.dart' show standardDigest;
+import 'script.dart';
+
+void main() {
+  late Script h;
+  setUp(() async {h=Script(); await h.init();});
+  tearDown(()=>h.close());
+
+  void absent() {
+    for(final table in ['person','call','trust_event','turn','passage','passage_fts','person_fts','job']) {
+      expect(h.count(table),0,reason:table);
+    }
+    expect(h.files.paths,isEmpty);
+    expect(h.vectors.upserts,isEmpty);
+  }
+  void silent() {
+    expect(h.states,isEmpty);
+    expect(h.mic.starts,isEmpty);
+    expect(h.files.opened,isEmpty);
+    expect(h.sockets,isEmpty);
+    expect(h.overlay.shows,isEmpty);
+    expect(h.overlay.shields,0);
+    expect(h.voice.loads,0);
+    expect(h.sms.sent,isEmpty);
+    absent();
+  }
+
+  test('01 Private screening, duplicate ring, OFFHOOK and log are all gated',() async {
+    h.store.gate.addNumbers([first]);
+    h.logEntry(h.now);
+    h.ring(number:'9812345678');
+    h.ring(source:CallEventSource.phoneState);
+    h.off();
+    h.pcm();
+    h.otp('a');
+    h.hang();
+    await h.brain.reconcileCallLog();
+    silent();
+  });
+  test('02 numberless OFFHOOK never records while waiting for Private identity',() async {
+    h.store.gate.addNumbers([first]);
+    h.off();
+    h.pcm();
+    await h.advance(2300);
+    h.ring();
+    h.pcm();
+    h.hang();
+    await flush();
+    silent();
+  });
+  test('03 Mark Private invalidates capture, inference and confirmation',() async {
+    final start=h.now;
+    await h.active();
+    final inference=Completer<void>();
+    h.voice.gate=inference;
+    await h.audio(3);
+    expect(h.voice.windows,hasLength(1));
+    final pending=Completer<ChatResult>();
+    h.llm.responder=(_)=>pending.future;
+    h.sockets.single.emitFinal(request,startS:1);
+    await flush();
+    expect(h.llm.requests,hasLength(1));
+    expect(h.files.paths.values.single,greaterThan(0));
+    await h.lifecycle.markPrivate(h.store.people.byNumber(first)!.id);
+    h.brain.onCommand(const PrivacyChanged());
+    await flush();
+    expect(h.overlay.dismissals,1);
+    expect(h.mic.stops,hasLength(1));
+    expect(h.sockets.single.stopped,isTrue);
+    inference.complete();
+    pending.complete(response(answer()));
+    await h.advance(10000);
+    h.logEntry(start);
+    h.hang();
+    await h.brain.reconcileCallLog();
+    expect(h.levels,[c]);
+    expect(h.sms.sent,isEmpty);
+    expect(h.count('private_number'),1);
+    absent();
+  });
+  test('04 Other party attribution, continuous hold and repeated requests send once',() async {
+    await h.active();
+    await h.confirm();
+    expect(h.states.map((s)=>(s.level,s.banner)),[(c,null),(c,TrustBanner.checkingWhatWasSaid),(r,TrustBanner.callBack)]);
+    await h.advance(4800);
+    expect(h.sms.sent,isEmpty);
+    await h.advance(200);
+    expect(h.sms.sent,hasLength(1));
+    await h.confirm(at:6);
+    await h.advance(8100);
+    h.hang();
+    await flush();
+    expect(h.sms.sent,hasLength(1));
+    expect(h.alerts,['sent']);
+    expect(h.count('call'),1);
+    expect(h.ended.single.finalTrust.level,r);
+  });
+  test('05 hang up at 4.9 s freezes red without an alert',() async {
+    await h.active();
+    await h.confirm();
+    await h.advance(4900);
+    h.hang();
+    await h.advance(60000);
+    expect(h.levels,[c,r]);
+    expect(h.overlay.dismissals,1);
+    expect(h.sms.sent,isEmpty);
+    expect(h.alerts,isEmpty);
+    expect(h.store.calls.byId(1)!.trustLevel,r);
+  });
+  test('06 committed unknown survives death while the SMS is in flight',() async {
+    await h.brain.dispose();
+    final gateway=_HeldGateway(h);
+    await h.start(gateway:gateway);
+    final start=h.now;
+    await h.active();
+    await h.confirm();
+    await h.advance(5000);
+    expect(gateway.claimed,isTrue);
+    expect(h.alerts,['unknown']);
+    await h.brain.dispose();
+    h.logEntry(start);
+    await h.start();
+    gateway.result.complete(SmsSendResult.unknown);
+    await h.brain.reconcileCallLog();
+    await h.advance(8000);
+    expect(h.store.calls.byId(1)!.trustLevel,r);
+    expect(h.count('call'),1);
+    expect(gateway.sends,1);
+    expect(h.sms.sent,isEmpty);
+    expect(h.alerts,['unknown']);
+  });
+  test('07 User refusal does not become a credential reason',() async {
+    await h.active();
+    await h.audio(5);
+    const refusal='I will never share my OTP';
+    h.llm.enqueueJson(answer(quote:refusal,other:false));
+    h.sockets.single.emitFinal(refusal,startS:10);
+    await flush();
+    await h.advance(6000);
+    h.hang();
+    await flush();
+    expect(h.levels,[c,g]);
+    expect(h.states.any((s)=>s.level==g && s.banner==TrustBanner.checkingWhatWasSaid),isTrue);
+    expect(h.store.calls.byId(1)!.trustReasons.map((x)=>x.code),isNot(contains('credential_request')));
+    expect(h.alerts,isEmpty);
+  });
+  test('08 sanitised and deduplicated OTPs, delivery exclusion, strict boundary',() async {
+    await h.active();
+    h.brain.onSms(SmsSignal.classify('Bank OTP 735291',eventId:'opaque',receivedAtMs:h.now));
+    h.otp('opaque');
+    h.otp('parcel',delivery:true);
+    h.hang();
+    await h.advance(119999);
+    h.otp('last');
+    await h.advance(1);
+    h.otp('too-late');
+    await flush();
+    expect(h.overlay.shields,2);
+    final rows=h.db.db.select("SELECT * FROM trust_event WHERE kind='otp'");
+    expect(rows,hasLength(2));
+    for(final row in rows) {
+      expect(jsonDecode(row['detail_json'] as String),{'fire':true,'reason':'unsaved_financial','otp':true});
+    }
+    for(final table in ['trust_event','call','meta','job']) {
+      expect(h.db.db.select('SELECT * FROM $table').toString(),isNot(contains('735291')));
+    }
+  });
+  test('09 Saved contact gets voice only and risk-dependent OTP',() async {
+    h.contacts.contacts.add(saved);
+    await h.active();
+    await h.audio(5);
+    h.otp('low');
+    await flush();
+    expect(h.levels,[c,g]);
+    expect(h.overlay.shields,0);
+    h.voice.defaultLogit=3;
+    await h.audio(2);
+    h.otp('high',financial:false);
+    h.hang();
+    await flush();
+    expect(h.levels,[c,g,y]);
+    expect(h.overlay.shields,1);
+    expect(h.sockets,isEmpty);
+    expect(h.sms.sent,isEmpty);
+    expect(h.store.calls.byId(1)!.trustLevel,y);
+  });
+  test('10 duplicate phone edges and stale screening have one lifecycle',() async {
+    final at=h.now;
+    h.ring();
+    h.ring();
+    h.brain.onCallEvent(CallEvent(kind:CallEventKind.detected,tsMs:at));
+    h.ring(source:CallEventSource.phoneState);
+    await flush();
+    expect(h.store.calls.byId(1)!.endedAt,isNull);
+    expect(h.db.getMeta('guard.active.v1'),isNot(contains(first)));
+    h.off();
+    h.off();
+    await h.advance(12000);
+    h.hang();
+    h.hang();
+    h.ring(at:at);
+    await flush();
+    expect(h.overlay.shows,hasLength(1));
+    expect(h.mic.starts,hasLength(1));
+    expect(h.mic.stops,[h.mic.starts.single]);
+    expect(h.overlay.dismissals,1);
+    expect(h.count('call'),1);
+    expect(h.store.jobs.recent().single.kind,JobKind.findRecording);
+    expect(h.db.getMeta('guard.active.v1'),isNull);
+  });
+  test('11 late equal-time logs reconcile across scans and restart',() async {
+    final at=h.now;
+    await h.active();
+    await h.advance(20000);
+    h.hang();
+    await flush();
+    h.logEntry(at+2000);
+    await h.brain.reconcileCallLog();
+    expect(h.store.calls.byId(1)!.durationS,15);
+    expect(h.store.calls.byId(1)!.sourceKey,startsWith('log:'));
+    h.logEntry(at+2000,number:second);
+    await h.brain.reconcileCallLog();
+    await h.brain.dispose();
+    await h.start();
+    await h.brain.reconcileCallLog();
+    expect(h.db.getMeta(callLogWatermarkKey),'${at+2000}');
+    expect(h.count('call'),2);
+    expect(h.store.jobs.recent().map((j)=>j.callId),unorderedEquals([1,2]));
+    expect(h.mic.starts,hasLength(1));
+  });
+  test('12 call waiting for Private B permanently revokes A live effects',() async {
+    final at=h.now;
+    h.store.gate.addNumbers([second]);
+    await h.active();
+    await h.audio(5);
+    await h.confirm();
+    h.ring(number:second);
+    h.off();
+    h.otp('waiting');
+    await h.advance(7000);
+    expect(h.mic.stops,hasLength(1));
+    expect(h.sockets.single.stopped,isTrue);
+    expect(h.overlay.dismissals,1);
+    h.logEntry(at);
+    h.logEntry(at+10000,number:second);
+    h.hang();
+    await h.brain.reconcileCallLog();
+    h.otp('after');
+    await flush();
+    expect(h.overlay.shields,0);
+    expect(h.sms.sent,isEmpty);
+    expect(h.count('call'),1);
+    expect(h.store.calls.byId(1)!.ingestState,IngestState.metadataOnly);
+    expect(h.count('job'),0);
+    expect(h.files.paths,isEmpty);
+  });
+  test('13 restart OFFHOOK with unknown identity sweeps orphan and never resumes',() async {
+    final at=h.now;
+    await h.active();
+    h.pcm();
+    await h.advance(6000);
+    await h.brain.dispose();
+    h.files.paths['capture/orphan.wav.part']=123;
+    await h.start(snapshot:const PhoneSnapshot(offHook:true));
+    expect(h.store.calls.byId(1)!.endedAt,isNull);
+    h.off();
+    h.ring();
+    await h.advance(5000);
+    h.logEntry(at);
+    h.hang();
+    await h.brain.reconcileCallLog();
+    expect(h.mic.starts,hasLength(1));
+    expect(h.files.paths,isEmpty);
+    expect(h.count('call'),1);
+    expect(h.store.calls.byId(1)!.durationS,15);
+    expect(h.db.getMeta('guard.active.v1'),isNull);
+    expect(h.alerts,isEmpty);
+  });
+  test('14 late digest and old log cannot resurrect a deleted Person after id reuse',() async {
+    final start=h.now;
+    await h.active();
+    await h.audio(6);
+    h.hang();
+    await flush();
+    h.logEntry(start,duration:12);
+    await h.advance(45000);
+    await h.brain.drainDueJobs();
+    expect(h.stt.uploads,hasLength(1));
+    final digest=Completer<ChatResult>();
+    h.llm.responder=(_)=>digest.future;
+    await h.advance(6000);
+    expect(h.llm.requests,hasLength(1));
+    final old=h.store.calls.byId(1)!;
+    await h.lifecycle.deletePerson(old.personId);
+    h.brain.onCommand(const PrivacyChanged());
+    await h.active(number:second);
+    final fresh=h.store.calls.byId(old.id)!;
+    expect(fresh.ingestRev,isNot(old.ingestRev));
+    digest.complete(response(standardDigest()));
+    await flush();
+    h.hang();
+    await h.brain.reconcileCallLog();
+    expect(h.count('person'),1);
+    expect(h.store.people.byNumber(first),isNull);
+    expect(h.store.calls.byId(old.id)!.e164,second);
+    for(final table in ['turn','passage','passage_fts']) {
+      expect(h.count(table),0,reason:table);
+    }
+    // Only finished file cleanup may remain, with its paths already cleared.
+    expect(h.store.m.db.select("SELECT 1 FROM job WHERE NOT (kind = 'cleanup' AND state = 'done' AND payload_json IS NULL)"),isEmpty);
+    expect(h.notifier.shown,isEmpty);
+    expect(h.files.paths,isEmpty);
+    expect(h.vectors.upserts,isEmpty);
+  });
+}
+
+class _HeldGateway implements SmsGateway {
+  _HeldGateway(this.h);
+  final Script h;
+  final result=Completer<SmsSendResult>();
+  int sends=0;
+  bool claimed=false;
+  @override
+  Future<SmsSendResult> send(String toE164,String body) {
+    sends++;
+    claimed=h.db.db.autocommit && h.alerts.single=='unknown';
+    return result.future;
+  }
+}

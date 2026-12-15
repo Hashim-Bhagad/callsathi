@@ -1,0 +1,84 @@
+/// Deep links into the app engine: notification taps (payload is a go_router
+/// location such as `/calls/42`) and home-widget taps (`/promises`).
+library;
+
+import 'dart:async';
+
+import 'package:home_widget/home_widget.dart';
+
+import 'adapters/notifier.dart';
+
+class DeepLinks {
+  DeepLinks._();
+
+  static final _controller = StreamController<String>.broadcast();
+  static String? _initial;
+  static bool _started = false;
+
+  /// Locations to navigate to while the app is running.
+  static Stream<String> get stream => _controller.stream;
+
+  /// The location the app was launched with (cold start), read once.
+  static String? takeInitial() {
+    final v = _initial;
+    _initial = null;
+    return v;
+  }
+
+  /// App engine only. Bootstrap calls this before runApp.
+  static Future<void> start() async {
+    if (_started) return;
+    _started = true;
+    await LocalNotifications.init(
+      onTap: (r) {
+        _push(r.payload);
+        _tidyCallsSummary();
+      },
+    );
+    final launch = await LocalNotifications.plugin.getNotificationAppLaunchDetails();
+    if (launch?.didNotificationLaunchApp ?? false) {
+      _initial = _normalise(launch!.notificationResponse?.payload);
+      _tidyCallsSummary();
+    }
+    try {
+      final widgetUri = await HomeWidget.initiallyLaunchedFromHomeWidget();
+      _initial ??= _fromWidget(widgetUri);
+      HomeWidget.widgetClicked.listen((uri) => _push(_fromWidget(uri)));
+    } on Exception {
+      // No widget plugin in tests.
+    }
+  }
+
+  /// A tapped call notification goes away, and its group's summary should
+  /// not outlive the last call. Android removes the tapped one a moment
+  /// after the tap.
+  static void _tidyCallsSummary() =>
+      unawaited(Future<void>.delayed(const Duration(seconds: 1), LocalNotifier.syncCallsSummary));
+
+  static void _push(String? location) {
+    final l = _normalise(location);
+    if (l != null) _controller.add(l);
+  }
+
+  static String? _fromWidget(Uri? uri) {
+    if (uri == null) return null;
+    return uri.path.isEmpty ? '/promises' : uri.path;
+  }
+
+  static String? _normalise(String? location) {
+    if (location == null || location.isEmpty) return null;
+    return location.startsWith('/') ? location : '/$location';
+  }
+
+  /// The go_router location for a deep link, or null if the app does not
+  /// route it. Accepted: `/promises`, `/calls`, `/calls/<id>` (digits only).
+  /// Query strings and fragments are dropped.
+  static String? route(String? raw) {
+    final l = _normalise(raw?.trim());
+    if (l == null) return null;
+    final path = Uri.tryParse(l)?.path ?? '';
+    if (path == '/promises' || path == '/calls') return path;
+    final m = RegExp(r'^/calls/(\d{1,18})$').firstMatch(path);
+    return m == null ? null : '/calls/${m.group(1)}';
+  }
+}

@@ -1,0 +1,346 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../data/models.dart';
+import '../../data/providers.dart';
+import '../../guard/guard_service.dart' show GuardService;
+import '../../platform/platform_api.dart';
+import '../../router/router.dart';
+import '../../theme/theme.dart';
+import '../../theme/tokens.dart';
+import '../../ui/common.dart';
+import '../../ui/format.dart';
+import '../calls/calls_screen.dart';
+import '../promises/promise_tile.dart';
+import 'ask_controller.dart' show askControllerProvider, askPersonProvider;
+
+class PersonScreen extends ConsumerWidget {
+  const PersonScreen({super.key, required this.personId});
+  final int personId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final d = ref.watch(personDetailProvider(personId));
+    if (d == null) {
+      return Scaffold(
+        appBar: AppBar(),
+        body: const EmptyState(
+          icon: Icons.person_off_outlined,
+          title: 'This Person is no longer in Memory',
+          body: 'They were deleted or marked Private.',
+        ),
+      );
+    }
+    final p = d.person;
+    final t = Theme.of(context).textTheme;
+    final mono = CsType.of(context).mono;
+    return _TitleOnScroll(
+      title: p.label,
+      actions: [
+        IconButton(
+          tooltip: 'Edit name or role',
+          icon: const Icon(Icons.edit_outlined),
+          onPressed: () => _edit(context, ref, p),
+        ),
+        PopupMenuButton<String>(
+          tooltip: 'More',
+          onSelected: (v) => v == 'private' ? _markPrivate(context, ref, p) : _delete(context, ref, p),
+          itemBuilder: (_) => const [
+            PopupMenuItem(value: 'private', child: Text('Mark as Private')),
+            PopupMenuItem(value: 'delete', child: Text('Delete this Person')),
+          ],
+        ),
+      ],
+      children: [
+        Text(p.label, style: t.headlineSmall),
+        const SizedBox(height: 6),
+        // With no name the title already is the number; don't repeat it.
+        for (final n in p.numbers)
+          if (formatPhone(n) != p.name) Text(formatPhone(n), style: mono),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            Tag(p.isSaved ? 'Saved contact' : 'Unsaved person'),
+            if (p.nameSource == 'user') const Tag('Edited by you'),
+            if (p.isSample) const Tag.sample(),
+          ],
+        ),
+        const SizedBox(height: 14),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            if (p.numbers.isNotEmpty)
+              OutlinedButton.icon(
+                onPressed: () => ref.read(platformApiProvider).dial(p.numbers.first),
+                icon: const Icon(Icons.call_outlined, size: 18),
+                label: const Text('Call'),
+              ),
+            // Opens Ask bound to this Person (FINAL_PLAN 5.x "Ask about this Person").
+            OutlinedButton.icon(
+              key: const Key('askAboutPerson'),
+              onPressed: () => context.go('${Routes.memory}?person=${p.id}'),
+              icon: const Icon(Icons.forum_outlined, size: 18),
+              // "Ask about +91 98111 22233" only repeats the title.
+              label: Text(p.name == p.displayName ? 'Ask about ${p.name}' : 'Ask about this number'),
+            ),
+          ],
+        ),
+        // Only the lines the header and the call list do not already say.
+        if (p.brief case final b?
+            when b.lastCallLine != null ||
+                b.youOwe.isNotEmpty ||
+                b.owedToYou.isNotEmpty ||
+                b.lastAmountLine != null) ...[
+          const SizedBox(height: 16),
+          SectionCard(child: BriefBody(brief: p.brief!, showTitle: false)),
+        ],
+        const SizedBox(height: 16),
+        if (d.promises.isNotEmpty) ...[
+          const Eyebrow('Promises'),
+          const SizedBox(height: 6),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: Column(
+                children: [
+                  // Firm ones first; a Possible one says so on its row.
+                  for (final (i, pr) in [
+                    ...d.promises.where((p) => !p.isPossible),
+                    ...d.promises.where((p) => p.isPossible),
+                  ].indexed) ...[if (i > 0) const Divider(), PromiseTile(promise: pr)],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
+        Eyebrow('Calls (${d.calls.length})'),
+        const SizedBox(height: 6),
+        Card(
+          child: Column(
+            children: [
+              for (final (i, c) in d.calls.indexed) ...[
+                if (i > 0) const Divider(),
+                CallTile(call: c, showPerson: false),
+              ],
+            ],
+          ),
+        ),
+        if (d.notes.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          const Eyebrow('Notes'),
+          const SizedBox(height: 6),
+          for (final n in d.notes)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: SectionCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (n.title != null) Text(n.title!, style: t.titleSmall),
+                    Text(n.body, style: t.bodyMedium),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _edit(BuildContext context, WidgetRef ref, PersonRow p) async {
+    final name = TextEditingController(text: p.displayName ?? '');
+    final role = TextEditingController(text: p.role ?? '');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => DisposeWith(
+        controllers: [name, role],
+        child: AlertDialog(
+          title: const Text('Edit Person'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: name,
+                autofocus: true,
+                textCapitalization: TextCapitalization.words,
+                textInputAction: TextInputAction.next,
+                decoration: const InputDecoration(labelText: 'Name'),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: role,
+                textInputAction: TextInputAction.done,
+                decoration: const InputDecoration(labelText: 'Role (optional)', hintText: 'courier, tile supplier'),
+              ),
+              const SizedBox(height: 10),
+              Text('Your edit always wins over what CallSathi worked out.', style: Theme.of(ctx).textTheme.bodySmall),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            ListenableBuilder(
+              listenable: name,
+              builder: (_, _) => TextButton(
+                onPressed: name.text.trim().isEmpty ? null : () => Navigator.pop(ctx, true),
+                child: const Text('Save'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok == true && name.text.trim().isNotEmpty) {
+      // Only what changed: saving an untouched inferred role would lock it as the User's.
+      final newName = name.text.trim();
+      final newRole = role.text.trim();
+      ref
+          .read(memoryActionsProvider)
+          .run(
+            (r) => r.editPerson(
+              p.id,
+              name: newName == (p.displayName ?? '') ? null : newName,
+              role: newRole == (p.role ?? '') ? null : newRole,
+            ),
+          );
+    }
+  }
+
+  Future<bool> _confirmErase(
+    BuildContext context,
+    WidgetRef ref, {
+    required String title,
+    required String body,
+    required String action,
+  }) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(body),
+            const SizedBox(height: 12),
+            Text(
+              'Your dialer keeps its own copy of call recordings. Delete those there too.',
+              style: Theme.of(ctx).textTheme.bodySmall?.copyWith(color: Palette.paper),
+            ),
+            const SizedBox(height: 8),
+            TextButton.icon(
+              onPressed: () => ref.read(platformApiProvider).openDialerRecordingsFolder(),
+              icon: const Icon(Icons.folder_open_outlined, size: 18),
+              label: const Text("Open the dialer's recordings"),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: Palette.red500),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(action),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  Future<void> _delete(BuildContext context, WidgetRef ref, PersonRow p) async {
+    final ok = await _confirmErase(
+      context,
+      ref,
+      title: 'Delete ${p.name}?',
+      body: 'This erases their audio, transcripts, Promises, Tasks, Notes and Proof clips from Memory. It cannot be undone.',
+      action: 'Delete',
+    );
+    if (!ok) return;
+    await ref.read(memoryActionsProvider).runAsync((r) => r.deletePerson(p.id));
+    GuardService.privacyChanged(); // the Guard drops any live session or late result for them
+    _endAskAbout(ref, p.id);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('Deleted. Everything about them is erased from Memory.')));
+    context.pop();
+  }
+
+  Future<void> _markPrivate(BuildContext context, WidgetRef ref, PersonRow p) async {
+    final ok = await _confirmErase(
+      context,
+      ref,
+      title: 'Mark ${p.name} as Private?',
+      body: 'Their calls will be ignored from now on, and everything already in Memory about them is erased.',
+      action: 'Mark as Private',
+    );
+    if (!ok) return;
+    if (p.contactLookupKey != null) {
+      final keys = {...ref.read(profileProvider).privateKeys, p.contactLookupKey!}.toList();
+      await ref.read(profileProvider.notifier).setPrivateKeys(keys);
+    }
+    await ref.read(memoryActionsProvider).runAsync((r) => r.markPrivate(p.id));
+    GuardService.privacyChanged();
+    _endAskAbout(ref, p.id);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('Marked as Private. Their calls stay out of Memory.')));
+    context.pop();
+  }
+}
+
+/// An Ask session about a Person who was just deleted or marked Private ends
+/// with them (the core also drops their earlier answers from any session and
+/// deletes their saved Ask turns; the Ask screen then drops those turns).
+void _endAskAbout(WidgetRef ref, int personId) {
+  if (ref.read(askPersonProvider) == personId) ref.read(askControllerProvider.notifier).newConversation();
+}
+
+/// The Person page: its header already shows the name, so the app bar shows
+/// it only once that header has scrolled under the bar.
+class _TitleOnScroll extends StatefulWidget {
+  const _TitleOnScroll({required this.title, required this.actions, required this.children});
+  final String title;
+  final List<Widget> actions;
+  final List<Widget> children;
+
+  @override
+  State<_TitleOnScroll> createState() => _TitleOnScrollState();
+}
+
+class _TitleOnScrollState extends State<_TitleOnScroll> {
+  final _under = ValueNotifier(false);
+
+  @override
+  void dispose() {
+    _under.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final still = MediaQuery.disableAnimationsOf(context);
+    return Scaffold(
+      appBar: AppBar(
+        title: ValueListenableBuilder<bool>(
+          valueListenable: _under,
+          builder: (_, under, child) =>
+              AnimatedOpacity(opacity: under ? 1 : 0, duration: still ? Duration.zero : Motion.quick, child: child),
+          child: Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        ),
+        actions: widget.actions,
+      ),
+      body: NotificationListener<ScrollUpdateNotification>(
+        onNotification: (n) {
+          if (n.depth == 0) _under.value = n.metrics.pixels > 36;
+          return false;
+        },
+        child: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 40), children: widget.children),
+      ),
+    );
+  }
+}

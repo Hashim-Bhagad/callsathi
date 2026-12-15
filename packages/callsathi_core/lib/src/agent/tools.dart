@@ -1,0 +1,549 @@
+/// The Ask agent's tools (FINAL_PLAN 5.2), with JSON-schema parameters in
+/// the OpenAI function format.
+///
+/// Tool results are data: they go back to the model as JSON strings, and
+/// nothing inside them can add, remove or change a tool ([definitions] is
+/// fixed). create_task, add_event and draft_message only return draft cards.
+library;
+
+import 'dart:convert';
+
+import '../memory/database.dart';
+import '../ports/ports.dart';
+import '../retrieval/call_search.dart';
+import '../retrieval/models.dart';
+import 'drafts.dart';
+
+/// What one Ask turn has seen. Citations are checked against it.
+class TurnContext {
+  TurnContext({required this.question, this.personId});
+  final String question;
+  final int? personId;
+
+  /// Passage ids that appeared in this turn's tool results.
+  final Set<int> passageIds = {};
+
+  /// Note section ids that appeared in this turn's tool results.
+  final Set<int> noteSectionIds = {};
+
+  /// search_calls hits in first-seen order (the source cards).
+  final List<PassageHit> hits = [];
+  final List<DraftCard> drafts = [];
+  bool offline = false;
+
+  void addHits(Iterable<PassageHit> hs) {
+    for (final h in hs) {
+      passageIds.add(h.passageId);
+      for (final n in h.neighbours) {
+        passageIds.add(n.passageId);
+      }
+      if (!hits.any((x) => x.passageId == h.passageId)) hits.add(h);
+    }
+  }
+}
+
+class ToolOutcome {
+  const ToolOutcome(this.result, {required this.label, this.count})
+      : isError = false,
+        error = null;
+  const ToolOutcome.error(String this.error, {required this.label})
+      : result = const {},
+        count = null,
+        isError = true;
+
+  final Map<String, Object?> result;
+
+  /// The finished step label: "Searching calls: 'tile quote', 3 found".
+  final String label;
+  final int? count;
+  final bool isError;
+  final String? error;
+
+  /// The tool message content sent back to the model.
+  String get content => jsonEncode(isError ? {'error': error} : result);
+}
+
+/// Thrown by argument parsing; reported to the model as a tool error.
+class ToolArgumentError implements Exception {
+  ToolArgumentError(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+class AskTools {
+  AskTools({required this.db, required this.search, this.clock = const SystemClock()});
+
+  final MemoryDatabase db;
+  final CallSearch search;
+  final Clock clock;
+
+  static const names = [
+    'search_calls',
+    'get_contact',
+    'get_promises',
+    'get_call',
+    'get_clip',
+    'search_notes',
+    'create_task',
+    'add_event',
+    'draft_message',
+  ];
+
+  /// The fixed tool list sent on every round.
+  static final List<Map<String, dynamic>> definitions = List.unmodifiable([
+    _fn('search_calls', 'Hybrid keyword and meaning search over call Passages. Write the query in English.', {
+      'query': {'type': 'string', 'description': 'English search words, e.g. "price quote rate"'},
+      'person_id': {'type': 'integer', 'description': 'Only this Person (resolve with get_contact first)'},
+      'role': {'type': 'string', 'description': 'Only People with this role or alias, e.g. "plumber"'},
+      'date_from': {'type': 'string', 'description': 'YYYY-MM-DD, inclusive'},
+      'date_to': {'type': 'string', 'description': 'YYYY-MM-DD, inclusive'},
+      'has_kind': {'type': 'string', 'enum': entityKinds, 'description': 'Only calls that mention this kind of detail'},
+      'k': {'type': 'integer', 'minimum': 1, 'maximum': SearchRequest.maxK, 'description': 'Results, default 8'},
+    }, required: ['query']),
+    _fn('get_contact', 'Find up to 5 People by id, name or role, or phone number.', {
+      'person_id': {'type': 'integer'},
+      'name_or_role': {'type': 'string', 'description': 'e.g. "Raju", "tiles", "mailman"'},
+      'number': {'type': 'string'},
+    }),
+    _fn('get_promises', 'List Promises (who owes what to whom, and when).', {
+      'person_id': {'type': 'integer'},
+      'owed_by': {'type': 'string', 'enum': ['user', 'other']},
+      'status': {'type': 'string', 'enum': ['open', 'done', 'cancelled', 'any'], 'description': 'Default open'},
+      'due_before': {'type': 'string', 'description': 'YYYY-MM-DD inclusive, or +Nd from today'},
+    }),
+    _fn('get_call', 'Read one call: its summary and all Passages.', {
+      'call_id': {'type': 'integer'},
+    }, required: ['call_id']),
+    _fn('get_clip', 'Whether a Passage still has audio, and its time range. Audio never leaves the phone.', {
+      'passage_id': {'type': 'integer'},
+    }, required: ['passage_id']),
+    _fn('search_notes', "Search the User's Notes.", {
+      'query': {'type': 'string'},
+      'person_id': {'type': 'integer'},
+    }, required: ['query']),
+    _fn('create_task', 'Draft a Task for a Promise the User owes. Returns a draft card the User confirms.', {
+      'promise_id': {'type': 'integer'},
+      'title': {'type': 'string'},
+      'due_at': {'type': 'string', 'description': 'YYYY-MM-DD or ISO date-time'},
+    }, required: ['promise_id']),
+    _fn('add_event', 'Draft a calendar event for a Task. Returns a preview card the User confirms.', {
+      'task_id': {'type': 'integer'},
+      'start_at': {'type': 'string', 'description': 'ISO date-time'},
+      'end_at': {'type': 'string', 'description': 'ISO date-time, default 30 minutes after start'},
+    }, required: ['task_id', 'start_at']),
+    _fn('draft_message', 'Draft a WhatsApp or SMS message to a Person. Returns an editable card the User confirms.', {
+      'person_id': {'type': 'integer'},
+      'passage_ids': {'type': 'array', 'items': {'type': 'integer'}, 'description': 'Passages the message is about'},
+      'channel': {'type': 'string', 'enum': ['whatsapp', 'sms']},
+      'body_en': {'type': 'string'},
+    }, required: ['person_id', 'channel', 'body_en']),
+  ]);
+
+  static Map<String, dynamic> _fn(String name, String description, Map<String, dynamic> props,
+          {List<String> required = const []}) =>
+      {
+        'type': 'function',
+        'function': {
+          'name': name,
+          'description': description,
+          'parameters': {
+            'type': 'object',
+            'properties': props,
+            if (required.isNotEmpty) 'required': required,
+            'additionalProperties': false,
+          },
+        },
+      };
+
+  /// "Searching calls: 'tile quote'" (before the result is known).
+  static String startLabel(String name, Map<String, dynamic>? args) {
+    final a = args ?? const {};
+    return switch (name) {
+      'search_calls' => "Searching calls: '${_short(a['query'])}'",
+      'get_contact' => a['name_or_role'] != null
+          ? "Finding person: '${_short(a['name_or_role'])}'"
+          : (a['number'] != null ? 'Finding person by number' : 'Reading person'),
+      'get_promises' => 'Checking Promises',
+      'get_call' => 'Reading call',
+      'get_clip' => 'Checking audio',
+      'search_notes' => "Searching notes: '${_short(a['query'])}'",
+      'create_task' => 'Drafting a Task',
+      'add_event' => 'Drafting a calendar event',
+      'draft_message' => 'Drafting a message',
+      _ => 'Unknown tool',
+    };
+  }
+
+  /// Search words in step labels and logs: long digit runs (phone numbers,
+  /// codes) are hidden, and the text is cut to 40 characters.
+  static String _short(Object? v) {
+    var s = '${v ?? ''}'.replaceAll(RegExp(r'\d{6,}'), '...').replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (s.length > 40) s = '${s.substring(0, 40)}...';
+    return s;
+  }
+
+  /// Runs one tool call. Never throws: problems come back as tool errors.
+  Future<ToolOutcome> run(String name, String argumentsJson, TurnContext ctx) async {
+    Map<String, dynamic> args;
+    try {
+      final decoded = argumentsJson.trim().isEmpty ? <String, dynamic>{} : jsonDecode(argumentsJson);
+      if (decoded is! Map) throw const FormatException('arguments must be a JSON object');
+      args = decoded.cast<String, dynamic>();
+    } on FormatException catch (e) {
+      return ToolOutcome.error('invalid arguments: ${e.message}', label: '${startLabel(name, null)}: invalid arguments');
+    }
+    final start = startLabel(name, args);
+    if (!names.contains(name)) {
+      return ToolOutcome.error('unknown tool "$name"', label: 'Unknown tool');
+    }
+    try {
+      return switch (name) {
+        'search_calls' => await _searchCalls(args, ctx, start),
+        'get_contact' => _getContact(args, start),
+        'get_promises' => _getPromises(args, ctx, start),
+        'get_call' => _getCall(args, ctx, start),
+        'get_clip' => _getClip(args, ctx, start),
+        'search_notes' => await _searchNotes(args, ctx, start),
+        'create_task' => _createTask(args, ctx, start),
+        'add_event' => _addEvent(args, ctx, start),
+        'draft_message' => _draftMessage(args, ctx, start),
+        _ => ToolOutcome.error('unknown tool "$name"', label: 'Unknown tool'),
+      };
+    } on ToolArgumentError catch (e) {
+      return ToolOutcome.error('invalid arguments: ${e.message}', label: '$start: invalid arguments');
+    }
+  }
+
+  // -------------------------------------------------------------------------
+
+  Future<ToolOutcome> _searchCalls(Map<String, dynamic> a, TurnContext ctx, String start) async {
+    final query = _str(a, 'query', required: true)!;
+    final kind = _str(a, 'has_kind');
+    if (kind != null && !entityKinds.contains(kind)) throw ToolArgumentError('has_kind must be one of $entityKinds');
+    final res = await search.search(SearchRequest(
+      query: query,
+      rawQuery: ctx.question,
+      personId: _int(a, 'person_id'),
+      role: _str(a, 'role'),
+      dateFrom: _date(a, 'date_from'),
+      dateTo: _date(a, 'date_to', endOfDay: true),
+      hasKind: kind,
+      k: _int(a, 'k') ?? SearchRequest.defaultK,
+    ));
+    ctx.addHits(res.hits);
+    if (res.offline) ctx.offline = true;
+    return ToolOutcome(
+      {
+        if (res.offline) 'note': 'Offline results: keyword matches only',
+        'results': [for (final h in res.hits) h.toToolJson()],
+      },
+      label: '$start, ${res.hits.length} found',
+      count: res.hits.length,
+    );
+  }
+
+  ToolOutcome _getContact(Map<String, dynamic> a, String start) {
+    final id = _int(a, 'person_id');
+    final name = _str(a, 'name_or_role');
+    final number = _str(a, 'number');
+    if (id == null && name == null && number == null) {
+      throw ToolArgumentError('give person_id, name_or_role or number');
+    }
+    final people = search.findPeople(personId: id, nameOrRole: name, number: number);
+    return ToolOutcome(
+      {'people': [for (final p in people) p.toToolJson()]},
+      label: '$start, ${people.length} found',
+      count: people.length,
+    );
+  }
+
+  ToolOutcome _getPromises(Map<String, dynamic> a, TurnContext ctx, String start) {
+    final conds = <String>[];
+    final args = <Object?>[];
+    final personId = _int(a, 'person_id');
+    if (personId != null) {
+      conds.add('pr.person_id = ?');
+      args.add(personId);
+    }
+    final owedBy = _str(a, 'owed_by');
+    if (owedBy != null) {
+      if (owedBy != 'user' && owedBy != 'other') throw ToolArgumentError('owed_by must be user or other');
+      conds.add('pr.owed_by = ?');
+      args.add(owedBy);
+    }
+    final status = _str(a, 'status') ?? 'open';
+    if (!const ['open', 'done', 'cancelled', 'any'].contains(status)) {
+      throw ToolArgumentError('status must be open, done, cancelled or any');
+    }
+    if (status != 'any') {
+      conds.add('pr.status = ?');
+      args.add(status);
+    }
+    final dueBefore = _date(a, 'due_before', endOfDay: true);
+    if (dueBefore != null) {
+      conds.add('pr.due_at IS NOT NULL AND pr.due_at <= ?');
+      args.add(dueBefore);
+    }
+    final rows = db.db.select(
+      'SELECT pr.id, pr.call_id, pr.person_id, pr.passage_id, pr.turn_idx, pr.owed_by, pr.what, pr.amount_paise, '
+      'pr.due_at, pr.due_phrase, pr.status, pr.confidence, pr.needs_review, pe.display_name, pe.role, t.id AS task_id '
+      'FROM promise pr JOIN person pe ON pe.id = pr.person_id LEFT JOIN task t ON t.promise_id = pr.id '
+      '${conds.isEmpty ? '' : 'WHERE ${conds.join(' AND ')}'} '
+      'ORDER BY pr.due_at IS NULL, pr.due_at, pr.id LIMIT 30',
+      args,
+    );
+    final list = [
+      for (final r in rows)
+        {
+          'promise_id': r['id'],
+          'owed_by': r['owed_by'],
+          'what': r['what'],
+          if (r['amount_paise'] != null) 'amount_rupees': _rupees(r['amount_paise'] as int),
+          if (r['due_at'] != null) 'due_date': isoDate(r['due_at'] as int),
+          if (r['due_phrase'] != null) 'due_phrase': r['due_phrase'],
+          'status': r['status'],
+          if ((r['confidence'] as num) < 0.6) 'possible': true,
+          if (r['needs_review'] == 1) 'needs_review': true,
+          'person': {'id': r['person_id'], 'name': personDisplayName(r['display_name'] as String?, r['role'] as String?)},
+          'call_id': r['call_id'],
+          if (r['passage_id'] != null) 'passage_id': r['passage_id'],
+          if (r['turn_idx'] != null) 'turn_idx': r['turn_idx'],
+          if (r['task_id'] != null) 'task_id': r['task_id'],
+        }
+    ];
+    for (final r in rows) {
+      if (r['passage_id'] != null) ctx.passageIds.add(r['passage_id'] as int);
+    }
+    return ToolOutcome({'promises': list}, label: '$start, ${list.length} found', count: list.length);
+  }
+
+  ToolOutcome _getCall(Map<String, dynamic> a, TurnContext ctx, String start) {
+    final callId = _int(a, 'call_id', required: true)!;
+    final c = db.db.select(
+      'SELECT c.id, c.person_id, c.started_at, c.direction, c.duration_s, c.summary_en, c.summary_is_draft, pe.display_name, pe.role '
+      'FROM call c JOIN person pe ON pe.id = c.person_id WHERE c.id = ?',
+      [callId],
+    ).firstOrNull;
+    if (c == null) return ToolOutcome.error('no call with id $callId', label: '$start: not found');
+    final ps = db.db.select(
+      'SELECT id, idx, t_start_ms, rewrite_en, text_original FROM passage WHERE call_id = ? ORDER BY idx LIMIT 60',
+      [callId],
+    );
+    for (final p in ps) {
+      ctx.passageIds.add(p['id'] as int);
+    }
+    Object? summary;
+    try {
+      summary = c['summary_en'] == null ? null : jsonDecode(c['summary_en'] as String);
+    } catch (_) {
+      summary = c['summary_en'];
+    }
+    return ToolOutcome(
+      {
+        'call_id': callId,
+        'person': {'id': c['person_id'], 'name': personDisplayName(c['display_name'] as String?, c['role'] as String?)},
+        'date': isoDate(c['started_at'] as int),
+        'direction': c['direction'],
+        'duration_s': c['duration_s'],
+        'summary_en': ?summary,
+        // From live text with no speaker labels: cite Passages, not this.
+        if (summary != null && c['summary_is_draft'] == 1) 'summary_is_draft': true,
+        'passages': [
+          for (final p in ps)
+            {
+              'passage_id': p['id'],
+              'idx': p['idx'],
+              't_start_ms': p['t_start_ms'],
+              'offset': offsetLabel(p['t_start_ms'] as int),
+              if (p['rewrite_en'] != null) 'rewrite_en': p['rewrite_en'],
+              'text_original': p['text_original'],
+            }
+        ],
+      },
+      label: '$start, ${ps.length} passages',
+      count: ps.length,
+    );
+  }
+
+  ToolOutcome _getClip(Map<String, dynamic> a, TurnContext ctx, String start) {
+    final id = _int(a, 'passage_id', required: true)!;
+    final r = db.db.select(
+      'SELECT p.call_id, p.t_start_ms, p.t_end_ms, c.audio_path, c.audio_expires_at, c.pinned '
+      'FROM passage p JOIN call c ON c.id = p.call_id WHERE p.id = ?',
+      [id],
+    ).firstOrNull;
+    if (r == null) return ToolOutcome.error('no passage with id $id', label: '$start: not found');
+    ctx.passageIds.add(id);
+    final expires = r['audio_expires_at'] as int?;
+    final hasAudio =
+        r['audio_path'] != null && (r['pinned'] == 1 || expires == null || expires > clock.nowMs());
+    return ToolOutcome(
+      {
+        'passage_id': id,
+        'has_audio': hasAudio,
+        'call_id': r['call_id'],
+        't_start_ms': r['t_start_ms'],
+        't_end_ms': r['t_end_ms'],
+      },
+      label: '$start, ${hasAudio ? 'audio kept' : 'no audio'}',
+      count: hasAudio ? 1 : 0,
+    );
+  }
+
+  Future<ToolOutcome> _searchNotes(Map<String, dynamic> a, TurnContext ctx, String start) async {
+    final query = _str(a, 'query', required: true)!;
+    final res = await search.searchNotes(query, personId: _int(a, 'person_id'));
+    for (final n in res.hits) {
+      ctx.noteSectionIds.add(n.sectionId);
+    }
+    if (res.offline) ctx.offline = true;
+    return ToolOutcome(
+      {'notes': [for (final n in res.hits) n.toToolJson()]},
+      label: '$start, ${res.hits.length} found',
+      count: res.hits.length,
+    );
+  }
+
+  ToolOutcome _createTask(Map<String, dynamic> a, TurnContext ctx, String start) {
+    final id = _int(a, 'promise_id', required: true)!;
+    final p = db.db.select(
+      'SELECT pr.owed_by, pr.status, pr.what, pr.due_at, pr.passage_id, pe.display_name, pe.role, t.id AS task_id '
+      'FROM promise pr JOIN person pe ON pe.id = pr.person_id LEFT JOIN task t ON t.promise_id = pr.id WHERE pr.id = ?',
+      [id],
+    ).firstOrNull;
+    if (p == null) return ToolOutcome.error('no Promise with id $id', label: '$start: not found');
+    if (p['owed_by'] != 'user') {
+      return ToolOutcome.error(
+        'refused: Promise $id is owed by the Other party. Only Promises the User owes can become Tasks.',
+        label: '$start: refused, the Other party owes it',
+      );
+    }
+    if (p['status'] != 'open') {
+      return ToolOutcome.error('refused: Promise $id is ${p['status']}', label: '$start: refused, not open');
+    }
+    if (p['passage_id'] != null) ctx.passageIds.add(p['passage_id'] as int);
+    final title = _str(a, 'title') ?? p['what'] as String;
+    final card = TaskDraft(
+      promiseId: id,
+      title: title,
+      dueAt: _date(a, 'due_at') ?? p['due_at'] as int?,
+      existingTaskId: p['task_id'] as int?,
+      personName: personDisplayName(p['display_name'] as String?, p['role'] as String?),
+    );
+    ctx.drafts.add(card);
+    return ToolOutcome({'draft': card.toToolJson(), 'note': 'Draft only. The User confirms it.'},
+        label: '$start, ready to confirm', count: 1);
+  }
+
+  ToolOutcome _addEvent(Map<String, dynamic> a, TurnContext ctx, String start) {
+    final taskId = _int(a, 'task_id', required: true)!;
+    final t = db.db.select(
+      'SELECT t.title, p.owed_by FROM task t JOIN promise p ON p.id = t.promise_id WHERE t.id = ?',
+      [taskId],
+    ).firstOrNull;
+    if (t == null) return ToolOutcome.error('no Task with id $taskId', label: '$start: not found');
+    if (t['owed_by'] != 'user') {
+      return ToolOutcome.error('refused: Task $taskId is not for a Promise the User owes', label: '$start: refused');
+    }
+    final startAt = _date(a, 'start_at', required: true)!;
+    final endAt = _date(a, 'end_at') ?? startAt + const Duration(minutes: 30).inMilliseconds;
+    if (endAt <= startAt) throw ToolArgumentError('end_at must be after start_at');
+    final card = EventDraft(taskId: taskId, title: t['title'] as String, startAt: startAt, endAt: endAt);
+    ctx.drafts.add(card);
+    return ToolOutcome({'draft': card.toToolJson(), 'note': 'Draft only. The User confirms it.'},
+        label: '$start, ready to confirm', count: 1);
+  }
+
+  ToolOutcome _draftMessage(Map<String, dynamic> a, TurnContext ctx, String start) {
+    final personId = _int(a, 'person_id', required: true)!;
+    final channel = MessageChannel.tryParse(_str(a, 'channel', required: true));
+    if (channel == null) throw ToolArgumentError('channel must be whatsapp or sms');
+    final body = _str(a, 'body_en', required: true)!.trim();
+    if (body.isEmpty) throw ToolArgumentError('body_en is empty');
+    if (body.length > DraftConfirmer.maxMessageLength) throw ToolArgumentError('body_en is too long');
+    final p = db.db.select('SELECT display_name, role FROM person WHERE id = ?', [personId]).firstOrNull;
+    if (p == null) return ToolOutcome.error('no Person with id $personId', label: '$start: not found');
+    final phone = db.db.select('SELECT e164 FROM person_phone WHERE person_id = ? ORDER BY e164 LIMIT 1', [personId])
+        .firstOrNull?['e164'] as String?;
+    if (phone == null) return ToolOutcome.error('Person $personId has no number', label: '$start: no number');
+    final raw = a['passage_ids'];
+    if (raw != null && raw is! List) throw ToolArgumentError('passage_ids must be a list of integers');
+    final requested = [for (final x in (raw as List?) ?? const []) if (x is int) x else if (x is num) x.toInt()];
+    // Keep only Passages this turn has seen that belong to this Person.
+    final owned = requested.isEmpty
+        ? <int>{}
+        : {
+            for (final r in db.db.select(
+                'SELECT p.id FROM passage p JOIN call c ON c.id = p.call_id '
+                'WHERE c.person_id = ? AND p.id IN (SELECT value FROM json_each(?))',
+                [personId, jsonEncode(requested)]))
+              r['id'] as int
+          };
+    final passageIds = [for (final id in requested) if (owned.contains(id) && ctx.passageIds.contains(id)) id];
+    final card = MessageDraft(
+      personId: personId,
+      personName: personDisplayName(p['display_name'] as String?, p['role'] as String?),
+      channel: channel,
+      body: body,
+      passageIds: passageIds,
+      e164AtDraft: phone,
+    );
+    ctx.drafts.add(card);
+    return ToolOutcome({'draft': card.toToolJson(), 'note': 'Draft only. The User edits and confirms it.'},
+        label: '$start, ready to confirm', count: 1);
+  }
+
+  // -------------------------------------------------------------------------
+  // Argument parsing
+  // -------------------------------------------------------------------------
+
+  static String? _str(Map<String, dynamic> a, String key, {bool required = false}) {
+    final v = a[key];
+    if (v == null || (v is String && v.trim().isEmpty)) {
+      if (required) throw ToolArgumentError('$key is required');
+      return null;
+    }
+    if (v is! String) throw ToolArgumentError('$key must be a string');
+    return v.trim();
+  }
+
+  static int? _int(Map<String, dynamic> a, String key, {bool required = false}) {
+    final v = a[key];
+    if (v == null) {
+      if (required) throw ToolArgumentError('$key is required');
+      return null;
+    }
+    if (v is int) return v;
+    if (v is double && v == v.roundToDouble()) return v.toInt();
+    if (v is String && int.tryParse(v.trim()) != null) return int.parse(v.trim());
+    throw ToolArgumentError('$key must be an integer');
+  }
+
+  /// YYYY-MM-DD, an ISO date-time, "+Nd" from today, or Unix ms.
+  int? _date(Map<String, dynamic> a, String key, {bool required = false, bool endOfDay = false}) {
+    final v = a[key];
+    if (v == null || (v is String && v.trim().isEmpty)) {
+      if (required) throw ToolArgumentError('$key is required');
+      return null;
+    }
+    if (v is int) return v;
+    if (v is! String) throw ToolArgumentError('$key must be a date string');
+    final s = v.trim();
+    final rel = RegExp(r'^\+(\d{1,3})d$').firstMatch(s);
+    final now = DateTime.fromMillisecondsSinceEpoch(clock.nowMs());
+    if (rel != null) {
+      final d = DateTime(now.year, now.month, now.day + int.parse(rel.group(1)!));
+      return endOfDay ? DateTime(d.year, d.month, d.day, 23, 59, 59, 999).millisecondsSinceEpoch : d.millisecondsSinceEpoch;
+    }
+    final dt = DateTime.tryParse(s);
+    if (dt == null) throw ToolArgumentError('$key must be YYYY-MM-DD or an ISO date-time');
+    final dateOnly = RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(s);
+    if (dateOnly && endOfDay) {
+      return DateTime(dt.year, dt.month, dt.day, 23, 59, 59, 999).millisecondsSinceEpoch;
+    }
+    return dt.millisecondsSinceEpoch;
+  }
+
+  static num _rupees(int paise) => paise % 100 == 0 ? paise ~/ 100 : paise / 100;
+}

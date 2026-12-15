@@ -1,0 +1,88 @@
+{
+  "recorded_at": "2026-12-15T08:49:05.020566Z",
+  "model": "accounts/fireworks/models/deepseek-v4p1-flash",
+  "method": "POST",
+  "url": "https://api.fireworks.ai/inference/v1/chat/completions",
+  "request": {
+    "model": "accounts/fireworks/models/deepseek-v4p1-flash",
+    "messages": [
+      {
+        "role": "system",
+        "content_chars": 2208
+      },
+      {
+        "role": "user",
+        "content_chars": 53
+      }
+    ],
+    "temperature": 0.2,
+    "tools": [
+      "search_calls",
+      "get_contact",
+      "get_promises",
+      "get_call",
+      "get_clip",
+      "search_notes",
+      "create_task",
+      "add_event",
+      "draft_message"
+    ],
+    "tool_choice": "auto"
+  },
+  "status": 200,
+  "elapsed_ms": 1828,
+  "body": {
+    "id": "chatcmpl-a5b30ce5",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": null,
+          "tool_calls": [
+            {
+              "index": 0,
+              "id": "call_6991f06f55f849889e767eb8",
+              "type": "function",
+              "function": {
+                "name": "get_contact",
+                "arguments": "{\"name_or_role\":\"tiles\"}"
+              }
+            },
+            {
+              "index": 1,
+              "id": "call_52fc53e808994fd785bba9be",
+              "type": "function",
+              "function": {
+                "name": "search_calls",
+                "arguments": "{\"query\":\"tile boxes rate per box price quote\",\"has_kind\":\"amount\"}"
+              }
+            }
+          ],
+          "role": "assistant",
+          "reasoning_content": "The user asks about rate per box for 20 tile boxes. Let me resolve the tile person and search calls."
+        },
+        "finish_reason": "tool_calls",
+        "logprobs": null,
+        "raw_output": null
+      }
+    ],
+    "created": 1797324543,
+    "model": "accounts/fireworks/models/deepseek-v4p1-flash",
+    "service_tier": null,
+    "system_fingerprint": null,
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 1853,
+      "completion_tokens": 120,
+      "total_tokens": 1973,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+        "accepted_prediction_tokens": null,
+        "reasoning_tokens": 23,
+        "rejected_prediction_tokens": null
+      }
+    }
+  }
+}

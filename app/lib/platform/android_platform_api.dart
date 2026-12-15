@@ -1,0 +1,554 @@
+import 'dart:async';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:add_2_calendar/add_2_calendar.dart';
+import 'package:android_intent_plus/android_intent.dart';
+import 'package:app_settings/app_settings.dart';
+import 'package:callsathi_core/callsathi_core.dart';
+import 'package:device_info_plus/device_info_plus.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../guard/background_jobs.dart';
+import '../guard/guard_protocol.dart';
+import '../guard/guard_service.dart';
+import 'audio_clip.dart';
+import 'adapters/contacts_source.dart';
+import 'adapters/recording_source.dart';
+import 'accessibility_channel.dart';
+import 'adapters/model_switch.dart';
+import 'adapters/voiceguard_engine.dart';
+import 'local_log.dart';
+import 'model_download.dart';
+import 'platform_api.dart';
+import 'screening_channel.dart';
+import 'audio_vault.dart';
+
+/// [PlatformApi] on Android, built from standard plugins. Runs in the app
+/// engine only (several members need the Activity).
+class AndroidPlatformApi implements PlatformApi {
+  AndroidPlatformApi({
+    DeviceContactsSource? contacts,
+    DeviceRecordingSource? recordings,
+    SharedPreferencesAsync? prefs,
+    this.storeInfo,
+    this.vectorIndexName,
+  }) : _contacts = contacts ?? DeviceContactsSource(),
+       _recordings = recordings ?? DeviceRecordingSource(),
+       _prefs = prefs ?? SharedPreferencesAsync();
+
+  final DeviceContactsSource _contacts;
+  final DeviceRecordingSource _recordings;
+  final SharedPreferencesAsync _prefs;
+
+  /// Optional: the app engine's Memory facts, for the On-phone AI screen.
+  final StoreInfo? Function()? storeInfo;
+
+  /// Optional: `sqlite-vec` or `blob-scan`, whichever the core chose at startup.
+  final String? Function()? vectorIndexName;
+
+  // ---------------------------------------------------------------------------
+  // Permissions checklist
+  // ---------------------------------------------------------------------------
+
+  @override
+  Future<Map<PermissionItem, PermissionStatusView>> permissionStatuses() async => {
+    for (final item in PermissionItem.values) item: await _status(item),
+  };
+
+  Future<PermissionStatusView> _status(PermissionItem item) async {
+    try {
+      return switch (item) {
+        PermissionItem.phone => _map(await Permission.phone.status),
+        PermissionItem.contacts => _map(await Permission.contacts.status),
+        PermissionItem.microphone => _map(await Permission.microphone.status),
+        PermissionItem.notifications => _map(await Permission.notification.status),
+        PermissionItem.sms => await _smsStatus('read'),
+        PermissionItem.smsSend => await _smsStatus('send'),
+        PermissionItem.audioFiles => _map(await Permission.audio.status),
+        PermissionItem.callScreening => await _screeningStatus(),
+        PermissionItem.overlay => _map(await Permission.systemAlertWindow.status),
+        PermissionItem.accessibility =>
+          await AccessibilityChannel.isEnabled() ? PermissionStatusView.granted : PermissionStatusView.denied,
+        PermissionItem.battery => _map(await Permission.ignoreBatteryOptimizations.status),
+        // No API reports OEM auto-start; on vivo and iQOO the User says it is on.
+        PermissionItem.autoStart =>
+          !await _isVivoFamily()
+              ? PermissionStatusView.notApplicable
+              : await _prefs.getBool(autoStartConfirmedPrefKey) == true
+              ? PermissionStatusView.granted
+              : PermissionStatusView.unknown,
+      };
+    } on Exception {
+      return PermissionStatusView.unknown;
+    }
+  }
+
+  /// Set once the User says auto-start is on (no API can read it back).
+  static const autoStartConfirmedPrefKey = 'auto_start_confirmed';
+
+  @override
+  Future<void> confirmAutoStart() => _prefs.setBool(autoStartConfirmedPrefKey, true);
+
+  static const _smsChannel = MethodChannel('callsathi/sms_permissions');
+
+  /// Android stops showing its dialog after the second "Don't allow"; it
+  /// reports that only as "asked before, and no rationale".
+  static String _smsAskedKey(String use) => 'sms_permission_asked_$use';
+
+  /// `read` is RECEIVE_SMS + READ_SMS (OTP shield), `send` is SEND_SMS
+  /// (Emergency contact). MainActivity answers both.
+  Future<PermissionStatusView> _smsStatus(String use) async {
+    final r = await _smsChannel.invokeMapMethod<String, bool>('status', {'use': use});
+    if (r?['granted'] == true) return PermissionStatusView.granted;
+    final asked = await _prefs.getBool(_smsAskedKey(use)) ?? false;
+    return asked && r?['rationale'] != true ? PermissionStatusView.permanentlyDenied : PermissionStatusView.denied;
+  }
+
+  Future<PermissionStatusView> _requestSms(PermissionItem item, String use) async {
+    if (await _status(item) == PermissionStatusView.permanentlyDenied) {
+      await openAppSettings();
+      return _status(item);
+    }
+    try {
+      await _smsChannel.invokeMapMethod<String, bool>('request', {'use': use});
+    } on PlatformException {
+      // Status below says what happened.
+    }
+    await _prefs.setBool(_smsAskedKey(use), true);
+    return _status(item);
+  }
+
+  Future<PermissionStatusView> _screeningStatus() async {
+    if (!await ScreeningChannel.isRoleAvailable()) return PermissionStatusView.notApplicable;
+    return await ScreeningChannel.isRoleHeld() ? PermissionStatusView.granted : PermissionStatusView.denied;
+  }
+
+  static PermissionStatusView _map(PermissionStatus s) => switch (s) {
+    PermissionStatus.granted ||
+    PermissionStatus.limited ||
+    PermissionStatus.provisional => PermissionStatusView.granted,
+    PermissionStatus.denied => PermissionStatusView.denied,
+    PermissionStatus.permanentlyDenied => PermissionStatusView.permanentlyDenied,
+    PermissionStatus.restricted => PermissionStatusView.restricted,
+  };
+
+  @override
+  Future<PermissionStatusView> request(PermissionItem item) async {
+    final Permission? runtime = switch (item) {
+      PermissionItem.phone => Permission.phone,
+      PermissionItem.contacts => Permission.contacts,
+      PermissionItem.microphone => Permission.microphone,
+      PermissionItem.notifications => Permission.notification,
+      PermissionItem.audioFiles => Permission.audio,
+      PermissionItem.overlay => Permission.systemAlertWindow,
+      PermissionItem.battery => Permission.ignoreBatteryOptimizations,
+      _ => null,
+    };
+    if (runtime != null) {
+      final current = await runtime.status;
+      if (current.isPermanentlyDenied) {
+        await openAppSettings();
+        return _status(item);
+      }
+      await runtime.request();
+      return _status(item);
+    }
+    switch (item) {
+      case PermissionItem.sms:
+        return _requestSms(item, 'read');
+      case PermissionItem.smsSend:
+        return _requestSms(item, 'send');
+      case PermissionItem.callScreening:
+        await ScreeningChannel.requestRole();
+      case PermissionItem.accessibility:
+        // Opens Settings > Accessibility. A sideloaded APK may first need
+        // "Allow restricted settings" (openRestrictedSettingsGuide).
+        await AccessibilityChannel.openSettings();
+      case PermissionItem.autoStart:
+        await _openAutoStartSettings();
+      default:
+        break;
+    }
+    return _status(item);
+  }
+
+  @override
+  Future<void> openRestrictedSettingsGuide() =>
+      // This app's App info page; "Allow restricted settings" is in its ⋮ menu (Android 13+).
+      AppSettings.openAppSettings(type: AppSettingsType.settings);
+
+  /// vivo / iQOO auto-start pages [verify on device: OriginOS moves these].
+  Future<void> _openAutoStartSettings() async {
+    const candidates = [
+      ('com.vivo.permissionmanager', 'com.vivo.permissionmanager.activity.BgStartUpManagerActivity'),
+      ('com.iqoo.secure', 'com.iqoo.secure.ui.phoneoptimize.BgStartUpManager'),
+      ('com.iqoo.secure', 'com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity'),
+    ];
+    for (final (pkg, cls) in candidates) {
+      if (await _tryLaunch(AndroidIntent(package: pkg, componentName: cls))) return;
+    }
+    await AppSettings.openAppSettings(type: AppSettingsType.settings);
+  }
+
+  Future<bool> _isVivoFamily() async {
+    final info = await DeviceInfoPlugin().androidInfo;
+    final m = '${info.manufacturer} ${info.brand}'.toLowerCase();
+    return m.contains('vivo') || m.contains('iqoo');
+  }
+
+  @override
+  Future<void> requestRetentionSweep() async {
+    if (await GuardService.isRunning()) {
+      GuardService.send({GuardMsg.type: GuardMsg.sweepRetention});
+    } else {
+      await BackgroundJobs.sweepSoon();
+    }
+  }
+
+  @override
+  Future<String?> exportLog() => LocalLog.export();
+
+  @override
+  Future<void> openDialerRecordingSettings() async {
+    // OEM dialer call-settings screens [verify on device]. Falls back to the
+    // dialer itself, where the User opens Settings > Call recording.
+    const candidates = [
+      ('com.android.incallui', 'com.android.incallui.record.CallRecordSetting'), // vivo / iQOO (OriginOS)
+      ('com.samsung.android.dialer', 'com.samsung.android.dialer.settings.CallRecordingSettingsActivity'),
+      ('com.google.android.dialer', 'com.android.dialer.app.settings.DialerSettingsActivity'),
+    ];
+    for (final (pkg, cls) in candidates) {
+      if (await _tryLaunch(AndroidIntent(package: pkg, componentName: cls))) return;
+    }
+    await _tryLaunch(const AndroidIntent(action: 'android.intent.action.DIAL'));
+  }
+
+  @override
+  Future<void> openDialerRecordingsFolder() async {
+    const folders = ['Recordings/Call', 'Record/Call', 'Recordings/Record/Call', 'Music/Recordings/Call Recordings'];
+    for (final f in folders) {
+      final uri = 'content://com.android.externalstorage.documents/document/primary%3A${Uri.encodeComponent(f)}';
+      if (await _tryLaunch(
+        AndroidIntent(action: 'android.intent.action.VIEW', data: uri, type: 'vnd.android.document/directory'),
+      )) {
+        return;
+      }
+    }
+    await _tryLaunch(
+      const AndroidIntent(
+        action: 'android.intent.action.VIEW',
+        data: 'content://com.android.externalstorage.documents/root/primary',
+        type: 'vnd.android.document/root',
+      ),
+    );
+  }
+
+  Future<bool> _tryLaunch(AndroidIntent intent) async {
+    try {
+      if (await intent.canResolveActivity() != true) return false;
+      await intent.launch();
+      return true;
+    } on Exception {
+      return false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Call protection
+  // ---------------------------------------------------------------------------
+
+  @override
+  Future<bool> startProtection() => GuardService.start();
+
+  @override
+  Future<void> stopProtection() => GuardService.stop();
+
+  @override
+  Stream<bool> get protectionRunning => GuardService.watch();
+
+  // ---------------------------------------------------------------------------
+  // Contacts and recordings
+  // ---------------------------------------------------------------------------
+
+  @override
+  Future<List<SavedContactInfo>> savedContacts() async {
+    if (!await Permission.contacts.isGranted) return const [];
+    final all = await _contacts.all();
+    all.sort((a, b) => a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
+    return all;
+  }
+
+  @override
+  Future<SavedContactInfo?> contactFor(String e164) async {
+    if (!await Permission.contacts.isGranted) return null;
+    try {
+      return await _contacts.lookupByNumber(e164);
+    } on Object {
+      return null;
+    }
+  }
+
+  @override
+  Future<RecordingCheckResult> findNewestRecording() async {
+    final folder =
+        await _prefs.getString(DeviceRecordingSource.folderUriPrefKey) ??
+        await _prefs.getString(DeviceRecordingSource.folderPrefKey);
+    try {
+      final newest = await _recordings.newest();
+      if (newest == null) {
+        return RecordingCheckResult(folderUri: folder, error: 'No call recordings found in the last 30 days');
+      }
+      return RecordingCheckResult(
+        newestFileName: newest.displayName,
+        newestCreatedAtMs: newest.createdAtMs,
+        folderUri: folder,
+      );
+    } on Exception catch (e) {
+      return RecordingCheckResult(folderUri: folder, error: e.toString());
+    }
+  }
+
+  /// SAF folder pick. Returns the tree URI; for folders on the phone's own
+  /// storage the matching file path is stored too, which RecordingSource reads
+  /// directly (audio files are readable with READ_MEDIA_AUDIO). SD-card trees
+  /// are kept as a URI only [verify on device].
+  @override
+  Future<String?> pickRecordingsFolder() async {
+    final uri = await FilePicker.pickDirectory(dialogTitle: 'Pick your call recordings folder');
+    if (uri == null) return null;
+    await _prefs.setString(DeviceRecordingSource.folderUriPrefKey, uri.toString());
+    final path = treeUriToPath(uri);
+    if (path != null) await _prefs.setString(DeviceRecordingSource.folderPrefKey, path);
+    return uri.toString();
+  }
+
+  /// `content://com.android.externalstorage.documents/tree/primary%3ARecordings%2FCall`
+  /// -> `/storage/emulated/0/Recordings/Call`. Null for other volumes.
+  static String? treeUriToPath(Uri uri) {
+    if (uri.scheme == 'file') return uri.toFilePath();
+    if (uri.authority != 'com.android.externalstorage.documents') return null;
+    final segs = uri.pathSegments;
+    final i = segs.indexOf('tree');
+    if (i < 0 || i + 1 >= segs.length) return null;
+    final docId = segs[i + 1]; // already decoded: "primary:Recordings/Call"
+    final colon = docId.indexOf(':');
+    if (colon < 0 || docId.substring(0, colon) != 'primary') return null;
+    final rel = docId.substring(colon + 1);
+    return rel.isEmpty ? '/storage/emulated/0' : '/storage/emulated/0/$rel';
+  }
+
+  // ---------------------------------------------------------------------------
+  // On-phone AI
+  // ---------------------------------------------------------------------------
+
+  @override
+  Future<ModelCheckResult> runModelCheck({
+    void Function(ModelDownloadProgress progress)? onDownloadProgress,
+    bool allowMobileData = false,
+  }) async {
+    // A shared APK fetches XLS-R first (pinned to its Hugging Face commit
+    // and SHA-256), on Wi-Fi unless the User allowed mobile data. A failed or
+    // waiting download leaves the check on AASIST-L.
+    String? downloadError;
+    var needsWifi = false;
+    try {
+      await ModelDownload.ensureXlsr(onProgress: onDownloadProgress, allowMobileData: allowMobileData);
+    } on ModelDownloadNeedsWifi {
+      needsWifi = true;
+    } on Object catch (e) {
+      downloadError = e.toString();
+    }
+    final engine = SlowModelSwitch.onnx();
+    try {
+      await engine.load();
+      // Quiet noise (silence would be gated out on a real call; the model
+      // still runs on it). The first run warms the session; the second is
+      // timed. A timed XLS-R window over 4 s switches to AASIST-L, which is
+      // then warmed and timed too, so the result names the model that runs.
+      final rnd = Random(7);
+      final window = Float32List(OnnxVoiceGuardEngine.windowSamples);
+      for (var i = 0; i < window.length; i++) {
+        window[i] = (rnd.nextDouble() - 0.5) * 0.01;
+      }
+      var ms = 0;
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final model = engine.modelId;
+        await engine.infer(window);
+        final sw = Stopwatch()..start();
+        await engine.infer(window);
+        sw.stop();
+        ms = sw.elapsedMilliseconds;
+        if (engine.modelId == model) break;
+      }
+      final result = ModelCheckResult(
+        modelId: engine.modelId,
+        executionProvider: engine.executionProvider,
+        msPerWindow: ms,
+        sha256: engine.modelSha256,
+        downloadError: downloadError,
+        downloadNeedsWifi: needsWifi,
+        xlsrTooSlowMs: engine.xlsrTooSlowMs,
+      );
+      await OnnxVoiceGuardEngine.saveLastCheck({
+        'modelId': result.modelId,
+        'provider': result.executionProvider,
+        'ms': result.msPerWindow,
+        'sha256': result.sha256,
+        'xlsrTooSlowMs': result.xlsrTooSlowMs,
+        'at': DateTime.now().millisecondsSinceEpoch,
+      });
+      return result;
+    } on Object catch (e) {
+      return ModelCheckResult(
+        modelId: engine.modelId,
+        executionProvider: engine.executionProvider,
+        msPerWindow: 0,
+        sha256: engine.modelSha256,
+        error: e.toString(),
+        downloadError: downloadError,
+        downloadNeedsWifi: needsWifi,
+      );
+    } finally {
+      await engine.unload();
+    }
+  }
+
+  @override
+  Future<OnPhoneAiFacts> onPhoneAiFacts() async {
+    final last = await OnnxVoiceGuardEngine.lastCheck();
+    final info = storeInfo?.call();
+    return OnPhoneAiFacts(
+      modelId: last?['modelId'] as String? ?? 'not checked yet',
+      executionProvider: last?['provider'] as String? ?? 'not checked yet',
+      sha256: last?['sha256'] as String?,
+      msPerWindow: (last?['ms'] as num?)?.toInt(),
+      xlsrTooSlowMs: (last?['xlsrTooSlowMs'] as num?)?.toInt(),
+      windowsToday: await OnnxVoiceGuardEngine.windowsToday(),
+      vectorIndex: vectorIndexName?.call(),
+      cipherVersion: info?.cipherVersion,
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Draft actions the User confirms
+  // ---------------------------------------------------------------------------
+
+  @override
+  Future<bool> openCalendarDraft({
+    required String title,
+    required DateTime start,
+    DateTime? end,
+    String? description,
+  }) => Add2Calendar.addEvent2Cal(
+    Event(
+      title: title,
+      description: description,
+      startDate: start,
+      endDate: end ?? start.add(const Duration(minutes: 30)),
+    ),
+  );
+
+  @override
+  Future<bool> openWhatsApp({required String e164, required String text}) {
+    final digits = e164.replaceAll(RegExp(r'\D'), '');
+    return _launch(Uri.parse('https://wa.me/$digits?text=${Uri.encodeComponent(text)}'));
+  }
+
+  @override
+  Future<bool> openSms({required String e164, required String text}) =>
+      _launch(Uri.parse('sms:${Uri.encodeComponent(e164)}?body=${Uri.encodeComponent(text)}'));
+
+  @override
+  Future<bool> dial(String e164) => _launch(Uri(scheme: 'tel', path: e164));
+
+  @override
+  Future<void> shareFile(String path, {String? text}) async {
+    final vault = AudioVault.device;
+    await vault.withPlaintext(path, (plain) async {
+      try {
+        await SharePlus.instance.share(ShareParams(files: [XFile(plain)], text: text));
+      } finally {
+        await vault.expireShare(plain);
+      }
+    });
+  }
+
+  Future<bool> _launch(Uri uri) async {
+    try {
+      return await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } on Exception {
+      return false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Save contact, Pick the recording, Proof clips, Guard messaging
+  // ---------------------------------------------------------------------------
+
+  @override
+  Future<bool> saveContact({required String name, required String e164}) async {
+    try {
+      await AndroidIntent(
+        action: 'android.intent.action.INSERT',
+        type: 'vnd.android.cursor.dir/contact',
+        arguments: {'name': name, 'phone': e164},
+      ).launch();
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  @override
+  Future<String?> pickRecordingForCall(int callId) => _pickAudio('Pick the recording of this call');
+
+  @override
+  Future<String?> pickReplayWav() => _pickAudio('Pick a WAV to replay', extensions: const ['wav']);
+
+  /// A local path for the picked file. When the picker hands back a
+  /// `content://` URI, only a temporary input for import or replay is needed.
+  Future<String?> _pickAudio(String title, {List<String>? extensions}) async {
+    final files = await FilePicker.pickFiles(
+      dialogTitle: title,
+      type: extensions == null ? FileType.audio : FileType.custom,
+      allowedExtensions: extensions,
+    );
+    if (files.isEmpty) return null;
+    final f = files.first;
+    if (f.path != null) return f.path;
+    final safe = f.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final dest = '${(await AudioVault.device.cache()).path}/cs_pick_${DateTime.now().microsecondsSinceEpoch}_$safe';
+    await f.xFile.saveTo(dest);
+    return dest;
+  }
+
+  @override
+  Future<String?> cutProofClip({
+    required String sourcePath,
+    required int startMs,
+    required int endMs,
+    required String outPath,
+  }) => AudioClip.cut(sourcePath: sourcePath, startMs: startMs, endMs: endMs, outPath: outPath);
+
+  @override
+  Future<String> proofClipPath({required int callId, required int clipId, required String sourcePath}) {
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    return AudioVault.device.destination('proof_${callId}_${clipId}_$stamp${proofClipExtension(sourcePath)}');
+  }
+
+  @override
+  Future<bool> replayCall(String wavPath) async {
+    final sent = await GuardService.replay(wavPath);
+    if (!sent) await AudioVault.device.releaseImport(wavPath);
+    return sent;
+  }
+
+  @override
+  Stream<void> get memoryChanged => GuardService.memoryChanged;
+}

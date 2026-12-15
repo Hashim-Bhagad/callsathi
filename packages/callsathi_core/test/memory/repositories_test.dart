@@ -1,0 +1,333 @@
+import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart';
+import 'package:test/test.dart';
+
+import '../ingest/harness.dart';
+
+/// Raju the dakiya: two turns, the Other party ("1") speaks second.
+List<SttTurn> _rajuTurns(String said) => [
+  const SttTurn(speakerId: '0', startMs: 0, endMs: 3000, text: 'Haan bolo, kaun?'),
+  SttTurn(speakerId: '1', startMs: 3500, endMs: 9000, text: said),
+];
+
+Map<String, dynamic> _rajuDigest({required int evidenceTurn, String name = 'Raju'}) => {
+  'user_speaker_id': '0',
+  'speaker_confidence': 0.9,
+  'summary_en': ['Raju, the postman.', 'A parcel is waiting.', 'Collect it tomorrow.'],
+  'passages': [
+    {
+      'id': 0,
+      'rewrite_en': 'The User asks who it is. Raju the postman says a parcel is waiting.',
+      'keywords_en': ['dakiya', 'postman', 'courier', 'parcel'],
+    },
+  ],
+  'entities': <Object>[],
+  'promises': <Object>[],
+  'other_party': {
+    'name_said': name,
+    'role': 'dakiya',
+    'org': null,
+    'evidence_turn_idx': evidenceTurn,
+    'confidence': 0.85,
+  },
+  'recap_draft': null,
+  'scam_signals': <Object>[],
+};
+
+void main() {
+  group('Caller brief', () {
+    test('"New number" for a number never seen; a Saved contact without Memory shows the name', () {
+      final h = Harness();
+      expect(briefForNumber(h.m, raju).kind, BriefKind.newNumber);
+      expect(briefForNumber(h.m, raju).title, 'New number');
+      final b = briefForNumber(h.m, ramesh, contact: rameshContact);
+      expect(b.kind, BriefKind.known);
+      expect(b.title, 'Ramesh Tiles');
+    });
+
+    test('a provisional Call alone does not make a number known', () {
+      final h = Harness();
+      h.store.calls.insertProvisionalCall(
+        e164: raju,
+        direction: CallDirection.incoming,
+        startedAtMs: h.now,
+        sessionToken: 't',
+      );
+      final b = briefForNumber(h.m, raju);
+      expect(b.kind, BriefKind.newNumber);
+      expect(b.callCount, 0);
+    });
+
+    test('a Saved contact after a Call: last call, Promises both ways and the last amount', () async {
+      final h = Harness();
+      await h.ingest(contact: rameshContact);
+      final b = briefForNumber(h.m, '098200 11111');
+      expect(b.kind, BriefKind.known);
+      expect(b.title, 'Ramesh Tiles, tile supplier');
+      expect(b.subtitle, '1 call, last on 6 Dec');
+      expect(b.lastCallLine, '6 Dec: 20 boxes of tiles quoted at ₹12,000.');
+      expect(b.youOwe, ['Send ₹5,000 advance to Ramesh, by 12 Dec']);
+      expect(b.owedToYou, ['Send the tile quote, by 7 Dec']);
+      expect(b.lastAmountLine, '₹12,000 on 6 Dec');
+      expect(b.isSavedContact, isTrue);
+    });
+
+    test('"Probably" for an Unsaved person who introduced themselves', () async {
+      final h = Harness();
+      await h.ingest(
+        e164: raju,
+        turns: _rajuTurns('Main Raju, dakiya, aapka parcel aaya hai'),
+        digests: [_rajuDigest(evidenceTurn: 1)],
+      );
+      final b = briefForNumber(h.m, raju);
+      expect(b.kind, BriefKind.probably);
+      expect(b.title, 'Probably: Raju, dakiya');
+      expect(b.subtitle, '1 call, last on 6 Dec');
+    });
+
+    test('a name only the User said needs two agreeing Calls before "Probably"', () async {
+      final h = Harness();
+      // The evidence turn is the User's own ("Raju bhai?"), so it is no self-introduction.
+      final turns = [
+        const SttTurn(speakerId: '0', startMs: 0, endMs: 3000, text: 'Raju bhai, parcel aaya kya'),
+        const SttTurn(speakerId: '1', startMs: 3500, endMs: 9000, text: 'Haan, kal le jaana'),
+      ];
+      await h.ingest(e164: raju, turns: turns, digests: [_rajuDigest(evidenceTurn: 0)]);
+      var b = briefForNumber(h.m, raju);
+      expect(b.kind, BriefKind.known);
+      expect(b.title, 'Unsaved number, dakiya');
+
+      h.clock.advance(const Duration(days: 1));
+      await h.ingest(e164: raju, turns: turns, digests: [_rajuDigest(evidenceTurn: 0)]);
+      b = briefForNumber(h.m, raju);
+      expect(b.kind, BriefKind.probably);
+      expect(b.title, 'Probably: Raju, dakiya');
+      expect(b.subtitle, '2 calls, last on 7 Dec');
+    });
+  });
+
+  group('Person merge', () {
+    test('the Saved contact name wins over a name said; a User edit outranks both', () async {
+      final h = Harness();
+      await h.ingest(
+        contact: rameshContact,
+        digests: [
+          standardDigest(
+            otherParty: {
+              'name_said': 'Rameshwar',
+              'role': 'tile supplier',
+              'org': 'Shree Tiles',
+              'evidence_turn_idx': 1,
+              'confidence': 0.9,
+            },
+          ),
+        ],
+      );
+      var p = h.store.people.byNumber(ramesh)!;
+      expect(p.displayName, 'Ramesh Tiles');
+      expect(p.nameSource, 'saved');
+      expect(p.org, 'Shree Tiles');
+      expect(p.aliases, ['Rameshwar']);
+      expect(
+        p.profileText,
+        contains('Ramesh Tiles, tile supplier, saved contact. Works with Shree Tiles. Also called Rameshwar.'),
+      );
+      expect(h.m.db.select("SELECT rowid FROM person_fts WHERE person_fts MATCH 'Rameshwar'").single['rowid'], p.id);
+
+      h.store.people.editName(p.id, 'Ramesh bhai');
+      h.store.people.ensureForNumber(ramesh, contact: rameshContact);
+      p = h.store.people.byId(p.id)!;
+      expect(p.displayName, 'Ramesh bhai');
+      expect(p.nameSource, 'user');
+
+      h.store.people.editRole(p.id, 'wholesaler');
+      h.clock.advance(const Duration(hours: 1));
+      await h.ingest(contact: rameshContact);
+      expect(h.store.people.byId(p.id)!.role, 'wholesaler');
+    });
+
+    test('a User edit to the name or role, or a linked Saved contact, reaches Passage search at once', () async {
+      final h = Harness();
+      final id = await h.ingest(e164: raju);
+      final person = h.call(id).personId;
+      List<Object?> hits(String word) => [
+        for (final r in h.m.db.select('SELECT rowid FROM passage_fts WHERE passage_fts MATCH ?', ['person_text:$word']))
+          r['rowid'],
+      ];
+      final passage = h.store.calls.passages(id).single.id;
+      expect(hits('Dakiya'), isEmpty);
+
+      h.store.people.editName(person, 'Dakiya Raju');
+      expect(hits('Dakiya'), [passage]);
+      h.store.people.editRole(person, 'courier');
+      expect(hits('courier'), [passage]);
+      expect(hits('Dakiya'), [passage]);
+
+      h.store.people.linkSavedContact(
+        person,
+        SavedContactInfo(lookupKey: 'lk:raju', displayName: 'Raju Post', numbersE164: const [raju]),
+      );
+      // The User's typed name outranks the contact's name.
+      expect(hits('Post'), isEmpty);
+      expect(hits('Dakiya'), [passage]);
+    });
+
+    test('an Unsaved name is the most frequent name said; a role needs confidence 0.7', () async {
+      final h = Harness();
+      Future<void> said(String name, double conf) async {
+        h.clock.advance(const Duration(hours: 1));
+        await h.ingest(
+          e164: raju,
+          turns: _rajuTurns('Main $name bol raha hoon'),
+          digests: [
+            {
+              ..._rajuDigest(evidenceTurn: 1, name: name),
+              'other_party': {
+                'name_said': name,
+                'role': 'courier',
+                'org': null,
+                'evidence_turn_idx': 1,
+                'confidence': conf,
+              },
+            },
+          ],
+        );
+      }
+
+      await said('Raju', 0.6);
+      var p = h.store.people.byNumber(raju)!;
+      expect(p.role, isNull); // 0.6 is below the role threshold
+      await said('Rajesh', 0.9);
+      await said('Raju', 0.9);
+      p = h.store.people.byNumber(raju)!;
+      expect(p.displayName, 'Raju');
+      expect(p.aliases, ['Rajesh']);
+      expect(p.role, 'courier');
+      expect(h.store.people.suggestedContactName(p.id), 'Raju - courier');
+    });
+  });
+
+  group('screens', () {
+    test('call feed filters: All, Unsaved, Risky, Pinned', () async {
+      final h = Harness();
+      final saved = await h.ingest(contact: rameshContact);
+      h.clock.advance(const Duration(minutes: 5));
+      final risky = await h.ingest(
+        e164: raju,
+        trust: const TrustState(level: TrustLevel.likelyScam),
+      );
+      h.store.calls.setPinned(saved, true);
+
+      List<int> ids(CallFilter f) => [for (final i in h.store.calls.feed(filter: f)) i.call.id];
+      expect(ids(CallFilter.all), [risky, saved]);
+      expect(ids(CallFilter.unsaved), [risky]);
+      expect(ids(CallFilter.risky), [risky]);
+      expect(ids(CallFilter.pinned), [saved]);
+      expect(h.store.calls.feed(beforeStartedAt: h.call(risky).startedAt).map((i) => i.call.id), [saved]);
+      expect(h.store.calls.feed().first.person.label, 'Unsaved number (tile supplier)');
+    });
+
+    test('call detail and person detail', () async {
+      final h = Harness();
+      final id = await h.ingest(contact: rameshContact);
+      final d = h.store.calls.detail(id)!;
+      expect(d.turns, hasLength(4));
+      expect(d.passages.single.rewriteEn, contains('₹12,000'));
+      expect(d.trustEvents, isEmpty);
+      expect(d.call.summary, hasLength(3));
+      expect(d.call.recapDraft, startsWith('As discussed:'));
+      final p = h.store.people.detail(d.person.id)!;
+      expect(p.phones, [ramesh]);
+      expect(p.calls.single.id, id);
+      expect(p.promises, hasLength(2));
+    });
+
+    test('open Promises split both ways, the next three for the widget, and the notification text', () async {
+      final h = Harness();
+      await h.ingest(contact: rameshContact);
+      final l = h.store.promises.openLists();
+      expect(l.youOwe.single.what, 'Send ₹5,000 advance to Ramesh');
+      expect(l.owedToYou.single.what, 'Send the tile quote');
+      expect(h.store.promises.nextThree(), [
+        'Ramesh Tiles owes you: Send the tile quote, 7 Dec',
+        'You owe Ramesh Tiles: Send ₹5,000 advance to Ramesh, 12 Dec',
+      ]);
+      expect(h.widget.last!.nextThree, h.store.promises.nextThree());
+      expect(h.notifier.shown.single.title, 'Ramesh Tiles (tile supplier): 2 Promises, recap ready');
+      expect(h.notifier.shown.single.deepLink, startsWith('/calls/'));
+
+      final task = h.store.tasks.byState('draft').single;
+      h.store.tasks.confirm(task.id, target: 'calendar', externalRef: 'cal:1');
+      expect(h.store.tasks.byId(task.id)!.state, 'confirmed');
+      h.store.tasks.markDone(task.id);
+      expect(h.store.promises.byId(task.promiseId)!.status, 'done');
+      expect(h.store.promises.openLists().youOwe, isEmpty);
+    });
+
+    test('Notes are split into sections and searchable', () {
+      final h = Harness();
+      final id = h.store.notes.create(
+        kind: 'pitch',
+        title: 'Tile pitch',
+        body: '# Prices\n20 boxes for ₹12,000\n\n# Delivery\nFree above 50 boxes',
+      );
+      expect(h.store.notes.byId(id)!.sections.map((s) => s.heading), ['Prices', 'Delivery']);
+      expect(h.m.db.select("SELECT rowid FROM note_fts WHERE note_fts MATCH 'delivery'"), hasLength(1));
+      h.store.notes.delete(id);
+      expect(h.count('note_fts'), 0);
+    });
+
+    test('live Call row at hang-up: trust fields and events in one write', () {
+      final h = Harness();
+      final id = h.store.calls.insertLiveCall(
+        LiveCallRecord(
+          e164: raju,
+          direction: CallDirection.incoming,
+          startedAtMs: h.now - 30000,
+          endedAtMs: h.now,
+          answered: true,
+          trust: const TrustState(
+            level: TrustLevel.checking,
+            reasons: [TrustReason(code: 'voice_unsure', text: 'Voice unclear')],
+          ),
+          voiceLiveState: 'unsure',
+          voiceLivePMax: 0.4,
+          modelId: 'xlsr-test',
+          trustEvents: const [TrustEventInput(tMs: 10, kind: 'voice', value: 'unsure')],
+        ),
+      )!;
+      final again = h.store.calls.insertLiveCall(
+        LiveCallRecord(
+          e164: raju,
+          direction: CallDirection.incoming,
+          startedAtMs: h.now - 30000,
+          endedAtMs: h.now,
+          answered: true,
+          trust: const TrustState(level: TrustLevel.looksReal),
+        ),
+      );
+      expect(again, id); // a repeated hang-up writes nothing new
+      expect(h.count('call'), 1);
+      final c = h.call(id);
+      expect(c.trustLevel, TrustLevel.notChecked); // "checking" is stored as unchecked
+      expect(c.trustReasons.single.code, 'voice_unsure');
+      expect(c.voiceLiveState, 'unsure');
+      expect(c.durationS, 30);
+      expect(h.store.trustEvents.forCall(id).single.value, 'unsure');
+      expect(
+        h.store.calls.finalizeLiveCall(
+          999,
+          LiveCallRecord(
+            e164: raju,
+            direction: CallDirection.incoming,
+            startedAtMs: 0,
+            endedAtMs: 1,
+            answered: false,
+            trust: const TrustState(level: TrustLevel.notChecked),
+          ),
+        ),
+        isFalse,
+      );
+    });
+  });
+}

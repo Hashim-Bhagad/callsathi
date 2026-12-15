@@ -1,0 +1,320 @@
+{
+  "kotlin": {
+    "source": "svgl",
+    "url": "https://svgl.app/library/kotlin.svg",
+    "file": "kotlin.svg",
+    "bytes": 410
+  },
+  "dart": {
+    "source": "svgl",
+    "url": "https://svgl.app/library/dart.svg",
+    "file": "dart.svg",
+    "bytes": 1810
+  },
+  "flutter": {
+    "source": "svgl",
+    "url": "https://svgl.app/library/flutter.svg",
+    "file": "flutter.svg",
+    "bytes": 548
+  },
+  "android": {
+    "source": "svgl",
+    "url": "https://svgl.app/library/android-icon.svg",
+    "file": "android.svg",
+    "bytes": 1893
+  },
+  "qualcomm": {
+    "source": "gilbarbara",
+    "url": "https://cdn.jsdelivr.net/gh/gilbarbara/logos/logos/qualcomm.svg",
+    "file": "qualcomm.svg",
+    "bytes": 6797
+  },
+  "pytorch": {
+    "source": "devicon",
+    "url": "https://raw.githubusercontent.com/devicons/devicon/master/icons/pytorch/pytorch-original.svg",
+    "file": "pytorch.svg",
+    "bytes": 404
+  },
+  "huggingface": {
+    "source": "devicon",
+    "url": "https://raw.githubusercontent.com/devicons/devicon/master/icons/huggingface/huggingface-original.svg",
+    "file": "huggingface.svg",
+    "bytes": 19022
+  },
+  "sqlite": {
+    "source": "svgl",
+    "url": "https://svgl.app/library/sqlite.svg",
+    "file": "sqlite.svg",
+    "bytes": 3646
+  },
+  "gemini": {
+    "source": "svgl",
+    "url": "https://svgl.app/library/gemini.svg",
+    "file": "gemini.svg",
+    "bytes": 3704
+  },
+  "whatsapp": {
+    "source": "svgl",
+    "url": "https://svgl.app/library/whatsapp-icon.svg",
+    "file": "whatsapp.svg",
+    "bytes": 1590
+  },
+  "onnxruntime": {
+    "source": "explicit",
+    "url": "https://raw.githubusercontent.com/microsoft/onnxruntime/main/docs/images/ONNX_Runtime_icon.png",
+    "file": "onnxruntime.png",
+    "bytes": 346655
+  },
+  "onnx": {
+    "source": "explicit",
+    "url": "https://raw.githubusercontent.com/onnx/onnx/main/docs/onnx-horizontal-color.png",
+    "file": "onnx.png",
+    "bytes": 70339
+  },
+  "sarvam": {
+    "source": "explicit",
+    "url": "https://www.sarvam.ai/favicon.svg",
+    "file": "sarvam.svg",
+    "bytes": 23487
+  },
+  "caller": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/phone-incoming.svg",
+    "file": "caller.svg",
+    "bytes": 569
+  },
+  "contacts": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/contact-round.svg",
+    "file": "contacts.svg",
+    "bytes": 463
+  },
+  "sms": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/message-square-text.svg",
+    "file": "sms.svg",
+    "bytes": 495
+  },
+  "mic": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/mic.svg",
+    "file": "mic.svg",
+    "bytes": 397
+  },
+  "a11y": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/accessibility.svg",
+    "file": "a11y.svg",
+    "bytes": 576
+  },
+  "keystore": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/key-round.svg",
+    "file": "keystore.svg",
+    "bytes": 530
+  },
+  "widget": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/layout-dashboard.svg",
+    "file": "widget.svg",
+    "bytes": 500
+  },
+  "tts": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/volume-2.svg",
+    "file": "tts.svg",
+    "bytes": 552
+  },
+  "dialer": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/file-audio.svg",
+    "file": "dialer.svg",
+    "bytes": 547
+  },
+  "brain": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/brain-circuit.svg",
+    "file": "brain.svg",
+    "bytes": 831
+  },
+  "lookup": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/user-search.svg",
+    "file": "lookup.svg",
+    "bytes": 428
+  },
+  "otp": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/shield-alert.svg",
+    "file": "otp.svg",
+    "bytes": 515
+  },
+  "pcm": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/audio-waveform.svg",
+    "file": "pcm.svg",
+    "bytes": 408
+  },
+  "ring": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/audio-lines.svg",
+    "file": "ring.svg",
+    "bytes": 428
+  },
+  "live": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/radio.svg",
+    "file": "live.svg",
+    "bytes": 510
+  },
+  "fusion": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/git-merge.svg",
+    "file": "fusion.svg",
+    "bytes": 390
+  },
+  "siren": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/siren.svg",
+    "file": "siren.svg",
+    "bytes": 568
+  },
+  "scam": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/text-search.svg",
+    "file": "scam.svg",
+    "bytes": 423
+  },
+  "jobs": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/list-restart.svg",
+    "file": "jobs.svg",
+    "bytes": 473
+  },
+  "chunk": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/split.svg",
+    "file": "chunk.svg",
+    "bytes": 408
+  },
+  "digest": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/file-json.svg",
+    "file": "digest.svg",
+    "bytes": 616
+  },
+  "bot": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/bot.svg",
+    "file": "bot.svg",
+    "bytes": 451
+  },
+  "tools": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/wrench.svg",
+    "file": "tools.svg",
+    "bytes": 491
+  },
+  "search": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/search.svg",
+    "file": "search.svg",
+    "bytes": 349
+  },
+  "confirm": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/square-check-big.svg",
+    "file": "confirm.svg",
+    "bytes": 404
+  },
+  "ask": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/message-circle-question.svg",
+    "file": "ask.svg",
+    "bytes": 516
+  },
+  "person": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/contact.svg",
+    "file": "person.svg",
+    "bytes": 472
+  },
+  "call": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/phone-call.svg",
+    "file": "call.svg",
+    "bytes": 585
+  },
+  "passage": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/text-quote.svg",
+    "file": "passage.svg",
+    "bytes": 380
+  },
+  "promise": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/list-todo.svg",
+    "file": "promise.svg",
+    "bytes": 436
+  },
+  "note": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/notebook-pen.svg",
+    "file": "note.svg",
+    "bytes": 599
+  },
+  "vec": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/scatter-chart.svg",
+    "file": "vec.svg",
+    "bytes": 625
+  },
+  "fts": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/file-search.svg",
+    "file": "fts.svg",
+    "bytes": 525
+  },
+  "events": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/activity.svg",
+    "file": "events.svg",
+    "bytes": 422
+  },
+  "clip": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/scissors.svg",
+    "file": "clip.svg",
+    "bytes": 447
+  },
+  "audio": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/file-audio-2.svg",
+    "file": "audio.svg",
+    "bytes": 549
+  },
+  "retention": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/clock.svg",
+    "file": "retention.svg",
+    "bytes": 344
+  },
+  "overlay": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/layers.svg",
+    "file": "overlay.svg",
+    "bytes": 584
+  },
+  "cloud": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/cloud.svg",
+    "file": "cloud.svg",
+    "bytes": 347
+  },
+  "cal": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/calendar-plus.svg",
+    "file": "cal.svg",
+    "bytes": 482
+  }
+}

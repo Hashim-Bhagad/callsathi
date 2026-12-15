@@ -1,0 +1,211 @@
+// After-call and Memory: "Try again" on a failed call, Promises that need a
+// check, editing an Ask message draft, sharing a Proof clip, voice scores.
+import 'package:callsathi/data/ask_backend.dart';
+import 'package:callsathi/data/providers.dart';
+import 'package:callsathi/data/sample_data.dart' show SampleKeys;
+import 'package:callsathi/features/promises/promise_tile.dart' show PromiseTile;
+import 'package:callsathi/platform/platform_api.dart';
+import 'package:callsathi/router/router.dart';
+import 'package:callsathi_core/ask.dart' show ConfirmCheck;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'helpers.dart';
+
+/// The sample backend, recording the User's edit passed to confirm.
+class _EditRecordingBackend extends SampleAskBackend {
+  _EditRecordingBackend(super.repo) : super(stepDelay: Duration.zero);
+  final edits = <String?>[];
+
+  @override
+  Future<ConfirmCheck> confirm(DraftAction draft, {String? editedBody, String? editedTitle}) async {
+    edits.add(editedBody);
+    return ConfirmCheck.ok({'body': editedBody ?? draft.body});
+  }
+}
+
+ProviderContainer _container(WidgetTester tester) =>
+    ProviderScope.containerOf(tester.element(find.byType(Scaffold).first));
+
+int _callId(ProviderContainer c, String key) =>
+    c.read(memoryRepoProvider).memory.db.select('SELECT id FROM call WHERE source_key = ?', [key]).single['id'] as int;
+
+Future<void> _openCall(WidgetTester tester, ProviderContainer c, int id) async {
+  c.read(memoryActionsProvider).refresh();
+  c.read(routerProvider).push(Routes.call(id));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('a failed call offers Try again, and says so only when there is something to try again from', (
+    tester,
+  ) async {
+    final tried = <int>[];
+    await pumpApp(
+      tester,
+      overrides: [
+        recordingPickHooksProvider.overrideWithValue(
+          RecordingPickHooks(
+            tryAgain: (id) async {
+              tried.add(id);
+              return true;
+            },
+          ),
+        ),
+      ],
+    );
+    final c = _container(tester);
+    final db = c.read(memoryRepoProvider).memory.db;
+    final withWords = _callId(c, SampleKeys.ramesh);
+    db.execute("UPDATE call SET ingest_state = 'failed' WHERE id = ?", [withWords]);
+    await _openCall(tester, c, withWords);
+
+    expect(find.text("Processing didn't finish. Tap Try again to start it over."), findsOneWidget);
+    expect(find.textContaining('on its own'), findsNothing);
+    await tester.tap(find.byKey(const Key('tryAgain')));
+    await tester.pumpAndSettle();
+    expect(tried, [withWords]);
+    expect(find.text('Trying again now.'), findsOneWidget);
+    expectNoFakeWord(tester);
+
+    // No words saved and no audio: no button, and the card says why.
+    final empty = _callId(c, SampleKeys.rameshPending);
+    db.execute("UPDATE call SET ingest_state = 'failed', audio_path = NULL WHERE id = ?", [empty]);
+    await _openCall(tester, c, empty);
+    expect(find.byKey(const Key('tryAgain')), findsNothing);
+    expect(find.text("Processing didn't finish, and there is no audio left to try again."), findsOneWidget);
+  });
+
+  testWidgets('"Needs reprocessing" says what is kept and when the summary comes', (tester) async {
+    await pumpApp(tester);
+    final c = _container(tester);
+    final id = _callId(c, SampleKeys.ramesh);
+    c.read(memoryRepoProvider).memory.db.execute("UPDATE call SET ingest_state = 'needs_reprocessing' WHERE id = ?", [
+      id,
+    ]);
+    await _openCall(tester, c, id);
+    expect(
+      find.text('The words are saved and searchable. The summary is made again when CallSathi gets a newer model.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a Promise from a call with unsure speakers is tagged "Check who owes" and can be confirmed', (
+    tester,
+  ) async {
+    await pumpApp(tester);
+    final c = _container(tester);
+    final db = c.read(memoryRepoProvider).memory.db;
+    final call = _callId(c, SampleKeys.ramesh);
+    final promise =
+        db.select(
+              "SELECT id FROM promise WHERE call_id = ? AND owed_by = 'other' AND confidence >= 0.6 ORDER BY id LIMIT 1",
+              [call],
+            ).single['id']
+            as int;
+    db.execute('UPDATE promise SET needs_review = 1 WHERE id = ?', [promise]);
+    await _openCall(tester, c, call);
+
+    final tile = find.byWidgetPredicate((w) => w is PromiseTile && w.promise.id == promise);
+    await dragUntilFound(tester, tile, find.byType(Scrollable).first);
+    await tester.ensureVisible(tile);
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: tile, matching: find.text('CHECK WHO OWES')), findsOneWidget);
+    // The other firm Promises carry no such tag.
+    expect(find.text('CHECK WHO OWES'), findsOneWidget);
+    await tester.tap(find.descendant(of: tile, matching: find.widgetWithText(OutlinedButton, 'Confirm')));
+    await tester.pumpAndSettle();
+    expect(db.select('SELECT needs_review, user_confirmed FROM promise WHERE id = ?', [promise]).single, {
+      'needs_review': 0,
+      'user_confirmed': 1,
+    });
+    expect(find.text('CHECK WHO OWES'), findsNothing);
+    expectNoFakeWord(tester);
+  });
+
+  testWidgets('an Ask message draft can be edited before Confirm, and the edit is what opens', (tester) async {
+    late _EditRecordingBackend backend;
+    final (_, api) = await pumpApp(
+      tester,
+      overrides: [
+        askBackendProvider.overrideWith((ref) => backend = _EditRecordingBackend(ref.watch(memoryRepoProvider))),
+      ],
+    );
+    await tester.tap(find.text('Memory'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('askField')), 'Send Ramesh a message about the tile quote');
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('askSend')));
+    await tester.pumpAndSettle();
+
+    const original = 'As discussed: 20 boxes by Friday, ₹12,000 total.';
+    const edited = 'As discussed: 20 boxes by Friday, ₹12,000 total. Advance today.';
+    expect(find.text(original), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('draftEdit')));
+    await tester.tap(find.byKey(const Key('draftEdit')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('draftBodyField')), edited);
+    await tester.pump();
+    await tester.tap(find.widgetWithText(TextButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(find.text(edited), findsOneWidget);
+    expect(find.text(original), findsNothing);
+
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Confirm'));
+    await tester.pumpAndSettle();
+    // The confirm step shows the edited words again.
+    expect(find.descendant(of: find.byType(AlertDialog), matching: find.text(edited)), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Open WhatsApp'));
+    await tester.pumpAndSettle();
+    expect(backend.edits, [edited]);
+    expect(api.messages.single.text, edited);
+    expect(find.text('Opened. Finish it there.'), findsOneWidget);
+    expectNoFakeWord(tester);
+  });
+
+  testWidgets('sharing a Proof clip records when it was shared', (tester) async {
+    final (_, api) = await pumpApp(tester);
+    final c = _container(tester);
+    final db = c.read(memoryRepoProvider).memory.db;
+    final callId = _callId(c, SampleKeys.raju);
+    db.execute(
+      "INSERT INTO proof_clip(call_id, t_start_ms, t_end_ms, quote_original, file_path, pinned, created_at) "
+      "VALUES (?, 1000, 4000, 'Parcel aaya hai', '/sample/proof/clip.m4a', 1, 1)",
+      [callId],
+    );
+    final clipId = db.lastInsertRowId;
+    await _openCall(tester, c, callId);
+
+    final share = find.byKey(ValueKey('clipShare-$clipId'));
+    await dragUntilFound(tester, share, find.byType(Scrollable).first);
+    await tester.ensureVisible(share);
+    await tester.pumpAndSettle();
+    await tester.tap(share);
+    await tester.pumpAndSettle();
+    expect(api.sharedFiles, ['/sample/proof/clip.m4a']);
+    expect(db.select('SELECT shared_at FROM proof_clip WHERE id = ?', [clipId]).single['shared_at'], isNotNull);
+  });
+
+  testWidgets('voice scores of the sample read like real calls: state word in value, p in detail_json', (tester) async {
+    await pumpApp(tester);
+    final c = _container(tester);
+    final repo = c.read(memoryRepoProvider);
+    final db = repo.memory.db;
+    final rows = db.select(
+      "SELECT value, detail_json FROM trust_event WHERE kind = 'voice' AND detail_json LIKE '%\"p\"%'",
+    );
+    expect(rows, isNotEmpty);
+    expect(rows.every((r) => double.tryParse(r['value'] as String) == null), isTrue, reason: 'value is the state word');
+    expect(rows.map((r) => r['value']).toSet(), everyElement(isIn(['unknown', 'human', 'unsure', 'ai'])));
+    expect(repo.voiceScores(), hasLength(rows.length));
+
+    final id = _callId(c, SampleKeys.ramesh);
+    await _openCall(tester, c, id);
+    final windows = repo.callDetail(id)!.events.where((e) => e.voiceScore != null).length;
+    final line = find.textContaining('Voice checked in $windows windows');
+    await dragUntilFound(tester, line, find.byType(Scrollable).first);
+    expect(line, findsOneWidget);
+    expect(find.textContaining('Highest AI-voice score 0.12.'), findsOneWidget);
+  });
+}

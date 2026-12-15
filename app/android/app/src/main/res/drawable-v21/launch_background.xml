@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launch window before Android 12: ink-0 with the mark, matching the app. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/launch_background" />
+    <item android:width="96dp" android:height="96dp" android:gravity="center"
+        android:drawable="@drawable/ic_splash_mark" />
+</layer-list>

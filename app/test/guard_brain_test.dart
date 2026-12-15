@@ -1,0 +1,555 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:callsathi/guard/guard_brain.dart';
+import 'package:callsathi/guard/guard_protocol.dart';
+import 'package:callsathi/guard/mic_capture.dart';
+import 'package:callsathi/guard/sms_listener.dart';
+import 'package:callsathi/guard/speaker_watch.dart';
+import 'package:callsathi/overlay/overlay_protocol.dart';
+import 'package:callsathi_core/brain.dart';
+import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart';
+import 'package:callsathi_core/testing.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+const number = '+919812345678';
+
+class _Mic implements PcmSource {
+  final streams = <StreamController<Uint8List>>[];
+  int stops = 0;
+  Completer<void>? opening;
+  bool disposed = false;
+  @override
+  Future<Stream<Uint8List>> start() async {
+    final stream = StreamController<Uint8List>.broadcast(sync: true);
+    streams.add(stream);
+    await opening?.future;
+    return stream.stream;
+  }
+
+  @override
+  Future<void> stop() async {
+    stops++;
+  }
+
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+    for (final s in streams) {
+      await s.close();
+    }
+  }
+}
+
+class _Speaker implements SpeakerWatch {
+  @override
+  Duration get interval => const Duration(seconds: 1);
+  void Function(bool)? route;
+  @override
+  void start(void Function(bool) onChange) {
+    route = onChange;
+    onChange(true);
+  }
+
+  @override
+  void stop() => route = null;
+}
+
+class _Rig {
+  final clock = FakeClock();
+  late final scheduler = FakeScheduler(clock);
+  final db = MemoryDatabase.inMemory();
+  final mic = _Mic();
+  final speaker = _Speaker();
+  final files = FakeCaptureFiles();
+  final overlay = RecordingOverlay();
+  final callLog = FakeCallLogSource();
+  final contacts = FakeContactsSource();
+  final sockets = <FakeRealtimeTranscriber>[];
+  final messages = <Map<String, Object?>>[];
+  final sms = FakeSmsGateway();
+  final stt = FakeSttBatch();
+  final llm = FakeLlmClient();
+  final overlayMessages = <Map<String, Object?>>[];
+  late final PrivateGate gate;
+  late final GuardBrain guard;
+  GuardSettings settings = (
+    brain: const BrainSettings(userName: 'Asha', allowSavedOptIn: true),
+    recordingAllowed: true,
+  );
+  int get now => clock.nowMs();
+
+  Future<void> start({PhoneSnapshot phone = PhoneSnapshot.idle, PcmSource? source}) async {
+    gate = await PrivateGate.open(db, FakeSecretStore());
+    final network = FakeConnectivity();
+    guard = GuardBrain(
+      pipeline: AfterCallPipeline(
+        store: MemoryStore(db, gate: gate, clock: clock),
+        recordings: FakeRecordingSource(),
+        stt: stt,
+        llm: llm,
+        embeddings: FakeEmbeddingApi(),
+        vectors: RecordingVectorIndex(),
+        connectivity: network,
+        notifier: RecordingNotifier(),
+        widget: RecordingWidgetRefresher(),
+        files: files,
+      ),
+      scheduler: scheduler,
+      contacts: contacts,
+      callLog: callLog,
+      files: files,
+      voiceGuard: FakeVoiceGuardEngine(),
+      realtimeFactory: () {
+        final socket = FakeRealtimeTranscriber(clock: clock);
+        sockets.add(socket);
+        return socket;
+      },
+      llm: llm,
+      sms: sms,
+      overlay: overlay,
+      connectivity: network,
+      settings: settings,
+      readSettings: () async => settings,
+      pcm: source ?? mic,
+      speaker: speaker,
+      sendToApp: messages.add,
+      sendToOverlay: overlayMessages.add,
+    );
+    await guard.startGuard(phone);
+    await flush();
+  }
+
+  Future<void> flush([int ms = 0]) async {
+    if (ms > 0) scheduler.advance(Duration(milliseconds: ms));
+    await Future<void>.delayed(Duration.zero);
+  }
+
+  void ring() => guard.onCallEvent(CallEvent.detected(e164: number, direction: CallDirection.incoming, tsMs: now));
+  void off() => guard.onCallEvent(CallEvent.offHook(tsMs: now));
+  void idle() => guard.onCallEvent(CallEvent.hungUp(tsMs: now));
+  Future<void> close() async {
+    await guard.dispose();
+    db.close();
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late _Rig h;
+  group('Guard wiring', () {
+    setUp(() async {
+      h = _Rig();
+      await h.start();
+    });
+    tearDown(() => h.close());
+
+    test('numberless OFFHOOK followed by a Private identity never opens the mic', () async {
+      h.gate.addNumbers([number]);
+      h.off();
+      await h.flush();
+      expect(h.mic.streams, isEmpty);
+      h.ring();
+      await h.flush();
+      h.idle();
+      await h.flush();
+      expect(h.mic.streams, isEmpty);
+      expect(h.files.opened, isEmpty);
+      expect(h.sockets, isEmpty);
+      expect(h.overlay.shows, isEmpty);
+      expect(h.db.db.select('SELECT id FROM call'), isEmpty);
+    });
+
+    test('one tagged stream, route gating, hang-up and stale callbacks', () async {
+      h.ring();
+      await h.flush();
+      expect(h.mic.streams, isEmpty);
+      h.off();
+      h.off();
+      await h.flush();
+      final stream = h.mic.streams.single;
+      final oldRoute = h.speaker.route!;
+      final token = h.guard.token!;
+      stream.add(Uint8List(3200));
+      expect(h.sockets.single.audioBytes, 3200);
+      expect(h.files.paths.values.single, 3200);
+      oldRoute(false);
+      await h.flush(100);
+      stream.add(Uint8List(3200));
+      expect(h.sockets.single.stopped, isTrue);
+      expect(h.sockets.single.audioBytes, 3200);
+      h.idle();
+      await h.flush();
+      expect(h.mic.stops, 1);
+      expect(h.speaker.route, isNull);
+      await h.flush(10);
+      h.ring();
+      h.off();
+      await h.flush();
+      expect(h.guard.token, isNot(token));
+      oldRoute(false);
+      stream.add(Uint8List(3200));
+      expect(h.sockets.last.audioBytes, 0);
+      h.mic.streams.last.add(Uint8List(3200));
+      expect(h.sockets.last.audioBytes, 3200);
+      await h.guard.dispose();
+      expect(h.mic.stops, 2);
+      expect(h.mic.disposed, isTrue);
+    });
+
+    test('privacy revocation stops a running mic and removes the temporary WAV', () async {
+      h.ring();
+      h.off();
+      await h.flush();
+      expect(h.mic.streams, hasLength(1));
+      h.gate.addNumbers([number]);
+      await h.guard.onAppMessage({GuardMsg.type: GuardMsg.privacyChanged});
+      await h.flush();
+      expect(h.mic.stops, 1);
+      expect(h.files.paths, isEmpty);
+      expect(h.overlay.dismissals, 1);
+      expect(h.db.db.select('SELECT id FROM call'), isEmpty);
+    });
+
+    test('a delayed mic open cannot leak audio after hang-up', () async {
+      final opening = h.mic.opening = Completer<void>();
+      h.ring();
+      h.off();
+      await h.flush();
+      expect(h.mic.streams, hasLength(1));
+      h.idle();
+      opening.complete();
+      await h.flush();
+      expect(h.mic.stops, 1);
+      expect(h.mic.streams.single.hasListener, isFalse);
+      expect(h.sockets, isEmpty);
+    });
+
+    test('the same financial OTP signal from both engines fires one shield', () async {
+      h.ring();
+      h.off();
+      await h.flush();
+      final signal = SmsSignal.classify('Bank OTP 123456', eventId: 'sms:1', receivedAtMs: h.now);
+      h.guard.onSms(signal);
+      h.guard.onSms(signal);
+      await h.flush();
+      expect(h.overlay.shields, 1);
+      expect(h.sms.sent, isEmpty);
+    });
+
+    test('the core drains recording discovery and notifies the app on STT completion', () async {
+      h.ring();
+      h.off();
+      await h.flush();
+      h.mic.streams.single.add(Uint8List(3200));
+      await h.flush(11000);
+      h.idle();
+      await h.flush();
+      await h.flush(46000);
+      expect(h.stt.uploads.single.path, endsWith('.wav'));
+      await h.flush(1500);
+      h.messages.clear();
+      await h.flush(5000);
+      expect(h.stt.polled, hasLength(1));
+      // The fake returned no utterances, so this ingest ends at metadata.
+      expect(h.db.db.select('SELECT ingest_state FROM call').single['ingest_state'], 'metadata_only');
+      expect(h.messages, [
+        {GuardMsg.type: GuardMsg.memoryChanged},
+      ]);
+    });
+
+    test('settings reload disables recording and app-open reconciles the log', () async {
+      h.settings = (brain: h.settings.brain, recordingAllowed: false);
+      await h.guard.onAppMessage({GuardMsg.type: GuardMsg.settingsChanged});
+      final before = h.callLog.asked.length;
+      await h.guard.onAppMessage({GuardMsg.type: GuardMsg.appOpened});
+      await h.flush();
+      expect(h.callLog.asked, hasLength(before + 1));
+      h.ring();
+      h.off();
+      await h.flush();
+      expect(h.mic.streams, isEmpty);
+      expect(h.sockets, isEmpty);
+    });
+
+    test('only the rendered token and current challenge can answer a manual Live check', () async {
+      h.contacts.contacts.add(const SavedContactInfo(lookupKey: 'a', displayName: 'A', numbersE164: [number]));
+      h.ring();
+      h.off();
+      await h.flush();
+      h.guard.onAction({'action': OverlayActions.startLiveCheck, 'token': 'previous'});
+      expect(h.guard.challengeId, 0);
+      final token = h.guard.token!;
+      h.guard.onAction({'action': OverlayActions.startLiveCheck, 'token': token});
+      await h.flush();
+      await h.flush(200);
+      expect(h.guard.challengeId, 1);
+      expect(h.overlay.updates.last.liveness?.manual, isTrue);
+      void submit(int id) => h.guard.onAction({
+        'action': OverlayActions.livenessResult,
+        'token': token,
+        'challengeId': id,
+        'data': {'passed': true},
+      });
+      submit(0);
+      await h.flush();
+      await h.flush(200);
+      expect(h.overlay.updates.last.liveness?.status, LivenessStatus.pending);
+      submit(1);
+      await h.flush();
+      await h.flush(200);
+      expect(h.overlay.updates.last.liveness?.status, LivenessStatus.passed);
+      expect(h.sockets, isEmpty);
+      h.guard.onAction({'action': OverlayActions.checkWhatTheyAreSaying, 'token': token});
+      expect(h.sockets.single.started, isTrue);
+    });
+
+    test('a chip saved from the overlay becomes one chip Note on the live call', () async {
+      h.ring();
+      h.off();
+      await h.flush();
+      final token = h.guard.token!;
+      void save(String t, String raw) => h.guard.onAction({
+        'action': OverlayActions.saveChip,
+        'token': t,
+        'data': {'kind': 'amount', 'rawText': raw, 'tsMs': 5000},
+      });
+      save(token, '₹12,000');
+      save(token, '₹12,000'); // A second tap adds nothing.
+      save('previous', '₹1'); // Not the call on screen.
+      final notes = h.db.db.select("SELECT person_id, call_id, title, body FROM note WHERE kind = 'chip'");
+      expect(notes, hasLength(1));
+      expect(notes.single['body'], '₹12,000');
+      expect(notes.single['title'], 'Amount from the call');
+      // A date is saved with the day it means, so the Note reads right later.
+      h.guard.onAction({
+        'action': OverlayActions.saveChip,
+        'token': token,
+        'data': {'kind': 'date', 'rawText': 'kal', 'label': 'kal · 16 Dec', 'tsMs': 6000},
+      });
+      final dates = h.db.db.select("SELECT title, body FROM note WHERE kind = 'chip' AND title = 'Date from the call'");
+      expect(dates.single['body'], 'kal · 16 Dec');
+      final call = h.db.db.select('SELECT person_id FROM call WHERE id = ?', [notes.single['call_id']]).single;
+      expect(notes.single['person_id'], call['person_id']);
+    });
+
+    test('commits refresh immediately and coalesce a trailing change after one second', () async {
+      await h.flush(2500);
+      h.messages.clear();
+      h.ring();
+      h.off();
+      await h.flush();
+      expect(h.messages, [
+        {GuardMsg.type: GuardMsg.memoryChanged},
+      ]);
+      h.idle();
+      await h.flush();
+      await h.flush(999);
+      expect(h.messages, hasLength(1));
+      await h.flush(1);
+      expect(h.messages, hasLength(2));
+      await h.flush(1000);
+      expect(h.messages, hasLength(2));
+    });
+
+    test('WAV replay uses its own database and a real numberless ring interrupts it', () async {
+      final dir = await Directory.systemTemp.createTemp('guard-replay');
+      addTearDown(() => dir.delete(recursive: true));
+      final wav = File('${dir.path}/sample.wav');
+      await wav.writeAsBytes([...IoCaptureFiles.wavHeader(6400), ...Uint8List(6400)]);
+      await h.guard.onAppMessage({GuardMsg.type: GuardMsg.replay, GuardMsg.replayPath: wav.path});
+      await h.flush();
+      expect(h.overlay.shows.single.replay, isTrue);
+      expect(h.sockets.single.audioBytes, 3200);
+      h.guard.onCallEvent(CallEvent(kind: CallEventKind.detected, tsMs: h.now));
+      await h.flush(300);
+      expect(h.overlay.dismissals, 1);
+      expect(h.sockets.single.audioBytes, 3200);
+      expect(h.mic.streams, isEmpty);
+      expect(h.sms.sent, isEmpty);
+      expect(h.db.db.select('SELECT id FROM call'), isEmpty);
+    });
+  });
+
+  test('Debug can request the active source mid-call and sees it turn off on hang-up', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final rig = _Rig();
+    await rig.start(source: GuardPcmSource(prefs, plugin: rig.mic));
+    addTearDown(rig.close);
+    rig.ring();
+    rig.off();
+    await rig.flush();
+    expect(rig.mic.streams, hasLength(1));
+
+    await prefs.setBool(MicInput.prefKey, true);
+    await rig.guard.onAppMessage({GuardMsg.type: GuardMsg.settingsChanged});
+    rig.messages.clear();
+    await rig.guard.onAppMessage({GuardMsg.type: GuardMsg.micStatus});
+    expect(rig.messages.single['source'], MicInput.plugin.label);
+
+    rig.idle();
+    await rig.flush();
+    expect(rig.messages.last, {GuardMsg.type: GuardMsg.micStatus, 'source': null});
+    expect(rig.mic.stops, 1);
+  });
+
+  test('a busy phone snapshot blocks capture until aggregate IDLE', () async {
+    final rig = _Rig();
+    await rig.start(phone: const PhoneSnapshot(offHook: true));
+    addTearDown(rig.close);
+    rig.ring();
+    rig.off();
+    await rig.flush();
+    expect(rig.mic.streams, isEmpty);
+    rig.idle();
+    await rig.flush(10);
+    rig.ring();
+    rig.off();
+    await rig.flush();
+    expect(rig.mic.streams, hasLength(1));
+  });
+
+  test('incoming SMS: only flags, an opaque id and the arrival time reach the brain', () async {
+    const channel = EventChannel('callsathi/sms_events');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockStreamHandler(
+      channel,
+      MockStreamHandler.inline(
+        onListen: (args, sink) {
+          sink.success({'body': 'Bank OTP 123456', 'sentAt': 900, 'at': 1000, 'sub': 1});
+          sink.success({'body': '', 'at': 1001}); // nothing to read
+          sink.success('junk');
+          sink.success({'body': 'Your order is out for delivery, OTP 4321', 'at': 1002});
+          sink.endOfStream();
+        },
+      ),
+    );
+    addTearDown(() => messenger.setMockStreamHandler(channel, null));
+
+    final signals = await SmsEvents.signals().toList();
+    expect(signals, hasLength(2));
+    final bank = signals.first;
+    expect(bank.isOtp && bank.isFinancial && !bank.isDelivery, isTrue);
+    // The id comes from the network's time stamp, so a repeat delivery is one
+    // sighting; the age check uses when this phone got it.
+    expect(bank.eventId, 'rx:1:900');
+    expect(bank.receivedAtMs, 1000);
+    expect(bank.toJson().values.whereType<String>(), isNot(contains(contains('123456'))));
+    expect(signals.last.isDelivery, isTrue);
+    expect(signals.last.eventId, 'rx:-1:1002');
+  });
+
+  group('Quick answer', () {
+    tearDown(() => h.close());
+
+    Future<String> liveCall({required bool pitch}) async {
+      h = _Rig();
+      h.settings = (
+        brain: BrainSettings(userName: 'Asha', allowSavedOptIn: true, pitchMode: pitch),
+        recordingAllowed: true,
+      );
+      await h.start();
+      h.ring();
+      h.off();
+      await h.flush();
+      h.mic.streams.single.add(Uint8List(3200));
+      h.sockets.single.emitFinal('aapke tiles ka rate kya hai', startS: 0);
+      await h.flush();
+      return h.guard.token!;
+    }
+
+    List<String?> states(String token) => [
+      for (final m in h.overlayMessages)
+        if (m[OverlayMsg.type] == OverlayMsg.quickAnswer && m['token'] == token)
+          QuickAnswerView.fromJson(m['answer'])?.state.name,
+    ];
+
+    test('pitch mode off: unavailable, and the agent is never asked', () async {
+      final token = await liveCall(pitch: false);
+      expect(h.guard.pitchMode, isFalse);
+      await h.guard.quickAnswer(token);
+      expect(states(token), ['unavailable']);
+      expect(h.llm.requests, isEmpty);
+    });
+
+    test('working, then the answer, for the call on screen only', () async {
+      final token = await liveCall(pitch: true);
+      h.llm.enqueueText('I could not find that.');
+      final asking = h.guard.quickAnswer(token);
+      await h.guard.quickAnswer(token); // A second tap while asking is ignored.
+      await asking;
+      expect(states(token), ['working', 'notFound']);
+      final req = h.llm.requests.single;
+      expect(req.messages.last['content'], contains('aapke tiles ka rate kya hai'));
+
+      await h.guard.quickAnswer('an-older-call');
+      expect(states('an-older-call'), isEmpty);
+    });
+  });
+
+  group('retention sweep on app open', () {
+    setUp(() async {
+      h = _Rig();
+      await h.start();
+    });
+    tearDown(() => h.close());
+
+    int expiredCall(int id) {
+      h.db.db.execute("INSERT OR IGNORE INTO person(id, display_name, updated_at) VALUES (1, 'Raju', 0)");
+      h.db.db.execute(
+        'INSERT INTO call(id, person_id, source_key, e164, direction, started_at, audio_path, audio_expires_at, pinned) '
+        "VALUES (?, 1, ?, ?, 'in', 0, ?, 1, 0)",
+        [id, 'k$id', number, '/nonexistent/$id.m4a'],
+      );
+      return id;
+    }
+
+    String? audioOf(int id) =>
+        h.db.db.select('SELECT audio_path FROM call WHERE id = ?', [id]).single['audio_path'] as String?;
+
+    test('the Guard deletes expired audio when the app asks, at most once an hour', () async {
+      final first = expiredCall(1);
+      await h.guard.onAppMessage({GuardMsg.type: GuardMsg.sweepRetention});
+      expect(audioOf(first), isNull);
+
+      final second = expiredCall(2);
+      await h.guard.onAppMessage({GuardMsg.type: GuardMsg.sweepRetention});
+      expect(audioOf(second), isNotNull, reason: 'asked again within the hour');
+
+      await h.flush(const Duration(hours: 1).inMilliseconds);
+      await h.guard.onAppMessage({GuardMsg.type: GuardMsg.sweepRetention});
+      expect(audioOf(second), isNull);
+    });
+
+    test('the Guard also sweeps once when it starts, without using up the app turn', () async {
+      final early = _Rig();
+      addTearDown(early.close);
+      early.db.db.execute("INSERT INTO person(id, display_name, updated_at) VALUES (1, 'Raju', 0)");
+      early.db.db.execute(
+        'INSERT INTO call(id, person_id, source_key, e164, direction, started_at, audio_path, audio_expires_at, pinned) '
+        "VALUES (1, 1, 'k1', ?, 'in', 0, '/nonexistent/1.m4a', 1, 0)",
+        [number],
+      );
+      await early.start();
+      await early.flush();
+      expect(
+        early.db.db.select('SELECT audio_path FROM call WHERE id = 1').single['audio_path'],
+        isNull,
+        reason: 'a sweep the app sent while the Guard was starting would be lost',
+      );
+      expect(await early.guard.sweepRetention(), isNotNull, reason: 'the app still gets its sweep');
+    });
+
+    test('never during a call', () async {
+      final id = expiredCall(1);
+      h.ring();
+      await h.flush();
+      expect(await h.guard.sweepRetention(), isNull);
+      expect(audioOf(id), isNotNull);
+    });
+  });
+}

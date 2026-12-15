@@ -1,0 +1,35 @@
+{
+  "recorded_at": "2026-12-15T07:33:14.715542Z",
+  "model": "accounts/fireworks/models/glm-5p3-flash",
+  "method": "POST",
+  "url": "https://api.fireworks.ai/inference/v1/chat/completions",
+  "request": {
+    "model": "accounts/fireworks/models/glm-5p3-flash",
+    "messages": [
+      {
+        "role": "system",
+        "content_chars": 1112
+      },
+      {
+        "role": "user",
+        "content_chars": 426
+      }
+    ],
+    "temperature": 0.0,
+    "max_tokens": 600,
+    "response_format": {
+      "type": "json_schema",
+      "json_schema_name": "scam_confirmation"
+    },
+    "reasoning_effort": "none"
+  },
+  "status": 400,
+  "elapsed_ms": 618,
+  "body": {
+    "error": {
+      "message": "GLM-5.3 is a thinking-only model; disabling thinking (reasoning_effort='none') is not supported.",
+      "type": "invalid_request_error",
+      "code": 400
+    }
+  }
+}

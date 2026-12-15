@@ -1,0 +1,61 @@
+{
+  "recorded_at": "2026-12-15T07:31:01.279509Z",
+  "model": "accounts/fireworks/models/glm-5p3-flash",
+  "method": "POST",
+  "url": "https://api.fireworks.ai/inference/v1/chat/completions",
+  "request": {
+    "model": "accounts/fireworks/models/glm-5p3-flash",
+    "messages": [
+      {
+        "role": "system",
+        "content_chars": 1112
+      },
+      {
+        "role": "user",
+        "content_chars": 426
+      }
+    ],
+    "temperature": 0.0,
+    "max_tokens": 600,
+    "response_format": {
+      "type": "json_schema",
+      "json_schema_name": "scam_confirmation"
+    }
+  },
+  "status": 200,
+  "elapsed_ms": 3860,
+  "body": {
+    "id": "chatcmpl-663bec56",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": null,
+          "role": "assistant",
+          "reasoning_content": "Let me analyze the transcript:\n\n- t=0.0: \"Hello, main SBI head office se bol raha hoon.\" — This is the Other party claiming to be from SBI head office. This is claimed_identity: \"SBI head office\" (SBI head office).\n- t=4.0: \"Haan ji, boliye.\" — User (Suresh) responding.\n- t=8.0: \"Aapka KYC aaj expire ho raha hai, account block ho jayega.\" — Other party: fake_kyc signal. Exact quote: \"Aapka KYC aaj expire ho raha hai, account block ho jayega.\"\n- t=12.0: \"Accha, toh kya karna hoga?\" — User.\n- t=16.0: \"Abhi aapke phone pe ek OTP aayega, woh OTP bata dijiye.\" — Other party: credential_request. Exact quote: \"Abhi aapke phone pe ek OTP aayega, woh OTP bata dijiye.\"\n- t=20.0: \"Main OTP kisi ko nahi batata. Main khud branch jaake baat karunga.\" — User said this. The instruction says: If the User said it (for example \"I will never share my OTP\"), include it with said_by_other_party false. So this is a credential_request signal said by the User — include with said_by_other_party: false. Quote: \"Main OTP kisi ko nahi batata. Main khud branch jaake baat karunga.\"\n\nOther signals:\n- urgency: \"Aapka KYC aaj expire ho raha hai, account block ho jayega.\" — \"aaj\" (today) creates urgency. This could be urgency. The KYC expiring today and account being blocked is urgency. I'd include urgency with this quote.\n- secrecy: none.\n- digital_arrest: none.\n- remote_access: none.\n- fake_kyc: yes, the t=8.0 quote.\n- collect_request: none.\n- money_request: none — no money asked.\n\nDetail chips: amounts — none. Dates — \"aaj\" (today)? Dates should be copied exactly. \"aaj\" is a date reference. Places — \"SBI head office\" is a claimed identity, not really a place. Phone numbers — none. Quantities — none. Maybe include \"aaj\" as a date chip. Hmm, \"aaj\" means \"today\" — it's a date reference. I could include it. Places: \"SBI head office\" — it's an organization name; could be a place chip? It's more of a claimed identity. I'll include \"SBI head office\" as a place? Probably better not; it's the claimed identity. Maybe include \"branch\""
+        },
+        "finish_reason": "length",
+        "logprobs": null,
+        "raw_output": null
+      }
+    ],
+    "created": 1797319895,
+    "model": "accounts/fireworks/models/glm-5p3-flash",
+    "service_tier": null,
+    "system_fingerprint": null,
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 420,
+      "completion_tokens": 600,
+      "total_tokens": 1020,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+        "accepted_prediction_tokens": null,
+        "reasoning_tokens": 600,
+        "rejected_prediction_tokens": null
+      }
+    }
+  }
+}

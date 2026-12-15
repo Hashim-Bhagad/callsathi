@@ -1,0 +1,15 @@
+{
+  "flutter": "https://svgl.app/library/flutter.svg",
+  "android": "https://svgl.app/library/android-icon.svg",
+  "sqlite": "https://svgl.app/library/sqlite.svg",
+  "gemini": "https://svgl.app/library/gemini.svg",
+  "onnxruntime": "https://raw.githubusercontent.com/microsoft/onnxruntime/main/docs/images/ONNX_Runtime_icon.png",
+  "sarvam": "https://www.sarvam.ai/favicon.svg",
+  "caller": "https://cdn.jsdelivr.net/npm/lucide-static/icons/phone-incoming.svg",
+  "mic": "https://cdn.jsdelivr.net/npm/lucide-static/icons/mic.svg",
+  "ring": "https://cdn.jsdelivr.net/npm/lucide-static/icons/audio-lines.svg",
+  "live": "https://cdn.jsdelivr.net/npm/lucide-static/icons/radio.svg",
+  "siren": "https://cdn.jsdelivr.net/npm/lucide-static/icons/siren.svg",
+  "scam": "https://cdn.jsdelivr.net/npm/lucide-static/icons/text-search.svg",
+  "call": "https://cdn.jsdelivr.net/npm/lucide-static/icons/phone-call.svg"
+}

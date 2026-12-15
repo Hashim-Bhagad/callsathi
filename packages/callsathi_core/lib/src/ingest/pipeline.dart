@@ -1,0 +1,861 @@
+/// The after-call lane (FINAL_PLAN 2.3, 2.5): find_recording -> stt_submit ->
+/// stt_poll -> digest -> embed, each a durable `job` row.
+///
+/// The Guard's hang-up transaction queues the first job with
+/// [enqueueRecordingSearch] (callers without a live Guard use
+/// [AfterCallPipeline.onCallEnded]); the Guard calls [AfterCallPipeline.drain]
+/// whenever it has a moment, and workmanager calls it if the Guard was
+/// killed. Every write that a late result could make goes through an
+/// `ingest_rev` check, so deleting a Person mid-ingest leaves nothing behind.
+library;
+
+import 'dart:async';
+import 'dart:typed_data';
+
+import '../dto/dtos.dart';
+import '../dto/enums.dart';
+import '../llm/fireworks.dart';
+import '../memory/database.dart';
+import '../memory/jobs.dart';
+import '../memory/lifecycle.dart';
+import '../memory/models.dart';
+import '../memory/repositories.dart';
+import '../memory/tx.dart';
+import '../memory/vector_index.dart';
+import '../ports/ports.dart';
+import 'chunker.dart';
+import 'commit.dart';
+import 'digest.dart';
+import 'profile.dart';
+import 'recording_match.dart';
+import 'stt.dart';
+
+/// Calls shorter than this are not transcribed.
+const int minTalkSeconds = 10;
+
+/// Queues the first recording search for a Call that just ended. The Guard's
+/// hang-up transaction and [AfterCallPipeline.onCallEnded] both use it, so the
+/// job's shape lives in one place. Call it inside the caller's transaction.
+int enqueueRecordingSearch(
+  JobQueue jobs, {
+  required int callId,
+  required int rev,
+  required int endedAtMs,
+  String? tempWavPath,
+  int speakerOnSeconds = 0,
+}) => jobs.enqueue(
+  JobKind.findRecording,
+  callId: callId,
+  runAtMs: endedAtMs + recordingPollOffsets.first.inMilliseconds,
+  payload: {'rev': rev, 'poll': 0, 'sizes': <String, int>{}, 'temp_wav': tempWavPath, 'speaker_on_s': speakerOnSeconds},
+);
+
+/// The after-call warning for speaker-off Calls whose digest found scam signs.
+const String scamAfterCallWarning = 'This call had scam signs. If you shared a code, call your bank now.';
+
+class _ObsoleteJob implements Exception {}
+
+class AfterCallPipeline {
+  AfterCallPipeline({
+    required this.store,
+    required this.recordings,
+    required this.stt,
+    required this.llm,
+    required this.embeddings,
+    required this.vectors,
+    required this.connectivity,
+    required this.notifier,
+    required this.widget,
+    this.files = const IoAudioFiles(),
+    this.log = const NullLog(),
+    this.digestModel = FireworksModels.deepseekFlash,
+  }) : committer = IngestCommitter(store),
+       digestRunner = DigestRunner(llm, model: digestModel);
+
+  final MemoryStore store;
+  final RecordingSource recordings;
+  final SttBatch stt;
+  final LlmClient llm;
+  final EmbeddingApi embeddings;
+  final VectorIndex vectors;
+  final Connectivity connectivity;
+  final Notifier notifier;
+  final WidgetRefresher widget;
+  final AudioFiles files;
+  final Log log;
+  final String digestModel;
+  final IngestCommitter committer;
+  final DigestRunner digestRunner;
+
+  static const _tag = 'CallSathiIngest';
+  static const _sttPollEvery = Duration(seconds: 5);
+  static const _maxSttPolls = 720;
+
+  MemoryDatabase get _m => store.m;
+  JobQueue get _jobs => store.jobs;
+  Clock get _clock => store.clock;
+
+  /// "digest:v1@deepseek-v4p1-flash"
+  String get digestVersion => 'digest:v$digestPromptVersion@${FireworksModels.short(digestModel)}';
+
+  /// "digest:v1@deepseek-v4p1-flash|embed:qwen3-embedding-8b@768"
+  String get procVersion => '$digestVersion|embed:${embeddings.modelId}';
+
+  // -------------------------------------------------------------------------
+  // Entry points
+  // -------------------------------------------------------------------------
+
+  /// At hang-up, after the brain wrote the Call row. Private people and
+  /// unknown Call ids get nothing. Short or unanswered Calls stay metadata-only.
+  Future<void> onCallEnded(CallEnded e) async {
+    if (store.gate.isPrivate(e.e164)) {
+      await _deleteQuietly(e.tempWavPath);
+      return;
+    }
+    final call = store.calls.byId(e.callId);
+    if (call == null) {
+      await _deleteQuietly(e.tempWavPath);
+      return;
+    }
+    if (!e.answered || call.durationS < minTalkSeconds) {
+      store.calls.setIngestState(call.id, IngestState.metadataOnly);
+      await _deleteQuietly(e.tempWavPath);
+      return;
+    }
+    store.tx(() {
+      enqueueRecordingSearch(
+        _jobs,
+        callId: call.id,
+        rev: call.ingestRev,
+        endedAtMs: e.endedAtMs,
+        tempWavPath: e.tempWavPath,
+        speakerOnSeconds: e.speakerOnSeconds,
+      );
+      store.calls.setIngestState(call.id, IngestState.awaitingRecording);
+    });
+  }
+
+  /// Enqueues the catch-up recording search for a Call found in the call log
+  /// (one poll, no live capture).
+  void enqueueCatchUp(int callId) {
+    final call = store.calls.byId(callId);
+    if (call == null) return;
+    _jobs.enqueue(JobKind.findRecording, callId: callId, payload: {'rev': call.ingestRev, 'poll': 0, 'catch_up': true});
+  }
+
+  /// Recover Calls stranded by older versions, even outside the log overlap.
+  /// A provisional live Call also starts in awaiting_recording, but has no end.
+  void repairRecordingSearches() => store.tx(() {
+    final rows = _m.db.select(
+      "SELECT id, e164, started_at FROM call WHERE ingest_state = 'awaiting_recording' "
+      "AND ended_at IS NOT NULL AND direction != 'missed' AND duration_s >= ? AND is_sample = 0 AND is_replay = 0 "
+      "AND NOT EXISTS (SELECT 1 FROM job WHERE call_id = call.id AND state IN ('queued','running'))",
+      [minTalkSeconds],
+    );
+    for (final row in rows) {
+      final number = row['e164'] as String;
+      final cutoff = int.tryParse(_m.getMeta(deletionCutoffKey(store.gate.hmacOf(number))) ?? '');
+      if (store.gate.isPrivate(number) || (cutoff != null && (row['started_at'] as int) <= cutoff)) continue;
+      enqueueCatchUp(row['id'] as int);
+    }
+  });
+
+  bool _repaired = false;
+  bool _versionsChecked = false;
+  Future<int>? _draining;
+
+  /// Runs every due job until none is due now. Safe to call often; concurrent
+  /// calls share one run. Remote jobs wait while offline. Returns jobs run.
+  Future<int> drain() => _draining ??= _drain().whenComplete(() => _draining = null);
+
+  Future<int> _drain() async {
+    var ran = 0;
+    // Jobs a killed engine left running come back once their lease passes.
+    _jobs.recoverRunning();
+    if (!_repaired) {
+      repairRecordingSearches();
+      _repaired = true;
+    }
+    // A new digest or embedding version rebuilds older Calls from their
+    // stored turns, once per process (FINAL_PLAN 3, "Versioning"). Only
+    // online: a build without cloud keys reports offline and has no models.
+    if (!_versionsChecked && connectivity.isOnline) {
+      _versionsChecked = true;
+      final queued = queueReprocessForVersionChange();
+      if (queued > 0) log.log(_tag, LogLevel.info, 'reprocess queued for $queued calls');
+    }
+    for (var round = 0; round < 1000; round++) {
+      final online = connectivity.isOnline;
+      if (!online) _markOffline();
+      final due = _jobs.due(skipKinds: online ? null : JobKind.remote);
+      if (due.isEmpty) break;
+      for (final candidate in due) {
+        final job = _jobs.claim(candidate.id, kind: candidate.kind);
+        if (job == null) continue;
+        await _run(job);
+        ran++;
+      }
+    }
+    return ran;
+  }
+
+  /// Retries after a Connectivity change: parked jobs run now.
+  StreamSubscription<bool> watchConnectivity() => connectivity.changes.listen((online) {
+    if (!online) return;
+    _jobs.unparkAll();
+    unawaited(drain());
+  });
+
+  /// The files the User can choose from for "Pick the recording".
+  Future<List<RecordingCandidate>> candidatesForPick(int callId) async {
+    final call = store.calls.byId(callId);
+    if (call == null) return const [];
+    final end = call.endedAt ?? call.startedAt + call.durationS * 1000;
+    return recordings.query(
+      fromMs: call.startedAt - recordingWindowBefore.inMilliseconds,
+      toMs: end + recordingWindowAfter.inMilliseconds,
+    );
+  }
+
+  /// The User picked the recording.
+  Future<void> pickRecording(int callId, RecordingCandidate candidate) async {
+    final call = store.calls.byId(callId);
+    if (call == null) return;
+    await _attach(call, call.ingestRev, candidate, tempWav: null);
+    await drain();
+  }
+
+  /// The User declined to pick: use the live capture if there is one, else
+  /// keep the Call as metadata only.
+  Future<void> skipPick(int callId) async {
+    final call = store.calls.byId(callId);
+    if (call == null) return;
+    store.tx(() {
+      if (call.audioSource == AudioSource.liveCapture && call.hasAudio) {
+        _jobs.enqueue(JobKind.sttSubmit, callId: callId, payload: {'rev': call.ingestRev});
+        store.calls.setIngestState(callId, IngestState.transcribing);
+      } else {
+        store.calls.setIngestState(callId, IngestState.metadataOnly);
+      }
+    });
+    await drain();
+  }
+
+  /// Rebuilds a Call from its stored turns (speech-to-text never runs twice).
+  void reprocess(int callId) => store.tx(() {
+    if (_m.db.select('SELECT 1 FROM turn WHERE call_id = ? LIMIT 1', [callId]).isEmpty) return;
+    _jobs.cancelForCall(callId);
+    _m.db.execute('UPDATE call SET ingest_rev = ? WHERE id = ?', [nextIngestRev(_m), callId]);
+    final rev = store.calls.byId(callId)!.ingestRev;
+    _jobs.enqueue(JobKind.digest, callId: callId, payload: {'rev': rev});
+    store.calls.setIngestState(callId, IngestState.digesting);
+  });
+
+  /// At startup: Calls processed under another digest version are rebuilt
+  /// from stored turns; Calls with only another embedding model (or whose
+  /// embedding failed for good) are re-embedded. A "Needs reprocessing" Call
+  /// waits until the digest version differs from the one that failed on it.
+  /// Returns how many jobs were queued.
+  int queueReprocessForVersionChange() => store.tx(() {
+    var queued = 0;
+    final rows = _m.db.select(
+      "SELECT id, proc_version, ingest_rev, ingest_state FROM call WHERE ingest_state IN ('indexed','needs_reprocessing') "
+      'AND EXISTS (SELECT 1 FROM turn WHERE turn.call_id = call.id)',
+    );
+    for (final r in rows) {
+      final id = r['id'] as int;
+      final pv = r['proc_version'] as String?;
+      if (pv == procVersion || _jobs.hasActive(id)) continue;
+      final digestPart = pv?.split('|').first;
+      if (r['ingest_state'] == IngestState.needsReprocessing.wire) {
+        if (digestPart == digestVersion) continue;
+        reprocess(id);
+      } else if (digestPart == digestVersion) {
+        _jobs.enqueue(JobKind.embed, callId: id, payload: {'rev': r['ingest_rev']});
+      } else {
+        reprocess(id);
+      }
+      queued++;
+    }
+    return queued;
+  });
+
+  /// "Try again" on a Call whose processing failed. With stored turns the
+  /// digest runs again from them (speech-to-text never runs twice);
+  /// otherwise, with the audio still kept, a fresh speech-to-text job starts.
+  /// Returns false when there is nothing to try again from.
+  bool retryFailed(int callId) => store.tx(() {
+    final call = store.calls.byId(callId);
+    if (call == null || call.ingestState != IngestState.failed) return false;
+    if (_m.db.select('SELECT 1 FROM turn WHERE call_id = ? LIMIT 1', [callId]).isNotEmpty) {
+      reprocess(callId);
+      return true;
+    }
+    if (!call.hasAudio) return false;
+    retryTranscription(callId);
+    return true;
+  });
+
+  /// After Sarvam reported the job Failed, the User may ask for a fresh job.
+  void retryTranscription(int callId) => store.tx(() {
+    final call = store.calls.byId(callId);
+    if (call == null || !call.hasAudio) return;
+    _jobs.cancelForCall(callId);
+    _m.db.execute('UPDATE call SET stt_job_id = NULL WHERE id = ?', [callId]);
+    _jobs.enqueue(JobKind.sttSubmit, callId: callId, payload: {'rev': call.ingestRev});
+    store.calls.setIngestState(callId, IngestState.transcribing);
+  });
+
+  /// Stores [turns] for a Call and runs the digest and embedding through the
+  /// same jobs as a real Call (Sample Memory and the Debug "Replay call").
+  Future<bool> processTranscript(int callId, List<SttTurn> turns) async {
+    final call = store.calls.byId(callId);
+    if (call == null) return false;
+    final ok = store.tx(() {
+      if (!committer.storeTurns(callId, call.ingestRev, turns)) return false;
+      _jobs.enqueue(JobKind.digest, callId: callId, payload: {'rev': call.ingestRev});
+      store.calls.setIngestState(callId, IngestState.digesting);
+      return true;
+    });
+    if (ok) await drain();
+    return ok;
+  }
+
+  // -------------------------------------------------------------------------
+  // Job runner
+  // -------------------------------------------------------------------------
+
+  Future<void> _run(JobClaim job) async {
+    // Polls normally release their lease between status requests. Keep a
+    // slow upload, download or model request leased while this isolate runs.
+    final heartbeat = Timer.periodic(JobQueue.lease ~/ 3, (timer) {
+      try {
+        if (!_jobs.renew(job)) timer.cancel();
+      } catch (e) {
+        log.log(_tag, LogLevel.warn, 'lease renewal failed: ${e.runtimeType}');
+      }
+    });
+    try {
+      switch (job.kind) {
+        case JobKind.findRecording:
+          await _findRecording(job);
+        case JobKind.sttSubmit:
+          await _sttSubmit(job);
+        case JobKind.sttPoll:
+          await _sttPoll(job);
+        case JobKind.digest:
+          await _digest(job);
+        case JobKind.embed:
+          await _embed(job);
+        case JobKind.embedPerson:
+          await _embedPerson(job);
+        case JobKind.embedNote:
+          await _embedNote(job);
+        case JobKind.cleanup:
+          await runCleanupJob(_jobs, job, files, log);
+        default:
+          _jobs.failPermanently(job, 'unknown job kind');
+          return;
+      }
+      // Empty or obsolete jobs have no result transaction of their own.
+      if (_jobs.owns(job)) _jobs.complete(job);
+    } on _ObsoleteJob {
+      _jobs.complete(job);
+    } on ApiError catch (e) {
+      if (!e.retryable && e.status >= 400 && e.status != 408) {
+        _permanentFailure(job, e.toString());
+        log.log(_tag, LogLevel.warn, '${job.kind} failed: ${e.status}');
+      } else {
+        _retry(job, e);
+      }
+    } catch (e) {
+      _retry(job, e);
+    } finally {
+      heartbeat.cancel();
+    }
+  }
+
+  void _permanentFailure(JobClaim job, String error) => store.tx(() {
+    if (!_jobs.failPermanently(job, error) || job.kind == JobKind.embed) return;
+    _setJobState(job, IngestState.failed);
+  });
+
+  void _retry(JobClaim job, Object e) => store.tx(() {
+    if (!_jobs.fail(job, '${e.runtimeType}: $e')) return;
+    log.log(_tag, LogLevel.info, '${job.kind} will retry: ${e.runtimeType}');
+    if (const {JobKind.sttSubmit, JobKind.sttPoll, JobKind.digest}.contains(job.kind) &&
+        (e is ApiTimeout || e is ApiError || !connectivity.isOnline)) {
+      _setJobState(job, IngestState.queuedOffline);
+    }
+  });
+
+  void _setJobState(JobClaim job, IngestState state) {
+    _m.db.execute('UPDATE call SET ingest_state = ? WHERE id = ? AND ingest_rev = ?', [
+      state.wire,
+      job.callId,
+      job.payload['rev'],
+    ]);
+  }
+
+  void _markOffline() {
+    _m.db.execute(
+      "UPDATE call SET ingest_state = 'queued_offline' WHERE ingest_state IN ('transcribing','digesting') AND EXISTS "
+      "(SELECT 1 FROM job WHERE state = 'queued' AND kind IN ('stt_submit','stt_poll','digest') "
+      "AND call_id = call.id AND json_extract(payload_json, '\$.rev') = call.ingest_rev)",
+    );
+  }
+
+  /// Re-check after every await before starting a subsequent remote step.
+  CallRow? _current(JobClaim job) {
+    final id = job.callId;
+    if (id == null || !_jobs.owns(job)) return null;
+    final call = store.calls.byId(id);
+    return call != null && job.payload['rev'] == call.ingestRev ? call : null;
+  }
+
+  /// Called first inside the result transaction. If any write throws, the
+  /// completion rolls back with it. Manual picks and sample imports have no job.
+  bool _finish(JobClaim? job, int callId, int rev) =>
+      (job == null || _jobs.complete(job)) && committer.isCurrent(callId, rev);
+
+  int _endedAt(CallRow c) => c.endedAt ?? c.startedAt + c.durationS * 1000;
+
+  // -------------------------------------------------------------------------
+  // find_recording
+  // -------------------------------------------------------------------------
+
+  Future<void> _findRecording(JobClaim job) async {
+    final call = _current(job);
+    if (call == null) return;
+    final rev = call.ingestRev;
+    final poll = (job.payload['poll'] as int?) ?? 0;
+    final catchUp = job.payload['catch_up'] == true;
+    final tempWav = job.payload['temp_wav'] as String?;
+    final speakerOnS = (job.payload['speaker_on_s'] as int?) ?? 0;
+    final isLast = catchUp || poll >= recordingPollOffsets.length - 1;
+    final ended = _endedAt(call);
+
+    var candidates = await recordings.query(
+      fromMs: call.startedAt - recordingWindowBefore.inMilliseconds,
+      toMs: ended + recordingWindowAfter.inMilliseconds,
+    );
+    var previous = {
+      for (final e in ((job.payload['sizes'] as Map?) ?? const {}).entries) e.key as String: e.value as int,
+    };
+    if (catchUp) {
+      // Old files: the second size read is a refresh now.
+      previous = {for (final c in candidates) c.uri: c.sizeBytes};
+      candidates = [for (final c in candidates) ?await recordings.refresh(c.uri)];
+    }
+    final decision = decideRecording(
+      callStartMs: call.startedAt,
+      callEndMs: ended,
+      callDurationS: call.durationS,
+      e164: call.e164,
+      candidates: candidates,
+      previousSizes: previous,
+      isLastPoll: isLast,
+      personName: store.people.byId(call.personId)?.displayName,
+    );
+    switch (decision) {
+      case AcceptRecording(:final candidate):
+        await _attach(call, rev, candidate, tempWav: tempWav, job: job);
+      case WaitForRecording(:final sizes):
+        _jobs.reschedule(
+          job,
+          ended + recordingPollOffsets[poll + 1].inMilliseconds,
+          payload: {...job.payload, 'poll': poll + 1, 'sizes': sizes},
+        );
+      case PickRecording() || NoRecording():
+        store.tx(() {
+          if (!_finish(job, call.id, rev)) return;
+          final useLive = tempWav != null && speakerOnS > 0;
+          if (useLive) {
+            _setAudio(call, tempWav, AudioSource.liveCapture);
+          } else if (tempWav != null) {
+            _jobs.enqueue(
+              JobKind.cleanup,
+              payload: {
+                'paths': [tempWav],
+              },
+            );
+          }
+          if (decision is PickRecording) {
+            store.calls.setIngestState(call.id, IngestState.needsRecordingPick);
+          } else if (useLive) {
+            _jobs.enqueue(JobKind.sttSubmit, callId: call.id, payload: {'rev': rev});
+            store.calls.setIngestState(call.id, IngestState.transcribing);
+          } else {
+            store.calls.setIngestState(call.id, IngestState.metadataOnly);
+          }
+        });
+    }
+  }
+
+  void _setAudio(CallRow call, String path, AudioSource source) {
+    _m.db.execute('UPDATE call SET audio_path = ?, audio_source = ?, audio_expires_at = ? WHERE id = ?', [
+      path,
+      source.wire,
+      _endedAt(call) + audioRetention.inMilliseconds,
+      call.id,
+    ]);
+  }
+
+  Future<void> _attach(CallRow call, int rev, RecordingCandidate c, {required String? tempWav, JobClaim? job}) async {
+    if (job != null && _current(job) == null) return;
+    final dot = c.displayName.lastIndexOf('.');
+    final ext = dot > 0 ? c.displayName.substring(dot) : '.m4a';
+    // Concurrent copies and deferred cleanup must not share a destination
+    // when a claim expires or SQLite reuses the deleted Call's row id.
+    // A manual pick can keep its usual filename only when no earlier
+    // cleanup is pending. Automatic copies are unique to their claim.
+    final copyId =
+        job?.token ??
+        _m.db
+            .select(
+              "SELECT hex(randomblob(16)) AS token FROM job WHERE kind = 'cleanup' AND state IN ('queued','running') LIMIT 1",
+            )
+            .firstOrNull?['token'];
+    final suffix = copyId == null ? '' : '_$copyId';
+    final path = await recordings.copyToPrivate(c.uri, fileName: 'call_${call.id}$suffix$ext');
+    final ok = store.tx(() {
+      if (!_finish(job, call.id, rev)) return false;
+      _setAudio(call, path, AudioSource.dialer);
+      _jobs.enqueue(JobKind.sttSubmit, callId: call.id, payload: {'rev': rev});
+      store.calls.setIngestState(call.id, IngestState.transcribing);
+      final discard = <String>{?call.audioPath, ?tempWav}..remove(path);
+      if (discard.isNotEmpty) _jobs.enqueue(JobKind.cleanup, payload: {'paths': discard.toList()});
+      return true;
+    });
+    if (!ok) await _deleteQuietly(path);
+  }
+
+  // -------------------------------------------------------------------------
+  // Speech-to-text
+  // -------------------------------------------------------------------------
+
+  Future<void> _sttSubmit(JobClaim job) async {
+    final call = store.tx(() {
+      final call = _current(job);
+      if (call == null) return null;
+      if (!call.hasAudio || call.durationS < minTalkSeconds) {
+        if (_jobs.complete(job)) _setJobState(job, IngestState.metadataOnly);
+        return null;
+      }
+      _setJobState(job, IngestState.transcribing);
+      return call;
+    });
+    if (call == null) return;
+    final rev = call.ingestRev;
+    var phase = job.payload['phase'] as String?;
+    var jobId = call.sttJobId;
+    if (jobId == null) {
+      final profile = UserProfile.load(_m);
+      final keyterms = buildKeyterms(_m, profile);
+      if (_current(job) == null) return;
+      final created = await stt.createJob(languageCode: profile.languageCode, keyterms: keyterms);
+      final stored = store.tx(() {
+        if (!committer.isCurrent(call.id, rev) || !_jobs.updatePayload(job, {...job.payload, 'phase': 'created'})) {
+          return false;
+        }
+        _m.db.execute('UPDATE call SET stt_job_id = ? WHERE id = ?', [created, call.id]);
+        return true;
+      });
+      if (!stored) return;
+      jobId = created;
+      phase = 'created';
+    }
+    if (phase == 'created') {
+      if (_current(job) == null) return;
+      await stt.upload(jobId, call.audioPath!);
+      if (!_jobs.updatePayload(job, {...job.payload, 'phase': 'uploaded'})) return;
+      phase = 'uploaded';
+    }
+    if (phase == 'uploaded') {
+      if (_current(job) == null) return;
+      await stt.start(jobId);
+    }
+    // A stored id without a pending upload/start is polled, never resubmitted.
+    store.tx(() {
+      if (!_finish(job, call.id, rev)) return;
+      _jobs.enqueue(
+        JobKind.sttPoll,
+        callId: call.id,
+        runAtMs: _clock.nowMs() + _sttPollEvery.inMilliseconds,
+        payload: {'rev': rev, 'polls': 0},
+      );
+    });
+  }
+
+  Future<void> _sttPoll(JobClaim job) async {
+    final call = store.tx(() {
+      final call = _current(job);
+      if (call == null) return null;
+      if (call.sttJobId == null) {
+        if (_jobs.complete(job)) _jobs.enqueue(JobKind.sttSubmit, callId: call.id, payload: {'rev': call.ingestRev});
+        return null;
+      }
+      _setJobState(job, IngestState.transcribing);
+      return call;
+    });
+    if (call == null) return;
+    final rev = call.ingestRev;
+    final jobId = call.sttJobId!;
+    final status = await stt.status(jobId);
+    if (_current(job) == null) return;
+    switch (status.state) {
+      case SttJobState.completed:
+        final turns = await stt.download(jobId);
+        store.tx(() {
+          if (!_finish(job, call.id, rev)) return;
+          if (turns.isEmpty) {
+            store.calls.setIngestState(call.id, IngestState.metadataOnly);
+            return;
+          }
+          if (!committer.storeTurns(call.id, rev, turns)) return;
+          _jobs.enqueue(JobKind.digest, callId: call.id, payload: {'rev': rev});
+          store.calls.setIngestState(call.id, IngestState.digesting);
+        });
+      case SttJobState.failed:
+        _permanentFailure(job, 'speech-to-text job failed');
+      case SttJobState.pending || SttJobState.running:
+        final polls = ((job.payload['polls'] as int?) ?? 0) + 1;
+        if (polls >= _maxSttPolls) {
+          _permanentFailure(job, 'speech-to-text job did not finish');
+          return;
+        }
+        _jobs.reschedule(job, _clock.nowMs() + _sttPollEvery.inMilliseconds, payload: {...job.payload, 'polls': polls});
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Digest and embeddings
+  // -------------------------------------------------------------------------
+
+  Future<void> _digest(JobClaim job) async {
+    final call = _current(job);
+    if (call == null) return;
+    await _digestCall(call.id, rev: call.ingestRev, job: job);
+  }
+
+  /// Runs the digest for a Call from its stored turns and commits it (one
+  /// transaction with the rev check). Returns false when nothing was committed
+  /// (Call gone, rev changed, no turns) or the digest was rejected twice.
+  /// [ApiError] and [ApiTimeout] propagate.
+  Future<bool> digestCall(int callId, {int? rev, bool queueEmbed = true, bool notify = true}) =>
+      _digestCall(callId, rev: rev, queueEmbed: queueEmbed, notify: notify);
+
+  Future<bool> _digestCall(int callId, {int? rev, bool queueEmbed = true, bool notify = true, JobClaim? job}) async {
+    final call = store.calls.byId(callId);
+    if (call == null || (rev != null && rev != call.ingestRev)) return false;
+    final r = call.ingestRev;
+    final turns = store.calls.turns(call.id);
+    final ready = store.tx(() {
+      if ((job != null && !_jobs.owns(job)) || !committer.isCurrent(call.id, r)) return false;
+      store.calls.setIngestState(call.id, turns.isEmpty ? IngestState.metadataOnly : IngestState.digesting);
+      return turns.isNotEmpty;
+    });
+    if (!ready) return false;
+    final chunks = chunkTurns([
+      for (final t in turns)
+        ChunkTurn(idx: t.idx, startMs: t.tStartMs, endMs: t.tEndMs, text: t.textOriginal, speakerId: t.speakerId),
+    ]);
+    final person = store.people.byId(call.personId)!;
+    final profile = UserProfile.load(_m);
+    final input = DigestInput(
+      callStartMs: call.startedAt,
+      direction: call.direction,
+      turns: [
+        for (final t in turns)
+          DigestTurn(idx: t.idx, speakerId: t.speakerId, startMs: t.tStartMs, endMs: t.tEndMs, text: t.textOriginal),
+      ],
+      chunks: chunks,
+      userName: profile.name,
+      userBusiness: profile.business,
+      personName: person.hasShowableName ? person.displayName : null,
+      personRole: person.role,
+      isSavedContact: person.isSavedContact,
+    );
+    final result = await digestRunner.run(
+      input,
+      beforeRequest: () {
+        if (job != null && _current(job) == null) throw _ObsoleteJob();
+      },
+    );
+    switch (result) {
+      case DigestOk(:final output):
+        final ok = store.tx(() {
+          if (!_finish(job, call.id, r)) return false;
+          if (!committer.commitDigest(
+            callId: call.id,
+            rev: r,
+            chunks: chunks,
+            out: output,
+            procVersion: digestVersion,
+          )) {
+            return false;
+          }
+          if (queueEmbed) _jobs.enqueue(JobKind.embed, callId: call.id, payload: {'rev': r});
+          return true;
+        });
+        if (ok && notify) {
+          await _bestEffort('notifications', () => _afterIngest(call.id, r));
+          await _bestEffort('widget', () => store.promises.refreshWidget(widget));
+        }
+        return ok;
+      case DigestRejected(:final errors):
+        log.log(_tag, LogLevel.warn, 'digest rejected twice (${errors.length} problems); stored transcript only');
+        final ok = store.tx(
+          () =>
+              _finish(job, call.id, r) &&
+              committer.commitTranscriptOnly(
+                callId: call.id,
+                rev: r,
+                chunks: chunks,
+                failedDigestVersion: digestVersion,
+              ),
+        );
+        if (ok && notify) await _bestEffort('widget', () => store.promises.refreshWidget(widget));
+        return false;
+    }
+  }
+
+  Future<void> _bestEffort(String effect, Future<void> Function() run) async {
+    try {
+      await run();
+    } catch (e) {
+      log.log(_tag, LogLevel.warn, '$effect failed: ${e.runtimeType}');
+    }
+  }
+
+  Future<void> _afterIngest(int callId, int rev) async {
+    final detail = store.calls.detail(callId);
+    if (detail == null || detail.call.ingestRev != rev) return;
+    final call = detail.call;
+    final n = detail.firmPromises.length;
+    // Call detail hides the recap on a likely scam and on scam signs found
+    // after an unchecked call, so the notification does not offer one.
+    final scam = !call.trustMistake && call.trustLevel == TrustLevel.likelyScam;
+    final hideRecap = !call.trustMistake && (scam || (call.scamSignals.isNotEmpty && call.trustLevel.rank == 0));
+    final parts = [
+      if (scam) 'Likely scam',
+      if (n > 0) '$n ${n == 1 ? 'Promise' : 'Promises'}',
+      call.recapDraft != null && !hideRecap ? 'recap ready' : 'summary ready',
+    ];
+    // A replayed call is never presented as live (SPEC story 98).
+    final tag = call.isReplay ? 'REPLAY · ' : '';
+    await _bestEffort(
+      'recap',
+      () => notifier.show(
+        NotificationSpec(
+          id: callId * 10 + 1,
+          title: '$tag${detail.person.label}: ${parts.join(', ')}',
+          body: call.summary.length > 1 ? call.summary[1] : (call.summary.firstOrNull ?? ''),
+          deepLink: '/calls/$callId',
+        ),
+      ),
+    );
+    if (call.speakerOnS == 0 && call.scamSignals.isNotEmpty && committer.isCurrent(callId, rev)) {
+      await notifier.show(
+        NotificationSpec(
+          id: callId * 10 + 2,
+          title: '${tag}Scam signs on a call',
+          body: scamAfterCallWarning,
+          deepLink: '/calls/$callId',
+        ),
+      );
+    }
+  }
+
+  Future<void> _embed(JobClaim job) async {
+    final call = _current(job);
+    if (call == null) return;
+    await _embedCall(call.id, rev: call.ingestRev, job: job);
+  }
+
+  /// One embeddings request per Call: its Passages and the Person's profile.
+  /// Writes each BLOB and the VectorIndex in one transaction with the rev
+  /// check. Returns false when nothing was written.
+  Future<bool> embedCall(int callId, {int? rev}) => _embedCall(callId, rev: rev);
+
+  Future<bool> _embedCall(int callId, {int? rev, JobClaim? job}) async {
+    final call = store.calls.byId(callId);
+    if (call == null || (rev != null && rev != call.ingestRev)) return false;
+    final r = call.ingestRev;
+    final passages = [
+      for (final p in store.calls.passages(call.id))
+        if (p.embedText != null) p,
+    ];
+    final person = store.people.byId(call.personId)!;
+    final profileText = person.profileText;
+    final texts = [for (final p in passages) p.embedText!, ?profileText];
+    if (texts.isEmpty) return false;
+    if (job != null && _current(job) == null) return false;
+    final vecs = await embeddings.embed(texts);
+    if (vecs.length != texts.length) {
+      throw ApiError(200, 'embedding count ${vecs.length} != ${texts.length}', retryable: true);
+    }
+    return store.tx(() {
+      if (!_finish(job, call.id, r)) return false;
+      for (final (i, p) in passages.indexed) {
+        _writeVector(VectorKind.passage, p.id, vecs[i], extraSql: ', embed_ver = ?', extra: [embeddings.modelId]);
+      }
+      if (profileText != null) _writeVector(VectorKind.person, person.id, vecs.last);
+      _m.db.execute('UPDATE call SET proc_version = ? WHERE id = ?', [procVersion, call.id]);
+      return true;
+    });
+  }
+
+  Future<void> _embedPerson(JobClaim job) async {
+    final id = job.payload['person_id'] as int?;
+    final person = id == null ? null : store.people.byId(id);
+    final text = person?.profileText;
+    if (person == null || text == null || !_jobs.owns(job)) return;
+    final vecs = await embeddings.embed([text]);
+    store.tx(() {
+      if (!_jobs.complete(job)) return;
+      final now = store.people.byId(person.id);
+      if (now == null || now.profileText != text) return; // deleted or changed again: a newer job follows
+      _writeVector(VectorKind.person, person.id, vecs.single);
+    });
+  }
+
+  Future<void> _embedNote(JobClaim job) async {
+    final noteId = job.payload['note_id'] as int?;
+    final note = noteId == null ? null : store.notes.byId(noteId);
+    if (note == null || note.sections.isEmpty || !_jobs.owns(job)) return;
+    final texts = [for (final s in note.sections) s.heading == null ? s.body : '${s.heading}. ${s.body}'];
+    final vecs = await embeddings.embed(texts);
+    store.tx(() {
+      if (!_jobs.complete(job)) return;
+      for (final (i, s) in note.sections.indexed) {
+        final exists = _m.db.select('SELECT 1 FROM note_section WHERE id = ? AND body = ?', [s.id, s.body]).isNotEmpty;
+        if (exists) _writeVector(VectorKind.noteSection, s.id, vecs[i]);
+      }
+    });
+  }
+
+  /// Writes the BLOB on the owner row (the source of truth), then the index.
+  void _writeVector(VectorKind kind, int id, Float32List vec, {String extraSql = '', List<Object?> extra = const []}) {
+    _m.db.execute('UPDATE ${kind.ownerTable} SET ${kind.blobColumn} = ?$extraSql WHERE id = ?', [
+      vectorToBlob(vec),
+      ...extra,
+      id,
+    ]);
+    vectors.upsert(kind, id, vec);
+  }
+
+  Future<void> _deleteQuietly(String? path) async {
+    if (path == null) return;
+    try {
+      await files.delete(path);
+    } catch (e) {
+      _jobs.enqueue(
+        JobKind.cleanup,
+        payload: {
+          'paths': [path],
+        },
+      );
+    }
+  }
+}

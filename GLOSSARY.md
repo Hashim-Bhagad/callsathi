@@ -1,0 +1,70 @@
+# CallSathi
+
+An on-device call companion for people whose work runs on phone calls. It checks whether the voice on a call is real and turns every call into memory the user can search and act on.
+
+## Language
+
+### People
+
+**User**:
+The phone owner who uses CallSathi.
+_Avoid_: Customer, owner
+
+**Other party**:
+Whoever is on the other end of a call, whichever side dialled.
+_Avoid_: Caller (except for incoming calls), contact
+
+**Caller**:
+The other party on an incoming call only.
+
+**Person**:
+Anyone the user has talked to on a call, whether saved in the address book or not.
+_Avoid_: Contact, caller
+
+**Unsaved person**:
+A Person with no address-book entry, identified from the call log and from what was said ("Raju, courier").
+_Avoid_: Unknown number, stranger
+
+**Saved contact**:
+An entry in the phone's own address book.
+_Avoid_: Person, contact (on its own)
+
+**Private person**:
+A Person the user has excluded from CallSathi, such as family and friends. Their calls never enter Memory.
+
+### Safety
+
+**Trust check**:
+The live risk assessment of the other party on a call with an Unsaved person, in either direction. It combines whether the voice sounds AI-generated with whether the talk sounds like a scam. On calls with saved contacts only the AI-voice part runs.
+_Avoid_: Caller check, verification, scam detection
+
+**Trust level**:
+The result of a Trust check: Looks real, Be careful, or Likely scam, always shown with the reasons behind it. An AI voice on its own is Be careful, because many genuine businesses use AI voices. Urgency or secrecy on its own is also only Be careful. Likely scam needs strong signs of a scam in what the other party says: a request for an OTP, PIN or password, an arrest threat, a remote-access app, fake KYC, or urgency plus secrecy plus a request for money.
+_Avoid_: Verdict, score
+
+**Emergency contact**:
+The one person the user chooses to get an SMS when a Trust check says Likely scam. Nothing else sends it: an OTP during a risky call triggers the OTP shield on the phone only.
+_Avoid_: Trusted contact, family member, guardian
+
+**Proof clip**:
+A short, time-stamped piece of call audio, with its transcript line, that shows what was said. Only calls that still have their audio can produce one. Making a Proof clip pins its call, so the audio isn't deleted after 30 days.
+_Avoid_: Recording, evidence
+
+### Commitments
+
+**Promise**:
+Something one side of a call commits to do for the other, such as a delivery, a payment, a quote or a callback. It records who owes it, who it is owed to, what it is, and when it is due.
+_Avoid_: Commitment, action item, to-do
+
+**Task**:
+A Promise the user owes. Tasks are the only Promises that go to the user's calendar or to-do list.
+_Avoid_: Action item, reminder
+
+### Memory
+
+**Memory**:
+Everything CallSathi has learned from the user's calls and notes, which the agent searches to answer questions.
+_Avoid_: History, archive, knowledge base
+
+**Note**:
+Text the user writes into CallSathi, such as pitch notes. Notes are part of Memory.

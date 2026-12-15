@@ -1,0 +1,626 @@
+import 'dart:convert';
+
+import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart';
+import 'package:test/test.dart';
+
+import 'harness.dart';
+
+DigestInput _input() {
+  final turns = [
+    for (final (i, t) in standardTurns.indexed)
+      DigestTurn(idx: i, speakerId: t.speakerId, startMs: t.startMs, endMs: t.endMs, text: t.text),
+  ];
+  return DigestInput(
+    callStartMs: 1765000000000,
+    direction: CallDirection.outgoing,
+    turns: turns,
+    chunks: chunkTurns([
+      for (final t in turns)
+        ChunkTurn(idx: t.idx, startMs: t.startMs, endMs: t.endMs, text: t.text, speakerId: t.speakerId),
+    ]),
+  );
+}
+
+List<String> _errors(Map<String, dynamic> digest) {
+  try {
+    validateDigest(jsonEncode(digest), _input());
+    return const [];
+  } on DigestInvalid catch (e) {
+    return e.errors;
+  }
+}
+
+void main() {
+  group('digest validation', () {
+    test('the standard digest is valid', () {
+      expect(_errors(standardDigest()), isEmpty);
+    });
+
+    test('every Passage id exactly once', () {
+      final missing = standardDigest()..['passages'] = [];
+      expect(_errors(missing), contains(contains('Passage ids missing: 0')));
+
+      final twice = standardDigest();
+      twice['passages'] = [...twice['passages'] as List, ...twice['passages'] as List];
+      expect(_errors(twice), contains(contains('appears more than once')));
+
+      final unknown = standardDigest();
+      (unknown['passages'] as List).add({'id': 7, 'rewrite_en': 'x', 'keywords_en': <String>[]});
+      expect(_errors(unknown), contains(contains('7 is not a Passage id')));
+    });
+
+    test('every turn_idx exists', () {
+      final d = standardDigest(
+        promises: [
+          {
+            'owed_by': 'user',
+            'what': 'Pay',
+            'amount_paise': null,
+            'due_date': null,
+            'due_phrase': null,
+            'turn_idx': 9,
+            'confidence': 0.9,
+          },
+        ],
+      );
+      expect(_errors(d), contains(contains('9 is not a turn idx')));
+      final e = standardDigest(
+        entities: [
+          {
+            'passage_id': 0,
+            'turn_idx': -1,
+            'kind': 'amount',
+            'raw_text': '5000',
+            'value_num': 500000,
+            'unit': 'paise',
+            'value_date': null,
+          },
+        ],
+      );
+      expect(_errors(e), contains(contains('-1 is not a turn idx')));
+    });
+
+    test('a rewrite that drops a number is rejected', () {
+      expect(
+        _errors(standardDigest(rewrite: 'The User asks about tiles and an advance.')),
+        contains(contains('drops the numbers')),
+      );
+    });
+
+    test('not JSON at all is rejected', () {
+      expect(() => validateDigest('no json here', _input()), throwsA(isA<DigestInvalid>()));
+    });
+
+    test('the request uses DeepSeek Flash with the strict schema', () async {
+      final h = Harness();
+      await h.ingest(contact: rameshContact);
+      final req = h.llm.requests.single;
+      expect(req.model, FireworksModels.deepseekFlash);
+      final schema = req.jsonSchema!;
+      expect(schema['additionalProperties'], false);
+      expect((schema['properties'] as Map)['user_speaker_id']['enum'], ['0', '1', 'unknown']);
+      expect(schema['required'], containsAll(['passages', 'promises', 'scam_signals', 'other_party']));
+    });
+  });
+
+  group('digest retry', () {
+    test('one invalid answer gets one retry with the error text', () async {
+      final h = Harness();
+      final bad = standardDigest()..['passages'] = [];
+      final id = await h.ingest(contact: rameshContact, digests: [bad, standardDigest()]);
+      expect(h.llm.requests, hasLength(2));
+      final retry = h.llm.requests[1].messages;
+      expect(retry.last['role'], 'user');
+      expect(retry.last['content'], contains('Passage ids missing: 0'));
+      expect(retry[retry.length - 2]['role'], 'assistant');
+      expect(h.call(id).ingestState, IngestState.indexed);
+    });
+
+    test('two invalid answers: transcript only, searchable, "Needs reprocessing"', () async {
+      final h = Harness();
+      final bad = standardDigest()..['passages'] = [];
+      final id = await h.ingest(contact: rameshContact, digests: [bad, bad]);
+      expect(h.llm.requests, hasLength(2));
+      final c = h.call(id);
+      expect(c.ingestState, IngestState.needsReprocessing);
+      expect(c.summary, isEmpty);
+      expect(h.count('turn'), 4);
+      expect(h.count('passage'), 1);
+      expect(h.count('promise'), 0);
+      expect(h.count('task'), 0);
+      final hits = h.m.db.select("SELECT rowid FROM passage_fts WHERE passage_fts MATCH 'hazaar'");
+      expect(hits, hasLength(1));
+      expect(h.notifier.shown, isEmpty);
+    });
+  });
+
+  group('honesty rules', () {
+    test('speaker_confidence below 0.7: speakers unknown, Promises need review, no Task, Swap offered', () async {
+      final h = Harness();
+      final id = await h.ingest(contact: rameshContact, digests: [standardDigest(speakerConfidence: 0.6)]);
+      final d = h.store.calls.detail(id)!;
+      expect(d.turns.map((t) => t.speaker).toSet(), {'unknown'});
+      expect(d.promises, hasLength(2));
+      expect(d.promises.every((p) => p.needsReview), isTrue);
+      expect(d.tasks, isEmpty);
+      expect(d.offerSwapSpeakers, isTrue);
+      // Who owes what is unsure: the widget counts and lists none of them.
+      expect(h.widget.last!.youOwe, 0);
+      expect(h.widget.last!.owedToYou, 0);
+      expect(h.store.promises.nextThree(), isEmpty);
+      // Swap speakers settles the labels: they count again.
+      h.store.promises.swapSpeakers(id);
+      await h.store.promises.refreshWidget(h.widget);
+      expect(h.widget.last!.youOwe, 1);
+      expect(h.widget.last!.owedToYou, 1);
+    });
+
+    test('Swap speakers flips owed_by in one update and rebuilds Tasks', () async {
+      final h = Harness();
+      final id = await h.ingest(contact: rameshContact);
+      var d = h.store.calls.detail(id)!;
+      final userOwed = d.promises.firstWhere((p) => p.owedBy == OwedBy.user);
+      final otherOwed = d.promises.firstWhere((p) => p.owedBy == OwedBy.other);
+      expect(d.tasks.single.promiseId, userOwed.id);
+      expect(d.turns.first.speaker, 'user');
+
+      h.store.promises.swapSpeakers(id);
+
+      d = h.store.calls.detail(id)!;
+      expect(d.turns.first.speaker, 'other');
+      expect(d.turns[1].speaker, 'user');
+      expect(h.store.promises.byId(userOwed.id)!.owedBy, OwedBy.other);
+      expect(h.store.promises.byId(otherOwed.id)!.owedBy, OwedBy.user);
+      expect(d.tasks.single.promiseId, otherOwed.id);
+      expect(h.store.promises.byId(otherOwed.id)!.extractionKey, extractionKey(id, 3, OwedBy.user));
+      expect(d.offerSwapSpeakers, isFalse);
+    });
+
+    test('Swap speakers without diarization ids flips the labels themselves', () async {
+      final h = Harness();
+      final id = await h.ingest(contact: rameshContact);
+      h.m.db.execute('UPDATE turn SET speaker_id = NULL WHERE call_id = ?', [id]);
+      final before = h.store.calls.detail(id)!.turns.map((t) => t.speaker).toList();
+
+      h.store.promises.swapSpeakers(id);
+
+      final d = h.store.calls.detail(id)!;
+      expect(d.turns.map((t) => t.speaker).toList(), [
+        for (final s in before)
+          s == 'user'
+              ? 'other'
+              : s == 'other'
+              ? 'user'
+              : s,
+      ]);
+      expect(d.offerSwapSpeakers, isFalse);
+    });
+
+    test('Promise below 0.6 is Possible with no Task; a Task only for User-owed Promises', () async {
+      final h = Harness();
+      final id = await h.ingest(
+        contact: rameshContact,
+        digests: [
+          standardDigest(
+            promises: [
+              {
+                'owed_by': 'user',
+                'what': 'Maybe visit the shop',
+                'amount_paise': null,
+                'due_date': null,
+                'due_phrase': null,
+                'turn_idx': 0,
+                'confidence': 0.55,
+              },
+              {
+                'owed_by': 'user',
+                'what': 'Send advance',
+                'amount_paise': 500000,
+                'due_date': null,
+                'due_phrase': null,
+                'turn_idx': 2,
+                'confidence': 0.6,
+              },
+              {
+                'owed_by': 'other',
+                'what': 'Send the quote',
+                'amount_paise': null,
+                'due_date': null,
+                'due_phrase': null,
+                'turn_idx': 3,
+                'confidence': 0.95,
+              },
+            ],
+          ),
+        ],
+      );
+      final d = h.store.calls.detail(id)!;
+      expect(d.possiblePromises.single.what, 'Maybe visit the shop');
+      expect(d.firmPromises.map((p) => p.what), ['Send advance', 'Send the quote']);
+      expect(d.tasks.single.title, 'Send advance');
+      expect(d.tasks.single.state, 'draft');
+
+      final lists = h.store.promises.openLists();
+      expect(lists.possible.single.what, 'Maybe visit the shop');
+      expect(lists.youOwe.single.what, 'Send advance');
+      expect(lists.owedToYou.single.what, 'Send the quote');
+
+      // Confirming a Possible Promise the User owes creates its Task.
+      h.store.promises.confirm(d.possiblePromises.single.id);
+      expect(h.store.tasks.forPromise(d.possiblePromises.single.id), isNotNull);
+      // Marking the other side's Promise done never creates a Task.
+      h.store.promises.markDone(d.firmPromises.last.id);
+      expect(h.store.tasks.forPromise(d.firmPromises.last.id), isNull);
+    });
+
+    test('amounts in paise and due dates resolved against the call date', () async {
+      final h = Harness();
+      final id = await h.ingest(
+        contact: rameshContact,
+        digests: [
+          standardDigest(
+            entities: [
+              {
+                'passage_id': 0,
+                'turn_idx': 1,
+                'kind': 'amount',
+                'raw_text': 'barah hazaar',
+                'value_num': 12000,
+                'unit': 'rupees',
+                'value_date': null,
+              },
+              {
+                'passage_id': 0,
+                'turn_idx': 2,
+                'kind': 'amount',
+                'raw_text': '5000',
+                'value_num': 500000,
+                'unit': 'paise',
+                'value_date': null,
+              },
+              {
+                'passage_id': 0,
+                'turn_idx': 3,
+                'kind': 'date',
+                'raw_text': 'kal',
+                'value_num': null,
+                'unit': null,
+                'value_date': null,
+              },
+            ],
+            promises: [
+              // The model gave rupees; the same turn's amount says 5000 rupees.
+              {
+                'owed_by': 'user',
+                'what': 'Send ₹5,000 advance',
+                'amount_paise': 5000,
+                'due_date': '2025-12-30',
+                'due_phrase': 'shukravar tak',
+                'turn_idx': 2,
+                'confidence': 0.9,
+              },
+              {
+                'owed_by': 'other',
+                'what': 'Send the quote',
+                'amount_paise': null,
+                'due_date': null,
+                'due_phrase': 'kal tak',
+                'turn_idx': 3,
+                'confidence': 0.9,
+              },
+            ],
+          ),
+        ],
+      );
+      final d = h.store.calls.detail(id)!;
+      final amounts = d.entities.where((e) => e.kind == EntityKind.amount).toList();
+      expect(amounts.map((e) => e.valueNum), [1200000, 500000]);
+      expect(amounts.every((e) => e.unit == 'paise'), isTrue);
+      expect(d.entities.firstWhere((e) => e.kind == EntityKind.date).valueDate, '2025-12-07');
+
+      // The call is on Sat Dec 6 2025 (IST). "shukravar tak" is Friday Dec 12,
+      // whatever date the model wrote; the words are kept.
+      final advance = d.promises.firstWhere((p) => p.owedBy == OwedBy.user);
+      expect(advance.amountPaise, 500000);
+      expect(advance.duePhrase, 'shukravar tak');
+      expect(advance.dueAt, endOfIstDayMs(DateTime.utc(2025, 12, 12)));
+      expect(d.promises.firstWhere((p) => p.owedBy == OwedBy.other).dueAt, endOfIstDayMs(DateTime.utc(2025, 12, 7)));
+      expect(d.tasks.single.dueAt, advance.dueAt);
+    });
+
+    test('scam-signal quotes come from the original turn, and speaker-off calls get the warning', () async {
+      final h = Harness();
+      final turns = [
+        const SttTurn(
+          speakerId: '1',
+          startMs: 0,
+          endMs: 4000,
+          text: 'Sir aapka account block ho jayega, OTP bata dijiye',
+        ),
+        const SttTurn(speakerId: '0', startMs: 4600, endMs: 7000, text: 'Kaunsa OTP?'),
+        const SttTurn(speakerId: '1', startMs: 7600, endMs: 12000, text: 'Jo abhi SMS aaya hai woh code'),
+      ];
+      final id = await h.ingest(
+        e164: raju,
+        turns: turns,
+        digests: [
+          {
+            'user_speaker_id': '0',
+            'speaker_confidence': 0.9,
+            'summary_en': ['An unsaved caller.', 'Asked for the OTP from an SMS.', 'Nothing to do.'],
+            'passages': [
+              {
+                'id': 0,
+                'rewrite_en':
+                    'The caller says the account will be blocked and asks for the OTP. The User asks which OTP. The caller says the code in the SMS.',
+                'keywords_en': ['otp', 'bank'],
+              },
+            ],
+            'entities': <Object>[],
+            'promises': <Object>[],
+            'other_party': {'name_said': null, 'role': null, 'org': null, 'evidence_turn_idx': null, 'confidence': 0.2},
+            'recap_draft': null,
+            'scam_signals': [
+              {'category': 'credential_request', 'turn_idx': 0},
+              {'category': 'credential_request', 'turn_idx': 1}, // the User's own turn: dropped
+            ],
+          },
+        ],
+      );
+      final c = h.call(id);
+      expect(c.scamSignals.single.quote, 'Sir aapka account block ho jayega, OTP bata dijiye');
+      expect(h.notifier.shown.map((n) => n.body), contains(scamAfterCallWarning));
+    });
+  });
+
+  group('reprocessing', () {
+    test('reprocessing is idempotent via extraction_key and keeps User confirmations', () async {
+      final h = Harness();
+      final id = await h.ingest(contact: rameshContact);
+      final before = h.store.promises.forCall(id);
+      h.store.promises.confirm(before.last.id);
+      final llmCalls = h.llm.requests.length;
+
+      h.llm.enqueueJson(standardDigest());
+      h.pipeline.reprocess(id);
+      await h.runUntilIdle();
+
+      final after = h.store.promises.forCall(id);
+      expect(h.llm.requests.length, llmCalls + 1);
+      expect(after.map((p) => p.id), before.map((p) => p.id));
+      expect(after.map((p) => p.extractionKey), before.map((p) => p.extractionKey));
+      expect(after.last.userConfirmed, isTrue);
+      expect(h.count('promise'), 2);
+      expect(h.count('task'), 1);
+      expect(h.count('passage'), 1);
+      expect(h.count('passage_fts'), 1);
+      expect(h.count('turn'), 4);
+      expect(h.stt.created, isEmpty); // speech-to-text never runs twice
+      expect(h.call(id).ingestState, IngestState.indexed);
+    });
+
+    test('a Promise said again on a later call is not listed twice while the first is open', () async {
+      final h = Harness();
+      final first = await h.ingest(contact: rameshContact);
+      expect(h.store.promises.forCall(first), hasLength(2));
+
+      h.clock.now = h.now + 600000; // ten minutes later, the same day
+      final second = await h.ingest(contact: rameshContact);
+      expect(second, isNot(first));
+      expect(h.store.promises.forCall(second), isEmpty);
+      expect(h.count('promise'), 2);
+      expect(h.count('task'), 1);
+
+      // Once the first is done, the same words make a new Promise.
+      final quote = h.store.promises.forCall(first).firstWhere((p) => p.owedBy == OwedBy.other);
+      h.store.promises.markDone(quote.id);
+      h.clock.now = h.now + 600000;
+      final third = await h.ingest(contact: rameshContact);
+      expect(h.store.promises.forCall(third).map((p) => p.what), ['Send the tile quote']);
+      expect(h.count('promise'), 3);
+    });
+
+    test('a proc_version change rebuilds from stored turns', () async {
+      final h = Harness();
+      final id = await h.ingest(contact: rameshContact);
+      expect(h.pipeline.queueReprocessForVersionChange(), 0);
+      h.m.db.execute("UPDATE call SET proc_version = 'digest:v0@old|embed:old' WHERE id = ?", [id]);
+      h.llm.enqueueJson(standardDigest());
+      expect(h.pipeline.queueReprocessForVersionChange(), 1);
+      await h.runUntilIdle();
+      expect(h.call(id).procVersion, h.pipeline.procVersion);
+      expect(h.llm.requests, hasLength(2));
+      expect(h.stt.created, isEmpty);
+
+      // Only the embedding model changed: re-embed, no digest.
+      h.m.db.execute("UPDATE call SET proc_version = ? WHERE id = ?", ['${h.pipeline.digestVersion}|embed:old', id]);
+      final embedsBefore = h.embeddings.calls;
+      expect(h.pipeline.queueReprocessForVersionChange(), 1);
+      await h.runUntilIdle();
+      expect(h.llm.requests, hasLength(2));
+      expect(h.embeddings.calls, embedsBefore + 1);
+      expect(h.call(id).procVersion, h.pipeline.procVersion);
+    });
+
+    AfterCallPipeline restarted(Harness h) => AfterCallPipeline(
+      store: h.store,
+      recordings: h.recordings,
+      stt: h.stt,
+      llm: h.llm,
+      embeddings: h.embeddings,
+      vectors: h.vectors,
+      connectivity: h.connectivity,
+      notifier: h.notifier,
+      widget: h.widget,
+      files: h.files,
+      log: h.log,
+    );
+
+    test(
+      'the first drain after start rebuilds "Needs reprocessing" Calls only once the digest version changes',
+      () async {
+        final h = Harness();
+        final bad = standardDigest()..['passages'] = [];
+        final id = await h.ingest(contact: rameshContact, digests: [bad, bad]);
+        expect(h.call(id).ingestState, IngestState.needsReprocessing);
+        expect(h.call(id).procVersion, h.pipeline.digestVersion);
+
+        // Same version: a restart does not ask the same model again.
+        await restarted(h).drain();
+        expect(h.llm.requests, hasLength(2));
+        expect(h.call(id).ingestState, IngestState.needsReprocessing);
+
+        // A newer digest version: the next start rebuilds it from stored turns.
+        h.m.db.execute("UPDATE call SET proc_version = 'digest:v0@old' WHERE id = ?", [id]);
+        h.llm.enqueueJson(standardDigest());
+        final p = restarted(h);
+        await p.drain();
+        await p.drain();
+        expect(h.llm.requests, hasLength(3));
+        expect(h.stt.created, isEmpty);
+        final c = h.call(id);
+        expect(c.ingestState, IngestState.indexed);
+        expect(c.procVersion, h.pipeline.procVersion);
+        expect(c.summary, isNotEmpty);
+      },
+    );
+
+    test('the first drain after start re-embeds a Call whose embedding failed for good', () async {
+      final h = Harness();
+      final id = await h.ingest(contact: rameshContact);
+      // As after a permanent embed failure: digest committed, no embedding.
+      h.m.db.execute('UPDATE call SET proc_version = ? WHERE id = ?', [h.pipeline.digestVersion, id]);
+      h.m.db.execute('UPDATE passage SET embedding = NULL WHERE call_id = ?', [id]);
+      final embedsBefore = h.embeddings.calls;
+      await restarted(h).drain();
+      expect(h.embeddings.calls, embedsBefore + 1);
+      expect(h.llm.requests, hasLength(1));
+      expect(h.call(id).procVersion, h.pipeline.procVersion);
+      expect(h.m.db.select('SELECT embedding FROM passage WHERE call_id = ?', [id]).single['embedding'], isNotNull);
+    });
+
+    test('"Try again" on a failed Call: the digest from stored turns, else a fresh speech-to-text job', () async {
+      final h = Harness();
+      final id = await h.ingest(contact: rameshContact);
+      expect(h.pipeline.retryFailed(id), isFalse, reason: 'only a failed Call');
+      h.m.db.execute("UPDATE call SET ingest_state = 'failed' WHERE id = ?", [id]);
+      h.llm.enqueueJson(standardDigest());
+      expect(h.pipeline.retryFailed(id), isTrue);
+      await h.runUntilIdle();
+      expect(h.call(id).ingestState, IngestState.indexed);
+      expect(h.stt.created, isEmpty);
+
+      // No turns: transcription starts again from the kept audio.
+      final other = h.store.calls.insertLiveCall(
+        LiveCallRecord(
+          e164: raju,
+          direction: CallDirection.incoming,
+          startedAtMs: h.now - 60000,
+          endedAtMs: h.now,
+          answered: true,
+          trust: const TrustState(level: TrustLevel.looksReal),
+        ),
+      )!;
+      h.m.db.execute(
+        "UPDATE call SET ingest_state = 'failed', audio_path = '/private/audio/x.m4a', stt_job_id = 'old' WHERE id = ?",
+        [other],
+      );
+      expect(h.pipeline.retryFailed(other), isTrue);
+      expect(h.call(other).ingestState, IngestState.transcribing);
+      expect(h.call(other).sttJobId, isNull);
+      expect(
+        h.store.jobs.recent().where((j) => j.callId == other && j.kind == JobKind.sttSubmit && j.state == 'queued'),
+        hasLength(1),
+      );
+
+      // No turns and no audio: nothing to try again from.
+      h.m.db.execute("UPDATE call SET ingest_state = 'failed', audio_path = NULL WHERE id = ?", [other]);
+      h.store.jobs.cancelForCall(other);
+      expect(h.pipeline.retryFailed(other), isFalse);
+    });
+
+    test('one embeddings request per Call: its Passages and the Person profile', () async {
+      final h = Harness();
+      final id = await h.ingest(contact: rameshContact);
+      expect(h.embeddings.batches, hasLength(1));
+      final batch = h.embeddings.batches.single;
+      expect(batch, hasLength(2));
+      expect(batch.first, contains('Call with Ramesh Tiles'));
+      final p = h.store.calls.passages(id).single;
+      expect(p.embedVer, h.embeddings.modelId);
+      expect(h.m.db.select('SELECT length(embedding) AS n FROM passage').first['n'], 64 * 4);
+      expect(h.vectors.vectors[VectorKind.passage]!.keys, [p.id]);
+    });
+  });
+
+  group('Promise evidence', () {
+    test('phrase, date and amount must be in the words around the turn', () {
+      const w = 'Theek hai, main shukravar tak 5000 advance bhejta hoon';
+      bool holds({int? amount, String? date, String? phrase, Set<int> said = const {}}) => promiseEvidenceHolds(
+        window: w,
+        amountPaise: amount,
+        saidAmountsPaise: said,
+        dueDate: date,
+        duePhrase: phrase,
+      );
+      expect(holds(phrase: 'Shukravar tak!', amount: 500000, date: '2025-12-19'), isTrue);
+      expect(holds(phrase: 'somvar tak'), isFalse, reason: 'a phrase nobody said');
+      expect(holds(phrase: 'shukra'), isFalse, reason: 'a word part is not the phrase');
+      expect(holds(date: '2025-12-19'), isFalse, reason: 'a date with no phrase');
+      expect(holds(amount: 900000), isFalse, reason: 'an amount nobody said');
+      expect(holds(amount: 5000), isTrue, reason: 'rupees given as paise still matches the digits');
+      expect(holds(amount: 1200000, said: {1200000}), isTrue, reason: 'an amount entity said in words');
+      expect(
+        promiseEvidenceHolds(
+          window: 'मैं ५००० भेजूंगा',
+          amountPaise: 500000,
+          saidAmountsPaise: const {},
+          dueDate: null,
+          duePhrase: null,
+        ),
+        isTrue,
+      );
+    });
+
+    test('an unsupported Promise becomes Possible instead of rejecting the digest', () {
+      final out = validateDigest(
+        jsonEncode(
+          standardDigest(
+            promises: [
+              {
+                'owed_by': 'user',
+                'what': 'Send ₹9,000 advance',
+                'amount_paise': 900000,
+                'due_date': null,
+                'due_phrase': 'shukravar tak',
+                'turn_idx': 2,
+                'confidence': 0.9,
+              },
+              {
+                'owed_by': 'other',
+                'what': 'Send the quote',
+                'amount_paise': null,
+                'due_date': '2025-12-20',
+                'due_phrase': 'parson',
+                'turn_idx': 3,
+                'confidence': 0.9,
+              },
+              {
+                'owed_by': 'user',
+                'what': 'Send ₹5,000 advance',
+                'amount_paise': 500000,
+                'due_date': null,
+                'due_phrase': 'shukravar tak',
+                'turn_idx': 2,
+                'confidence': 0.9,
+              },
+            ],
+          ),
+        ),
+        _input(),
+      );
+      expect(out.promises.map((p) => p.confidence), [unsupportedPromiseConfidence, unsupportedPromiseConfidence, 0.9]);
+    });
+  });
+}

@@ -1,0 +1,143 @@
+/// The core services the app engine builds over its Memory connection:
+/// PersonLifecycle (delete, Mark Private, retention), AskService and the
+/// AfterCallPipeline behind "Pick the recording".
+library;
+
+import 'dart:async';
+
+import 'package:callsathi_core/ask.dart' show AskService;
+import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
+import 'package:callsathi_core/memory.dart'
+    show AfterCallPipeline, AudioFiles, MemoryStore, PersonLifecycle, PrivateGate, SttBatch;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../platform/adapters/vault_stt.dart';
+import '../platform/audio_vault.dart';
+import '../platform/platform_api.dart' show RecordingPickHooks;
+import '../platform/providers.dart';
+import 'api_keys.dart';
+import 'cloud_clients.dart';
+import 'providers.dart' show memoryDatabaseProvider;
+
+/// Builds the core PersonLifecycle. Files are the absolute paths Memory
+/// stores (app-private audio under `audioDir()`, Proof clips); a dialer
+/// content URI is not a file, so it is skipped and the UI mentions the
+/// dialer's own copies.
+PersonLifecycle buildLifecycle(
+  MemoryDatabase db, {
+  required PrivateGate gate,
+  required VectorIndex vectors,
+  WidgetRefresher? widget,
+  AudioFiles? files,
+  Log log = const NullLog(),
+}) => PersonLifecycle(
+  store: MemoryStore(db, gate: gate),
+  files: files ?? AudioVault.device,
+  vectors: vectors,
+  widget: widget,
+  log: log,
+);
+
+/// PersonLifecycle over the app engine's Memory: the Keystore-keyed Private
+/// gate, the chosen VectorIndex and the home-screen widget.
+final personLifecycleProvider = FutureProvider<PersonLifecycle>((ref) async {
+  final db = ref.watch(memoryDatabaseProvider);
+  final widget = tryReadPort(ref, widgetRefresherProvider);
+  final log = ref.watch(logProvider);
+  final gateF = ref.watch(privateGateProvider.future);
+  final vectorsF = ref.watch(vectorIndexProvider.future);
+  return buildLifecycle(db, gate: await gateF, vectors: await vectorsF, widget: widget, log: log);
+});
+
+/// Fireworks as both the Ask model and the embeddings. Null without a key.
+final fireworksClientProvider = Provider<FireworksClient?>((ref) {
+  if (!ApiKeys.hasFireworks) return null;
+  final c = CloudClients.fireworks();
+  ref.onDispose(c.close);
+  return c;
+});
+
+/// The core Ask facade over the app engine's Memory. Fails when there is no
+/// Fireworks key (callers check [ApiKeys.hasFireworks] first).
+final askServiceProvider = FutureProvider<AskService>((ref) async {
+  final fireworks = ref.watch(fireworksClientProvider);
+  if (fireworks == null) throw StateError('FIREWORKS_API_KEY is not set');
+  final db = ref.watch(memoryDatabaseProvider);
+  final connectivity = tryReadPort(ref, connectivityProvider);
+  final log = ref.watch(logProvider);
+  final index = await ref.watch(vectorIndexProvider.future);
+  return AskService(db: db, index: index, embeddings: fireworks, llm: fireworks, connectivity: connectivity, log: log);
+});
+
+// ------------------------------------------------------------ After-call pipeline
+
+/// The core AfterCallPipeline over the app engine's Memory, built from the
+/// same parts as the Guard's job-queue drain (`guard/background_hooks.dart`):
+/// the Private gate, the device recordings, Sarvam and Fireworks, the chosen
+/// VectorIndex, Connectivity, the notifier and the widget.
+///
+/// Without both API keys the cloud steps cannot run, so the pipeline sees
+/// the network as down: a picked recording is still copied and attached, and
+/// its transcription stays queued for a build that has the keys.
+final afterCallPipelineProvider = FutureProvider<AfterCallPipeline>((ref) async {
+  final db = ref.watch(memoryDatabaseProvider);
+  final log = ref.watch(logProvider);
+  final recordings = ref.watch(recordingSourceProvider);
+  final notifier = ref.watch(notifierProvider);
+  final widget = ref.watch(widgetRefresherProvider);
+  final gateF = ref.watch(privateGateProvider.future);
+  final vectorsF = ref.watch(vectorIndexProvider.future);
+  final fireworks = ref.watch(fireworksClientProvider);
+
+  final hasKeys = fireworks != null && ApiKeys.hasSarvam;
+  SttBatch stt = const _NoCloud();
+  if (hasKeys) {
+    final sarvam = CloudClients.sarvamBatch();
+    ref.onDispose(sarvam.close);
+    stt = VaultStt(sarvam, AudioVault.device);
+  }
+  return AfterCallPipeline(
+    store: MemoryStore(db, gate: await gateF),
+    recordings: recordings,
+    files: AudioVault.device,
+    stt: stt,
+    llm: hasKeys ? fireworks : const _NoCloud(),
+    embeddings: hasKeys ? CloudClients.embeddings(fireworks) : const _NoCloud(),
+    vectors: await vectorsF,
+    connectivity: hasKeys ? ref.watch(connectivityProvider) : const _NoCloud(),
+    notifier: notifier,
+    widget: widget,
+    log: log,
+  );
+});
+
+/// "Pick the recording" and "Try again" over [afterCallPipelineProvider]: the
+/// core's `candidatesForPick`, `pickRecording` and `retryFailed`.
+/// `platformOverrides()` installs it as `recordingPickHooksProvider`.
+RecordingPickHooks recordingPickHooks(Ref ref) => RecordingPickHooks(
+  candidates: (callId) async => (await ref.read(afterCallPipelineProvider.future)).candidatesForPick(callId),
+  onPicked: (callId, chosen) async => (await ref.read(afterCallPipelineProvider.future)).pickRecording(callId, chosen),
+  tryAgain: (callId) async {
+    final pipeline = await ref.read(afterCallPipelineProvider.future);
+    if (!pipeline.retryFailed(callId)) return false;
+    // The Guard's drain also picks the job up; one shared run either way.
+    unawaited(pipeline.drain().then((_) {}, onError: (Object _) {}));
+    return true;
+  },
+);
+
+/// Stands in for the cloud when the API keys are not set. It reports the
+/// network as down, so the pipeline never calls the other members; if one is
+/// called anyway it throws, and the job retries later.
+class _NoCloud implements SttBatch, LlmClient, EmbeddingApi, Connectivity {
+  const _NoCloud();
+
+  @override
+  bool get isOnline => false;
+
+  @override
+  Stream<bool> get changes => const Stream.empty();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw StateError('API keys are not set');
+}

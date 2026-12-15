@@ -1,0 +1,137 @@
+{
+  "cover": [
+    1226,
+    612,
+    "Customer or scam?"
+  ],
+  "payment": [
+    1916,
+    232,
+    "“Pay my new UPI ID.”"
+  ],
+  "pitch": [
+    2398,
+    412,
+    "CallSathi checks the voice and remembers the deal"
+  ],
+  "check": [
+    1352,
+    524,
+    "VoiceGuard checks live audio on your phone"
+  ],
+  "dispute": [
+    1140,
+    518,
+    "“I never said that.”"
+  ],
+  "system": [
+    2436,
+    204,
+    "Two audio lanes. One Memory"
+  ],
+  "count": [
+    1392,
+    606,
+    "13/16"
+  ],
+  "faces": [
+    3200,
+    1060,
+    "A voice and its synthetic double face each other across a sound wave."
+  ],
+  "journey": [
+    3200,
+    528,
+    "A ringing phone connects to a shield, a calendar and an audio search."
+  ],
+  "clones": [
+    2840,
+    300,
+    "Thirteen filled waveforms show the clones caught. Three outlines show the misses."
+  ],
+  "clip": [
+    1260,
+    260,
+    "The playhead marks the quoted line in the Proof clip."
+  ],
+  "incoming": [
+    1860,
+    1800,
+    "Incoming call. +91 ••••• ••417. Number not saved."
+  ],
+  "live": [
+    1476,
+    1800,
+    "Call from +91 ••••• ••417. Trust check. Likely scam. Possible AI voice. Urgent, secret payment."
+  ],
+  "logo_flutter": [
+    256,
+    256,
+    "Flutter logo"
+  ],
+  "logo_dart": [
+    256,
+    256,
+    "Dart logo"
+  ],
+  "logo_kotlin": [
+    256,
+    256,
+    "Kotlin logo"
+  ],
+  "logo_onnxruntime": [
+    256,
+    256,
+    "ONNX Runtime logo"
+  ],
+  "logo_qualcomm": [
+    256,
+    256,
+    "Qualcomm logo"
+  ],
+  "logo_sqlite": [
+    256,
+    256,
+    "SQLite logo"
+  ],
+  "logo_sarvam": [
+    256,
+    256,
+    "Sarvam logo"
+  ],
+  "logo_gemini": [
+    256,
+    256,
+    "Gemini logo"
+  ],
+  "icon-mic": [
+    220,
+    220,
+    "mic"
+  ],
+  "icon-dialer": [
+    220,
+    220,
+    "dialer"
+  ],
+  "icon-bot": [
+    220,
+    220,
+    "bot"
+  ],
+  "icon-keystore": [
+    220,
+    220,
+    "keystore"
+  ],
+  "icon-cloud": [
+    220,
+    220,
+    "cloud"
+  ],
+  "play": [
+    200,
+    200,
+    "Play Proof clip"
+  ]
+}

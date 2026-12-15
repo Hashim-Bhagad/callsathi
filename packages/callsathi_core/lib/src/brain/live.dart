@@ -1,0 +1,297 @@
+part of 'brain.dart';
+
+extension _Live on CallBrain {
+  void _activate(Attempt a) {
+    if(!_allowed(a)) return;
+    final live=a.live!, ref=a.live!.ref;
+    live.store.checkpoint(ref,offHook:a.offHook);
+    _phase=BrainPhase.active;
+    final clock=ElapsedClock(scheduler,_wall);
+    live.speakerInterval(_elapsed,a.speaker);
+    final runner=VoiceGuardRunner(engine:_model.engine,clock:clock,log:log,fullWindowsOnly:true);
+    live.runner=runner;
+    final trust=TrustSession(
+      party:live.party,userName:_settings.userName,savedName:live.contact?.displayName,
+      otherPartyNumber:a.number,direction:a.direction,clock:clock,speakerOn:a.speaker,
+      emergencyContactE164:_settings.emergencyContactE164,
+      sms:ClaimedGateway(live,a.replay ? replay!.sms : sms,
+          (to)=>to==_settings.emergencyContactE164 && _active(a)),
+      llm:a.replay ? replay!.llm : llm,voiceGuard:runner,policy:_settings.policy,
+      periodicConfirm:_settings.periodicConfirm,alertRequiresAttribution:_settings.alertRequiresAttribution,
+      language:_settings.livenessLanguage,log:log,
+    );
+    live.trust=trust;
+    trust.setOnline(connectivity.isOnline);
+    if(_model.available==false) trust.setVoiceGuardAvailable(false);
+    _states.add(trust.state);
+    live.subs.add(trust.states.listen((s)=>_dispatch((){
+      if(!_active(a)) return;
+      _states.add(s);
+      _present(a);
+    })));
+    live.subs.add(trust.livenessChanges.listen((_)=>_dispatch((){
+      if(_active(a)) _present(a);
+    })));
+    // The constructor and initial availability changes predate subscription.
+    for(final e in trust.eventLog) {
+      _record(live,e);
+    }
+    live.subs.add(trust.events.listen((e)=>_dispatch((){
+      if(_active(a)) _record(live,e);
+    })));
+    _present(a);
+    if(!a.replay) {
+      unawaited(_openFile(a,live));
+      _mic=_mic.then((_) => _safe(() async {
+        if(!_active(a)) return;
+        live.capturing=true;
+        try {
+          await capture.start(token:ref.token,audioEpoch:a.epoch);
+        } catch (e) {
+          _dispatch((){
+            if(!_active(a)) return;
+            live.captureFailed=true;
+            live.audioDeclined=e is CaptureDeclined;
+            trust.setNoAudio(e is CaptureDeclined ? TrustReasons.audioOff : TrustReasons.micUnavailable);
+            trust.setVoiceGuardAvailable(false);
+            _disconnect(live);
+            _discard(live);
+            _present(a);
+          });
+        }
+      }));
+    }
+    _syncSocket(a);
+  }
+
+  void _record(LiveSession live,TrustEvent e) {
+    if(e.kind!=TrustEventKind.alert) live.store.record(live.ref,e,live.trust!.state);
+    live.persisted++;
+  }
+
+  Future<void> _openFile(Attempt a,LiveSession live) async {
+    await _safe(() async {
+      final sink=await files.open(live.ref.token);
+      if(a!=_current || live.stopped || live.captureFailed || _disposed) {
+        await sink.discard();
+      } else {
+        live.sink=sink;
+      }
+    });
+  }
+
+  void _discard(LiveSession live) {
+    final sink=live.sink;
+    live.sink=null;
+    if(sink!=null) _track(_safe(sink.discard));
+  }
+
+  void _route(Attempt a) {
+    final live=a.live!,trust=a.live!.trust!;
+    live.speakerInterval(_elapsed,a.speaker);
+    live.nextPcm=null;
+    if(!a.speaker) {
+      _model.engine.invalidate();
+      trust.interruptAudio();
+    }
+    trust.setSpeakerOn(a.speaker);
+    _syncSocket(a);
+    _present(a);
+  }
+
+  void _pcm(Uint8List pcm,String key,int epoch,int at) {
+    final a=_current;
+    if(a==null || token!=key || epoch!=a.epoch || pcm.isEmpty || !_active(a)) return;
+    final live=a.live!;
+    if((!a.replay && !live.capturing) || live.captureFailed || at<a.offHook! || at<(a.lastRoute??0)) return;
+    final expected=live.nextPcm;
+    if(expected!=null && at<expected-100) return;
+    if(expected!=null && at>expected+100 && a.speaker) {
+      _model.engine.invalidate();
+      live.trust!.interruptAudio();
+      live.trust!.tick();
+    }
+    live.nextPcm=at+(pcm.length/32).round();
+    try {
+      live.sink?.add(pcm);
+      if(live.sink!=null) live.bytes+=pcm.length;
+    } catch (_) {
+      _discard(live);
+    }
+    if(!a.speaker) return;
+    live.trust!.addPcm(pcm);
+    if(live.connected && connectivity.isOnline) {
+      try {
+        live.socket!.addPcm(pcm);
+        live.streamed=true;
+      } catch (_) {
+        _disconnect(live);
+        live.trust!.setOnline(false);
+        _present(a);
+      }
+    }
+  }
+
+  void _syncSocket(Attempt a) {
+    if(!_active(a)) return;
+    final live=a.live!, trust=a.live!.trust!;
+    final online=connectivity.isOnline;
+    PitchMatcher? pitch;
+    if(_settings.pitchMode && !a.replay) {
+      pitch=live.pitch??=PitchMatcher(live.store.m,clock:ElapsedClock(scheduler,_wall),
+          personId:live.store.memory.calls.byId(live.ref.call.id)!.personId,
+          embeddings:afterCall?.embeddings,log:log);
+    }
+    if(!online || !a.speaker || live.captureFailed || !(live.unsaved || live.optedIn || pitch?.hasPitch==true)) {
+      _disconnect(live);
+      trust.setOnline(online);
+      _present(a);
+      return;
+    }
+    if(live.socket!=null) return;
+    final epoch=++live.streamEpoch;
+    bool valid()=>epoch==live.streamEpoch && _active(a);
+    void status(bool up)=>_dispatch((){
+      if(!valid() || (up && !connectivity.isOnline)) return;
+      if(up && !live.connected) {
+        live.offset=(_elapsed-a.offElapsed!)/1000;
+        live.finals.clear();
+      }
+      if(!up) live.pitchApplied=live.pitchSequence;
+      live.connected=up;
+      trust.setOnline(up);
+      _present(a);
+    });
+    try {
+      final socket=(a.replay ? replay!.realtimeFactory : realtimeFactory)();
+      live.socket=socket;
+      // Sarvam owns its 1/2/4 s reconnects. No competing timer here.
+      live.socketSubs.add(socket.connected.listen(status,onError:(Object _)=>status(false),onDone:()=>status(false)));
+      live.socketSubs.add(socket.events.listen((e)=>_dispatch((){
+        if(!valid() || !live.connected || !connectivity.isOnline || !e.isFinal) return;
+        if(!live.finals.add((e.startS,e.endS,e.text))) return;
+        if (e.text.trim().isNotEmpty) {
+          live.heardSpeech = true;
+          if (live.liveTextChars < LiveDraftSummarizer.maxInputChars) {
+            live.liveText.add(e.text.trim());
+            live.liveTextChars += e.text.length + 1;
+          }
+        }
+        live.finals.removeWhere((x)=>x.$2<e.endS-90);
+        trust.addTranscript(TranscriptEvent(text:e.text,isFinal:true,startS:live.offset+e.startS,
+            endS:live.offset+e.endS,receivedAtMs:e.receivedAtMs));
+        final matcher=live.pitch;
+        if(_settings.pitchMode && matcher!=null && matcher.hasPitch) {
+          _matchPitch(a,matcher,epoch,e.text);
+        }
+      }),onError:(Object _)=>status(false)));
+      unawaited(socket.start(languageCode:_settings.languageCode,keyterms:_settings.keyterms)
+          .catchError((Object _)=>status(false)));
+    } catch (_) {
+      status(false);
+    }
+  }
+
+  void _matchPitch(Attempt a,PitchMatcher matcher,int epoch,String text) {
+    final live=a.live!, key=live.ref.token;
+    final sequence=++live.pitchSequence;
+    unawaited(_safe(() async {
+      final hit=await matcher.onFinalSegment(text,remember:false);
+      if(hit==null) return;
+      _dispatch((){
+        if(token!=key || live.streamEpoch!=epoch || !_active(a) || !_settings.pitchMode ||
+            !live.connected || !connectivity.isOnline || sequence<=live.pitchApplied) {
+          return;
+        }
+        // A slow vector match cannot replace a more recent keyword hit.
+        live.pitchApplied=sequence;
+        live.highlight=hit;
+        _present(a);
+      });
+    }));
+  }
+
+  void _disconnect(LiveSession live) {
+    live.streamEpoch++;
+    live.connected=false;
+    live.finals.clear();
+    for(final sub in live.socketSubs) {
+      unawaited(_safe(sub.cancel));
+    }
+    live.socketSubs.clear();
+    final socket=live.socket;
+    live.socket=null;
+    if(socket!=null) unawaited(_safe(socket.stop));
+  }
+
+  void _present(Attempt a) {
+    final live=a.live!;
+    final section=live.highlight?.section;
+    final view=LiveCallView(trust:live.trust?.state??TrustState.initial,brief:live.brief,
+        liveness:live.trust?.liveness,replay:a.replay,speakerOn:a.speaker,
+        streaming:live.connected,otherPartyName:live.contact?.displayName,
+        pitchSectionId:section?.id,pitchHeading:section?.heading??section?.title,
+        pitchBody:section==null ? null : String.fromCharCodes(section.body.trim().runes.take(240)),
+        pitchVia:live.highlight?.via.name);
+    _views.add(view);
+    if(_overlay.isOpen) {
+      _overlay.update(view);
+    } else {
+      _overlay.show(view);
+    }
+  }
+
+  void _stop(Attempt a,{required bool discard}) {
+    a.identityTimeout?.call();
+    a.replayTimer?.call();
+    final live=a.live;
+    if(live==null || live.stopped) return;
+    live.stopped=true;
+    live.speakerInterval(_elapsed,false);
+    if(live.capturing) {
+      _mic=_mic.then((_)=>_safe(()=>capture.stop(token:live.ref.token, audioEpoch:a.epoch)));
+    }
+    for(final sub in live.subs) {
+      unawaited(_safe(sub.cancel));
+    }
+    final trust=live.trust;
+    if(trust!=null) {
+      trust.endCall(freeze:true);
+      unawaited(_safe(trust.close));
+      unawaited(_safe(()=>live.runner!.dispose(unload:false)));
+    }
+    _overlay.dismiss();
+    _disconnect(live);
+    if(discard) _discard(live);
+    _model.release();
+  }
+
+  void _sms(SmsSignal signal,bool simulated) {
+    final a=_current;
+    if(simulated!=(a?.replay??false) || !signal.isOtp || signal.eventId.isEmpty) return;
+    final windows=simulated ? _simulated : _shield;
+    final age=_wall.nowMs()-signal.receivedAtMs;
+    if(!windows.firstSighting(signal.eventId) || age<0 || age>=OtpShield.afterCallMs) return;
+    if(a!=null && !_allowed(a)) return;
+    bool show(BrainStore store,CallRef ref,OtpShieldDecision d) {
+      if(!d.fire || !store.otp(ref,TrustEventInput(kind:'otp',tMs:signal.receivedAtMs,value:'fired',detail:d.toJson()))) return false;
+      if(simulated) {
+        replay!.shields++;
+      } else {
+        _overlay.showOtpShield();
+      }
+      return true;
+    }
+    if(a!=null && _phase==BrainPhase.active) {
+      final live=a.live!;
+      final decision=OtpShield.decideSignal(sms:signal,callStartedAtMs:a.offHook,callEndedAtMs:null,
+          level:live.trust!.state.level,party:live.party);
+      if(show(live.store,live.ref.call,decision)) return;
+    }
+    if(simulated) return;
+    windows.prune(_elapsed);
+    for(final w in windows.windows.reversed) {
+      if(signal.receivedAtMs>=w.endedAtMs && show(_store,w.call,w.decide(signal))) return;
+    }
+  }
+}

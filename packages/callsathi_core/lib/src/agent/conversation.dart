@@ -1,0 +1,210 @@
+/// Ask follow-ups (SPEC story 70): the last few exchanges of one Ask
+/// session, so the User can answer the agent's "Which one do you mean?" with
+/// "the one from 3 Dec", or ask "and what about the plumber?".
+///
+/// Privacy: the conversation object itself lives in memory. The app also
+/// saves each finished turn in the encrypted Memory file (`ask_turn`, see
+/// `AskHistory`), and [AskConversation.restore] rebuilds a conversation
+/// from those rows after a restart (only while the last one is within
+/// [AskConversation.idleReset]). Deleting a Person or marking them Private
+/// deletes their stored turns, and the app starts a new session when the
+/// Person it was bound to is erased. The conversation resets itself after
+/// [AskConversation.idleReset].
+/// Prior answers go back to the model with their citation markers, so a
+/// follow-up may cite the same Passages; the guard reloads every cited
+/// Passage from the database, so a deleted one is dropped, never shown.
+library;
+
+import 'agent.dart';
+import 'guardrails.dart';
+
+/// One question and its answer, as the model will see it again.
+class AskExchange {
+  const AskExchange({
+    required this.question,
+    required this.answerForModel,
+    required this.passageIds,
+    required this.noteSectionIds,
+    required this.atMs,
+    this.personId,
+    this.fingerprints = const {},
+  });
+
+  final String question;
+
+  /// The guarded answer with its citations as `[[p:ID]]` / `[[n:ID]]`
+  /// markers and unverified numbers tagged, so the model keeps the evidence.
+  final String answerForModel;
+  final Set<int> passageIds;
+  final Set<int> noteSectionIds;
+  final int atMs;
+  final int? personId;
+
+  /// What each cited id pointed to when it was cited (`p:ID` -> the
+  /// Passage's original text, `n:ID` -> the Note label). Row ids can be
+  /// reused after a delete or a reprocess; a changed fingerprint means the
+  /// id now names different evidence, so the exchange is dropped.
+  final Map<String, String> fingerprints;
+}
+
+/// What an id points to now: `p:ID` / `n:ID` -> fingerprint, for the ids
+/// that still exist.
+typedef LiveFingerprints = Map<String, String> Function({required Set<int> passages, required Set<int> notes});
+
+class AskConversation {
+  AskConversation({this.maxExchanges = 3, this.maxChars = 2400, this.idleReset = const Duration(minutes: 10)});
+
+  /// How many earlier exchanges go back to the model.
+  final int maxExchanges;
+
+  /// A cap on the earlier exchanges' text, oldest dropped first, so a long
+  /// session never slows the agent past its 6 s budget.
+  final int maxChars;
+
+  /// After this long without a question, the next one starts fresh.
+  final Duration idleReset;
+
+  final List<AskExchange> _exchanges = [];
+
+  List<AskExchange> get exchanges => List.unmodifiable(_exchanges);
+
+  void clear() => _exchanges.clear();
+
+  /// Replaces the exchanges with [exchanges] (oldest first), e.g. rebuilt
+  /// from stored turns after a restart. Keeps the newest `maxExchanges * 2`.
+  void restore(Iterable<AskExchange> exchanges) {
+    _exchanges
+      ..clear()
+      ..addAll(exchanges);
+    if (_exchanges.length > maxExchanges * 2) _exchanges.removeRange(0, _exchanges.length - maxExchanges * 2);
+  }
+
+  /// Drops everything when the last exchange is older than [idleReset].
+  void expireAt(int nowMs) {
+    if (_exchanges.isNotEmpty && nowMs - _exchanges.last.atMs > idleReset.inMilliseconds) _exchanges.clear();
+  }
+
+  bool isFollowUpAt(int nowMs) {
+    expireAt(nowMs);
+    return _exchanges.isNotEmpty;
+  }
+
+  /// The Person the session is about: the latest exchange that was bound to
+  /// one ("Ask about this Person"), so a follow-up stays on them.
+  int? get personId {
+    for (final e in _exchanges.reversed) {
+      if (e.personId != null) return e.personId;
+    }
+    return null;
+  }
+
+  /// Earlier exchanges as chat messages, oldest first, within [maxChars].
+  List<Map<String, dynamic>> priorMessages(int nowMs) {
+    expireAt(nowMs);
+    final kept = <AskExchange>[];
+    var chars = 0;
+    for (final e in _exchanges.reversed.take(maxExchanges)) {
+      final n = e.question.length + e.answerForModel.length;
+      if (kept.isNotEmpty && chars + n > maxChars) break;
+      chars += n;
+      kept.insert(0, e);
+    }
+    return [
+      for (final e in kept) ...[
+        {'role': 'user', 'content': e.question},
+        {'role': 'assistant', 'content': e.answerForModel},
+      ],
+    ];
+  }
+
+  /// Passage and Note section ids the earlier answers cited (and the guard
+  /// therefore accepts again in a follow-up).
+  ({Set<int> passages, Set<int> notes}) carriedIds(int nowMs) {
+    expireAt(nowMs);
+    final p = <int>{}, n = <int>{};
+    for (final e in _exchanges.reversed.take(maxExchanges)) {
+      p.addAll(e.passageIds);
+      n.addAll(e.noteSectionIds);
+    }
+    return (passages: p, notes: n);
+  }
+
+  /// Drops every exchange that cites a Passage or Note section that no longer
+  /// exists or whose id now names different evidence (ids can be reused
+  /// after a delete or reprocess), or that was about a Person who no longer
+  /// exists. A Person deleted or marked Private loses their rows, so nothing
+  /// they said goes back to the model in a later follow-up.
+  void prune({required LiveFingerprints live, required Set<int> Function(Set<int> ids) livePeople}) {
+    if (_exchanges.isEmpty) return;
+    final p = <int>{}, n = <int>{}, people = <int>{};
+    for (final e in _exchanges) {
+      p.addAll(e.passageIds);
+      n.addAll(e.noteSectionIds);
+      if (e.personId != null) people.add(e.personId!);
+    }
+    final now = p.isEmpty && n.isEmpty ? const <String, String>{} : live(passages: p, notes: n);
+    final lpe = people.isEmpty ? const <int>{} : livePeople(people);
+    bool stale(AskExchange e) {
+      for (final key in [for (final id in e.passageIds) 'p:$id', for (final id in e.noteSectionIds) 'n:$id']) {
+        final current = now[key];
+        if (current == null) return true;
+        final then = e.fingerprints[key];
+        if (then != null && then != current) return true;
+      }
+      return e.personId != null && !lpe.contains(e.personId);
+    }
+
+    _exchanges.removeWhere(stale);
+  }
+
+  /// Records a finished turn. Answers and "not found" are kept; slow,
+  /// offline and failed turns are not, because they hold no answer to
+  /// follow up on (the User usually retries the same question).
+  void record(String question, AskAnswer answer, {required int atMs, int? personId}) {
+    if (answer.outcome != AskOutcome.answered && answer.outcome != AskOutcome.notFound) return;
+    final m = markedAnswer(answer);
+    _exchanges.add(AskExchange(
+      question: question,
+      answerForModel: m.text,
+      passageIds: m.passageIds,
+      noteSectionIds: m.noteSectionIds,
+      atMs: atMs,
+      personId: personId,
+      fingerprints: m.fingerprints,
+    ));
+    if (_exchanges.length > maxExchanges * 2) _exchanges.removeRange(0, _exchanges.length - maxExchanges * 2);
+  }
+}
+
+/// [answer] as the model will see it again: the guarded text with its
+/// citations as `[[p:ID]]` / `[[n:ID]]` markers and unverified numbers
+/// tagged, plus the cited ids and what each named (`p:ID` -> the Passage's
+/// original text, `n:ID` -> the Note label).
+({String text, Set<int> passageIds, Set<int> noteSectionIds, Map<String, String> fingerprints, Map<String, int> citeMs})
+    markedAnswer(AskAnswer answer) {
+  final p = <int>{}, n = <int>{};
+  final prints = <String, String>{};
+  final ms = <String, int>{};
+  final buf = StringBuffer();
+  if (answer.outcome != AskOutcome.answered || answer.parts.isEmpty) {
+    buf.write(answer.text);
+  } else {
+    for (final part in answer.parts) {
+      switch (part) {
+        case TextPart(:final text):
+          buf.write(text);
+        case UnverifiedNumberPart(:final text):
+          buf.write('$text (unverified)');
+        case CitationPart(:final chip):
+          final passage = chip.kind == CitationKind.passage;
+          (passage ? p : n).add(chip.id);
+          final key = '${passage ? 'p' : 'n'}:${chip.id}';
+          final print = passage ? chip.quoteOriginal : chip.label;
+          if (print != null) prints[key] = print;
+          if (passage && chip.tStartMs != null) ms[key] = chip.tStartMs!;
+          buf.write('[[$key]]');
+      }
+    }
+  }
+  return (text: buf.toString().trim(), passageIds: p, noteSectionIds: n, fingerprints: prints, citeMs: ms);
+}

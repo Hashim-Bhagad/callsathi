@@ -1,0 +1,146 @@
+import 'dart:async';
+import 'dart:isolate';
+import 'dart:ui';
+
+import 'package:callsathi_core/brain.dart' show SmsSignal;
+import 'package:callsathi_core/callsathi_core.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+
+import '../overlay/overlay_protocol.dart';
+import '../platform/adapters/overlay_sink.dart';
+import '../platform/dev_log.dart';
+import 'call_detector.dart';
+import 'guard_brain.dart';
+import 'guard_brain_binding.dart';
+import 'guard_protocol.dart';
+import 'sms_listener.dart';
+
+/// Owns the Android event sources. Only the core can request mic capture.
+class GuardTaskHandler extends TaskHandler {
+  static const Log _log = DevLog();
+  final _overlay = OverlayWindowSink(log: _log, onChanged: _reportOverlay);
+
+  static void _reportOverlay(OverlayPath? active) {
+    try {
+      FlutterForegroundTask.sendDataToMain({GuardMsg.type: GuardMsg.overlayStatus, 'source': active?.label});
+    } catch (_) {
+      // Debug may close while a window opens or shuts.
+    }
+  }
+
+  final _detector = CallDetector();
+  GuardBrain? _brain;
+  ReceivePort? _port;
+  StreamSubscription<CallEvent>? _calls;
+  StreamSubscription<SmsSignal>? _sms;
+  Future<void>? _starting;
+  bool _destroyed = false;
+
+  @override
+  Future<void> onStart(DateTime timestamp, TaskStarter starter) => _starting = _start();
+
+  Future<void> _start() async {
+    try {
+      final snapshot = await _detector.start();
+      if (_destroyed) return;
+      final brain = _brain = await createGuardBrain(
+        overlay: _overlay,
+        sendToApp: FlutterForegroundTask.sendDataToMain,
+        log: _log,
+      );
+      if (_destroyed) return;
+      // A snapshot can open a window immediately. Listen before its ready message.
+      final port = _port = ReceivePort();
+      IsolateNameServer.removePortNameMapping(guardPortName);
+      IsolateNameServer.registerPortWithName(port.sendPort, guardPortName);
+      port.listen(_onPortMessage);
+      await brain.startGuard(snapshot);
+      if (_destroyed) return;
+      _calls = _detector.events.listen(brain.onCallEvent);
+      _sms = SmsEvents.signals().listen(
+        brain.onSms,
+        onError: (Object _) {
+          _log.log('Guard', LogLevel.warn, 'SMS events failed');
+        },
+      );
+      FlutterForegroundTask.sendDataToMain({GuardMsg.type: GuardMsg.started});
+    } catch (_) {
+      _log.log('Guard', LogLevel.error, 'Guard startup failed. Capture disabled.');
+      FlutterForegroundTask.sendDataToMain({GuardMsg.type: GuardMsg.stopped});
+      if (!_destroyed) unawaited(FlutterForegroundTask.stopService());
+    }
+  }
+
+  void _onPortMessage(Object? raw) {
+    if (_destroyed || raw is! Map) return;
+    final msg = raw.cast<String, Object?>();
+    switch (msg['type']) {
+      case OverlayMsg.overlayAction:
+        switch (msg['action']) {
+          case OverlayActions.ready:
+            final data = msg['data'];
+            final port = data is Map ? data['port'] : null;
+            _overlay.resendLast(accessibilityPort: port is SendPort ? port : null);
+          case OverlayActions.otpShieldDismissed:
+            unawaited(_overlay.dismissShield());
+          case OverlayActions.askAboutPerson:
+            final data = msg['data'];
+            final id = data is Map ? data['personId'] : null;
+            if (id is int) FlutterForegroundTask.launchApp('/memory?person=$id');
+          default:
+            _brain?.onAction(msg);
+        }
+    }
+  }
+
+  // CallBrain owns its scheduler and job draining.
+  @override
+  void onRepeatEvent(DateTime timestamp) {}
+
+  @override
+  void onReceiveData(Object data) {
+    if (_destroyed || data is! Map) return;
+    final msg = data.cast<String, Object?>();
+    if (msg[GuardMsg.type] == GuardMsg.ping) {
+      FlutterForegroundTask.sendDataToMain({GuardMsg.type: GuardMsg.pong});
+      return;
+    }
+    if (msg[GuardMsg.type] == GuardMsg.overlayStatus) {
+      _reportOverlay(_overlay.active);
+      return;
+    }
+    unawaited(_deliver(msg));
+  }
+
+  Future<void> _deliver(Map<String, Object?> msg) async {
+    await _starting;
+    if (!_destroyed) await _brain?.onAppMessage(msg);
+  }
+
+  @override
+  void onNotificationPressed() => FlutterForegroundTask.launchApp('/calls');
+
+  @override
+  Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {
+    _destroyed = true;
+    await _starting;
+    if (_port != null) {
+      IsolateNameServer.removePortNameMapping(guardPortName);
+      _port!.close();
+    }
+    try {
+      try {
+        await _calls?.cancel();
+        await _sms?.cancel();
+        await _detector.stop();
+      } finally {
+        await _brain?.dispose();
+      }
+    } catch (_) {
+      _log.log('Guard', LogLevel.warn, 'Guard shutdown failed');
+    } finally {
+      await _overlay.dismiss();
+      FlutterForegroundTask.sendDataToMain({GuardMsg.type: GuardMsg.stopped});
+    }
+  }
+}

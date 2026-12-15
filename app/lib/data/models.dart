@@ -1,0 +1,386 @@
+/// Read models for the screens. Built from schema v1 rows in
+/// [MemoryRepo]; swap the SQL for the core's repositories later without
+/// touching the screens.
+library;
+
+import 'dart:convert';
+
+import 'package:callsathi_core/callsathi_core.dart';
+
+import '../ui/format.dart';
+
+class PersonRow {
+  const PersonRow({
+    required this.id,
+    required this.displayName,
+    required this.nameSource,
+    required this.role,
+    required this.org,
+    required this.contactLookupKey,
+    required this.callCount,
+    required this.lastCallAt,
+    required this.isSample,
+    required this.brief,
+    required this.numbers,
+    required this.nameEvidence,
+  });
+
+  final int id;
+  final String? displayName;
+
+  /// saved | inferred | user
+  final String nameSource;
+  final String? role;
+  final String? org;
+  final String? contactLookupKey;
+  final int callCount;
+  final int? lastCallAt;
+  final bool isSample;
+  final CallerBrief? brief;
+  final List<String> numbers;
+  final String? nameEvidence;
+
+  bool get isSaved => nameSource == 'saved' || contactLookupKey != null;
+
+  /// The name to show. An inferred name with no evidence (no self-introduction,
+  /// no two agreeing Calls) is not shown: the number stands in for it.
+  String get name {
+    final unproven = nameSource == 'inferred' && nameEvidence == null;
+    if (displayName == null || displayName!.isEmpty || unproven) {
+      return numbers.isEmpty ? 'New number' : formatPhone(numbers.first);
+    }
+    return displayName!;
+  }
+
+  /// "Raju, courier (dakiya)"
+  String get title => role == null || role!.isEmpty ? name : '$name, $role';
+
+  /// An Unsaved person named from what was said ("Probably: Raju").
+  bool get isProbable => nameSource == 'inferred' && displayName != null && nameEvidence != null;
+
+  /// The title wherever it stands for who the person is: an inferred name
+  /// always carries "Probably: " (SPEC: the truth rule).
+  String get label => isProbable ? 'Probably: $title' : title;
+}
+
+class CallRow {
+  const CallRow({
+    required this.id,
+    required this.person,
+    required this.e164,
+    required this.direction,
+    required this.startedAt,
+    required this.durationS,
+    required this.trustLevel,
+    required this.reasons,
+    required this.trustMistake,
+    required this.audioPath,
+    required this.audioSource,
+    required this.audioExpiresAt,
+    required this.pinned,
+    required this.summary,
+    required this.summaryIsDraft,
+    required this.recapDraft,
+    required this.ingestState,
+    required this.isSample,
+    required this.isReplay,
+    required this.speakerConfidence,
+    required this.liveStreamed,
+    required this.speakerOnS,
+    required this.modelId,
+    this.scamSignals = const [],
+    this.inProgress = false,
+    this.endedAt,
+  });
+
+  final int id;
+  final PersonRow person;
+
+  /// Still ringing or talking: the Guard's provisional row, not ended yet.
+  final bool inProgress;
+  final String e164;
+  final CallDirection direction;
+  final int startedAt;
+
+  /// When the call ended (hang-up), or null while it is under way. With
+  /// [durationS] it gives when the call was answered: [startedAt] is the ring.
+  final int? endedAt;
+  final int durationS;
+  final TrustLevel trustLevel;
+  final List<TrustReason> reasons;
+  final bool trustMistake;
+  final String? audioPath;
+  final AudioSource audioSource;
+  final int? audioExpiresAt;
+  final bool pinned;
+
+  /// Who, what, next.
+  final List<String> summary;
+  final bool summaryIsDraft;
+  final String? recapDraft;
+  final IngestState ingestState;
+  final bool isSample;
+  final bool isReplay;
+  final double? speakerConfidence;
+  final bool liveStreamed;
+  final int speakerOnS;
+  final String? modelId;
+
+  /// Scam signs found in the transcript after the call (credential_request,
+  /// remote_access, digital_arrest, fake_kyc), each at its turn.
+  final List<({String category, int turnIdx})> scamSignals;
+
+  TrustState get trustState => TrustState(level: trustLevel, reasons: reasons);
+
+  /// Scam signs found after the call with no live result beside them (the
+  /// speaker was off, or no check ran): listed with the risky calls.
+  bool get scamSignsUnchecked =>
+      scamSignals.isNotEmpty &&
+      trustLevel != TrustLevel.looksReal &&
+      trustLevel != TrustLevel.beCareful &&
+      trustLevel != TrustLevel.likelyScam;
+
+  bool get hasAudio => audioPath != null && audioPath!.isNotEmpty;
+}
+
+class TurnRow {
+  const TurnRow({
+    required this.idx,
+    required this.speaker,
+    required this.tStartMs,
+    required this.tEndMs,
+    required this.text,
+  });
+  final int idx;
+
+  /// user | other | unknown
+  final String speaker;
+  final int tStartMs;
+  final int tEndMs;
+
+  /// Always the original text: quotes come only from here.
+  final String text;
+}
+
+class PassageRow {
+  const PassageRow({
+    required this.id,
+    required this.callId,
+    required this.idx,
+    required this.turnFrom,
+    required this.turnTo,
+    required this.tStartMs,
+    required this.tEndMs,
+    required this.textOriginal,
+    required this.rewriteEn,
+  });
+  final int id;
+  final int callId;
+  final int idx;
+  final int turnFrom;
+  final int turnTo;
+  final int tStartMs;
+  final int tEndMs;
+  final String textOriginal;
+  final String? rewriteEn;
+}
+
+class PromiseRow {
+  const PromiseRow({
+    required this.id,
+    required this.callId,
+    required this.personId,
+    required this.personName,
+    required this.owedBy,
+    required this.what,
+    required this.amountPaise,
+    required this.dueAt,
+    required this.duePhrase,
+    required this.status,
+    required this.confidence,
+    required this.needsReview,
+    required this.userConfirmed,
+    required this.turnIdx,
+    required this.tStartMs,
+    required this.callStartedAt,
+    required this.taskState,
+    required this.isSample,
+  });
+
+  final int id;
+  final int callId;
+  final int personId;
+  final String personName;
+  final OwedBy owedBy;
+  final String what;
+  final int? amountPaise;
+  final int? dueAt;
+  final String? duePhrase;
+
+  /// open | done | cancelled
+  final String status;
+  final double confidence;
+  final bool needsReview;
+  final bool userConfirmed;
+  final int? turnIdx;
+
+  /// Where it was said, for the citation (turn start).
+  final int? tStartMs;
+  final int callStartedAt;
+
+  /// draft | confirmed | done, for Promises the User owes (Tasks).
+  final String? taskState;
+  final bool isSample;
+
+  /// Listed apart as "Possible Promises": below 0.6 and not confirmed by the
+  /// User (the core's rule, so the widget and the screens agree).
+  bool get isPossible => confidence < 0.6 && !userConfirmed;
+
+  /// The speakers were unsure on its Call, so who owes it may be the wrong
+  /// way round. No Task is made until the User confirms or swaps speakers.
+  bool get needsCheck => needsReview && !userConfirmed;
+  bool get isTask => owedBy == OwedBy.user;
+  bool get isOpen => status == 'open';
+}
+
+class TrustEventRow {
+  const TrustEventRow({required this.tMs, required this.kind, required this.value, required this.detail});
+  final int tMs;
+
+  /// voice | lexicon | llm | liveness | otp | alert | level
+  final String kind;
+  final String? value;
+  final Map<String, Object?> detail;
+
+  TrustReason? get reason {
+    final text = detail['text'] as String?;
+    if (text == null) return null;
+    return TrustReason(
+      code: (detail['code'] as String?) ?? value ?? kind,
+      text: text,
+      quote: detail['quote'] as String?,
+      strong: (detail['strong'] as bool?) ?? false,
+    );
+  }
+
+  /// The VoiceGuard p(AI) of a `voice` window, or null for other events.
+  double? get voiceScore => kind == 'voice' ? voiceScoreOf(value, detail) : null;
+}
+
+/// p(AI) of one VoiceGuard window. The Guard stores the voice state word
+/// ("human", "ai") in `value` and the score as `p` in `detail_json`; older
+/// rows kept the score itself in `value`.
+double? voiceScoreOf(String? value, Map<String, Object?> detail) {
+  final p = detail['p'];
+  if (p is num && p.isFinite) return p.toDouble();
+  final v = double.tryParse(value ?? '');
+  return v != null && v.isFinite ? v : null;
+}
+
+class NoteRow {
+  const NoteRow({
+    required this.id,
+    required this.personId,
+    required this.kind,
+    required this.title,
+    required this.body,
+    required this.updatedAt,
+  });
+  final int id;
+  final int? personId;
+  final String kind;
+  final String? title;
+  final String body;
+  final int updatedAt;
+}
+
+class JobRow {
+  const JobRow({
+    required this.id,
+    required this.kind,
+    required this.callId,
+    required this.state,
+    required this.attempts,
+    required this.nextRunAt,
+    required this.lastError,
+  });
+  final int id;
+  final String kind;
+  final int? callId;
+  final String state;
+  final int attempts;
+  final int nextRunAt;
+  final String? lastError;
+}
+
+class ProofClipRow {
+  const ProofClipRow({
+    required this.id,
+    required this.tStartMs,
+    required this.tEndMs,
+    required this.quote,
+    required this.filePath,
+    this.pinned = true,
+  });
+  final int id;
+  final int tStartMs;
+  final int tEndMs;
+  final String quote;
+  final String? filePath;
+
+  /// Kept past the 30-day audio limit (story 80). Made pinned; unpinned by the User.
+  final bool pinned;
+}
+
+class CallDetail {
+  const CallDetail({
+    required this.call,
+    required this.turns,
+    required this.passages,
+    required this.promises,
+    required this.events,
+    required this.proofClips,
+  });
+  final CallRow call;
+  final List<TurnRow> turns;
+  final List<PassageRow> passages;
+  final List<PromiseRow> promises;
+  final List<TrustEventRow> events;
+  final List<ProofClipRow> proofClips;
+}
+
+class PersonDetail {
+  const PersonDetail({required this.person, required this.calls, required this.promises, required this.notes});
+  final PersonRow person;
+  final List<CallRow> calls;
+  final List<PromiseRow> promises;
+  final List<NoteRow> notes;
+}
+
+/// A search hit for the Ask fallback and offline results.
+class PassageHit {
+  const PassageHit({
+    required this.passage,
+    required this.personName,
+    required this.callStartedAt,
+    required this.quote,
+    required this.tStartMs,
+  });
+  final PassageRow passage;
+  final String personName;
+  final int callStartedAt;
+  final String quote;
+  final int tStartMs;
+}
+
+List<String> decodeStringList(Object? json) {
+  if (json is! String || json.isEmpty) return const [];
+  try {
+    final v = jsonDecode(json);
+    if (v is List) return [for (final s in v) s.toString()];
+  } on FormatException {
+    // A plain-text summary: one line per line.
+    return json.split('\n').where((s) => s.trim().isNotEmpty).toList();
+  }
+  return const [];
+}

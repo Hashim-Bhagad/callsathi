@@ -1,0 +1,760 @@
+/// Every SQL statement the app engine runs, in one place (schema v1).
+///
+/// Reads are plain SELECTs. Writes are User actions only: confirm a Task,
+/// swap speakers, pin, "This was a mistake", edits, Notes and Proof-clip rows.
+/// Deleting a Person and marking them Private are interim versions here until
+/// the core's deletion service lands (it also removes vectors and the
+/// Private-number HMACs).
+library;
+
+import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:callsathi_core/ask.dart' show BlobScanIndex, likeSearch, passageLikeColumns, personLikeColumns;
+import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart'
+    show DeletionResult, MemoryStore, PersonLifecycle, PrivateGate;
+
+import '../platform/audio_vault.dart';
+import 'clock.dart';
+import 'models.dart';
+
+enum CallFilter { all, unsaved, risky, pinned }
+
+class MemoryRepo {
+  /// [lifecycle] builds the core PersonLifecycle for this store (the real
+  /// Memory passes the Keystore-keyed one from `personLifecycleProvider`).
+  MemoryRepo(this.memory, {this._lifecycle});
+  final MemoryDatabase memory;
+  final Future<PersonLifecycle> Function()? _lifecycle;
+
+  /// The core repositories, so a User edit keeps what Memory derives from it
+  /// in step: Tasks, the Caller brief, search and the profile embedding. None
+  /// of the calls made through it reads the Private gate, so its key is unused.
+  late final MemoryStore _core = MemoryStore(memory, gate: PrivateGate.withKey(memory, Uint8List(32)));
+
+  // ---------------------------------------------------------------- reads
+
+  bool get isEmpty => (memory.db.select('SELECT COUNT(*) AS n FROM call').first['n'] as int) == 0;
+
+  static const _personCols = '''
+    p.id AS p_id, p.display_name AS p_name, p.name_source AS p_name_source, p.role AS p_role, p.org AS p_org,
+    p.contact_lookup_key AS p_lookup, p.call_count AS p_call_count, p.last_call_at AS p_last_call_at,
+    p.is_sample AS p_is_sample, p.brief_json AS p_brief, p.name_evidence AS p_evidence,
+    (SELECT group_concat(e164, ',') FROM person_phone pp WHERE pp.person_id = p.id) AS p_numbers''';
+
+  PersonRow _person(Map<String, Object?> r) {
+    final brief = r['p_brief'] as String?;
+    final numbers = (r['p_numbers'] as String?)?.split(',') ?? const <String>[];
+    return PersonRow(
+      id: r['p_id'] as int,
+      displayName: r['p_name'] as String?,
+      nameSource: r['p_name_source'] as String,
+      role: r['p_role'] as String?,
+      org: r['p_org'] as String?,
+      contactLookupKey: r['p_lookup'] as String?,
+      callCount: r['p_call_count'] as int,
+      lastCallAt: r['p_last_call_at'] as int?,
+      isSample: (r['p_is_sample'] as int) == 1,
+      brief: brief == null ? null : CallerBrief.fromJson((jsonDecode(brief) as Map).cast()),
+      numbers: numbers,
+      nameEvidence: r['p_evidence'] as String?,
+    );
+  }
+
+  static const _callSelect = '''
+    SELECT c.*, $_personCols FROM call c JOIN person p ON p.id = c.person_id''';
+
+  CallRow _call(Map<String, Object?> r) {
+    final reasons = <TrustReason>[];
+    try {
+      for (final j in jsonDecode(r['trust_reasons_json'] as String) as List) {
+        reasons.add(TrustReason.fromJson((j as Map).cast()));
+      }
+    } on FormatException {
+      // Leave the reasons empty rather than show a broken row.
+    }
+    // A row the Guard never closed (it was killed) stops counting after 3 hours.
+    final inProgress =
+        (r['source_key'] as String?)?.startsWith('live:') == true &&
+        r['ended_at'] == null &&
+        appNow().millisecondsSinceEpoch - (r['started_at'] as int) < const Duration(hours: 3).inMilliseconds;
+    return CallRow(
+      id: r['id'] as int,
+      person: _person(r),
+      e164: r['e164'] as String,
+      direction: CallDirection.fromWire(r['direction'] as String),
+      startedAt: r['started_at'] as int,
+      endedAt: r['ended_at'] as int?,
+      durationS: r['duration_s'] as int,
+      trustLevel: _level(r['id'] as int, TrustLevel.fromWire(r['trust_level'] as String), inProgress: inProgress),
+      reasons: reasons,
+      trustMistake: (r['trust_mistake'] as int) == 1,
+      audioPath: r['audio_path'] as String?,
+      audioSource: AudioSource.fromWire(r['audio_source'] as String),
+      audioExpiresAt: r['audio_expires_at'] as int?,
+      pinned: (r['pinned'] as int) == 1,
+      summary: decodeStringList(r['summary_en']),
+      summaryIsDraft: (r['summary_is_draft'] as int) == 1,
+      recapDraft: r['recap_draft'] as String?,
+      ingestState: IngestState.fromWire(r['ingest_state'] as String),
+      isSample: (r['is_sample'] as int) == 1,
+      isReplay: (r['is_replay'] as int) == 1,
+      speakerConfidence: (r['speaker_confidence'] as num?)?.toDouble(),
+      liveStreamed: (r['live_streamed'] as int) == 1,
+      speakerOnS: r['speaker_on_s'] as int,
+      modelId: r['model_id'] as String?,
+      scamSignals: _scamSignals(r['scam_signals_json'] as String?),
+      inProgress: inProgress,
+    );
+  }
+
+  /// `call.trust_level` stores "Checking" as unchecked, so a call still under
+  /// way read "Not checked" in the list while the overlay said "Checking".
+  /// For such a call the newest level event tells the two apart.
+  TrustLevel _level(int callId, TrustLevel stored, {required bool inProgress}) {
+    if (!inProgress || stored != TrustLevel.notChecked) return stored;
+    final last = memory.db.select(
+      "SELECT value FROM trust_event WHERE call_id = ? AND kind = 'level' ORDER BY t_ms DESC, id DESC LIMIT 1",
+      [callId],
+    );
+    return last.isNotEmpty && last.first['value'] == TrustLevel.checking.wire ? TrustLevel.checking : stored;
+  }
+
+  static List<({String category, int turnIdx})> _scamSignals(String? json) {
+    if (json == null) return const [];
+    try {
+      return [
+        for (final j in jsonDecode(json) as List)
+          if (j is Map && j['category'] is String && j['turn_idx'] is int)
+            (category: j['category'] as String, turnIdx: j['turn_idx'] as int),
+      ];
+    } on FormatException {
+      return const [];
+    }
+  }
+
+  List<CallRow> calls({CallFilter filter = CallFilter.all, int limit = 200}) {
+    final where = switch (filter) {
+      CallFilter.all => '',
+      CallFilter.unsaved => "WHERE p.contact_lookup_key IS NULL AND p.name_source <> 'saved'",
+      CallFilter.risky =>
+        "WHERE c.trust_level IN ('be_careful','likely_scam') "
+            "OR (c.trust_level <> 'looks_real' AND COALESCE(c.scam_signals_json, '[]') <> '[]')",
+      CallFilter.pinned => 'WHERE c.pinned = 1',
+    };
+    return [
+      for (final r in memory.db.select('$_callSelect $where ORDER BY c.started_at DESC LIMIT ?', [limit])) _call(r),
+    ];
+  }
+
+  /// Calls the User marked "This was a mistake": the calibration set.
+  List<CallRow> trustMistakes() => [
+    for (final r in memory.db.select('$_callSelect WHERE c.trust_mistake = 1 ORDER BY c.started_at DESC')) _call(r),
+  ];
+
+  /// The trust check rows of every real Call that has any, one CSV line
+  /// each, with that Call's "This was a mistake" mark as the label: the set
+  /// the next threshold fit reads (FINAL_PLAN 6.5). No names or numbers:
+  /// the Call is its row id, times are ms from the Call's start, and from
+  /// each detail only the numbers and yes/no flags are kept (scores, window
+  /// counts, weights), never text such as a matched phrase or a reason.
+  /// Returns null when there are no rows.
+  String? calibrationCsv() {
+    final rows = memory.db.select('''
+      SELECT c.id AS call_id, c.trust_mistake, c.trust_level, c.model_id, c.voice_live_p_max,
+             c.voice_post_p_median, te.t_ms - c.started_at AS t_ms, te.kind, te.value, te.detail_json
+      FROM trust_event te JOIN call c ON c.id = te.call_id
+      WHERE c.is_sample = 0
+      ORDER BY c.id, te.t_ms, te.id''');
+    if (rows.isEmpty) return null;
+    final out = StringBuffer(
+      'call_id,mistake,final_level,model_id,voice_live_p_max,voice_post_p_median,t_ms,kind,value,numbers_json\n',
+    );
+    for (final r in rows) {
+      out.writeln([
+        r['call_id'],
+        r['trust_mistake'],
+        r['trust_level'],
+        r['model_id'] ?? '',
+        r['voice_live_p_max'] ?? '',
+        r['voice_post_p_median'] ?? '',
+        r['t_ms'],
+        r['kind'],
+        r['value'] ?? '',
+        jsonEncode(_numbersOnly(r['detail_json'] as String?)),
+      ].map(_csvField).join(','));
+    }
+    return out.toString();
+  }
+
+  static Map<String, Object> _numbersOnly(String? detailJson) {
+    if (detailJson == null) return const {};
+    final Object? d;
+    try {
+      d = jsonDecode(detailJson);
+    } on FormatException {
+      return const {};
+    }
+    if (d is! Map) return const {};
+    return {
+      for (final e in d.entries)
+        if (e.value is num || e.value is bool) '${e.key}': e.value as Object,
+    };
+  }
+
+  static String _csvField(Object? v) {
+    final s = '$v';
+    return s.contains(RegExp('[",\n]')) ? '"${s.replaceAll('"', '""')}"' : s;
+  }
+
+  CallRow? call(int id) {
+    final rows = memory.db.select('$_callSelect WHERE c.id = ?', [id]);
+    return rows.isEmpty ? null : _call(rows.first);
+  }
+
+  CallDetail? callDetail(int id) {
+    final c = call(id);
+    if (c == null) return null;
+    final turns = [
+      for (final r in memory.db.select(
+        'SELECT idx, speaker, t_start_ms, t_end_ms, text_original FROM turn WHERE call_id = ? ORDER BY idx',
+        [id],
+      ))
+        TurnRow(
+          idx: r['idx'] as int,
+          speaker: r['speaker'] as String,
+          tStartMs: r['t_start_ms'] as int,
+          tEndMs: r['t_end_ms'] as int,
+          text: r['text_original'] as String,
+        ),
+    ];
+    final passages = [
+      for (final r in memory.db.select('SELECT * FROM passage WHERE call_id = ? ORDER BY idx', [id])) _passage(r),
+    ];
+    final events = [
+      for (final r in memory.db.select(
+        'SELECT t_ms, kind, value, detail_json FROM trust_event WHERE call_id = ? ORDER BY t_ms, id',
+        [id],
+      ))
+        TrustEventRow(
+          tMs: r['t_ms'] as int,
+          kind: r['kind'] as String,
+          value: r['value'] as String?,
+          detail: _jsonMap(r['detail_json']),
+        ),
+    ];
+    final clips = [
+      for (final r in memory.db.select(
+        'SELECT id, t_start_ms, t_end_ms, quote_original, file_path, pinned FROM proof_clip WHERE call_id = ? ORDER BY t_start_ms',
+        [id],
+      ))
+        ProofClipRow(
+          id: r['id'] as int,
+          tStartMs: r['t_start_ms'] as int,
+          tEndMs: r['t_end_ms'] as int,
+          quote: r['quote_original'] as String,
+          filePath: r['file_path'] as String?,
+          pinned: (r['pinned'] as int) == 1,
+        ),
+    ];
+    return CallDetail(
+      call: c,
+      turns: turns,
+      passages: passages,
+      promises: promises(callId: id, includeClosed: true),
+      events: events,
+      proofClips: clips,
+    );
+  }
+
+  PassageRow _passage(Map<String, Object?> r) => PassageRow(
+    id: r['id'] as int,
+    callId: r['call_id'] as int,
+    idx: r['idx'] as int,
+    turnFrom: r['turn_from'] as int,
+    turnTo: r['turn_to'] as int,
+    tStartMs: r['t_start_ms'] as int,
+    tEndMs: r['t_end_ms'] as int,
+    textOriginal: r['text_original'] as String,
+    rewriteEn: r['rewrite_en'] as String?,
+  );
+
+  /// Open Promises (or all for one call / Person), next due first.
+  List<PromiseRow> promises({int? callId, int? personId, bool includeClosed = false}) {
+    final where = <String>[];
+    final args = <Object?>[];
+    if (!includeClosed) where.add("pr.status = 'open'");
+    if (callId != null) {
+      where.add('pr.call_id = ?');
+      args.add(callId);
+    }
+    if (personId != null) {
+      where.add('pr.person_id = ?');
+      args.add(personId);
+    }
+    final sql =
+        '''
+      SELECT pr.*, p.display_name AS p_name, c.started_at AS call_started_at, c.is_sample AS c_sample,
+             t.state AS task_state,
+             (SELECT tu.t_start_ms FROM turn tu WHERE tu.call_id = pr.call_id AND tu.idx = pr.turn_idx) AS t_start
+      FROM promise pr
+      JOIN person p ON p.id = pr.person_id
+      JOIN call c ON c.id = pr.call_id
+      LEFT JOIN task t ON t.promise_id = pr.id
+      ${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'}
+      ORDER BY pr.due_at IS NULL, pr.due_at, pr.id''';
+    return [
+      for (final r in memory.db.select(sql, args))
+        PromiseRow(
+          id: r['id'] as int,
+          callId: r['call_id'] as int,
+          personId: r['person_id'] as int,
+          personName: (r['p_name'] as String?) ?? 'New number',
+          owedBy: OwedBy.fromWire(r['owed_by'] as String),
+          what: r['what'] as String,
+          amountPaise: r['amount_paise'] as int?,
+          dueAt: r['due_at'] as int?,
+          duePhrase: r['due_phrase'] as String?,
+          status: r['status'] as String,
+          confidence: (r['confidence'] as num).toDouble(),
+          needsReview: (r['needs_review'] as int) == 1,
+          userConfirmed: (r['user_confirmed'] as int) == 1,
+          turnIdx: r['turn_idx'] as int?,
+          tStartMs: r['t_start'] as int?,
+          callStartedAt: r['call_started_at'] as int,
+          taskState: r['task_state'] as String?,
+          isSample: (r['c_sample'] as int) == 1,
+        ),
+    ];
+  }
+
+  List<PersonRow> people() => [
+    for (final r in memory.db.select(
+      'SELECT $_personCols FROM person p ORDER BY p.last_call_at IS NULL, p.last_call_at DESC, p.id',
+    ))
+      _person(r),
+  ];
+
+  PersonRow? person(int id) {
+    final rows = memory.db.select('SELECT $_personCols FROM person p WHERE p.id = ?', [id]);
+    return rows.isEmpty ? null : _person(rows.first);
+  }
+
+  PersonDetail? personDetail(int id) {
+    final p = person(id);
+    if (p == null) return null;
+    final calls = [
+      for (final r in memory.db.select('$_callSelect WHERE c.person_id = ? ORDER BY c.started_at DESC', [id])) _call(r),
+    ];
+    return PersonDetail(
+      person: p,
+      calls: calls,
+      promises: promises(personId: id, includeClosed: true),
+      notes: notes(personId: id),
+    );
+  }
+
+  /// The Note a cited Note section belongs to, or null if it is gone.
+  int? noteIdForSection(int sectionId) =>
+      memory.db.select('SELECT note_id FROM note_section WHERE id = ?', [sectionId]).firstOrNull?['note_id'] as int?;
+
+  List<NoteRow> notes({int? personId}) => [
+    for (final r in memory.db.select(
+      personId == null
+          ? 'SELECT * FROM note ORDER BY updated_at DESC'
+          : 'SELECT * FROM note WHERE person_id = ? ORDER BY updated_at DESC',
+      [?personId],
+    ))
+      NoteRow(
+        id: r['id'] as int,
+        personId: r['person_id'] as int?,
+        kind: r['kind'] as String,
+        title: r['title'] as String?,
+        body: r['body'] as String,
+        updatedAt: r['updated_at'] as int,
+      ),
+  ];
+
+  List<JobRow> jobs({int limit = 50}) => [
+    for (final r in memory.db.select('SELECT * FROM job ORDER BY created_at DESC, id DESC LIMIT ?', [limit]))
+      JobRow(
+        id: r['id'] as int,
+        kind: r['kind'] as String,
+        callId: r['call_id'] as int?,
+        state: r['state'] as String,
+        attempts: r['attempts'] as int,
+        nextRunAt: r['next_run_at'] as int,
+        lastError: r['last_error'] as String?,
+      ),
+  ];
+
+  /// Per-window VoiceGuard scores (trust_event kind 'voice'): p(AI) from
+  /// detail_json, or from `value` on rows written before that.
+  List<double> voiceScores() => [
+    for (final r in memory.db.select("SELECT value, detail_json FROM trust_event WHERE kind = 'voice'"))
+      ?voiceScoreOf(r['value'] as String?, _jsonMap(r['detail_json'])),
+  ];
+
+  /// The newest call's Person brief, for the Calls tab when the overlay
+  /// cannot show (user story 16).
+  (CallerBrief, CallRow)? latestBrief() {
+    final latest = calls(limit: 1);
+    if (latest.isEmpty) return null;
+    final c = latest.first;
+    return (c.person.brief ?? CallerBrief.newNumber, c);
+  }
+
+  /// Keyword search over Passages (FTS5 bm25, or LIKE fallback when FTS5 is
+  /// unavailable). Works offline.
+  List<PassageHit> searchPassages(String query, {int limit = 5, int? personId}) {
+    if (!memory.info.fts5) {
+      Set<int>? candidates;
+      if (personId != null) {
+        candidates = {
+          for (final r in memory.db.select(
+            'SELECT pa.id FROM passage pa JOIN call c ON c.id = pa.call_id WHERE c.person_id = ?',
+            [personId],
+          ))
+            r['id'] as int,
+        };
+        if (candidates.isEmpty) return const [];
+      }
+      final ids = likeSearch(
+        memory.db,
+        table: 'passage_fts',
+        columns: passageLikeColumns,
+        texts: [query],
+        candidates: candidates,
+        limit: limit,
+      );
+      if (ids.isEmpty) return const [];
+      final rows = memory.db.select(
+        '''
+        SELECT pa.*, p.display_name AS p_name, c.started_at AS call_started_at
+        FROM passage pa
+        JOIN call c ON c.id = pa.call_id
+        JOIN person p ON p.id = c.person_id
+        WHERE pa.id IN (SELECT value FROM json_each(?))''',
+        [jsonEncode(ids)],
+      );
+      final byId = {for (final r in rows) r['id'] as int: r};
+      return [
+        for (final id in ids)
+          if (byId[id] case final r?)
+            () {
+              final pa = _passage(r);
+              return PassageHit(
+                passage: pa,
+                personName: (r['p_name'] as String?) ?? 'New number',
+                callStartedAt: r['call_started_at'] as int,
+                quote: _firstTurn(pa.callId, pa.turnFrom) ?? pa.textOriginal,
+                tStartMs: pa.tStartMs,
+              );
+            }(),
+      ];
+    }
+    final match = ftsQuery(query);
+    if (match == null) return const [];
+    final rows = memory.db.select(
+      '''
+      SELECT pa.*, p.display_name AS p_name, c.started_at AS call_started_at
+      FROM passage_fts f
+      JOIN passage pa ON pa.id = f.rowid
+      JOIN call c ON c.id = pa.call_id
+      JOIN person p ON p.id = c.person_id
+      WHERE passage_fts MATCH ?${personId == null ? '' : ' AND c.person_id = ?'}
+      ORDER BY bm25(passage_fts)
+      LIMIT ?''',
+      [match, ?personId, limit],
+    );
+    return [
+      for (final r in rows)
+        () {
+          final pa = _passage(r);
+          return PassageHit(
+            passage: pa,
+            personName: (r['p_name'] as String?) ?? 'New number',
+            callStartedAt: r['call_started_at'] as int,
+            quote: _firstTurn(pa.callId, pa.turnFrom) ?? pa.textOriginal,
+            tStartMs: pa.tStartMs,
+          );
+        }(),
+    ];
+  }
+
+  String? _firstTurn(int callId, int idx) {
+    final rows = memory.db.select('SELECT text_original FROM turn WHERE call_id = ? AND idx = ?', [callId, idx]);
+    return rows.isEmpty ? null : rows.first['text_original'] as String;
+  }
+
+  /// People whose name, role, org or aliases match (the fast path).
+  List<PersonRow> searchPeople(String query, {int limit = 5}) {
+    if (!memory.info.fts5) {
+      final ids = likeSearch(
+        memory.db,
+        table: 'person_fts',
+        columns: personLikeColumns,
+        texts: [query],
+        limit: limit,
+      );
+      if (ids.isEmpty) return const [];
+      final rows = memory.db.select(
+        'SELECT $_personCols FROM person p WHERE p.id IN (SELECT value FROM json_each(?))',
+        [jsonEncode(ids)],
+      );
+      final byId = {for (final r in rows) r['p_id'] as int: r};
+      return [for (final id in ids) if (byId[id] case final r?) _person(r)];
+    }
+    final match = ftsQuery(query);
+    if (match == null) return const [];
+    final rows = memory.db.select(
+      '''
+      SELECT $_personCols FROM person_fts f JOIN person p ON p.id = f.rowid
+      WHERE person_fts MATCH ? ORDER BY bm25(person_fts) LIMIT ?''',
+      [match, limit],
+    );
+    return [for (final r in rows) _person(r)];
+  }
+
+  /// Turns user words into a safe FTS5 query: quoted terms joined by OR.
+  static String? ftsQuery(String q) {
+    final terms = RegExp(
+      r'[\p{L}\p{N}]+',
+      unicode: true,
+    ).allMatches(q.toLowerCase()).map((m) => m.group(0)!).where((t) => t.length > 1 && !_stop.contains(t)).toSet();
+    if (terms.isEmpty) return null;
+    return terms.map((t) => '"$t"').join(' OR ');
+  }
+
+  static const _stop = {
+    'the',
+    'what',
+    'did',
+    'do',
+    'does',
+    'is',
+    'are',
+    'was',
+    'a',
+    'an',
+    'of',
+    'to',
+    'me',
+    'my',
+    'i',
+    'who',
+    'how',
+    'much',
+    'for',
+    'and',
+    'in',
+    'on',
+  };
+
+  String? getMeta(String key) => memory.getMeta(key);
+
+  // ---------------------------------------------------------------- writes
+
+  /// Confirms the Task for a Promise the User owes (draft -> confirmed).
+  void confirmTask(int promiseId, {required bool toCalendar}) {
+    memory.transaction(() {
+      final rows = memory.db.select('SELECT what, due_at, owed_by FROM promise WHERE id = ?', [promiseId]);
+      if (rows.isEmpty || rows.first['owed_by'] != 'user') return;
+      // The core's confirm: lifts a Possible one, runs the Task rules, and
+      // refreshes the Caller brief.
+      _core.promises.confirm(promiseId);
+      memory.db.execute(
+        '''INSERT INTO task(promise_id, title, due_at, state, target) VALUES (?, ?, ?, 'confirmed', ?)
+           ON CONFLICT(promise_id) DO UPDATE SET state = 'confirmed', target = excluded.target''',
+        [promiseId, rows.first['what'], rows.first['due_at'], toCalendar ? 'calendar' : 'local'],
+      );
+    });
+  }
+
+  /// "Yes, this was agreed" on a Possible Promise the Other party owes: it
+  /// moves to "Owed to you". (One the User owes goes through [confirmTask].)
+  void confirmPromise(int promiseId) => _core.promises.confirm(promiseId);
+
+  /// The home-screen widget's counts and next three, after a User action.
+  Future<void> refreshWidget(WidgetRefresher widget) => _core.promises.refreshWidget(widget);
+
+  /// The User opened the calendar composer for this Task's Event.
+  void markTaskOnCalendar(int taskId) {
+    memory.db.execute(
+      "UPDATE task SET target = 'calendar', state = CASE WHEN state = 'done' THEN state ELSE 'confirmed' END WHERE id = ?",
+      [taskId],
+    );
+  }
+
+  /// Each Task's state before its Promise was marked done, so "Undo"
+  /// restores it. Process-wide: the repo is rebuilt on every refresh.
+  static final _taskStateBeforeDone = <int, String>{};
+
+  void setPromiseStatus(int promiseId, String status) {
+    memory.transaction(() {
+      final task = memory.db.select('SELECT state, target, external_ref FROM task WHERE promise_id = ?', [promiseId]);
+      memory.db.execute('UPDATE promise SET status = ? WHERE id = ?', [status, promiseId]);
+      // The Caller brief lists open Promises: rebuild it either way.
+      final owner = memory.db.select('SELECT person_id FROM promise WHERE id = ?', [promiseId]);
+      if (owner.isNotEmpty) _core.refresher.refresh(owner.first['person_id'] as int);
+      if (task.isEmpty) return;
+      final state = task.first['state'] as String;
+      if (status == 'done') {
+        if (state != 'done') _taskStateBeforeDone[promiseId] = state;
+        memory.db.execute("UPDATE task SET state = 'done' WHERE promise_id = ?", [promiseId]);
+      } else if (status == 'open' && state == 'done') {
+        // Undo: back to what it was; else confirmed if it reached the calendar.
+        final restored =
+            _taskStateBeforeDone.remove(promiseId) ??
+            (task.first['external_ref'] != null || task.first['target'] == 'calendar' ? 'confirmed' : 'draft');
+        memory.db.execute('UPDATE task SET state = ? WHERE promise_id = ?', [restored, promiseId]);
+      }
+    });
+  }
+
+  /// "Swap speakers", the core's one update: relabels the turns (also the
+  /// "unknown" ones of a low-confidence Call), flips who owes each Promise,
+  /// clears the review flags, re-runs the Task rules and refreshes the brief.
+  void swapSpeakers(int callId) => _core.promises.swapSpeakers(callId);
+
+  void setPinned(int callId, bool pinned) => _core.calls.setPinned(callId, pinned);
+
+  /// "This was a mistake" (feeds the next calibration).
+  void setTrustMistake(int callId, bool mistake) =>
+      memory.db.execute('UPDATE call SET trust_mistake = ? WHERE id = ?', [mistake ? 1 : 0, callId]);
+
+  void saveRecap(int callId, String text) =>
+      memory.db.execute('UPDATE call SET recap_draft = ? WHERE id = ?', [text, callId]);
+
+  /// A User edit outranks anything inferred. The core's edits also rebuild
+  /// the Caller brief (so the next ring shows the new name), search and the
+  /// profile embedding. Pass only what the User changed: an untouched inferred
+  /// role must stay inferred.
+  /// The User saved this Unsaved person in Contacts: the contact's name
+  /// replaces a guessed one (never a name the User typed).
+  void linkSavedContact(int personId, SavedContactInfo contact) => _core.people.linkSavedContact(personId, contact);
+
+  void editPerson(int personId, {String? name, String? role}) {
+    memory.transaction(() {
+      if (name != null) _core.people.editName(personId, name);
+      if (role != null) _core.people.editRole(personId, role);
+    });
+  }
+
+  /// Erases a Person through the core PersonLifecycle: jobs cancelled,
+  /// audio and Proof-clip files deleted (failures go to a cleanup job),
+  /// cascade delete, deletion cutoff per number, vectors evicted, widget
+  /// refreshed. [DeletionResult.mentionDialerCopies] says the dialer keeps
+  /// its own copies.
+  Future<DeletionResult> deletePerson(int personId) async => (await _lifecycleOrDefault()).deletePerson(personId);
+
+  /// "Mark as Private" later: erases the Person as [deletePerson] does, then
+  /// keeps only the HMAC of each of their numbers and their Saved-contact key.
+  Future<DeletionResult> markPrivate(int personId) async => (await _lifecycleOrDefault()).markPrivate(personId);
+
+  Future<PersonLifecycle> _lifecycleOrDefault() async {
+    final make = _lifecycle;
+    if (make != null) return make();
+    // The labelled sample and tests: a throwaway Private-gate key and a blob
+    // scan (no vectors are cached, so eviction is a no-op).
+    final rnd = Random.secure();
+    final key = Uint8List.fromList(List<int>.generate(32, (_) => rnd.nextInt(256)));
+    return PersonLifecycle(
+      store: MemoryStore(memory, gate: PrivateGate.withKey(memory, key)),
+      files: AudioVault.device,
+      vectors: BlobScanIndex(memory, reason: 'sample store'),
+    );
+  }
+
+  /// People in Memory who are one of these Saved contacts, matched by
+  /// lookup key or by any of their numbers. Used before they become Private,
+  /// so what Memory already has about them can be erased.
+  List<int> personIdsForContacts({Iterable<String> lookupKeys = const [], Iterable<String> numbers = const []}) {
+    final keys = lookupKeys.toSet().toList();
+    final nums = numbers.toSet().toList();
+    final ids = <int>{};
+    if (keys.isNotEmpty) {
+      final marks = List.filled(keys.length, '?').join(',');
+      for (final r in memory.db.select('SELECT id FROM person WHERE contact_lookup_key IN ($marks)', keys)) {
+        ids.add(r['id'] as int);
+      }
+    }
+    if (nums.isNotEmpty) {
+      final marks = List.filled(nums.length, '?').join(',');
+      for (final r in memory.db.select('SELECT DISTINCT person_id FROM person_phone WHERE e164 IN ($marks)', nums)) {
+        ids.add(r['person_id'] as int);
+      }
+    }
+    return ids.toList()..sort();
+  }
+
+  void addPrivateLookupKeys(Iterable<String> keys) {
+    for (final k in keys) {
+      memory.db.execute('INSERT OR IGNORE INTO private_contact(lookup_key) VALUES (?)', [k]);
+    }
+  }
+
+  int addNote({required String body, String? title, int? personId, String kind = 'general'}) {
+    memory.db.execute('INSERT INTO note(person_id, kind, title, body, updated_at) VALUES (?, ?, ?, ?, ?)', [
+      personId,
+      kind,
+      title,
+      body,
+      DateTime.now().millisecondsSinceEpoch,
+    ]);
+    return memory.db.lastInsertRowId;
+  }
+
+  /// Records a Proof clip for one turn through the core: the quote is the
+  /// turn's original words, the Passage and its English rewrite are linked,
+  /// and the clip and its Call are pinned. Cutting the audio file is done by
+  /// the platform layer (file_path null until then).
+  int makeProofClip(int callId, TurnRow turn) =>
+      _core.proofClips.create(callId: callId, tStartMs: turn.tStartMs, tEndMs: turn.tEndMs).id;
+
+  /// Story 80: an unpinned clip goes with its Call's audio after 30 days.
+  /// Unpinning the last pinned clip also unpins a Call that a clip pinned.
+  void setProofClipPinned(int id, bool pinned) => _core.proofClips.setPinned(id, pinned);
+
+  /// The User shared Proof clip [id].
+  void markProofClipShared(int id) => _core.proofClips.markShared(id);
+
+  /// Where the cut audio of Proof clip [id] is stored.
+  bool setProofClipFile(int id, String path, {String? source, int? callId}) {
+    // A Person may have been erased while the platform was cutting audio.
+    memory.db.execute(
+      'UPDATE proof_clip SET file_path = ? WHERE id = ? AND file_path IS NULL '
+      'AND (? IS NULL OR call_id IN (SELECT id FROM call WHERE id = ? AND audio_path = ?))',
+      [path, id, source, callId, source],
+    );
+    return memory.db.updatedRows == 1;
+  }
+
+  /// Debug: VoiceGuard threshold overrides for one model id.
+  static const policyOverrideKey = 'policy_override';
+
+  Map<String, Object?> policyOverrides() => memory.getMetaJson(policyOverrideKey) ?? const {};
+
+  void setPolicyOverride(String modelId, {required double tLo, required double tHi}) {
+    final all = Map<String, Object?>.of(policyOverrides());
+    all[modelId] = {'t_lo': tLo, 't_hi': tHi};
+    memory.setMetaJson(policyOverrideKey, all);
+  }
+
+  void clearPolicyOverride(String modelId) {
+    final all = Map<String, Object?>.of(policyOverrides())..remove(modelId);
+    memory.setMetaJson(policyOverrideKey, all);
+  }
+
+  static Map<String, Object?> _jsonMap(Object? v) {
+    if (v is! String || v.isEmpty) return const {};
+    try {
+      final d = jsonDecode(v);
+      return d is Map ? d.cast<String, Object?>() : const {};
+    } on FormatException {
+      return const {};
+    }
+  }
+}

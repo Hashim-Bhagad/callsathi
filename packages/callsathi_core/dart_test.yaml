@@ -1,0 +1,2 @@
+# At most 2 test files at once: keeps CPU and memory in check on the dev laptop.
+concurrency: 2

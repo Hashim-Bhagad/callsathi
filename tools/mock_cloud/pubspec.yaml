@@ -1,0 +1,6 @@
+name: mock_cloud
+description: Local stand-in for Fireworks and Sarvam, for driving CallSathi on an emulator without API keys.
+publish_to: none
+
+environment:
+  sdk: ^3.9.0

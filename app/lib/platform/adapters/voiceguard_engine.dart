@@ -1,0 +1,177 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:callsathi_core/callsathi_core.dart';
+import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../model_files.dart';
+
+/// [VoiceGuardEngine] over flutter_onnxruntime (ONNX Runtime 1.28), with the
+/// session created from a file path so the 356 MB model is not copied twice.
+///
+/// Providers come from `--dart-define=VOICEGUARD_PROVIDERS=QNN,CPU` (default
+/// `CPU`). [executionProvider] reports the first requested provider that the
+/// runtime lists as available, so the On-phone AI screen never claims the NPU
+/// when the standard AAR (CPU only) is in the APK.
+class OnnxVoiceGuardEngine implements VoiceGuardEngine {
+  OnnxVoiceGuardEngine({
+    OnnxRuntime? runtime,
+    SharedPreferencesAsync? prefs,
+    this.log = const NullLog(),
+    this.skipXlsr = false,
+  }) : _ort = runtime ?? OnnxRuntime(),
+       _prefs = prefs ?? SharedPreferencesAsync();
+
+  static const windowSamples = 64600;
+  static const _providersDefine = String.fromEnvironment('VOICEGUARD_PROVIDERS', defaultValue: 'CPU');
+  static const _tag = 'VoiceGuard';
+
+  final OnnxRuntime _ort;
+  final SharedPreferencesAsync _prefs;
+  final Log log;
+
+  /// Load AASIST-L even when XLS-R is on the phone (XLS-R was too slow).
+  final bool skipXlsr;
+
+  OrtSession? _session;
+  ModelFile? _model;
+  String? _sha256;
+  String _provider = 'CPU';
+  int _windowsSinceFlush = 0;
+  int? lastMs;
+
+  @override
+  String get modelId => _model?.modelId ?? ModelFiles.aasistId;
+
+  @override
+  String? get modelSha256 => _sha256;
+
+  @override
+  String get executionProvider => _provider;
+
+  @override
+  bool get isLoaded => _session != null;
+
+  @override
+  bool get isWeakFallback => _model?.isWeakFallback ?? true;
+
+  @override
+  Future<void> load() async {
+    if (_session != null) return;
+    final model = await ModelFiles.resolve(onWarning: (m) => log.log(_tag, LogLevel.warn, m), skipXlsr: skipXlsr);
+    final requested = _requestedProviders();
+    final available = await _availableProviders();
+    final usable = [
+      for (final p in requested)
+        if (available.contains(p)) p,
+    ];
+    if (usable.isEmpty) usable.add(OrtProvider.CPU);
+    _session = await _ort.createSession(
+      model.path,
+      options: OrtSessionOptions(providers: usable, intraOpNumThreads: 4),
+    );
+    _model = model;
+    _provider = _label(usable.first);
+    _sha256 = await ModelFiles.sha256Of(model.path);
+    log.log(_tag, LogLevel.info, 'loaded ${model.modelId} on $_provider');
+  }
+
+  @override
+  Future<double> infer(Float32List window) async {
+    final session = _session;
+    if (session == null) throw StateError('VoiceGuard is not loaded');
+    if (window.length != windowSamples) throw ArgumentError('window must be $windowSamples samples');
+    final sw = Stopwatch()..start();
+    final input = await OrtValue.fromList(window, [1, windowSamples]);
+    Map<String, OrtValue> outputs = const {};
+    try {
+      outputs = await session.run({session.inputNames.first: input});
+      final out = outputs[session.outputNames.first] ?? outputs.values.first;
+      final values = await out.asFlattenedList();
+      final logit = (values.first as num).toDouble();
+      sw.stop();
+      lastMs = sw.elapsedMilliseconds;
+      await _countWindow();
+      return logit;
+    } finally {
+      await input.dispose();
+      for (final v in outputs.values) {
+        await v.dispose();
+      }
+    }
+  }
+
+  @override
+  Future<void> unload() async {
+    final s = _session;
+    _session = null;
+    if (s != null) await s.close();
+    await _flushCount();
+  }
+
+  // --- Facts for the On-phone AI screen ---
+
+  static const _windowsKeyPrefix = 'voiceguard.windows.';
+  static const _lastCheckKey = 'voiceguard.lastCheck';
+
+  static String _todayKey() {
+    final d = DateTime.now();
+    return '$_windowsKeyPrefix${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+  }
+
+  Future<void> _countWindow() async {
+    _windowsSinceFlush++;
+    if (_windowsSinceFlush >= 10) await _flushCount();
+  }
+
+  Future<void> _flushCount() async {
+    if (_windowsSinceFlush == 0) return;
+    final key = _todayKey();
+    final n = (await _prefs.getInt(key)) ?? 0;
+    await _prefs.setInt(key, n + _windowsSinceFlush);
+    _windowsSinceFlush = 0;
+  }
+
+  static Future<int> windowsToday({SharedPreferencesAsync? prefs}) async =>
+      (await (prefs ?? SharedPreferencesAsync()).getInt(_todayKey())) ?? 0;
+
+  /// Persists the last model check so other engines can show it.
+  static Future<void> saveLastCheck(Map<String, Object?> facts, {SharedPreferencesAsync? prefs}) =>
+      (prefs ?? SharedPreferencesAsync()).setString(_lastCheckKey, jsonEncode(facts));
+
+  static Future<Map<String, Object?>?> lastCheck({SharedPreferencesAsync? prefs}) async {
+    final s = await (prefs ?? SharedPreferencesAsync()).getString(_lastCheckKey);
+    if (s == null) return null;
+    try {
+      return (jsonDecode(s) as Map).cast<String, Object?>();
+    } on FormatException {
+      return null;
+    }
+  }
+
+  // --- Providers ---
+
+  static List<OrtProvider> _requestedProviders() {
+    final out = <OrtProvider>[];
+    for (final raw in _providersDefine.split(',')) {
+      final name = raw.trim().toUpperCase();
+      for (final p in OrtProvider.values) {
+        if (p.name == name) out.add(p);
+      }
+    }
+    return out.isEmpty ? [OrtProvider.CPU] : out;
+  }
+
+  Future<Set<OrtProvider>> _availableProviders() async {
+    try {
+      return (await _ort.getAvailableProviders()).toSet();
+    } on Exception {
+      return {OrtProvider.CPU};
+    }
+  }
+
+  /// The runtime's own provider name. QNN is reported as `QNN`, not
+  /// `QNN_HTP`, until a profile shows the nodes on the HTP backend.
+  static String _label(OrtProvider p) => p.name;
+}

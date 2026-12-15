@@ -1,0 +1,480 @@
+/// Every live side effect requires a current, identified, non-Private session,
+/// and every persistent asynchronous result requires a surviving Call with
+/// the expected identity and revision.
+library;
+
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+import 'dart:math' show Random, min, max;
+import 'dart:typed_data';
+
+import '../../callsathi_core.dart';
+import '../../memory.dart';
+import '../../trust.dart';
+import '../ingest/live_draft.dart' show LiveDraftSummarizer;
+import '../retrieval/pitch_matcher.dart';
+import 'model_lifecycle.dart';
+import 'overlay_throttle.dart';
+import 'ports.dart';
+import 'replay.dart';
+import 'session.dart';
+import 'shield.dart';
+import 'store.dart';
+
+part 'live.dart';
+part 'after_call.dart';
+
+/// One Guard isolate owns one CallBrain. Await start before forwarding events.
+/// The caller retains ownership of Memory, ReplaySandbox and the pipeline.
+final class CallBrain {
+  CallBrain({
+    required MemoryStore memory,
+    required this.scheduler,
+    required this.contacts,
+    required this.callLog,
+    required this.capture,
+    required this.files,
+    required VoiceGuardEngine voiceGuard,
+    required this.realtimeFactory,
+    required this.llm,
+    required this.sms,
+    required OverlaySink overlay,
+    required this.connectivity,
+    required this._settings,
+    this.afterCall,
+    this.liveDraft,
+    this.replay,
+    this.log=const NullLog(),
+  }): _store=BrainStore(memory),
+      _model=ModelLifecycle(voiceGuard,scheduler,log:log),
+      _overlay=OverlayThrottle(overlay,scheduler,log:log) {
+    if(afterCall!=null && !identical(afterCall!.store,memory)) {
+      throw ArgumentError('The pipeline must share Guard Memory');
+    }
+  }
+
+  final BrainScheduler scheduler;
+  final ContactsSource contacts;
+  final CallLogSource callLog;
+  final CaptureControl capture;
+  final CaptureFiles files;
+  final RealtimeFactory realtimeFactory;
+  final LlmClient llm;
+  final SmsGateway sms;
+  final Connectivity connectivity;
+  final AfterCallPipeline? afterCall;
+
+  /// Writes a draft summary from the live text at hang-up. Off when null.
+  final LiveDraftSummarizer? liveDraft;
+  final ReplaySandbox? replay;
+  final Log log;
+  final BrainStore _store;
+  final ModelLifecycle _model;
+  final OverlayThrottle _overlay;
+  BrainSettings _settings;
+  Clock get _wall=>_store.memory.clock;
+  int get _elapsed=>scheduler.elapsedMs();
+
+  final _states=StreamController<TrustState>.broadcast();
+  final _views=StreamController<LiveCallView>.broadcast();
+  final _ended=StreamController<CallEnded>.broadcast();
+  Stream<TrustState> get trustStates=>_states.stream;
+  Stream<LiveCallView> get liveViews=>_views.stream;
+  Stream<CallEnded> get endedCalls=>_ended.stream;
+
+  BrainPhase _phase=BrainPhase.idle;
+  BrainPhase get phase=>_phase;
+  Attempt? _current;
+  String? get token=>_current?.live?.ref.token;
+  int? get audioEpoch=>token==null ? null : _current!.epoch;
+  int? get challengeId=>_current?.live?.challengeId;
+
+  int _generation=0;
+  int? _lastEnd;
+  String? _lastParty;
+  bool _started=false, _disposed=false, _reducing=false;
+  final _pending=Queue<void Function()>();
+  final _shield=ShieldWindows();
+  final _simulated=ShieldWindows();
+  final _closing=<Future<void>>{};
+  Future<void> _mic=Future.value();
+  Future<void>? _scan, _draining;
+  bool _recoverOnIdle=false;
+  final _queuedCaptures=<String>{};
+  bool _rescan=false;
+  StreamSubscription<bool>? _network;
+  void Function()? _cancelTick;
+  int _nextDrain=0;
+
+  /// The loop ticks at 5 Hz while a call is on (the Trust check needs it) and
+  /// at 1 Hz when idle, where it only drains due jobs and tidies OTP-shield
+  /// windows (FINAL_PLAN hours 17-22: idle CPU near zero).
+  static const callTickMs=200, idleTickMs=1000;
+  bool _tickIdle=false;
+
+  Future<void> start({PhoneSnapshot? currentPhoneState}) async {
+    if(_started || _disposed) throw StateError('Guard already started or disposed');
+    final now=_wall.nowMs();
+    final active=currentPhoneState?.active ?? (_store.m.getMeta(BrainStore.activeKey)!=null);
+    _recoverOnIdle=active;
+    if(!active) _store.recover(now,phoneActive:false);
+    _store.memory.jobs.recoverRunning();
+    for(final w in _store.windows(now,_elapsed)) {
+      _shield.add(w);
+    }
+    if(active) {
+      _current=Attempt(now,false,++_generation);
+      _phase=BrainPhase.ambiguous;
+    }
+    _queuedCaptures.addAll(_store.queuedCaptures());
+    await _safe(() async {await files.sweep(keepPaths:_store.referencedCapturePaths());});
+    if(_disposed) return;
+    _started=true;
+    _network=connectivity.changes.listen((online)=>_dispatch((){
+      if(online) {
+        _store.memory.jobs.unparkAll();
+        _nextDrain=0;
+      }
+      final a=_current;
+      if(a!=null && _active(a)) _syncSocket(a);
+    }));
+    _loop();
+    await _safe(reconcileCallLog);
+  }
+
+  void _dispatch(void Function() reduce) {
+    if(!_started || _disposed) return;
+    _pending.add(reduce);
+    if(_reducing) return;
+    _reducing=true;
+    try {
+      while(_pending.isNotEmpty) {
+        final action=_pending.removeFirst();
+        try {
+          action();
+        } catch (e) {
+          // A missing privacy key, unreadable row or failed gate is unsafe.
+          // The type only: an error message could carry a number or quote.
+          log.log('Guard',LogLevel.warn,'Guard input unavailable: ${e.runtimeType}');
+          final a=_current;
+          if(a!=null) _suppress(a,discard:false);
+        }
+      }
+    } finally {
+      _reducing=false;
+    }
+  }
+
+  Future<void> _safe(Future<void> Function() effect) async {
+    try { await effect(); } catch (e) {
+      log.log('Guard',LogLevel.warn,'Guard effect unavailable: ${e.runtimeType}');
+    }
+  }
+
+  void _loop() {
+    _tickIdle=_current==null;
+    _cancelTick=scheduler.schedule(Duration(milliseconds:_tickIdle ? idleTickMs : callTickMs),(){
+      if(_disposed) return;
+      _loop();
+      _dispatch((){
+        _shield.prune(_elapsed);
+        final a=_current;
+        if(a!=null && _active(a)) {
+          final trust=a.live!.trust!;
+          if(_model.available==false) trust.setVoiceGuardAvailable(false);
+          trust.tick();
+        }
+        if(a==null && afterCall!=null && _elapsed>=_nextDrain) {
+          _nextDrain=_elapsed+1000;
+          if(_store.memory.jobs.due().isNotEmpty) unawaited(_safe(drainDueJobs));
+        }
+      });
+    });
+  }
+
+  /// A call began while the loop idled: tick at call speed from now on.
+  void _wakeLoop() {
+    if(!_started || _disposed || !_tickIdle) return;
+    _cancelTick?.call();
+    _loop();
+  }
+
+  bool _allowed(Attempt a) {
+    if(_disposed || a!=_current || a.live==null || a.live!.stopped) return false;
+    final live=a.live!;
+    if(_store.isPrivate(a.number!,live.contact) || !live.store.owns(live.ref)) {
+      _suppress(a);
+      return false;
+    }
+    return true;
+  }
+
+  bool _active(Attempt a)=>_phase==BrainPhase.active && _allowed(a);
+
+  /// Pitch mode "Quick answer" (FINAL_PLAN 2.2): the caller's latest words
+  /// and their Person, for the active, non-Private, live-streamed call that
+  /// [token] names. Null for any other call, a replay, pitch mode off, or no
+  /// words yet. The words stay in memory; the caller decides where they go.
+  ({int personId,String question})? quickAnswerQuery(String token) {
+    final a=_current;
+    if(a==null || a.replay || !_settings.pitchMode || a.live?.ref.token!=token || !_active(a)) return null;
+    final live=a.live!;
+    final recent=live.liveText.length<=2 ? live.liveText : live.liveText.sublist(live.liveText.length-2);
+    var question=recent.join(' ').trim();
+    if(question.isEmpty) return null;
+    if(question.length>quickAnswerMaxChars) question=question.substring(question.length-quickAnswerMaxChars);
+    final person=_store.memory.calls.byId(live.ref.call.id)?.personId;
+    if(person==null) return null;
+    return (personId:person,question:question);
+  }
+
+  /// The real (not replayed) call behind [token] and its Person: where a
+  /// detail chip the User saves from the overlay goes.
+  ({int callId,int personId})? liveCallFor(String token) {
+    final a=_current;
+    if(a==null || a.replay || a.live?.ref.token!=token) return null;
+    final id=a.live!.ref.call.id;
+    final person=_store.memory.calls.byId(id)?.personId;
+    return person==null ? null : (callId:id,personId:person);
+  }
+
+  /// The most of the latest words a Quick answer sends.
+  static const quickAnswerMaxChars=300;
+
+  void onCallEvent(CallEvent event)=>_dispatch(()=>_phone(event));
+
+  void _phone(CallEvent e) {
+    final simulated=e.source==CallEventSource.replay;
+    var a=_current;
+    if(simulated && (replay==null || (a!=null && !a.replay))) return;
+    if(!simulated && a!=null && a.replay) {
+      if(e.kind!=CallEventKind.detected && e.kind!=CallEventKind.offHook) return;
+      _hangUp(a,_wall.nowMs());
+      a=null;
+    }
+    if(a==null) {
+      if(e.kind!=CallEventKind.detected && e.kind!=CallEventKind.offHook) return;
+      final end=_lastEnd;
+      if(!simulated && end!=null) {
+        if(e.tsMs<end) return;
+        if(e.source==CallEventSource.screening && e.tsMs==end &&
+            (_lastParty==null || _store.memory.gate.hmacOf(e.e164??'')==_lastParty)) {
+          return;
+        }
+      }
+      a=Attempt(e.tsMs,simulated,++_generation);
+      _current=a;
+      _phase=BrainPhase.identifying;
+      _wakeLoop();
+    }
+    final attempt=a;
+    // A delayed screening callback may precede a numberless OFFHOOK.
+    if(e.tsMs<a.start && !(e.kind==CallEventKind.detected && a.number==null &&
+        a.start-e.tsMs<=_settings.correlationMs && e.tsMs>(_lastEnd??-1))) { return; }
+    if(e.kind==CallEventKind.hungUp) {
+      if(e.tsMs >= (a.offHook??a.start)) _hangUp(a,e.tsMs);
+      return;
+    }
+    if(_phase==BrainPhase.ambiguous || _phase==BrainPhase.suppressed) return;
+    switch(e.kind) {
+      case CallEventKind.detected:
+        final n=normaliseE164(e.e164??'');
+        final changed=a.number!=null && n!=null && n!=a.number;
+        final conflict=a.number!=null && e.direction!=null && a.direction!=e.direction;
+        final freshRing=a.offHook!=null && a.number!=null && e.tsMs>a.offHook! &&
+            (e.source==CallEventSource.phoneState || e.tsMs-a.start>_settings.correlationMs);
+        if(changed || conflict || freshRing) {
+          _ambiguous(a);
+          return;
+        }
+        if(n==null || a.number!=null) return;
+        if(_store.isPrivate(n) || (!simulated && _store.erased(n,a.start))) {
+          _suppress(a);
+          return;
+        }
+        a.number=n;
+        a.direction=e.direction??CallDirection.incoming;
+        if(simulated) {
+          _identified(a,null);
+        } else {
+          unawaited(_lookup(a,n));
+        }
+      case CallEventKind.offHook:
+        if(a.offHook!=null) return;
+        a.offHook=e.tsMs;
+        a.offElapsed=_elapsed;
+        if(a.live!=null) {
+          _activate(a);
+        } else {
+          a.identityTimeout=scheduler.schedule(Duration(milliseconds:_settings.identityWaitMs),()=>_dispatch((){
+            if(_current==attempt && _phase==BrainPhase.identifying) _suppress(attempt);
+          }));
+        }
+      case CallEventKind.speaker:
+        if(e.speakerOn==null || e.tsMs<(a.lastRoute??a.start)) return;
+        a.lastRoute=e.tsMs;
+        if(a.speaker==e.speakerOn) return;
+        a.speaker=e.speakerOn!;
+        if(_active(a)) _route(a);
+      case CallEventKind.hungUp: break;
+    }
+  }
+
+  Future<void> _lookup(Attempt a,String n) async {
+    try {
+      final contact=await contacts.lookupByNumber(n);
+      _dispatch(()=>_identified(a,contact));
+    } catch (_) {
+      _dispatch((){
+        if(a==_current && _phase==BrainPhase.identifying) _suppress(a);
+      });
+    }
+  }
+
+  void _identified(Attempt a,SavedContactInfo? contact) {
+    if(a!=_current || _phase!=BrainPhase.identifying) return;
+    final n=a.number!;
+    if(_store.isPrivate(n,contact)) {
+      _suppress(a);
+      return;
+    }
+    final store=a.replay ? BrainStore(replay!.memory) : _store;
+    final brief=briefForNumber(store.m,n,contact:contact);
+    final random=Random.secure();
+    final token=base64UrlEncode(List.generate(16,(_)=>random.nextInt(256))).replaceAll('=','');
+    final ref=store.open(token,n,a.direction,a.start,contact,a.replay);
+    if(ref==null) {
+      _suppress(a);
+      return;
+    }
+    a.identityTimeout?.call();
+    a.live=LiveSession(store,ref,brief,contact);
+    _phase=BrainPhase.prepared;
+    _model.acquire();
+    if(a.offHook!=null) {
+      _activate(a);
+    } else {
+      _present(a);
+    }
+  }
+
+  void _suppress(Attempt a,{bool discard=true}) {
+    _phase=BrainPhase.suppressed;
+    _stop(a,discard:true);
+    final live=a.live;
+    a.live=null;
+    a.number=null;
+    if(discard && live!=null) live.store.discard(live.ref);
+  }
+
+  void _ambiguous(Attempt a) {
+    _phase=BrainPhase.ambiguous;
+    _stop(a,discard:true);
+    final live=a.live;
+    if(live!=null) live.store.checkpoint(live.ref,ambiguous:true);
+    if(live==null) a.number=null;
+  }
+
+  void onCommand(BrainCommand command)=>_dispatch((){
+    final a=_current;
+    switch(command) {
+      case SettingsChanged():
+        final pitchChanged=_settings.pitchMode!=command.settings.pitchMode;
+        _settings=command.settings;
+        if(pitchChanged && a!=null && !a.replay && _active(a)) {
+          final live=a.live!;
+          live.pitchApplied=live.pitchSequence;
+          live.highlight=null;
+          _syncSocket(a);
+          if(live.socket!=null) _present(a);
+        }
+        return;
+      case PrivacyChanged():
+        // Cascading deletion removes a discovery job before its temporary
+        // file has become call.audio_path. Keep track of that short gap.
+        final kept=_store.referencedCapturePaths();
+        for(final path in _queuedCaptures.difference(kept)) {
+          _track(_removeCapture(path));
+          _queuedCaptures.remove(path);
+        }
+        _shield.removeWhere((w)=>!_store.valid(w.call));
+        if(a!=null && a.live!=null) _allowed(a);
+        if(a!=null && _phase==BrainPhase.identifying && a.number!=null &&
+            (_store.isPrivate(a.number!) || _store.erased(a.number!,a.start))) { _suppress(a); }
+        return;
+      case AppOpened():
+        unawaited(_safe(reconcileCallLog));
+        return;
+      default: break;
+    }
+    if(a==null || !_active(a)) return;
+    final live=a.live!, trust=live.trust!;
+    if(command is StartLiveCheck && command.token==token && a.speaker && trust.liveness?.status!=LivenessStatus.pending) {
+      live.challengeId++;
+      trust.startLiveness(manual:!live.connected);
+    } else if(command is SubmitManualLiveness && command.token==token &&
+        command.challengeId==live.challengeId && trust.liveness?.manual==true) {
+      trust.reportManualLiveness(repeated:command.repeated);
+    } else if(command is CheckWhatTheyAreSaying && command.token==token && _settings.allowSavedOptIn && !live.unsaved) {
+      live.optedIn=true;
+      trust.enableSavedStreaming();
+      _syncSocket(a);
+    }
+  });
+
+  /// Feed a WAV at 100 ms cadence through the same tagged PCM entry point.
+  /// A real telephone edge cancels the next chunk and owns the mic.
+  void replayWav(Uint8List wav,{required String e164,CallDirection direction=CallDirection.incoming}) {
+    if(!_started || _disposed || replay==null || _current!=null) throw StateError('Replay unavailable');
+    final pcm=replayPcm(wav);
+    const source=CallEventSource.replay;
+    final start=_wall.nowMs();
+    onCallEvent(CallEvent.detected(e164:e164,direction:direction,tsMs:start,source:source));
+    onCallEvent(CallEvent.speaker(on:true,tsMs:start,source:source));
+    onCallEvent(CallEvent.offHook(tsMs:start,source:source));
+    final a=_current!;
+    if(a.live==null) {
+      onCallEvent(CallEvent.hungUp(tsMs:start,source:source));
+      return;
+    }
+    final key=a.live!.ref.token;
+    var pos=0;
+    void step() {
+      if(_disposed || a!=_current) return;
+      if(pos==pcm.length || a.live==null) {
+        onCallEvent(CallEvent.hungUp(tsMs:_wall.nowMs(),source:source));
+        return;
+      }
+      final end=min(pos+3200,pcm.length);
+      onPcm(Uint8List.sublistView(pcm,pos,end),token:key,audioEpoch:a.epoch,capturedAtMs:start+pos~/32);
+      final delay=Duration(milliseconds:((end-pos)/32).ceil());
+      pos=end;
+      a.replayTimer=scheduler.schedule(delay,step);
+    }
+    step();
+  }
+
+  /// Service destruction is not evidence of hang-up. Leave the durable
+  /// checkpoint for recovery, but revoke every live resource immediately.
+  Future<void> dispose() async {
+    if(_disposed) return;
+    _disposed=true;
+    _cancelTick?.call();
+    final a=_current;
+    if(a!=null) _stop(a,discard:true);
+    _current=null;
+    _pending.clear();
+    await _network?.cancel();
+    await Future.wait([_mic,_overlay.idle,_model.dispose(),..._closing]);
+    await _states.close();
+    await _views.close();
+    await _ended.close();
+  }
+
+  void onPcm(Uint8List pcm16le,{required String token,required int audioEpoch,required int capturedAtMs}) =>
+      _dispatch(()=>_pcm(pcm16le,token,audioEpoch,capturedAtMs));
+  void onSms(SmsSignal signal,{bool replay=false})=>_dispatch(()=>_sms(signal,replay));
+  Future<void> reconcileCallLog()=>_reconcile();
+  Future<void> drainDueJobs()=>_draining??=_drain().whenComplete(()=>_draining=null);
+}

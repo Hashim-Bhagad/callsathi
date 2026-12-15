@@ -1,0 +1,32 @@
+name: callsathi_core
+description: >-
+  CallSathi's pure Dart core: the brain (Trust check, OTP shield, call
+  session), Memory (encrypted SQLite, ingestion, retrieval) and the Ask agent.
+  No Flutter or platform dependencies; everything outside enters through ports.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.12.0
+
+dependencies:
+  collection: ^1.19.0
+  crypto: ^3.0.8
+  http: ^1.7.0
+  intl: ^0.20.3
+  langchain_core: 0.5.0
+  langchain_openai: ^0.9.0
+  meta: ^1.16.0
+  openai_dart: ^8.1.0
+  path: ^1.9.0
+  sqlite3: ^3.9.3
+  web_socket_channel: ^3.0.3
+
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.26.0
+
+hooks:
+  user_defines:
+    sqlite3:
+      source: sqlite3mc

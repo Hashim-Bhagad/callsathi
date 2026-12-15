@@ -1,0 +1,108 @@
+import 'dart:async';
+
+import '../../callsathi_core.dart';
+import '../../trust.dart';
+import '../retrieval/pitch_matcher.dart';
+import 'ports.dart';
+import 'store.dart';
+
+enum BrainPhase { idle, identifying, prepared, active, suppressed, ambiguous, closing }
+
+/// A fresh object is the generation guard even before a token may be issued.
+class Attempt {
+  Attempt(this.start, this.replay, this.epoch);
+  final int start;
+  final bool replay;
+  final int epoch;
+  int? offHook;
+  int? offElapsed;
+  int? lastRoute;
+  bool speaker = false;
+  String? number;
+  CallDirection direction=CallDirection.incoming;
+  void Function()? identityTimeout;
+  void Function()? replayTimer;
+  LiveSession? live;
+}
+
+class LiveSession {
+  LiveSession(this.store,this.ref,this.brief,this.contact);
+  final BrainStore store;
+  final LiveRef ref;
+  final CallerBrief brief;
+  final SavedContactInfo? contact;
+  bool get unsaved=>contact==null && !brief.isSavedContact;
+  PartyKind get party=>unsaved ? PartyKind.unsavedPerson : PartyKind.savedContact;
+  TrustSession? trust;
+  VoiceGuardRunner? runner;
+  bool stopped=false;
+  bool capturing=false;
+  bool captureFailed=false;
+  /// The User has call audio off ([CaptureDeclined]): no recording either.
+  bool audioDeclined=false;
+  CaptureSink? sink;
+  int bytes=0;
+  int? nextPcm;
+  int? speakerSince;
+  int speakerMs=0;
+  int challengeId=0;
+  int persisted=0;
+  bool optedIn=false;
+  bool streamed=false;
+  bool heardSpeech=false;
+  bool connected=false;
+  int streamEpoch=0;
+  PitchMatcher? pitch;
+  PitchMatch? highlight;
+  int pitchSequence=0;
+  int pitchApplied=0;
+  double offset=0;
+  final finals = <(double,double,String)>{};
+
+  /// Every final segment of this call in arrival order, for the draft
+  /// summary at hang-up. Memory only; capped at the summarizer's input size.
+  final liveText = <String>[];
+  int liveTextChars = 0;
+  RealtimeTranscriber? socket;
+  final socketSubs=<StreamSubscription<Object?>>[];
+  final subs=<StreamSubscription<Object?>>[];
+
+  void speakerInterval(int elapsed, bool on) {
+    final since=speakerSince;
+    if(since!=null) speakerMs+=elapsed-since;
+    speakerSince=on ? elapsed : null;
+  }
+}
+
+/// Project elapsed time onto epoch milliseconds once, so a wall clock
+/// correction cannot shorten deadlines inside TrustSession.
+class ElapsedClock implements Clock {
+  ElapsedClock(this.scheduler,Clock wall): base=wall.nowMs()-scheduler.elapsedMs();
+  final BrainScheduler scheduler;
+  final int base;
+  @override
+  int nowMs()=>base+scheduler.elapsedMs();
+}
+
+class ClaimedGateway implements SmsGateway {
+  ClaimedGateway(this.live,this.gateway,this.allowed);
+  final LiveSession live;
+  final SmsGateway gateway;
+  final bool Function(String) allowed;
+
+  @override
+  Future<SmsSendResult> send(String toE164,String body) async {
+    if(!allowed(toE164)) return SmsSendResult.failed;
+    final claim=live.store.claim(live.ref,live.store.memory.clock.nowMs());
+    if(claim==null) return SmsSendResult.unknown;
+    // claim() has COMMITted. No await between authorization and dispatch.
+    SmsSendResult result;
+    try {
+      result=await gateway.send(toE164,body);
+    } catch (_) {
+      result=SmsSendResult.unknown;
+    }
+    live.store.completeClaim(live.ref.call,claim,result);
+    return result;
+  }
+}

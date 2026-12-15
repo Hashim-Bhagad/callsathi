@@ -1,0 +1,36 @@
+# Keys and local config: never commit these.
+.env
+*.env
+app/dart_defines.json
+**/key.properties
+**/*.jks
+**/*.keystore
+**/local.properties
+
+# Build output and tool caches.
+**/.dart_tool/
+**/build/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/.gradle/
+**/.kotlin/
+**/.cxx/
+.idea/
+*.iml
+.DS_Store
+*.log
+__pycache__/
+*.pyc
+
+# sqlite-vec for desktop tests: run packages/callsathi_core/tool/fetch_sqlite_vec.sh.
+# The Android copy in app/android/app/src/main/jniLibs is committed.
+packages/callsathi_core/native/
+
+# Videos and recordings go in GitHub Releases, not in git.
+recordings/
+brag-output/
+*.mp4
+*.mov
+*.apk
+*.aab
+**/.work/

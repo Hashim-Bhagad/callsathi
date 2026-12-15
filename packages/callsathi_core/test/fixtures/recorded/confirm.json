@@ -1,0 +1,61 @@
+{
+  "recorded_at": "2026-12-15T08:49:05.020566Z",
+  "model": "accounts/fireworks/models/glm-5p3-flash",
+  "method": "POST",
+  "url": "https://api.fireworks.ai/inference/v1/chat/completions",
+  "request": {
+    "model": "accounts/fireworks/models/glm-5p3-flash",
+    "messages": [
+      {
+        "role": "system",
+        "content_chars": 1112
+      },
+      {
+        "role": "user",
+        "content_chars": 426
+      }
+    ],
+    "max_completion_tokens": 1500,
+    "response_format": {
+      "type": "json_schema",
+      "json_schema_name": "scam_confirmation"
+    },
+    "temperature": 0.0,
+    "reasoning_effort": "low"
+  },
+  "status": 200,
+  "elapsed_ms": 1903,
+  "body": {
+    "id": "chatcmpl-d60344c9",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "{\n\"signals\": [\n{\"category\": \"fake_kyc\", \"quote\": \"Aapka KYC aaj expire ho raha hai, account block ho jayega.\", \"said_by_other_party\": true},\n{\"category\": \"credential_request\", \"quote\": \"Abhi aapke phone pe ek OTP aayega, woh OTP bata dijiye.\", \"said_by_other_party\": true},\n{\"category\": \"credential_request\", \"quote\": \"Main OTP kisi ko nahi batata. Main khud branch jaake baat karunga.\", \"said_by_other_party\": false},\n{\"category\": \"urgency\", \"quote\": \"Aapka KYC aaj expire ho raha hai, account block ho jayega.\", \"said_by_other_party\": true}\n],\n\"claimed_identity\": \"SBI head office\",\n\"chips\": []\n,\n\"money_request\": false\n,\n\"credential_request\": true\n}",
+          "role": "assistant"
+        },
+        "finish_reason": "stop",
+        "logprobs": null,
+        "raw_output": null
+      }
+    ],
+    "created": 1797324546,
+    "model": "accounts/fireworks/models/glm-5p3-flash",
+    "service_tier": null,
+    "system_fingerprint": null,
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 420,
+      "completion_tokens": 197,
+      "total_tokens": 617,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+        "accepted_prediction_tokens": null,
+        "reasoning_tokens": 0,
+        "rejected_prediction_tokens": null
+      }
+    }
+  }
+}

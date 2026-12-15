@@ -1,0 +1,197 @@
+{
+  "recorded_at": "2026-12-15T07:31:01.279509Z",
+  "model": "saaras:v4",
+  "steps": [
+    {
+      "method": "POST",
+      "url": "https://api.sarvam.ai/speech-to-text/job/v1",
+      "request": {
+        "job_parameters": {
+          "model": "saaras:v4",
+          "mode": "codemix",
+          "language_code": "hi-IN",
+          "with_diarization": true,
+          "num_speakers": 2,
+          "keyterms": [
+            "Ramesh",
+            "tiles",
+            "box"
+          ]
+        }
+      },
+      "status": 202,
+      "elapsed_ms": 290,
+      "body": {
+        "job_id": "20261215_c68a85a1-a21b-45f0-a081-bded2e3dc43c",
+        "storage_container_type": "AWS",
+        "job_parameters": {
+          "language_code": "hi-IN",
+          "model": "saaras:v4",
+          "mode": "codemix",
+          "keyterms": [
+            "Ramesh",
+            "tiles",
+            "box"
+          ],
+          "with_timestamps": false,
+          "timestamp_granularity": null,
+          "with_diarization": true,
+          "num_speakers": 2,
+          "input_audio_codec": null
+        },
+        "job_state": "Accepted"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "https://api.sarvam.ai/speech-to-text/job/v1/upload-files",
+      "request": {
+        "job_id": "20261215_c68a85a1-a21b-45f0-a081-bded2e3dc43c",
+        "files": [
+          "call_fixture.wav"
+        ]
+      },
+      "status": 200,
+      "elapsed_ms": 154,
+      "body": {
+        "job_id": "20261215_c68a85a1-a21b-45f0-a081-bded2e3dc43c",
+        "job_state": "Accepted",
+        "upload_urls": {
+          "call_fixture.wav": {
+            "file_url": "https://saas-prod-vistaar-bulk-upload.s3.amazonaws.com/jobs/730d/2026-12-15/SPEECH_TO_TEXT_BULK/c68a85a1-a21b-45f0-a081-bded2e3dc43c/inputs/call_fixture.wav?REDACTED",
+            "file_metadata": null
+          }
+        },
+        "storage_container_type": "AWS"
+      }
+    },
+    {
+      "method": "PUT",
+      "url": "https://saas-prod-vistaar-bulk-upload.s3.amazonaws.com/jobs/730d/2026-12-15/SPEECH_TO_TEXT_BULK/c68a85a1-a21b-45f0-a081-bded2e3dc43c/inputs/call_fixture.wav?REDACTED",
+      "request": {
+        "bytes": 629838,
+        "content_type": "audio/wav"
+      },
+      "status": 200,
+      "elapsed_ms": 185,
+      "body": null
+    },
+    {
+      "method": "POST",
+      "url": "https://api.sarvam.ai/speech-to-text/job/v1/20261215_c68a85a1-a21b-45f0-a081-bded2e3dc43c/start",
+      "request": {},
+      "status": 200,
+      "elapsed_ms": 572,
+      "body": {
+        "job_state": "Pending",
+        "created_at": "2026-12-15T07:31:39.127676+00:00",
+        "updated_at": "2026-12-15T07:31:39.977897+00:00",
+        "job_id": "20261215_c68a85a1-a21b-45f0-a081-bded2e3dc43c",
+        "total_files": 1,
+        "successful_files_count": 0,
+        "failed_files_count": 0,
+        "storage_container_type": "AWS",
+        "error_message": "",
+        "job_details": []
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://api.sarvam.ai/speech-to-text/job/v1/20261215_c68a85a1-a21b-45f0-a081-bded2e3dc43c/status",
+      "request": null,
+      "status": 200,
+      "elapsed_ms": 5548,
+      "body": {
+        "job_state": "Completed",
+        "created_at": "2026-12-15T07:31:39.127676+00:00",
+        "updated_at": "2026-12-15T07:31:42.489035+00:00",
+        "job_id": "20261215_c68a85a1-a21b-45f0-a081-bded2e3dc43c",
+        "total_files": 1,
+        "successful_files_count": 1,
+        "failed_files_count": 0,
+        "storage_container_type": "AWS",
+        "error_message": "",
+        "job_details": [
+          {
+            "inputs": [
+              {
+                "file_name": "call_fixture.wav",
+                "file_id": "0"
+              }
+            ],
+            "outputs": [
+              {
+                "file_name": "0.json",
+                "file_id": "0.json"
+              }
+            ],
+            "state": "Success",
+            "error_message": "",
+            "exception_name": null
+          }
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "url": "https://api.sarvam.ai/speech-to-text/job/v1/download-files",
+      "request": {
+        "job_id": "20261215_c68a85a1-a21b-45f0-a081-bded2e3dc43c",
+        "files": [
+          "0.json"
+        ]
+      },
+      "status": 200,
+      "elapsed_ms": 319,
+      "body": {
+        "job_id": "20261215_c68a85a1-a21b-45f0-a081-bded2e3dc43c",
+        "job_state": "Completed",
+        "download_urls": {
+          "0.json": {
+            "file_url": "https://saas-prod-vistaar-bulk-upload.s3.amazonaws.com/jobs/730d/2026-12-15/SPEECH_TO_TEXT_BULK/c68a85a1-a21b-45f0-a081-bded2e3dc43c/outputs/0.json?REDACTED",
+            "file_metadata": null
+          }
+        },
+        "storage_container_type": "AWS"
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://saas-prod-vistaar-bulk-upload.s3.amazonaws.com/jobs/730d/2026-12-15/SPEECH_TO_TEXT_BULK/c68a85a1-a21b-45f0-a081-bded2e3dc43c/outputs/0.json?REDACTED",
+      "request": null,
+      "status": 200,
+      "elapsed_ms": 71,
+      "body": {
+        "request_id": "20261215_6e58207d-142c-45c9-87c9-d34431ef6fd6",
+        "transcript": "मुझे 20 box चाहिए। ₹450 per box। ठीक है? हाँ, rate ₹450 per box. 20 box का order पक्का। हाँ, कल तक 20 box भेज दूँगा। आप ₹5000 advance भेज देना। हाँ, मैं आज शाम 5000 भेज दूँगा।",
+        "timestamps": null,
+        "diarized_transcript": {
+          "entries": [
+            {
+              "transcript": "मुझे 20 box चाहिए। ₹450 per box। ठीक है?",
+              "start_time_seconds": 0.01,
+              "end_time_seconds": 4.31,
+              "speaker_id": "0"
+            },
+            {
+              "transcript": "हाँ, rate ₹450 per box. 20 box का order पक्का। हाँ, कल तक 20 box भेज दूँगा। आप ₹5000 advance भेज देना।",
+              "start_time_seconds": 4.85,
+              "end_time_seconds": 15.97,
+              "speaker_id": "1"
+            },
+            {
+              "transcript": "हाँ, मैं आज शाम 5000 भेज दूँगा।",
+              "start_time_seconds": 16.71,
+              "end_time_seconds": 19.57,
+              "speaker_id": "0"
+            }
+          ]
+        },
+        "language_code": "hi-IN",
+        "language_probability": null,
+        "audio_hash": "ce0e87c2085fe4f235746f36057b03a3",
+        "audio_mime": "audio/wav"
+      }
+    }
+  ]
+}

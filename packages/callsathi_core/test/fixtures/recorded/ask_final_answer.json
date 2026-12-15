@@ -1,0 +1,68 @@
+{
+  "recorded_at": "2026-12-15T08:49:05.020566Z",
+  "model": "accounts/fireworks/models/deepseek-v4p1-flash",
+  "method": "POST",
+  "url": "https://api.fireworks.ai/inference/v1/chat/completions",
+  "request": {
+    "model": "accounts/fireworks/models/deepseek-v4p1-flash",
+    "messages": [
+      {
+        "role": "system",
+        "content_chars": 2208
+      },
+      {
+        "role": "user",
+        "content_chars": 53
+      },
+      {
+        "role": "assistant",
+        "content_chars": 0,
+        "tool_calls": 2
+      },
+      {
+        "role": "tool",
+        "content_chars": 493
+      },
+      {
+        "role": "tool",
+        "content_chars": 493
+      }
+    ],
+    "temperature": 0.2
+  },
+  "status": 200,
+  "elapsed_ms": 739,
+  "body": {
+    "id": "chatcmpl-564fcb14",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "You agreed on 450 rupees per box for the 20 boxes [[p:88]].",
+          "role": "assistant"
+        },
+        "finish_reason": "stop",
+        "logprobs": null,
+        "raw_output": null
+      }
+    ],
+    "created": 1797324544,
+    "model": "accounts/fireworks/models/deepseek-v4p1-flash",
+    "service_tier": null,
+    "system_fingerprint": null,
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 1079,
+      "completion_tokens": 20,
+      "total_tokens": 1099,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+        "accepted_prediction_tokens": null,
+        "reasoning_tokens": 0,
+        "rejected_prediction_tokens": null
+      }
+    }
+  }
+}

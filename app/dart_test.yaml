@@ -1,0 +1,7 @@
+# At most 2 test files at once: keeps CPU and memory in check on the dev laptop.
+concurrency: 2
+
+tags:
+  # test/screenshots: phone-size images of every main screen.
+  # Generate with: flutter test --update-goldens test/screenshots
+  screenshots: {skip: false}

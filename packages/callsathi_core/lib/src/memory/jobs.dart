@@ -1,0 +1,190 @@
+/// The durable job queue (FINAL_PLAN 2.5): every after-call step is a `job`
+/// row, so a killed Guard or a dead network never loses a Call.
+library;
+
+import 'dart:convert';
+
+import '../ports/ports.dart';
+import 'database.dart';
+import 'models.dart';
+import 'tx.dart';
+
+abstract final class JobKind {
+  static const findRecording = 'find_recording';
+  static const sttSubmit = 'stt_submit';
+  static const sttPoll = 'stt_poll';
+  static const digest = 'digest';
+  static const embed = 'embed';
+  static const embedPerson = 'embed_person';
+  static const embedNote = 'embed_note';
+  static const cleanup = 'cleanup';
+
+  /// Jobs that need the network. They are not attempted while offline.
+  static const remote = {sttSubmit, sttPoll, digest, embed, embedPerson, embedNote};
+}
+
+/// The payload and token returned by the same atomic claim. A previous
+/// due() snapshot may already be stale when another engine reschedules.
+final class JobClaim extends JobRow {
+  JobClaim._(super.row) : token = row['claim_token'] as String, super.fromRow();
+  final String token;
+}
+
+class JobQueue {
+  JobQueue(this._m, this._clock);
+
+  final MemoryDatabase _m;
+  final Clock _clock;
+
+  /// Retries after the 1st, 2nd and 3rd failure. After the 4th failure a remote job
+  /// waits for a Connectivity change ([unparkAll]).
+  static const retryDelays = [Duration(seconds: 30), Duration(minutes: 2), Duration(minutes: 10)];
+
+  /// `next_run_at` of a job waiting for a Connectivity change.
+  static const parkedAt = 8640000000000000;
+
+  int enqueue(String kind, {int? callId, Map<String, Object?>? payload, int? runAtMs}) {
+    final now = _clock.nowMs();
+    _m.db.execute(
+      'INSERT INTO job(kind, call_id, state, attempts, next_run_at, payload_json, created_at) VALUES (?, ?, ?, 0, ?, ?, ?)',
+      [kind, callId, 'queued', runAtMs ?? now, payload == null ? null : jsonEncode(payload), now],
+    );
+    return _m.db.lastInsertRowId;
+  }
+
+  JobRow? byId(int id) {
+    final rows = _m.db.select('SELECT * FROM job WHERE id = ?', [id]);
+    return rows.isEmpty ? null : JobRow.fromRow(rows.first);
+  }
+
+  /// Queued jobs due now, oldest first.
+  List<JobRow> due({Set<String>? skipKinds}) {
+    final rows = _m.db.select(
+        "SELECT * FROM job WHERE state = 'queued' AND next_run_at <= ? ORDER BY next_run_at, id", [_clock.nowMs()]);
+    return [
+      for (final r in rows)
+        if (skipKinds == null || !skipKinds.contains(r['kind'])) JobRow.fromRow(r)
+    ];
+  }
+
+  /// The earliest `next_run_at` of a queued, unparked job (for scheduling a wake-up).
+  int? nextRunAt() {
+    final v = _m.db.select("SELECT min(next_run_at) AS t FROM job WHERE state = 'queued' AND next_run_at < ?",
+        [parkedAt]).first['t'];
+    return v as int?;
+  }
+
+  static const lease = Duration(minutes: 15);
+
+  /// Only claim a still-due job. Return its current payload, never an
+  /// earlier snapshot from the drain's list of candidates.
+  JobClaim? claim(int id, {String? kind}) {
+    final now = _clock.nowMs();
+    final rows = _m.db.select(
+      "UPDATE job SET state = 'running', lease_until = ?, claim_token = hex(randomblob(16)) "
+      "WHERE id = ? AND state = 'queued' AND next_run_at <= ? ${kind == null ? '' : 'AND kind = ?'} RETURNING *",
+      [now + lease.inMilliseconds, id, now, ?kind],
+    );
+    return rows.isEmpty ? null : JobClaim._(rows.single);
+  }
+
+  static const _owned = "id = ? AND state = 'running' AND claim_token = ? AND lease_until > ?";
+
+  bool owns(JobClaim job) => _m.db.select(
+        'SELECT 1 FROM job WHERE $_owned', [job.id, job.token, _clock.nowMs()],
+      ).isNotEmpty;
+
+  bool _update(JobClaim job, String assignments, List<Object?> args) {
+    _m.db.execute('UPDATE job SET $assignments WHERE $_owned', [...args, job.id, job.token, _clock.nowMs()]);
+    return _m.db.updatedRows == 1;
+  }
+
+  bool renew(JobClaim job) => _update(job, 'lease_until = ?', [_clock.nowMs() + lease.inMilliseconds]);
+
+  static const _release = 'lease_until = NULL, claim_token = NULL';
+
+  bool complete(JobClaim job) => _update(job,
+      "state = 'done', last_error = NULL, $_release, payload_json = CASE WHEN kind = 'cleanup' THEN NULL ELSE payload_json END", []);
+
+  /// Runs the job again at [runAtMs] without counting a failure (e.g. polling).
+  bool reschedule(JobClaim job, int runAtMs, {Map<String, Object?>? payload}) => _update(job,
+      "state = 'queued', $_release, next_run_at = ?, payload_json = COALESCE(?, payload_json)",
+      [runAtMs, payload == null ? null : jsonEncode(payload)]);
+
+  bool updatePayload(JobClaim job, Map<String, Object?> payload) =>
+      _update(job, 'payload_json = ?', [jsonEncode(payload)]);
+
+  /// Local file failures keep retrying at the longest delay, even offline.
+  bool fail(JobClaim job, String error, {Map<String, Object?>? payload}) {
+    final delay = job.attempts < retryDelays.length
+        ? retryDelays[job.attempts]
+        : job.kind == JobKind.cleanup ? retryDelays.last : null;
+    final next = delay == null ? parkedAt : _clock.nowMs() + delay.inMilliseconds;
+    return _update(job,
+        "state = 'queued', $_release, attempts = attempts + 1, next_run_at = ?, last_error = ?, "
+        "payload_json = COALESCE(?, payload_json)",
+        [next, _short(error), payload == null ? null : jsonEncode(payload)]);
+  }
+
+  bool failPermanently(JobClaim job, String error) =>
+      _update(job, "state = 'failed', $_release, last_error = ?", [_short(error)]);
+
+  /// After a Connectivity change: every parked job runs now.
+  int unparkAll() {
+    _m.db.execute("UPDATE job SET next_run_at = ? WHERE state = 'queued' AND next_run_at >= ?", [_clock.nowMs(), parkedAt]);
+    return _m.db.updatedRows;
+  }
+
+  /// Jobs left `running` by a killed engine run again. A job whose lease has
+  /// not passed belongs to a live engine (the Guard and WorkManager share the
+  /// queue) and is left alone, so no step runs twice at once.
+  int recoverRunning({String? kind}) {
+    _m.db.execute(
+      "UPDATE job SET state = 'queued', $_release WHERE state = 'running' AND (lease_until IS NULL OR lease_until <= ?) "
+      "${kind == null ? '' : 'AND kind = ?'}",
+      [_clock.nowMs(), ?kind],
+    );
+    return _m.db.updatedRows;
+  }
+
+  int cancelForCall(int callId) {
+    _m.db.execute("UPDATE job SET state = 'cancelled', $_release WHERE call_id = ? AND state IN ('queued','running')", [callId]);
+    return _m.db.updatedRows;
+  }
+
+  /// Cancels every job of a Person's Calls, plus their person-level jobs.
+  int cancelForPerson(int personId) => inTx(_m, () {
+        _m.db.execute(
+          "UPDATE job SET state = 'cancelled', $_release WHERE state IN ('queued','running') AND "
+          '(call_id IN (SELECT id FROM call WHERE person_id = ?) OR '
+          "(kind = 'embed_person' AND json_extract(payload_json, '\$.person_id') = ?))",
+          [personId, personId],
+        );
+        return _m.db.updatedRows;
+      });
+
+  bool hasActive(int callId, {String? kind}) => _m.db.select(
+        "SELECT 1 FROM job WHERE call_id = ? AND state IN ('queued','running') ${kind == null ? '' : 'AND kind = ?'}",
+        [callId, ?kind],
+      ).isNotEmpty;
+
+  /// Deletes finished jobs so the queue table stays small: done and
+  /// cancelled ones after [finishedAfter], failed ones (kept longer for the
+  /// Debug screen) after [failedAfter]. Queued and running jobs are never
+  /// touched. Returns how many rows went.
+  int pruneFinished({Duration finishedAfter = const Duration(days: 14), Duration failedAfter = const Duration(days: 30)}) {
+    final now = _clock.nowMs();
+    _m.db.execute(
+      "DELETE FROM job WHERE (state IN ('done','cancelled') AND created_at < ?) OR (state = 'failed' AND created_at < ?)",
+      [now - finishedAfter.inMilliseconds, now - failedAfter.inMilliseconds],
+    );
+    return _m.db.updatedRows;
+  }
+
+  /// For the Debug screen: the newest [limit] jobs.
+  List<JobRow> recent({int limit = 100}) =>
+      [for (final r in _m.db.select('SELECT * FROM job ORDER BY id DESC LIMIT ?', [limit])) JobRow.fromRow(r)];
+
+  // Never store transcript text in an error: keep the type and a short message.
+  static String _short(String e) => e.length > 300 ? e.substring(0, 300) : e;
+}

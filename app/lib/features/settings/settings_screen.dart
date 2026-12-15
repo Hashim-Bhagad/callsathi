@@ -1,0 +1,415 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'package:callsathi_core/memory.dart' show AskHistory;
+
+import '../../app.dart';
+import '../../data/ask_history.dart';
+import '../../data/memory_repo.dart';
+import '../../data/providers.dart';
+import '../../guard/daily_digest_job.dart' show dailyDigestSettingProvider;
+import '../../platform/locked_audio.dart';
+import '../../platform/platform_api.dart';
+import '../../router/router.dart';
+import '../../theme/theme.dart';
+import '../../theme/tokens.dart';
+import '../../ui/common.dart';
+import '../memory/ask_controller.dart' show askControllerProvider;
+import '../onboarding/onboarding_screen.dart';
+import 'permissions_list.dart';
+
+final protectionRunningProvider = StreamProvider<bool>((ref) => ref.watch(platformApiProvider).protectionRunning);
+
+class SettingsScreen extends ConsumerWidget {
+  const SettingsScreen({super.key});
+
+  Future<void> _sheet(BuildContext context, Widget child) => showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (ctx) => SizedBox(height: MediaQuery.sizeOf(ctx).height * 0.8, child: child),
+  );
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final profile = ref.watch(profileProvider);
+    final running = ref.watch(protectionRunningProvider).value ?? false;
+    final calls = ref.watch(callsProvider(CallFilter.all));
+    final withAudio = calls.where((c) => c.hasAudio).length;
+    final pinned = calls.where((c) => c.pinned).length;
+    final api = ref.read(platformApiProvider);
+    final t = Theme.of(context).textTheme;
+
+    Widget section(String title, List<Widget> tiles) => Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(padding: const EdgeInsets.only(left: 4, bottom: 8), child: Eyebrow(title)),
+          Card(
+            child: Column(
+              children: [
+                for (final (i, tile) in tiles.indexed) ...[if (i > 0) const Divider(), tile],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Settings')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
+        children: [
+          section('Call protection', [
+            SwitchListTile(
+              key: const Key('protectionSwitch'),
+              value: running,
+              secondary: Icon(
+                running ? Icons.shield : Icons.shield_outlined,
+                color: running ? Palette.paper : Palette.grey500,
+              ),
+              title: const Text('Call protection'),
+              subtitle: Text(running ? 'On. Trust checks run on calls.' : 'Off. Calls are not checked.'),
+              onChanged: (v) async {
+                var ok = true;
+                try {
+                  if (v) {
+                    ok = await api.startProtection();
+                  } else {
+                    await api.stopProtection();
+                  }
+                } on Object {
+                  ok = false;
+                }
+                ref.invalidate(protectionRunningProvider);
+                if (!ok && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        "Call protection didn't start. Allow the Microphone in Permissions, then try again.",
+                      ),
+                    ),
+                  );
+                }
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.checklist),
+              title: const Text('Permissions'),
+              subtitle: const Text('Live status of everything CallSathi needs'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _sheet(
+                context,
+                _SheetBody(
+                  title: 'Permissions',
+                  // Sending SMS matters only with an Emergency contact.
+                  child: PermissionsList(
+                    exclude: profile.emergencyE164 == null ? const {PermissionItem.smsSend} : const {},
+                  ),
+                ),
+              ),
+            ),
+          ]),
+          section('Privacy', [
+            ListTile(
+              leading: const Icon(Icons.shield_outlined),
+              title: const Text('Private people'),
+              subtitle: Text(
+                profile.privateKeys.isEmpty
+                    ? 'None chosen. Calls with people you add never enter Memory.'
+                    : '${profile.privateKeys.length} ${profile.privateKeys.length == 1 ? 'person' : 'people'}. Their calls never enter Memory.',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _sheet(
+                context,
+                PrivatePeoplePicker(
+                  builder: (ctx, list, save) => _SheetBody(
+                    title: 'Private people',
+                    action: TextButton(
+                      onPressed: () async {
+                        if (!await save()) return;
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        if (context.mounted) _saved(context, 'Private people saved');
+                      },
+                      child: const Text('Save'),
+                    ),
+                    child: list,
+                  ),
+                ),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.sos_outlined),
+              title: const Text('Emergency contact'),
+              subtitle: Text(
+                profile.emergencyName == null
+                    ? 'Optional. None chosen.'
+                    : '${profile.emergencyName} gets an SMS only on Likely scam',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _sheet(
+                context,
+                EmergencyContactPicker(
+                  builder: (ctx, list, save, hasChoice) => _SheetBody(
+                    title: 'Emergency contact',
+                    action: TextButton(
+                      onPressed: hasChoice
+                          ? () async {
+                              final smsOk = await save();
+                              if (ctx.mounted) Navigator.pop(ctx);
+                              if (context.mounted) {
+                                _saved(
+                                  context,
+                                  smsOk
+                                      ? 'Emergency contact saved'
+                                      : "Saved, but sending SMS is off, so CallSathi can't text them. "
+                                            'Allow Send SMS in Permissions.',
+                                );
+                              }
+                            }
+                          : null,
+                      child: const Text('Save'),
+                    ),
+                    footer: profile.emergencyName == null
+                        ? null
+                        : TextButton(
+                            onPressed: () async {
+                              await ref.read(profileProvider.notifier).setEmergencyContact(null, null);
+                              if (ctx.mounted) Navigator.pop(ctx);
+                            },
+                            child: const Text('Remove Emergency contact'),
+                          ),
+                    child: list,
+                  ),
+                ),
+              ),
+            ),
+          ]),
+          section('Recordings', [
+            SwitchListTile(
+              value: profile.recordingOptIn,
+              title: const Text('Use call audio'),
+              subtitle: const Text(
+                'For voice checks during calls and for Memory. Audio goes to Sarvam to be turned into text.',
+              ),
+              onChanged: (v) => ref.read(profileProvider.notifier).setRecordingOptIn(v),
+            ),
+            ListTile(
+              leading: const Icon(Icons.folder_open_outlined),
+              title: const Text('Recording folder'),
+              subtitle: Text(profile.recordingFolder == null ? 'Found automatically' : 'Folder chosen'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () async {
+                final uri = await api.pickRecordingsFolder();
+                if (uri != null) await ref.read(profileProvider.notifier).setRecordingFolder(uri);
+              },
+            ),
+          ]),
+          section('During calls', [
+            SwitchListTile(
+              key: const Key('pitchModeSwitch'),
+              value: profile.pitchMode,
+              title: const Text('Pitch mode'),
+              subtitle: const Text(
+                'Shows the part of your pitch Notes that fits what the caller says. The call goes to Sarvam for live text while it lasts.',
+              ),
+              onChanged: (v) => ref.read(profileProvider.notifier).setPitchMode(v),
+            ),
+          ]),
+          section('Reminders', [
+            SwitchListTile(
+              key: const Key('dailyDigestSwitch'),
+              value: ref.watch(dailyDigestSettingProvider).value ?? true,
+              title: const Text('Daily digest at 8 pm'),
+              subtitle: const Text('Who called, what you owe and what is due. None on quiet days.'),
+              onChanged: (v) => ref.read(dailyDigestSettingProvider.notifier).set(v),
+            ),
+          ]),
+          section('Storage and retention', [
+            ListTile(
+              leading: const Icon(Icons.auto_delete_outlined),
+              title: const Text('Audio is deleted after 30 days'),
+              subtitle: const Text('Unless the call is pinned. Transcripts and Promises stay.'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.storage_outlined),
+              title: Text('${calls.length} calls in Memory'),
+              subtitle: Text(
+                '$withAudio with audio · $pinned pinned',
+                style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
+              ),
+            ),
+            // Says "encrypted" only when the database reports a cipher.
+            Builder(
+              builder: (context) {
+                final cipher = ref.read(memoryDatabaseProvider).info.cipherVersion;
+                return ListTile(
+                  leading: Icon(cipher == null ? Icons.lock_open_outlined : Icons.lock_outline),
+                  title: Text(cipher == null ? 'Memory is not encrypted' : 'Encrypted on this phone'),
+                  subtitle: Text(
+                    cipher ?? 'The cipher did not load on this phone',
+                    style: cipher == null
+                        ? null
+                        : CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
+                  ),
+                );
+              },
+            ),
+            const _AskHistoryTile(),
+            const _LockedAudioTile(),
+          ]),
+          section('On-phone AI', [
+            ListTile(
+              leading: const Icon(Icons.memory_outlined),
+              title: const Text('On-phone AI'),
+              subtitle: const Text('Model, execution provider and speed'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => context.push(Routes.onPhoneAi),
+            ),
+          ]),
+          GestureDetector(
+            key: const Key('versionLine'),
+            onLongPress: () => context.push(Routes.debug),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Center(child: Text('CallSathi $appVersion', style: t.bodySmall)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Shown only when the phone lost the audio key while recordings sealed
+/// with it were still on disk (see `platform/locked_audio.dart`).
+class _LockedAudioTile extends ConsumerWidget {
+  const _LockedAudioTile();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final locked = ref.watch(lockedAudioFilesProvider).value ?? const <String>[];
+    if (locked.isEmpty) return const SizedBox.shrink();
+    final n = locked.length;
+    return ListTile(
+      key: const Key('lockedAudio'),
+      leading: const Icon(Icons.lock_reset_outlined),
+      title: Text(n == 1 ? '1 recording is locked' : '$n recordings are locked'),
+      subtitle: const Text('This phone lost the key that opens them, so they cannot be played.'),
+      trailing: TextButton(
+        key: const Key('deleteLockedAudio'),
+        onPressed: () => _delete(context, ref, n),
+        child: const Text('Delete'),
+      ),
+    );
+  }
+
+  Future<void> _delete(BuildContext context, WidgetRef ref, int n) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(n == 1 ? 'Delete 1 locked recording?' : 'Delete $n locked recordings?'),
+        content: const Text('They cannot be opened again. Transcripts and Promises stay.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
+          TextButton(
+            key: const Key('confirmDeleteLockedAudio'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final removed = await ref.read(lockedAudioProvider)?.deleteAll() ?? 0;
+    ref.invalidate(lockedAudioFilesProvider);
+    if (context.mounted) _saved(context, removed == 1 ? 'Deleted 1 locked recording' : 'Deleted $removed locked recordings');
+  }
+}
+
+/// How many Ask questions Memory keeps, and a way to clear them.
+class _AskHistoryTile extends ConsumerWidget {
+  const _AskHistoryTile();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final n = ref.watch(askHistoryCountProvider);
+    return ListTile(
+      key: const Key('askHistoryCount'),
+      leading: const Icon(Icons.history),
+      title: Text(n == 1 ? '1 Ask question saved' : '$n Ask questions saved'),
+      subtitle: const Text('With their answers, encrypted in Memory. The newest 500 are kept.'),
+      trailing: TextButton(
+        key: const Key('clearAskHistory'),
+        onPressed: n == 0 ? null : () => _clear(context, ref, n),
+        child: const Text('Clear'),
+      ),
+    );
+  }
+
+  Future<void> _clear(BuildContext context, WidgetRef ref, int n) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Clear Ask history?'),
+        content: Text(
+          '${n == 1 ? 'The 1 saved question' : 'All $n saved questions'} and ${n == 1 ? 'its answer' : 'their answers'} are deleted. Your calls stay in Memory.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
+          TextButton(
+            key: const Key('confirmClearAskHistory'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Clear'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    ref.read(askHistoryProvider).clear();
+    // The Memory file too, when the screens show the Sample store.
+    try {
+      AskHistory(ref.read(memoryDatabaseProvider)).clear();
+    } on Object {
+      // Memory not open.
+    }
+    ref.read(askHistoryRevisionProvider.notifier).bump();
+    ref.read(askControllerProvider.notifier).historyDeleted();
+    if (context.mounted) _saved(context, 'Ask history cleared');
+  }
+}
+
+void _saved(BuildContext context, String text) =>
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 3)));
+
+/// Title row, a scrolling body and an optional footer, for bottom sheets.
+class _SheetBody extends StatelessWidget {
+  const _SheetBody({required this.title, required this.child, this.action, this.footer});
+  final String title;
+  final Widget child;
+  final Widget? action;
+  final Widget? footer;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(Space.lg, 0, Space.lg, Space.xxl),
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Semantics(header: true, child: Text(title, style: Theme.of(context).textTheme.titleLarge)),
+            ),
+            ?action,
+          ],
+        ),
+        const SizedBox(height: 12),
+        child,
+        ?footer,
+      ],
+    );
+  }
+}

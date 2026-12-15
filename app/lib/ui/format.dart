@@ -1,0 +1,92 @@
+/// Display formatting for dates, offsets, amounts and numbers. Visible copy
+/// only; never log what these produce.
+library;
+
+import 'package:callsathi_core/callsathi_core.dart' show DetailChip, EntityKind;
+import 'package:intl/intl.dart';
+
+import '../data/clock.dart';
+
+final _rupees = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
+final _dayMonth = DateFormat('d MMM');
+final _time = DateFormat('HH:mm');
+final _weekday = DateFormat('EEE d MMM');
+
+/// ₹12,000 from paise.
+String formatPaise(int paise) => _rupees.format(paise / 100);
+
+/// "3 Dec"
+String formatDayMonth(int ms) => _dayMonth.format(DateTime.fromMillisecondsSinceEpoch(ms));
+
+/// What a detail chip shows and saves: the words as said, plus the day a
+/// relative date means ("kal · 16 Dec"), so a saved Note still makes sense
+/// next week.
+String chipLabel(DetailChip c) {
+  final iso = c.valueDate;
+  final d = c.kind == EntityKind.date && iso != null ? DateTime.tryParse(iso) : null;
+  if (d == null) return c.rawText;
+  final day = _dayMonth.format(d);
+  return c.rawText.trim().toLowerCase() == day.toLowerCase() ? c.rawText : '${c.rawText} · $day';
+}
+
+/// "Fri 6 Dec"
+String formatWeekday(int ms) => _weekday.format(DateTime.fromMillisecondsSinceEpoch(ms));
+
+/// "14:05"
+String formatClock(int ms) => _time.format(DateTime.fromMillisecondsSinceEpoch(ms));
+
+/// "Today 14:05", "Yesterday 09:12", "3 Dec 18:40"
+String formatWhen(int ms, {DateTime? now}) {
+  final n = now ?? appNow();
+  final d = DateTime.fromMillisecondsSinceEpoch(ms);
+  final today = DateTime(n.year, n.month, n.day);
+  final day = DateTime(d.year, d.month, d.day);
+  final diff = today.difference(day).inDays;
+  final clock = _time.format(d);
+  if (diff == 0) return 'Today $clock';
+  if (diff == 1) return 'Yesterday $clock';
+  return '${_dayMonth.format(d)} $clock';
+}
+
+/// A due day as people say it: "today", "tomorrow", "yesterday", else
+/// "Fri 18 Dec". Lower case: it follows "Due" or "Was due".
+String formatDueDay(int ms, {DateTime? now}) {
+  final n = now ?? appNow();
+  final d = DateTime.fromMillisecondsSinceEpoch(ms);
+  final diff = DateTime(d.year, d.month, d.day).difference(DateTime(n.year, n.month, n.day)).inDays;
+  return switch (diff) {
+    0 => 'today',
+    1 => 'tomorrow',
+    -1 => 'yesterday',
+    _ => _weekday.format(d),
+  };
+}
+
+/// Offset inside a call: "02:14" (or "1:02:14" past an hour).
+String formatOffset(int ms) {
+  final s = (ms / 1000).floor();
+  final h = s ~/ 3600;
+  final m = (s % 3600) ~/ 60;
+  final sec = s % 60;
+  String two(int v) => v.toString().padLeft(2, '0');
+  return h > 0 ? '$h:${two(m)}:${two(sec)}' : '${two(m)}:${two(sec)}';
+}
+
+/// "4:12" for a duration in seconds.
+String formatDuration(int seconds) {
+  final m = seconds ~/ 60;
+  final s = seconds % 60;
+  return '$m:${s.toString().padLeft(2, '0')}';
+}
+
+/// "+91 90045 21132" for an Indian E.164 number; other numbers unchanged.
+String formatPhone(String e164) {
+  if (e164.startsWith('+91') && e164.length == 13) {
+    return '+91 ${e164.substring(3, 8)} ${e164.substring(8)}';
+  }
+  return e164;
+}
+
+/// "Raju · 3 Dec · 02:14"
+String citationLabel(String personName, int callStartedAtMs, int tStartMs) =>
+    '$personName · ${formatDayMonth(callStartedAtMs)} · ${formatOffset(tStartMs)}';
