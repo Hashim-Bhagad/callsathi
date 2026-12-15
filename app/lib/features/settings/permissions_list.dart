@@ -2,7 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../platform/platform_api.dart';
-import '../calls/calls_screen.dart' show overlayAvailableProvider;
+import '../calls/calls_screen.dart' show overlayMissingProvider;
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/trust.dart' show InfoBanner;
@@ -54,7 +54,8 @@ class _PermissionsListState extends ConsumerState<PermissionsList> with WidgetsB
       if (!mounted) return;
       setState(() => (_statuses = s, _failed = false));
       // The Calls tab shows the Caller brief when the overlay can't.
-      ref.invalidate(overlayAvailableProvider);
+      // overlayAvailableProvider follows it.
+      ref.invalidate(overlayMissingProvider);
     } on Object {
       if (mounted) setState(() => _failed = true);
     }

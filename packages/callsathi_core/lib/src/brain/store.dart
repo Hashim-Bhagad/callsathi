@@ -214,7 +214,12 @@ class BrainStore {
     final call=memory.calls.byId(id)!;
     final ambiguous=m.db.select("SELECT 1 FROM trust_event WHERE call_id=? AND kind='level' "
         "AND json_extract(detail_json,'\$.ambiguous')=1",[id]).isNotEmpty;
-    if(talk<minTalkSeconds || ambiguous) {
+    // Call audio was off for this call: there is no recording to find (M8).
+    final audioOff=m.db.select("SELECT 1 FROM trust_event WHERE call_id=? AND kind='level' "
+        "AND json_extract(detail_json,'\$.audioOff')=1",[id]).isNotEmpty;
+    if(audioOff) {
+      // Leave it as it is.
+    } else if(talk<minTalkSeconds || ambiguous) {
       if(call.ingestState==IngestState.awaitingRecording) {
         for(final job in m.db.select("SELECT payload_json FROM job WHERE call_id=? AND kind=? AND state IN ('queued','running')",
             [id,JobKind.findRecording])) {

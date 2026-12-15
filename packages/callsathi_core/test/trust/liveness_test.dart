@@ -249,7 +249,10 @@ void main() {
       final h = Harness();
       h.windows(humanLogit, 3);
       final v = h.session.startLiveness();
-      h.windows(aiLogit, 2);
+      // A window is 4.04 s of audio ending at atMs: with a 2 s stride, the
+      // windows ending 6 s and 8 s after the tap are the first two that hold
+      // only audio from after it.
+      h.windows(aiLogit, 4);
       h.say('${v.digits.join(' ')} ${v.colourWord}'); // the User reads it out
       h.say('${v.digits.join(' ')} ${v.colourWord}'); // they repeat it
       expect(h.session.liveness!.status, LivenessStatus.failed);

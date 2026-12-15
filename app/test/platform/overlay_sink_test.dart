@@ -79,6 +79,7 @@ void main() {
     await sink.showOtpShield();
     expect(buzzer.count, 2);
 
+    await sink.dismissShield();
     await sink.dismiss();
     token = 'call-2';
     await sink.show(at(TrustLevel.likelyScam));

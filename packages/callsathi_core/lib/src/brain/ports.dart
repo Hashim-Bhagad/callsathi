@@ -83,10 +83,14 @@ typedef RealtimeFactory = RealtimeTranscriber Function();
 /// The phone's state when the Guard starts (after a kill or reboot).
 @immutable
 class PhoneSnapshot {
-  const PhoneSnapshot({required this.offHook, this.ringing = false});
+  const PhoneSnapshot({required this.offHook, this.ringing = false, this.atMs});
   static const idle = PhoneSnapshot(offHook: false);
   final bool offHook;
   final bool ringing;
+
+  /// Wall time the reading was taken. A hang-up the detector buffered while
+  /// the Guard was still starting is at or after it, so it still ends the call.
+  final int? atMs;
   bool get active => offHook || ringing;
 }
 

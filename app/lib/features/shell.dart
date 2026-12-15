@@ -5,7 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../data/providers.dart';
-import 'calls/calls_screen.dart' show overlayAvailableProvider;
+import 'calls/calls_screen.dart' show overlayMissingProvider;
 import 'memory/ask_controller.dart' show askControllerProvider;
 import '../platform/platform_api.dart';
 import '../router/router.dart';
@@ -46,7 +46,8 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
       ref.read(memoryActionsProvider).refresh();
       // Permissions may have changed in system Settings: the Caller brief
       // fallback on Calls reads them again.
-      ref.invalidate(overlayAvailableProvider);
+      // overlayAvailableProvider follows it.
+      ref.invalidate(overlayMissingProvider);
       if (widget.shell.currentIndex == _memoryTab) _askOpened();
       _ensureProtection().whenComplete(_sweepRetention);
       _resyncPrivate();
