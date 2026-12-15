@@ -68,7 +68,7 @@ void main() {
       expect(d.owedToYouCount, 1);
       expect(d.title, 'Today: 5 calls · You owe 2 by tomorrow (1 overdue) · Owed to you 1');
       expect(d.body, [
-        'Called: +919811122233, Anil, Raju (courier) +2 more',
+        'Called: Anil, Raju (courier), Mehta +2 more',
         'You owe Ramesh Tiles (tile supplier): Send the advance (₹5,000) · overdue, 12 Dec',
         'You owe Ramesh Tiles (tile supplier): Confirm 20 boxes · tomorrow',
         'Ramesh Tiles (tile supplier) owes you: Send the tile quote · today',
@@ -93,6 +93,59 @@ void main() {
       final q = quiet.person(name: 'Anil');
       quiet.promise(quiet.call(q, istMs(2026, 12, 10, 9)), q, what: 'Bring samples');
       expect(composeDailyDigest(quiet.m, nowMs: now, utcOffset: ist), isNull);
+    });
+
+    test('Feat M2: a Promise waiting for "Check who owes" is neither listed nor counted', () {
+      final b = Mem();
+      final p = b.person(name: 'Ramesh Tiles');
+      final c = b.call(p, istMs(2026, 12, 10, 11));
+      final unsure = b.promise(c, p, dueAt: istMs(2026, 12, 15, 23, 59));
+      final later = b.promise(c, p, what: 'Bring samples');
+      b.m.db.execute('UPDATE promise SET needs_review = 1 WHERE id IN (?, ?)', [unsure, later]);
+      expect(composeDailyDigest(b.m, nowMs: now, utcOffset: ist), isNull);
+
+      // Once the User confirms who owes it, it is listed.
+      b.m.db.execute('UPDATE promise SET user_confirmed = 1 WHERE id = ?', [unsure]);
+      final d = composeDailyDigest(b.m, nowMs: now, utcOffset: ist)!;
+      expect(d.body, ['You owe Ramesh Tiles: Send the advance · today']);
+      expect(d.laterYouOwe, 0);
+    });
+
+    test('Jobs L4: names follow the widget rule, never a bare number or an unmarked guess', () {
+      final b = Mem();
+      final unsaved = b.person(saved: false);
+      final guessed = b.person(name: 'Raju', saved: false);
+      b.m.db.execute("UPDATE person SET name_evidence = 'self_intro' WHERE id = ?", [guessed]);
+      final unproven = b.person(name: 'Sunil', saved: false);
+      final first = b.call(unsaved, istMs(2026, 12, 15, 9), e164: '+919811122233');
+      final second = b.call(guessed, istMs(2026, 12, 15, 10));
+      b.call(unproven, istMs(2026, 12, 15, 11));
+      b.promise(second, guessed, owedBy: 'other', what: 'Bring the parcel', dueAt: istMs(2026, 12, 16, 23, 59));
+      b.promise(first, unsaved, what: 'Pay the deposit', dueAt: istMs(2026, 12, 16, 23, 59));
+      final d = composeDailyDigest(b.m, nowMs: now, utcOffset: ist)!;
+      expect(d.body, [
+        'Called: Probably: Raju, 2 unsaved people',
+        'You owe Unsaved person: Pay the deposit · tomorrow',
+        'Probably: Raju owes you: Bring the parcel · tomorrow',
+      ]);
+      expect(d.peopleCount, 3);
+      expect(d.body.join(' '), isNot(contains('+91')));
+      expect(d.body.join(' '), isNot(contains('Sunil')));
+    });
+
+    test('Feat L3: a time today that has passed is overdue in both directions', () {
+      final b = Mem();
+      final p = b.person(name: 'Raju');
+      final c = b.call(p, istMs(2026, 12, 15, 9));
+      b.promise(c, p, what: 'Send the photos', dueAt: istMs(2026, 12, 15, 12));
+      b.promise(c, p, owedBy: 'other', what: 'Bring the parcel', dueAt: istMs(2026, 12, 15, 12));
+      final d = composeDailyDigest(b.m, nowMs: now, utcOffset: ist)!;
+      expect(d.overdueCount, 1);
+      expect(d.body, [
+        'Called: Raju',
+        'You owe Raju: Send the photos · overdue, today 12:00',
+        'Raju owes you: Bring the parcel · overdue, today 12:00',
+      ]);
     });
 
     test('a day with no calls but a Promise due still gets a digest', () {

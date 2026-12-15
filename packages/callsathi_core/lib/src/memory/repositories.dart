@@ -536,16 +536,10 @@ class PromiseRepository {
   /// The next three open, firm Promises (both ways) for the widget, soonest first:
   /// "You owe Ramesh: 20 boxes of tiles, Dec 5". Promises waiting for the User
   /// to check who owes them (speakers unsure) are left out, as their Tasks are.
-  List<String> nextThree() {
-    final l = _widgetLists();
-    final all = [...l.youOwe, ...l.owedToYou]
-      ..sort((a, b) {
-        if (a.dueAt == null && b.dueAt == null) return a.id.compareTo(b.id);
-        if (a.dueAt == null) return 1;
-        if (b.dueAt == null) return -1;
-        return a.dueAt!.compareTo(b.dueAt!);
-      });
-    final top = all.take(3).toList();
+  List<String> nextThree() => _widgetLines(_widgetPromises());
+
+  List<String> _widgetLines(List<PromiseRow> rows) {
+    final top = rows.take(3);
     final names = {
       for (final id in {for (final p in top) p.personId})
         if (_s.people.byId(id) case final person?) id: widgetPersonName(person),
@@ -571,34 +565,35 @@ class PromiseRepository {
 
   /// Refreshes the home-screen widget: "You owe 3 · Owed to you 2" and the next three.
   Future<void> refreshWidget(WidgetRefresher widget) {
-    final l = _widgetLists();
-    return widget.refresh(youOwe: l.youOwe.length, owedToYou: l.owedToYou.length, nextThree: nextThree());
+    final rows = _widgetPromises();
+    final mine = rows.where((p) => p.owedBy == OwedBy.user).length;
+    return widget.refresh(youOwe: mine, owedToYou: rows.length - mine, nextThree: _widgetLines(rows));
   }
 
-  /// [openLists] without Promises that need review: who owes them is not
-  /// known yet, so "You owe" or "Owed to you" could be wrong.
-  PromiseLists _widgetLists() {
-    final l = openLists();
-    return PromiseLists(
-      youOwe: [
-        for (final p in l.youOwe)
-          if (!p.needsReview) p,
-      ],
-      owedToYou: [
-        for (final p in l.owedToYou)
-          if (!p.needsReview) p,
-      ],
-      possible: l.possible,
-    );
-  }
+  /// The widget and the daily digest only show firm Promises with a known
+  /// direction from real Calls. The Promises screen can still show Sample
+  /// rows and let the User check who owes a Promise.
+  List<PromiseRow> _widgetPromises() => [
+    for (final r in _m.db.select(
+      'SELECT pr.* FROM promise pr JOIN call c ON c.id = pr.call_id '
+      "WHERE pr.status = 'open' AND (pr.user_confirmed = 1 OR (pr.confidence >= ? AND pr.needs_review = 0)) "
+      'AND c.is_sample = 0 AND c.is_replay = 0 ORDER BY pr.due_at IS NULL, pr.due_at, pr.id',
+      [firmPromiseConfidence],
+    ))
+      PromiseRow.fromRow(r),
+  ];
 
   /// The User confirms a Promise (also lifts a Possible one): Task rules re-run.
   void confirm(int promiseId) =>
       _update(promiseId, 'UPDATE promise SET user_confirmed = 1, needs_review = 0 WHERE id = ?');
 
-  void markDone(int promiseId) => _update(promiseId, "UPDATE promise SET status = 'done' WHERE id = ?");
+  /// Done or cancelled by the User: also marked as the User's, so a later
+  /// digest of the Call keeps the row and never brings it back as open.
+  void markDone(int promiseId) =>
+      _update(promiseId, "UPDATE promise SET status = 'done', user_confirmed = 1 WHERE id = ?");
 
-  void cancel(int promiseId) => _update(promiseId, "UPDATE promise SET status = 'cancelled' WHERE id = ?");
+  void cancel(int promiseId) =>
+      _update(promiseId, "UPDATE promise SET status = 'cancelled', user_confirmed = 1 WHERE id = ?");
 
   void _update(int promiseId, String sql) => _s.tx(() {
     final p = byId(promiseId);

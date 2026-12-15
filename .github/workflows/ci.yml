@@ -3,6 +3,7 @@
 # needs an API key.
 #
 # Each job runs only when files it checks have changed:
+# - Cloud proxy: the Worker.
 # - Core: the core package.
 # - App: the app or the core package.
 # - Android APK, on a pull request: only when the Android host, the Gradle
@@ -41,6 +42,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      cloud_proxy: ${{ steps.filter.outputs.ci == 'true' || steps.filter.outputs.cloud_proxy == 'true' }}
       core: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.ci == 'true' || steps.filter.outputs.core == 'true' }}
       app: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.ci == 'true' || steps.filter.outputs.app == 'true' }}
       android: >-
@@ -56,6 +58,8 @@ jobs:
           filters: |
             ci:
               - '.github/workflows/ci.yml'
+            cloud_proxy:
+              - 'tools/cloud_proxy/**'
             core:
               - 'packages/callsathi_core/**'
             app:
@@ -69,6 +73,26 @@ jobs:
               - 'app/pubspec.lock'
               - 'app/dart_defines.example.json'
               - 'packages/callsathi_core/pubspec.yaml'
+
+  cloud_proxy:
+    name: Cloud proxy (Worker)
+    needs: changes
+    if: needs.changes.outputs.cloud_proxy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: tools/cloud_proxy
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tools/cloud_proxy/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
 
   core:
     name: Core (Dart)
@@ -111,6 +135,8 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
+      - name: Check Worker URLs in a proxy build
+        run: flutter test --dart-define=CLOUD_BASE_URL=https://proxy.example/ test/data/cloud_clients_test.dart
       - name: Keep golden image diffs when a screenshot test fails
         if: failure()
         uses: actions/upload-artifact@v7

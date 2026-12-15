@@ -65,3 +65,7 @@ The User chose `langchain_openai` as the HTTP client, which the decision above a
 - **Two request changes,** both confirmed against the real API on Dec 15:
   - The token cap is sent as `max_completion_tokens`. Fireworks enforced a 16-token cap.
   - An assistant message with tool calls carries `content: ""`. A two-round Ask with parallel tool calls answered.
+
+## Update, Dec 15 2026
+
+Public APKs use a [Cloudflare Worker](../../tools/cloud_proxy/README.md) for Fireworks and Sarvam. The APK carries a revocable app token. Provider keys stay in Worker secrets. The Worker stores only daily request counts per provider.

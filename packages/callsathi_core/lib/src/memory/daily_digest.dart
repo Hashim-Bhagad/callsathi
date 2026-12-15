@@ -12,6 +12,7 @@ import 'package:intl/intl.dart';
 import '../dto/enums.dart';
 import 'database.dart';
 import 'models.dart';
+import 'repositories.dart' show PromiseRepository;
 import 'tasks.dart' show firmPromiseConfidence;
 import 'values.dart';
 
@@ -90,23 +91,34 @@ DailyDigest? composeDailyDigest(MemoryDatabase m, {required int nowMs, required 
 
   // Calls today, newest first, with their Person.
   final calls = m.db.select(
-    'SELECT c.person_id, c.e164, p.* FROM call c JOIN person p ON p.id = c.person_id '
+    'SELECT c.person_id, p.* FROM call c JOIN person p ON p.id = c.person_id '
     'WHERE c.started_at >= ? AND c.started_at < ? AND c.is_sample = 0 AND c.is_replay = 0 '
     'ORDER BY c.started_at DESC, c.id DESC',
     [dayStart, tomorrowStart],
   );
   final names = <String>[];
+  var unnamed = 0;
   final seen = <int>{};
   for (final r in calls) {
     if (!seen.add(r['person_id'] as int)) continue;
-    final p = PersonRow.fromRow(r);
-    names.add(!p.hasShowableName && p.role == null ? r['e164'] as String : p.label);
+    final name = _name(PersonRow.fromRow(r));
+    if (name == _unnamed) {
+      unnamed++;
+    } else {
+      names.add(name);
+    }
   }
+  final people = names.length + unnamed;
+  // Callers without a name go last, on one entry: repeating "Unsaved person"
+  // says nothing and can push real names into "+2 more".
+  if (unnamed > 0) names.add(unnamed == 1 ? _unnamed : '$unnamed unsaved people');
 
-  // Open firm Promises from real Calls, due before the end of tomorrow.
+  // Open firm Promises from real Calls, due before the end of tomorrow. One
+  // that waits for the User to check who owes it (speakers unsure) is left
+  // out, as on the widget: "You owe" could be the wrong way round.
   final rows = m.db.select(
     'SELECT pr.* FROM promise pr JOIN call c ON c.id = pr.call_id '
-    "WHERE pr.status = 'open' AND (pr.confidence >= ? OR pr.user_confirmed = 1) "
+    "WHERE pr.status = 'open' AND (pr.user_confirmed = 1 OR (pr.confidence >= ? AND pr.needs_review = 0)) "
     'AND pr.due_at IS NOT NULL AND pr.due_at < ? AND c.is_sample = 0 AND c.is_replay = 0 '
     'ORDER BY pr.due_at, pr.id',
     [firmPromiseConfidence, tomorrowEnd],
@@ -115,16 +127,17 @@ DailyDigest? composeDailyDigest(MemoryDatabase m, {required int nowMs, required 
   final owedToYou = <DigestPromiseLine>[];
   for (final r in rows) {
     final pr = PromiseRow.fromRow(r);
-    final due = pr.dueAt! < dayStart
+    // A time that was said ("dopahar 12 baje") is overdue once it passes.
+    final due = pr.dueAt! < nowMs
         ? DigestDue.overdue
         : pr.dueAt! < tomorrowStart
             ? DigestDue.today
             : DigestDue.tomorrow;
     final who = _personLabel(m, pr.personId);
     if (pr.owedBy == OwedBy.user) {
-      youOwe.add(DigestPromiseLine(promise: pr, due: due, line: 'You owe $who: ${_what(pr)} · ${_dueText(due, pr.dueAt!, utcOffset)}'));
-    } else if (due != DigestDue.overdue) {
-      owedToYou.add(DigestPromiseLine(promise: pr, due: due, line: '$who owes you: ${_what(pr)} · ${_dueText(due, pr.dueAt!, utcOffset)}'));
+      youOwe.add(DigestPromiseLine(promise: pr, due: due, line: 'You owe $who: ${_what(pr)} · ${_dueText(due, pr.dueAt!, dayStart, utcOffset)}'));
+    } else if (pr.dueAt! >= dayStart) {
+      owedToYou.add(DigestPromiseLine(promise: pr, due: due, line: '$who owes you: ${_what(pr)} · ${_dueText(due, pr.dueAt!, dayStart, utcOffset)}'));
     }
   }
 
@@ -133,7 +146,7 @@ DailyDigest? composeDailyDigest(MemoryDatabase m, {required int nowMs, required 
   // Everything else still open (undated, or due later): counted, not listed.
   final later = m.db.select(
     'SELECT pr.owed_by AS owed_by, COUNT(*) AS n FROM promise pr JOIN call c ON c.id = pr.call_id '
-    "WHERE pr.status = 'open' AND (pr.confidence >= ? OR pr.user_confirmed = 1) "
+    "WHERE pr.status = 'open' AND (pr.user_confirmed = 1 OR (pr.confidence >= ? AND pr.needs_review = 0)) "
     'AND (pr.due_at IS NULL OR pr.due_at >= ?) AND c.is_sample = 0 AND c.is_replay = 0 '
     'GROUP BY pr.owed_by',
     [firmPromiseConfidence, tomorrowEnd],
@@ -159,7 +172,7 @@ DailyDigest? composeDailyDigest(MemoryDatabase m, {required int nowMs, required 
   final body = <String>[
     if (names.isNotEmpty)
       'Called: ${names.take(digestMaxNames).join(', ')}'
-          '${names.length > digestMaxNames ? ' +${names.length - digestMaxNames} more' : ''}',
+          '${names.length > digestMaxNames ? ' +${people - digestMaxNames} more' : ''}',
     ..._capped(youOwe),
     ..._capped(owedToYou),
     if (laterYouOwe + laterOwedToYou > 0)
@@ -173,7 +186,7 @@ DailyDigest? composeDailyDigest(MemoryDatabase m, {required int nowMs, required 
     title: title,
     body: List.unmodifiable(body),
     callCount: callCount,
-    peopleCount: names.length,
+    peopleCount: people,
     youOwe: List.unmodifiable(youOwe),
     owedToYou: List.unmodifiable(owedToYou),
     laterYouOwe: laterYouOwe,
@@ -186,10 +199,22 @@ List<String> _capped(List<DigestPromiseLine> ps) => [
       if (ps.length > digestMaxPromiseLines) '+${ps.length - digestMaxPromiseLines} more',
     ];
 
+/// What [PromiseRepository.widgetPersonName] gives when there is no name.
+const String _unnamed = 'Unsaved person';
+
 String _personLabel(MemoryDatabase m, int personId) {
   final r = m.db.select('SELECT * FROM person WHERE id = ?', [personId]);
-  if (r.isEmpty) return 'Unsaved number';
-  return PersonRow.fromRow(r.first).label;
+  if (r.isEmpty) return _unnamed;
+  return _name(PersonRow.fromRow(r.first));
+}
+
+/// The widget's rule, so both say the same: a Saved contact's name as it is,
+/// an inferred name as "Probably: Raju", "Unsaved person" when there is no
+/// name to show, never the number. A role is added: "Unsaved person (tile
+/// supplier)".
+String _name(PersonRow p) {
+  final n = PromiseRepository.widgetPersonName(p);
+  return p.role == null || p.role!.isEmpty ? n : '$n (${p.role})';
 }
 
 /// The Promise text, with its amount when the text does not already say it.
@@ -199,7 +224,10 @@ String _what(PromiseRow p) {
   return p.what.contains(amount) ? p.what : '${p.what} ($amount)';
 }
 
-String _dueText(DigestDue due, int dueAt, Duration utcOffset) => switch (due) {
+String _dueText(DigestDue due, int dueAt, int dayStart, Duration utcOffset) => switch (due) {
+      // A time today that has passed: "overdue, today 12:00".
+      DigestDue.overdue when dueAt >= dayStart =>
+        'overdue, today ${DateFormat('HH:mm', 'en_US').format(DateTime.fromMillisecondsSinceEpoch(dueAt, isUtc: true).add(utcOffset))}',
       DigestDue.overdue =>
         'overdue, ${DateFormat('d MMM', 'en_US').format(DateTime.fromMillisecondsSinceEpoch(dueAt, isUtc: true).add(utcOffset))}',
       DigestDue.today => 'today',

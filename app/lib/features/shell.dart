@@ -5,11 +5,13 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../data/providers.dart';
+import '../guard/daily_digest_job.dart' show appOpenNotificationsProvider;
 import 'calls/calls_screen.dart' show overlayMissingProvider;
 import 'memory/ask_controller.dart' show askControllerProvider, askPersonProvider;
 import '../platform/platform_api.dart';
 import '../router/router.dart';
 import '../theme/tokens.dart';
+import 'settings/permissions_list.dart';
 
 /// Bottom navigation Calls · Memory · Promises on real glass (the only
 /// in-app blur). Refreshes Memory on resume and restarts call protection
@@ -30,7 +32,7 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
     WidgetsBinding.instance.addPostFrameCallback((_) {
       // After the start, so a Guard that just came up takes the request.
       _ensureProtection().whenComplete(_sweepRetention);
-      _resyncPrivate();
+      _resyncPrivate().whenComplete(_notificationsOnOpen);
     });
   }
 
@@ -50,7 +52,18 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
       ref.invalidate(overlayMissingProvider);
       if (widget.shell.currentIndex == _memoryTab) _askOpened();
       _ensureProtection().whenComplete(_sweepRetention);
-      _resyncPrivate();
+      _resyncPrivate().whenComplete(_notificationsOnOpen);
+    }
+  }
+
+  /// The calls summary gets the right count, and after 20:00 the daily
+  /// digest posts if no background run did (Doze can skip them all).
+  Future<void> _notificationsOnOpen() async {
+    if (!mounted) return;
+    try {
+      await ref.read(appOpenNotificationsProvider)();
+    } on Object {
+      // Best effort; the 15-minute watch tries too.
     }
   }
 
@@ -106,15 +119,62 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
   /// The reboot notification only opens the app; this starts the Guard.
   /// Once the User turned protection off (in Settings, or by finishing
   /// onboarding without it), it stays off until they turn it on again.
+  ///
+  /// When protection was on but cannot start because the Microphone is no
+  /// longer allowed (Android's unused-app auto-revoke, or the User), the
+  /// app explains why and offers the permission list once per outage.
   Future<void> _ensureProtection() async {
     if (!ref.read(profileProvider).onboarded) return;
     try {
       final api = ref.read(platformApiProvider);
-      if (await api.protectionWanted() == false) return;
-      await api.startProtection();
+      final wanted = await api.protectionWanted();
+      if (wanted == false) return;
+      if (await api.startProtection()) {
+        _micNoticeShown = false;
+        return;
+      }
+      if (wanted != true || _micNoticeShown || !mounted) return;
+      final mic = (await api.permissionStatuses())[PermissionItem.microphone];
+      if (!mounted || _micNoticeShown || mic == PermissionStatusView.granted) return;
+      _micNoticeShown = true;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          key: const Key('micMissingSnack'),
+          // It goes by itself: Settings shows the same state.
+          persist: false,
+          duration: const Duration(seconds: 8),
+          content: const Text('Call protection is off. Allow the Microphone in Permissions to turn it back on.'),
+          action: SnackBarAction(label: 'Permissions', onPressed: _showPermissions),
+        ),
+      );
     } on Object {
       // Shown in Settings as "Call protection off"; never block the UI.
     }
+  }
+
+  bool _micNoticeShown = false;
+
+  Future<void> _showPermissions() async {
+    if (!mounted) return;
+    final hasEmergencyContact = ref.read(profileProvider).emergencyE164 != null;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => SizedBox(
+        height: MediaQuery.sizeOf(ctx).height * 0.8,
+        child: ListView(
+          padding: const EdgeInsets.all(Space.lg),
+          children: [
+            Text('Permissions', style: Theme.of(ctx).textTheme.titleLarge),
+            const SizedBox(height: Space.md),
+            PermissionsList(exclude: hasEmergencyContact ? const {} : const {PermissionItem.smsSend}),
+          ],
+        ),
+      ),
+    );
+    // Granting the permission in a dialog need not resume the app.
+    if (mounted) await _ensureProtection();
   }
 
   @override

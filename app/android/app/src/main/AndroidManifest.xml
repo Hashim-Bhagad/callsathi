@@ -137,12 +137,14 @@
              receiver while the Guard runs. another_telephony's manifest
              receiver is left out on purpose (it lost messages, see there). -->
 
-        <!-- After a restart: "Tap to turn on call protection" at once, if it was on. -->
+        <!-- After a restart or an app update: "Tap to turn on call protection"
+             at once, if it was on. MY_PACKAGE_REPLACED goes only to this app. -->
         <receiver
             android:name=".boot.BootReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 

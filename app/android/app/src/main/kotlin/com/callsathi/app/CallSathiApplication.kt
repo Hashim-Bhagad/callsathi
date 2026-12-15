@@ -1,8 +1,13 @@
 package com.callsathi.app
 
+import android.app.Activity
 import android.app.Application
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import com.callsathi.app.a11y.OverlayBridge
 import com.callsathi.app.audio.MicBridge
+import com.callsathi.app.boot.BootReceiver
 import com.callsathi.app.buzz.Buzzer
 import com.callsathi.app.calllog.CallLogReader
 import com.callsathi.app.screening.ScreeningBridge
@@ -29,6 +34,7 @@ class CallSathiApplication : Application() {
         // the main thread, before any worker thread or ORT call reads the
         // environment (setenv is not safe against concurrent getenv).
         VoiceGuardNpu.setDspPath(this)
+        warnIfStartedWithoutUi()
         FlutterForegroundTaskPlugin.addTaskLifecycleListener(object : FlutterForegroundTaskLifecycleListener {
             private var messenger: BinaryMessenger? = null
 
@@ -64,5 +70,37 @@ class CallSathiApplication : Application() {
                 messenger = null
             }
         })
+    }
+
+    /**
+     * A new process may only be handling a screened call or background work,
+     * and then call protection stays off: a microphone service cannot start
+     * from the background. Tell the User within seconds, not at the next
+     * 15-minute watch. When a screen opens, the app turns protection back on
+     * by itself, so there is no notice (and no sound) on every cold start.
+     */
+    private fun warnIfStartedWithoutUi() {
+        var uiOpened = false
+        val screens = object : ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                uiOpened = true
+            }
+
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        }
+        registerActivityLifecycleCallbacks(screens)
+        Handler(Looper.getMainLooper()).postDelayed({
+            unregisterActivityLifecycleCallbacks(screens)
+            if (!uiOpened) BootReceiver.postTurnOnNotice(this)
+        }, NOTICE_DELAY_MS)
+    }
+
+    private companion object {
+        const val NOTICE_DELAY_MS = 5_000L
     }
 }
