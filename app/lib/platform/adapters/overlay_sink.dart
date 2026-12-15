@@ -217,8 +217,10 @@ class OverlayWindowSink implements OverlaySink {
         _window.setMethodCallHandler(null);
         await _window.invokeMethod<void>('closeOverlay');
       } else {
-        await FlutterOverlayWindow.closeOverlay();
+        // Before the await: an open that starts while this call runs must
+        // wait for the old service to go (N3).
         _closing = true;
+        await FlutterOverlayWindow.closeOverlay();
       }
     } on Exception catch (e) {
       _log.log(_tag, LogLevel.warn, 'closeOverlay failed: ${e.runtimeType}');

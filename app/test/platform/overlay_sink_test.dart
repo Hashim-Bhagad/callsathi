@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:callsathi/platform/adapters/buzzer.dart';
 import 'package:callsathi/platform/adapters/overlay_sink.dart';
 import 'package:callsathi_core/callsathi_core.dart';
@@ -36,6 +38,38 @@ void main() {
     final binary = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     binary.setMockMethodCallHandler(channel, null);
     binary.setMockDecodedMessageHandler<Object?>(messenger, null);
+  });
+
+  test('N3 a shield that opens while Dismiss closes the window waits for it', () async {
+    final binary = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var active = false;
+    final closing = Completer<void>();
+    binary.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      switch (call.method) {
+        case 'isOverlayActive':
+          return active;
+        case 'showOverlay':
+          active = true;
+          return true;
+        case 'closeOverlay':
+          await closing.future;
+          // The old service stops a moment after the call returns.
+          Future<void>.delayed(const Duration(milliseconds: 20), () => active = false);
+          return true;
+        default:
+          return true;
+      }
+    });
+    final sink = OverlayWindowSink();
+    await sink.showOtpShield();
+    final dismissing = sink.dismissShield(id: sink.shieldId);
+    final second = sink.showOtpShield();
+    await Future<void>.delayed(Duration.zero);
+    closing.complete();
+    await dismissing;
+    await second;
+    expect(calls.where((c) => c.method == 'showOverlay'), hasLength(2), reason: 'a new window, not the dying one');
   });
 
   Map<Object?, Object?> shown() =>

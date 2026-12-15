@@ -88,7 +88,15 @@ class GuardTaskHandler extends TaskHandler {
           case OverlayActions.otpShieldDismissed:
             final data = msg['data'];
             final id = data is Map ? data[OverlayMsg.shieldId] : null;
-            unawaited(_overlay.dismissShield(id: id is int ? id : null));
+            Future<void> dismiss() => _overlay.dismissShield(id: id is int ? id : null);
+            // Through the brain's overlay queue, so it cannot race a shield
+            // or call view that is opening (N3).
+            final brain = _brain;
+            if (brain != null) {
+              brain.overlayEffect(dismiss);
+            } else {
+              unawaited(dismiss());
+            }
           case OverlayActions.askAboutPerson:
             final data = msg['data'];
             final id = data is Map ? data['personId'] : null;

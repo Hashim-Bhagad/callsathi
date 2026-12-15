@@ -64,6 +64,10 @@ class LiveSession {
   final liveText = <String>[];
   int liveTextChars = 0;
   RealtimeTranscriber? socket;
+
+  /// The transcriber stopped for good (bad key, fatal error): no new socket
+  /// for the rest of this call (L-N3).
+  bool socketFatal=false;
   final socketSubs=<StreamSubscription<Object?>>[];
   final subs=<StreamSubscription<Object?>>[];
 
