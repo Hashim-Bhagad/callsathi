@@ -11,14 +11,16 @@ Dec 15, 2026. This merges two audits; each lists every agreed item with code evi
 | Source | Built | Partial | Missing | Not code | Deferred by decision | Changed by decision | Total |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | SPEC: user stories | 100 | 0 | 0 | 0 | 0 | 0 | 100 |
-| SPEC: implementation decisions | 103 | 4 | 0 | 2 | 3 | 0 | 112 |
+| SPEC: implementation decisions | 105 | 2 | 0 | 2 | 3 | 0 | 112 |
 | SPEC: testing decisions | 19 | 0 | 0 | 2 | 0 | 0 | 21 |
-| FINAL_PLAN | 147 | 1 | 0 | 13 | 6 | 4 | 171 |
+| FINAL_PLAN | 148 | 0 | 0 | 13 | 6 | 4 | 171 |
 | ADRs | 17 | 0 | 0 | 2 | 3 | 1 | 23 |
-| Decision log | 53 | 1 | 0 | 10 | 1 | 12 | 77 |
+| Decision log | 54 | 0 | 0 | 10 | 1 | 12 | 77 |
 
-**SPEC: 222 of 233 built (95%).** Every one of the 100 user stories is built.
-**Plan, ADRs and decision log: 217 of 271 built (80%).** 52 of the 271 are not code, deferred or changed by decision. Of the other 219, 217 are built (99%) and 2 are partial: the NPU, measured but not yet in the app. None is missing.
+**SPEC: 224 of 233 built (96%).** Every one of the 100 user stories is built. The 2 partial items are the loudspeaker thresholds and the phone latency figures; both need a phone.
+**Plan, ADRs and decision log: 219 of 271 built (81%).** 52 of the 271 are not code, deferred or changed by decision. All of the other 219 are built. None is partial or missing.
+
+The NPU items (ID-V-4, ID-P-4, FP-8-8, DL-6) moved from partial to built on Dec 15, when VoiceGuard on the NPU went into the app (PR #5). Like everything else here, it has not run on a phone yet.
 
 The audits found these before today's fixes:
 - SPEC: 214 built, 6 partial, 6 missing.
@@ -50,13 +52,16 @@ Some items appear in more than one source: NPU export, model download, AES-GCM a
 | Fireworks over `langchain_openai` (your choice) | Built by Kiro. Chat goes through `ChatOpenAI` and embeddings through `openai_dart`, the client underneath it. Callers and the ports did not change. A small transport wrapper keeps the old error mapping and stops the SDK's own retries, which would otherwise stretch the Live check past its 4 s budget. Checked against the real API (5 calls, synthetic text): the Live check's confirmation returns full JSON in 1.9 s; a two-round Ask with parallel tool calls answers; embeddings return 768 dimensions; and Fireworks enforces the token cap under its new name `max_completion_tokens`. The Ask, confirm and embedding fixtures were re-recorded with the new client. 21 new tests. |
 | Ask history saved in encrypted Memory (your request) | Built by Kiro. Each Ask question and its guarded answer is saved in a new `ask_turn` table (migration `_v5`, appended) in the encrypted Memory file, with the cited passage and note ids and a SHA-256 prefix of each source instead of its text. No audio is saved. The newest 500 questions are kept. Ask reopens your last conversation if you used it in the last 10 minutes, and follow-ups keep working after a restart. "Past questions" in Ask lists older conversations, and Settings shows the count with "Clear Ask history". Deleting a Person or marking them Private deletes the saved answers about them. A review (Sol) found 8 problems, 1 of them critical: an answer that arrived after you marked a Person Private could still be saved. All 8 are fixed in PR #2, merged into `main` as `d5985c3`. Each saved answer now records which People its sources came from, a late answer is checked again before it is saved or shown, Sample questions can no longer reach the real Memory file, Note sources are matched by their text, and an answer hides any sentence whose source is gone. On GitHub CI, core passes 647 tests and app passes 308. |
 | TD-5: Memory query seam on a seeded encrypted DB | The agent harness can open a SQLCipher file. A cited answer runs through the tools on it. The test also checks that the file is not plain SQLite and that a wrong key is refused (`ctest/agent/agent_test.dart`). |
+| ID-V-4, ID-P-4, FP-8-8, DL-6: VoiceGuard on the NPU (QNN HTP), PR #5 | In the app. The build swaps `onnxruntime-android` for `onnxruntime-android-qnn` 1.29.0 and forces `qnn-runtime` 2.53.0, the first QNN with skels for the iQOO 16's Hexagon v85. A Kotlin host (`voiceguard/VoiceGuardNpu.kt`) loads the compiled FP16 model, an EPContext `model.onnx` plus its 644,726,784-byte `model.bin`, downloaded on Wi-Fi from Hugging Face and pinned by commit and SHA-256. It is on by default on the SM8975. If loading or a window fails, VoiceGuard falls back to the int8 model on the CPU and remembers the failure for that app and system build. Debug can turn the NPU off, or try it on other Snapdragon chips. A review (Neon) found 2 High, 3 Medium and 4 Low problems; all but one Low are fixed. The profile APK grew from 94.4 MB to 109.0 MB with the QNN runtime. 45 + 14 + 11 + 5 + 4 tests. Not run on a phone yet. |
+| Ask history reviews, PRs #7 and #9 | Two more review rounds on saved Ask history (Neon) found 1 High, 3 Medium and 6 Low problems. All are fixed. Saved turns get ids that are never reused. An erase in the middle of an answer is recorded, so the late answer is dropped. A cited sentence is shown only when the Passage it points to still holds the quote. |
+| CI speed, PRs #8 and #10 | Each CI job runs only when its files change. The APK builds on a PR only for Android, pubspec or CI changes, and always on `main`. Gradle downloads and build outputs are cached from `main`. A profile APK build went from about 16 minutes to 6 or 7. Runs on `main` are never cancelled. |
+| Area reviews and fixes, PRs #11 to #15 | Three read-only reviews by Gemini 4 Neon covered the screens (3 Critical, 11 High, 14 Medium, 5 Low), the live call path (8 High, 9 Medium, 6 Low) and the after-call pipeline with Memory (1 Critical, 11 High, 16 Medium, 10 Low). Kiro fixed them in four PRs, plus a follow-up PR that wires the new core calls into the app. Every fix has a test, and many were checked by removing the fix and watching the test fail. The Critical ones: a Note written before the first call was lost (C3, screens); onboarding could trap the User when protection could not start (C1, screens); a failed contact read could wipe the Private people list (C2, screens); and one dialer recording could be attached to two Calls (C1, after-call), fixed with migration `_v6`. Left open on purpose: see "Open after the reviews" below. |
 
 ## Still partial
 
 | Item | What is missing | Needs |
 |---|---|---|
 | ID-T-4, FP-6.5-1: thresholds fitted on our own loudspeaker recordings | Everything up to the fit is built: the mechanism, the Debug override, the CSV export and now the fit tool. Only seed values ship until the Dec 17 calls are recorded. | Recordings on a phone |
-| ID-V-4, ID-P-4, FP-8-8, DL-6: VoiceGuard on the NPU (QNN HTP) | Measured, not yet in the app. On Qualcomm AI Hub's hosted Snapdragon 8 Elite Extreme Gen 6, the iQOO 16's chip, the fixed-shape model compiled to FP16 runs all 1,265 of its layers on the NPU: 60 ms per 4 s window and 139 MB peak with the QAIRT 2.53 build, against 274 ms and 580 MB for the shipping int8 model on the same chip's CPU. On 27 windows (8 AI voices, 17 real people from FLEURS Hindi and LibriSpeech, noise, a tone) it marks all 8 AI voices at 0.8 or above and none of the 17 people at 0.5. It reads about 0.9 logit higher than the fp32 model, so it needs its own fitted thresholds. The iQOO 16's NPU (Hexagon v85) needs QNN 2.52 or newer, so the model was compiled again with QAIRT 2.53; its scores match the 2.51 build. The compiled model (644,726,784 bytes) is on Hugging Face, pinned by commit and SHA-256. Being built: the QNN runtime in the app, the model download and the Kotlin host. | A phone |
 | ID-A-10: p50 and p95 latency | Budgets are in code and laptop benches exist. The fit tool reports VoiceGuard's p50 and p95 per window from the phone's CSV. Nothing is measured on a phone yet. | A phone |
 
 **VoiceGuard int8 reads differently on x86.** On the phone chip's CPU, the int8 model stays close to the fp32 model (largest gap 0.13 in probability; 8 of 8 AI voices at 0.5 or above, 6 of 8 at 0.8). On x86 (Colab, and so the emulator) the same file reads much lower: 4 of 8 AI voices at 0.5, 1 of 8 at 0.8. Fit thresholds only on phone recordings, and do not judge VoiceGuard's accuracy from the emulator. The earlier "int8 catches 13 of 16 clones" figure may have been measured on x86.
@@ -84,6 +89,17 @@ Some items appear in more than one source: NPU export, model download, AES-GCM a
   - Incoming SMS uses our own receiver instead of `another_telephony`. That plugin delivered to the wrong engine. No ADR records this yet.
 - **LangChain.dart:** by your choice today, `langchain_openai` is now the HTTP client for Fireworks, which ADR-0009 allows. LangChain's agents, chains, memory and vector stores are still not used, and neither is LangGraph. The agent loop, tools, retrieval and guardrails stay plain Dart.
 
+## Open after the reviews
+
+These were left as they are on purpose. Each needs a frozen file, a decision or a phone:
+- **Notifications are not cancelled when a Person is erased.** The frozen `Notifier` port has no cancel.
+- **Vector length is not checked** in the frozen `fireworks.dart`, and Notes are not embedded again when the embedding model changes, because `note_section` has no version column.
+- **The 15-minute WorkManager watch** stays as it is, because it also carries the 8 pm digest.
+- **Without Contacts access,** a number newly added to a Private contact is matched only once access returns.
+- **"Audio declined" is not remembered** across a Guard restart. It needs a new column.
+- **Log rotation** is not coordinated across the app and Guard engines.
+- **The home-screen widget's midnight redraw** reuses the stored lines without running Dart. The lines carry their own dates, so nothing on them goes stale.
+
 ## Needs a phone before the Final
 
 - Mic capture during a real call, with the `record` plugin and then with the AudioRecord switch.
@@ -95,13 +111,19 @@ Some items appear in more than one source: NPU export, model download, AES-GCM a
 - Idle CPU (`dumpsys batterystats`).
 - Latency.
 - VoiceGuard calibration on the 20 + 20 loudspeaker set.
-- The model download from Hugging Face over Wi-Fi, with resume.
+- The model download from Hugging Face over Wi-Fi, with resume, for both the int8 model and the 645 MB NPU model.
+- VoiceGuard on the NPU: that the QNN runtime loads on the iQOO 16, the ms per window, whether `libQnnHtpPrepare.so` can be dropped, and battery and heat over a long call. The NPU model also needs its own thresholds: it reads about 0.9 logit higher than fp32.
+- Back on the full-screen OTP shield, and the audio files permission on Android 12 and older.
 - The audio vault: the Keystore-backed key, then playback, Proof clip sharing and the Sarvam upload from a decrypted temporary copy.
 - The Live check's second stage against the real API on a phone, now that the token budget is fixed.
 
 ## Checks run after all of today's changes
 
-GitHub CI on `main` after PR #2 (`d5985c3`): core analyze and 647 tests pass, app analyze and 308 tests pass. The local runs below came before that fix.
+Latest, after the review fixes (PRs #11 to #15):
+- GitHub CI on `main` at `cd0806f`: app analyze and 490 tests pass. Core was not run again because PR #15 changed only the app. At `3fcb14e`, core analyze and 755 tests pass, and no core file changed after it.
+- The profile APK built from `cd0806f` with the demo keys is in the [v0.1.1 pre-release](https://github.com/Hashim-Bhagad/callsathi/releases/tag/v0.1.1): `callsathi-v0.1.1-profile-arm64.apk`, 109,081,509 bytes, SHA-256 starting `f6f3e8244591`. It has not been run on a phone.
+
+Earlier, GitHub CI on `main` after PR #2 (`d5985c3`): core analyze and 647 tests pass, app analyze and 308 tests pass. The local runs below came before that fix.
 
 The second run went from 14:21 to 14:33. It covers the accessibility overlay (ID-F-8), the threshold fit tool and Fireworks over langchain_openai, and ran one check at a time, each in a memory cap. The first run, at 13:30 to 13:51, had 586 core tests, 283 app tests and the APKs `81e7bb3639e5694a` and `cea3b7f6a8fa8af9`.
 - Core: `dart analyze` shows no issues. 623 tests pass.
@@ -118,6 +140,8 @@ The second run went from 14:21 to 14:33. It covers the accessibility overlay (ID
 - `packages/callsathi_core/lib/src/llm/fireworks.dart`, `pubspec.yaml` and `pubspec.lock`: the `langchain_openai` client (Kiro).
 - `packages/callsathi_core/lib/src/ports/ports.dart`: only the comment on `ChatResult.message` (you approved). The comment now says the adapter builds the message and keeps the role, content, tool calls and reasoning fields. The agent still appends it unchanged. Its code did not change.
 - `packages/callsathi_core/lib/src/memory/schema.dart`: migration `_v5` appended for Ask history (your request). `_v1` to `_v4` are unchanged.
+- `packages/callsathi_core/lib/src/memory/schema.dart`: migration `_v6` appended (you approved). It adds `call.recording_uri_hmac` with a unique index, so one recording is never attached to two Calls. `_v1` to `_v5` are unchanged.
+- `packages/callsathi_core/lib/src/memory/database.dart` (you approved). `busy_timeout` is set before the first read. A busy or locked database is no longer reported as a wrong key, which had made the app fall back to Sample. Each migration step reads the version again under the write lock.
 - Earlier sessions also changed `lib/src/testing/fakes.dart` and `lib/src/dto/live.dart`.
 
 ## Pitch mode (the "teleprompter")
