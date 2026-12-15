@@ -10,8 +10,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:callsathi_core/memory.dart' show MemoryStore, TriageItem, digestPromptVersion, rankMissedCalls;
-import 'package:callsathi_core/testing.dart' as fixtures show FakeEmbeddingApi, FakeLlmClient, seedSampleMemory;
+import 'package:callsathi_core/testing.dart' as fixtures show FakeEmbeddingApi, FakeLlmClient, removeSampleMemory, seedSampleMemory;
 
+import '../platform/audio_vault.dart' show AudioVault;
 import '../platform/providers.dart'
     show contactsSourceProvider, privateGateProvider, tryReadPort, vectorIndexProvider, widgetRefresherProvider;
 import 'api_keys.dart';
@@ -165,6 +166,30 @@ class MemoryActions {
     return seeded.callIds.length;
   }
 
+  /// Debug "Remove sample Memory": erases every Sample row the seed added
+  /// (Calls, People, Promises, Notes, vectors, files and their jobs) from the
+  /// real store, and redraws the widget so no Sample Promise stays on it. The
+  /// User's own calls are untouched. Returns the rows removed.
+  Future<int> removeSampleFromMemory() async {
+    final db = _ref.read(memoryDatabaseProvider);
+    final gate = await _ref.read(privateGateProvider.future);
+    final vectors = await _ref.read(vectorIndexProvider.future);
+    WidgetRefresher? widget;
+    try {
+      widget = _ref.read(widgetRefresherProvider);
+    } on Object {
+      widget = null; // Not wired (tests).
+    }
+    final n = await fixtures.removeSampleMemory(
+      MemoryStore(db, gate: gate),
+      vectors: vectors,
+      files: AudioVault.device,
+      widget: widget,
+    );
+    refresh();
+    return n;
+  }
+
   /// The version the Guard's `AfterCallPipeline` stamps on a Call it fully
   /// processed (its `procVersion`, with the default digest model).
   static String guardProcVersion(String embeddingModelId) =>
@@ -248,9 +273,11 @@ class UserProfile {
   /// The keys the core's `UserProfile.load` reads (`language_code`,
   /// `business_terms`), so after-call transcription gets the main language
   /// and spells the business terms right.
+  /// A blank name or business is left out (null), not an empty string, so
+  /// the core's prompts never read "" as a name.
   Map<String, Object?> toJson() => {
-    'name': name,
-    'business': business,
+    'name': name.trim().isEmpty ? null : name.trim(),
+    'business': business.trim().isEmpty ? null : business.trim(),
     'language_code': sarvamLanguageCode(language),
     'business_terms': terms.take(maxTerms).toList(),
   };
@@ -395,18 +422,26 @@ class ProfileNotifier extends Notifier<UserProfile> {
   }
 
   /// Hashes numbers added to a Private Saved contact since it was picked
-  /// (FINAL_PLAN: on app open and when contacts change). Needs Contacts;
-  /// without the contacts port (tests) it does nothing.
+  /// (FINAL_PLAN: on app open and when contacts change), then erases anyone
+  /// already in Memory under one of them, as "Mark as Private" does. Needs
+  /// Contacts; without the contacts port (tests) it does nothing. Returns
+  /// how many People were erased.
   Future<int> resyncPrivateContacts() async {
     final source = tryReadPort(ref, contactsSourceProvider);
     if (source == null) return 0;
-    final gate = await ref.read(privateGateProvider.future);
-    final added = await gate.resyncContacts(source);
-    if (added > 0) {
+    // Read before the await: the notifier may be rebuilt meanwhile.
+    final actions = ref.read(memoryActionsProvider);
+    final lifecycle = await ref.read(personLifecycleProvider.future);
+    int hashed() => lifecycle.store.m.db.select('SELECT count(*) AS n FROM private_number').first['n'] as int;
+    final before = hashed();
+    final erased = await lifecycle.resyncPrivateContacts(source);
+    // Only on a change: this runs on every app open and resume.
+    if (erased > 0 || hashed() != before) {
       ref.invalidate(privateNumberCountProvider);
       GuardService.privacyChanged();
     }
-    return added;
+    if (erased > 0) actions.refresh();
+    return erased;
   }
 
   /// The step onboarding was on when the app last closed.

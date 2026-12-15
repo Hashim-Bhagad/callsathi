@@ -296,6 +296,31 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
                     label: const Text('Seed sample Memory'),
                   ),
                 ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    key: const Key('debugRemoveSample'),
+                    onPressed: () async {
+                      final actions = ref.read(memoryActionsProvider);
+                      int removed;
+                      try {
+                        removed = await actions.removeSampleFromMemory();
+                      } on Object {
+                        if (mounted) _snack("Couldn't remove the sample. Try again.");
+                        return;
+                      }
+                      if (!mounted) return;
+                      _snack(
+                        removed == 0
+                            ? 'There is no sample in Memory.'
+                            : 'Sample removed from Memory. Your own calls are unchanged.',
+                      );
+                    },
+                    icon: const Icon(Icons.delete_outline, size: 18),
+                    label: const Text('Remove sample Memory'),
+                  ),
+                ),
                 const SizedBox(height: 10),
                 Text('Active vector index: ${facts?.vectorIndex ?? 'not reported'}', style: mono),
                 const SizedBox(height: 4),

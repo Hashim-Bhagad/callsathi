@@ -391,4 +391,13 @@ void main() {
     expect(noFtsRepo.searchPassages('vitrified tiles', personId: rajuId), isEmpty);
     expect(noFtsRepo.searchPassages('parcel jaipur', personId: rajuId), isNotEmpty);
   });
+
+  test('a blank name or business reaches the core as null, never an empty string', () {
+    final blank = const UserProfile(name: '  ', business: '').toJson();
+    expect(blank['name'], isNull);
+    expect(blank['business'], isNull);
+    final filled = const UserProfile(name: ' Ramesh ', business: 'Tiles').toJson();
+    expect(filled['name'], 'Ramesh');
+    expect(filled['business'], 'Tiles');
+  });
 }

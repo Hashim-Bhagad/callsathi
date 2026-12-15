@@ -1015,7 +1015,13 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
             },
           );
     } on Object catch (e) {
-      r = ModelCheckResult(modelId: 'aasist-l-indic-v0.1', executionProvider: 'none', msPerWindow: 0, error: '$e');
+      // The exception text is for developers; the step shows plain words.
+      r = ModelCheckResult(
+        modelId: 'aasist-l-indic-v0.1',
+        executionProvider: 'none',
+        msPerWindow: 0,
+        error: 'The check stopped (${e.runtimeType}).',
+      );
     }
     if (mounted) setState(() => (_result = r, _running = false, _download = null));
   }
@@ -1155,7 +1161,8 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
                   const SizedBox(height: 12),
                   _Fact('Model', r.modelId),
                   _Fact('Provider', r.executionProvider),
-                  if (r.sha256 != null) _Fact('SHA-256', '${r.sha256!.substring(0, 16)}…'),
+                  if (r.sha256 case final h? when h.isNotEmpty)
+                    _Fact('SHA-256', h.length > 16 ? '${h.substring(0, 16)}…' : h),
                   const SizedBox(height: 8),
                   Text(onNpu ? 'Runs on the NPU.' : 'Runs on the CPU.', style: Theme.of(context).textTheme.bodyMedium),
                   if (r.xlsrTooSlowMs != null) ...[
@@ -1169,8 +1176,6 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
                   ],
                 ] else ...[
                   Text("The voice model didn't run on this phone.", style: Theme.of(context).textTheme.bodyMedium),
-                  const SizedBox(height: Space.xs),
-                  Text(r.error!, style: CsType.of(context).mono.copyWith(color: Palette.grey500, fontSize: 12)),
                   const SizedBox(height: Space.sm),
                   Text(
                     'Run it again. If it still fails, protection can start, but the voice check will not run.',
