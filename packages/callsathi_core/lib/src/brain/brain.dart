@@ -208,7 +208,9 @@ final class CallBrain {
         // then again when it is due, after a commit, on reconnect, or after
         // idleRecheckMs at most (a wall clock step).
         if(a==null && afterCall!=null && _elapsed>=_nextDrain) {
-          final next=_store.memory.jobs.nextRunAt();
+          // Offline the drain skips remote jobs: a due one must not wake it
+          // every second (Jobs M4). Reconnecting resets _nextDrain.
+          final next=_store.memory.jobs.nextRunAt(skipKinds:connectivity.isOnline ? null : JobKind.remote);
           final now=_wall.nowMs();
           if(next!=null && next<=now) {
             _nextDrain=_elapsed+idleTickMs;

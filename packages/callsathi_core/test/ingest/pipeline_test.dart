@@ -343,7 +343,7 @@ void main() {
       expect(jobs.fail(old, 'retry'), isFalse);
       expect(jobs.failPermanently(old, 'error'), isFalse);
       expect(jobs.updatePayload(old, {'polls': 8}), isFalse);
-      expect(jobs.byId(id)!.attempts, 0);
+      expect(jobs.byId(id)!.attempts, 1, reason: 'the lost lease counts as an attempt (Jobs M3); the stale fail does not');
       expect(jobs.byId(id)!.payload, {'polls': 1});
       expect(jobs.reschedule(current, h.now + 1, payload: {'polls': 2}), isTrue);
       expect(jobs.claim(id), isNull, reason: 'a stale due list must respect the new schedule');
