@@ -89,7 +89,7 @@ void main() {
     expect(find.text('+91 90045 21132'), findsOneWidget);
     expect(find.text('Unsaved person'), findsOneWidget);
     expect(find.text("Asked for your OTP: 'OTP bata dijiye'"), findsWidgets);
-    expect(find.text('Hang up and call back on the official number'), findsOneWidget);
+    expect(find.text('If you need to check, call back on the official number, not this one.'), findsOneWidget);
     // No one-tap call back to the same number and no recap to send them.
     expect(find.text('Call back'), findsNothing);
     expect(find.text('Send on WhatsApp'), findsNothing);
@@ -103,7 +103,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(mistake);
     await tester.pumpAndSettle();
-    expect(find.text('Marked as a mistake'), findsOneWidget);
+    // The call-back step goes once it is a mistake, so the card is shorter.
+    final marked = find.text('Marked as a mistake');
+    await dragUntilFound(tester, marked, find.descendant(of: find.byType(CallDetailScreen), matching: find.byType(Scrollable)).first, dy: 200);
+    expect(marked, findsOneWidget);
+    expect(find.textContaining('call back on the official number'), findsNothing);
     // Marked as a mistake: both come back.
     final page = find.descendant(of: find.byType(CallDetailScreen), matching: find.byType(Scrollable)).first;
     await dragUntilFound(tester, find.text('Send on WhatsApp'), page);

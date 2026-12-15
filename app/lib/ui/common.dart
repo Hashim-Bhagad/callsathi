@@ -149,6 +149,29 @@ class SectionCard extends StatelessWidget {
   }
 }
 
+/// A small "working" mark: a spinner, or with animations off (reduced
+/// motion) a still hourglass, the way [InfoBanner] shows a busy line.
+class BusyMark extends StatelessWidget {
+  const BusyMark({super.key, this.size = 18, this.color, this.semanticsLabel});
+  final double size;
+  final Color? color;
+  final String? semanticsLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final still = MediaQuery.disableAnimationsOf(context);
+    return SizedBox.square(
+      dimension: size,
+      child: still
+          ? Icon(Icons.hourglass_top, size: size, color: color, semanticLabel: semanticsLabel)
+          : Padding(
+              padding: EdgeInsets.all(size / 12),
+              child: CircularProgressIndicator(strokeWidth: 2, color: color, semanticsLabel: semanticsLabel),
+            ),
+    );
+  }
+}
+
 /// The pixel-bar mark, optionally with the word mark.
 class CallSathiLogo extends StatelessWidget {
   const CallSathiLogo({super.key, this.size = 28, this.withWordmark = false});
@@ -157,7 +180,15 @@ class CallSathiLogo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final mark = SvgPicture.asset('assets/logo/callsathi-mark.svg', width: size, height: size, semanticsLabel: 'CallSathi');
+    // Beside the word mark the picture is decoration: TalkBack reads
+    // "CallSathi" once, from the text.
+    final mark = SvgPicture.asset(
+      'assets/logo/callsathi-mark.svg',
+      width: size,
+      height: size,
+      semanticsLabel: withWordmark ? null : 'CallSathi',
+      excludeFromSemantics: withWordmark,
+    );
     if (!withWordmark) return mark;
     return Row(mainAxisSize: MainAxisSize.min, children: [
       mark,
