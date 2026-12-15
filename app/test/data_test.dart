@@ -2,9 +2,11 @@ import 'package:callsathi/data/memory_repo.dart';
 import 'package:callsathi/data/models.dart';
 import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/data/sample_data.dart';
+import 'package:callsathi/features/promises/promise_tile.dart' show calendarDescription, calendarSlot, dueLabel;
 import 'package:callsathi/features/promises/promises_screen.dart';
 import 'package:callsathi/ui/pixel_voice_bars.dart';
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
+import 'package:callsathi_core/memory.dart' show endOfIstDayMs, istDayTimeMs;
 import 'package:callsathi_core/trust.dart' show WindowKind, parseTrustCsv;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -74,6 +76,39 @@ void main() {
     // A fresh repo (the provider rebuilds on refresh) still restores it.
     MemoryRepo(db).setPromiseStatus(mine().id, 'open');
     expect(mine().taskState, 'confirmed');
+  });
+
+  test('Feat M1: Mark done also marks the Promise as the User\'s, so a later digest keeps it', () {
+    final theirs = repo
+        .promises(callId: callId(SampleKeys.ramesh))
+        .firstWhere((p) => p.owedBy == OwedBy.other && !p.isPossible && !p.userConfirmed);
+    repo.setPromiseStatus(theirs.id, 'done');
+    final row = db.db.select('SELECT status, user_confirmed FROM promise WHERE id = ?', [theirs.id]).first;
+    expect(row['status'], 'done');
+    expect(row['user_confirmed'], 1);
+  });
+
+  test('Feat L7: the calendar text never puts "Probably:" mid-sentence', () {
+    final call = DateTime(2026, 12, 3, 10).millisecondsSinceEpoch;
+    expect(calendarDescription('Probably: Raju', call), 'Promised on a call with Raju (not confirmed) on 3 Dec.');
+    expect(calendarDescription('Mehta ji', call), 'Promised to Mehta ji on a call on 3 Dec.');
+  });
+
+  test('Feat L3: the tile shows the words said next to the date, and a time only when one was said', () {
+    final dateOnly = endOfIstDayMs(DateTime.utc(2026, 12, 18));
+    final timed = istDayTimeMs(DateTime.utc(2026, 12, 18), 12 * 60);
+    expect(calendarSlot(timed).start.millisecondsSinceEpoch, timed);
+    expect(calendarSlot(dateOnly).start.hour, 9);
+    final clock = RegExp(r'\d\d:\d\d');
+    final a = dueLabel(dateOnly, 'kal tak', overdue: false);
+    expect(a, startsWith('Due '));
+    expect(a, endsWith(' · "kal tak"'));
+    expect(a, isNot(contains(clock)));
+    final b = dueLabel(timed, 'kal dopahar 12 baje tak', overdue: true);
+    expect(b, startsWith('Was due '));
+    expect(b, contains(clock));
+    expect(b, endsWith(' · "kal dopahar 12 baje tak"'));
+    expect(dueLabel(dateOnly, null, overdue: false), isNot(contains('"')));
   });
 
   test('the calibration CSV labels each real Call\'s trust rows with its mistake mark and keeps no text', () {

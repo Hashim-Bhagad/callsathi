@@ -591,7 +591,7 @@ void main() {
       expect(hits.single.personName, 'Mehta ji');
     });
 
-    test('L1: cancelling removes the Task, and a done or cancelled Promise cannot be confirmed', () {
+    test('L1: cancelling removes the Task, and confirming a Task cannot reopen a closed Promise', () {
       final db = _realMemory();
       addTearDown(db.close);
       final repo = MemoryRepo(db);
@@ -605,6 +605,10 @@ void main() {
 
       final b = _promise(db, callId: 1, personId: 1, what: 'B');
       repo.setPromiseStatus(b, 'done');
+      expect(db.db.select('SELECT user_confirmed FROM promise WHERE id = ?', [b]).single['user_confirmed'], 1);
+      // A Promise closed before Mark done started recording the User's
+      // confirmation must also be left alone by confirmTask.
+      db.db.execute('UPDATE promise SET user_confirmed = 0 WHERE id = ?', [b]);
       repo.confirmTask(b, toCalendar: true);
       expect(db.db.select('SELECT 1 FROM task WHERE promise_id = ?', [b]), isEmpty);
       expect(db.db.select('SELECT user_confirmed FROM promise WHERE id = ?', [b]).single['user_confirmed'], 0);

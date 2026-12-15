@@ -33,10 +33,100 @@ void main() {
       expect(parseAmountPaise('no amount'), isNull);
     });
 
+    test('Feat H1: fraction words, the numbers from 21 to 99, and compounds', () {
+      expect(parseAmountPaise('saadhe teen hazaar'), 350000);
+      expect(parseAmountPaise('sadhe teen hazaar'), 350000);
+      expect(parseAmountPaise('saade paanch sau'), 55000);
+      expect(parseAmountPaise('paune do hazaar'), 175000);
+      expect(parseAmountPaise('sawa do lakh'), 22500000);
+      expect(parseAmountPaise('sava lakh'), 12500000);
+      expect(parseAmountPaise('sava sau'), 12500);
+      expect(parseAmountPaise('paune sau'), 7500);
+      expect(parseAmountPaise('saadhe 3 hazaar'), 350000);
+      expect(parseAmountPaise('ek lakh saath hazaar'), 16000000);
+      expect(parseAmountPaise('sath hazaar'), 6000000);
+      expect(parseAmountPaise('pachpan hazaar'), 5500000);
+      expect(parseAmountPaise('ikkis sau'), 210000);
+      expect(parseAmountPaise('bais hazaar'), 2200000);
+      expect(parseAmountPaise('pachattar hazaar'), 7500000);
+      expect(parseAmountPaise('do hazaar aur paanch sau'), 250000);
+      expect(parseAmountPaise('teen sau pachas'), 35000);
+      expect(parseAmountPaise('two thousand five hundred'), 250000);
+      expect(parseAmountPaise('one hundred twenty five'), 12500);
+      expect(parseAmountPaise('fifteen hundred'), 150000);
+      expect(parseAmountPaise('साढ़े तीन हज़ार'), 350000);
+    });
+
+    test('Feat H1: words that do not read as one amount give null, so the model value is used', () {
+      expect(parseAmountPaise('ek lakh kuch hazaar'), isNull, reason: 'an unknown word between a number and its multiplier');
+      expect(parseAmountPaise('paanch ya hazaar'), isNull);
+      expect(parseAmountPaise('ek lakh kuch do hazaar'), isNull);
+      expect(parseAmountPaise('saadhe lagbhag teen hazaar'), isNull);
+      expect(parseAmountPaise('das bees hazaar'), isNull, reason: 'a range, not 30,000');
+      expect(parseAmountPaise('5000 se 6000'), isNull);
+      expect(parseAmountPaise('do lakh hazaar'), isNull);
+      // Words around a clear amount are fine.
+      expect(parseAmountPaise('lagbhag paanch hazaar tak'), 500000);
+    });
+
+    test('"saath" is 60 in an amount and "with" after any other word', () {
+      expect(parseAmountPaise('saath hazaar'), 6000000);
+      expect(parseAmountPaise('ek lakh saath hazaar'), 16000000);
+      expect(parseAmountPaise('Raju ke saath do hazaar'), 200000);
+      expect(parseAmountPaise('uske saath paanch sau'), 50000);
+      expect(parseAmountPaise('do hazaar Raju ke saath'), 200000);
+      expect(parseAmountPaise('ke saath hazaar'), isNull, reason: 'no number of its own: the model value is used');
+      // Hindi has one word for 62: "saath do" is not it. English does split.
+      expect(parseAmountPaise('saath do hazaar'), isNull);
+      expect(parseAmountPaise('bees paanch hazaar'), isNull);
+      expect(parseAmountPaise('twenty-five thousand'), 2500000);
+    });
+
     test('formatted the Indian way', () {
       expect(formatRupees(1200000), '₹12,000');
       expect(formatRupees(12000000), '₹1,20,000');
       expect(formatRupees(1200050), '₹12,000.50');
+    });
+  });
+
+  group('Feat L3: a time said in the due phrase', () {
+    test('a clear time is read in IST', () {
+      expect(dueTimeOfDayMinutes('aaj dopahar 12 baje tak'), 12 * 60);
+      expect(dueTimeOfDayMinutes('12 baje tak'), 12 * 60);
+      expect(dueTimeOfDayMinutes('kal shaam 7 baje'), 19 * 60);
+      expect(dueTimeOfDayMinutes('subah 9 baje tak'), 9 * 60);
+      expect(dueTimeOfDayMinutes('dopahar 2 baje'), 14 * 60);
+      expect(dueTimeOfDayMinutes('raat 9 baje'), 21 * 60);
+      expect(dueTimeOfDayMinutes('shaam saadhe 5 baje'), 17 * 60 + 30);
+      expect(dueTimeOfDayMinutes('kal 5 pm'), 17 * 60);
+      expect(dueTimeOfDayMinutes('by 10:30 am'), 10 * 60 + 30);
+      expect(dueTimeOfDayMinutes('subah das baje'), 10 * 60);
+    });
+
+    test('no time, or one that is not clear, gives null (end of day)', () {
+      expect(dueTimeOfDayMinutes('kal tak'), isNull);
+      expect(dueTimeOfDayMinutes(null), isNull);
+      expect(dueTimeOfDayMinutes('kal 5 baje'), isNull, reason: 'morning or evening?');
+      expect(dueTimeOfDayMinutes('raat 12 baje tak'), isNull, reason: 'the end of the day is the default');
+      expect(dueTimeOfDayMinutes('12 baje nahi, shaam 7 baje'), isNull, reason: 'negated');
+      expect(dueTimeOfDayMinutes('subah ya shaam 7 baje'), isNull);
+      expect(dueTimeOfDayMinutes('5 pm or 7 pm'), isNull);
+    });
+
+    test('the time lands on that IST day', () {
+      final ms = istDayTimeMs(DateTime.utc(2025, 12, 6), 12 * 60);
+      expect(ms, DateTime.utc(2025, 12, 6, 6, 30).millisecondsSinceEpoch);
+    });
+
+    test('a time alone uses the next occurrence, with an explicit date taking priority', () {
+      final day = DateTime.utc(2026, 12, 15);
+      final call = istDayTimeMs(day, 10 * 60);
+      expect(resolveDueAtMs('12 baje', null, call), istDayTimeMs(day, 12 * 60));
+      expect(resolveDueAtMs('shaam 7 baje', null, call), istDayTimeMs(day, 19 * 60));
+      expect(resolveDueAtMs('subah 9 baje', null, call), istDayTimeMs(DateTime.utc(2026, 12, 16), 9 * 60));
+      expect(resolveDueAtMs('12 baje', '2026-12-17', call), istDayTimeMs(DateTime.utc(2026, 12, 17), 12 * 60));
+      expect(resolveDueAtMs('aaj 5 baje', null, call), endOfIstDayMs(day));
+      expect(resolveDueAtMs(null, null, call), isNull);
     });
   });
 
