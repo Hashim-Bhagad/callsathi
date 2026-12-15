@@ -1,6 +1,6 @@
 # Review round: critique the other two plans
 
-Three independent plans exist in `/home/hashim/iqoo-hackathon/callsathi/docs/planning/`:
+Three independent plans exist in `docs/planning/`:
 - `plan-gemini-neon.md` (Gemini 4 Neon)
 - `plan-gpt-sol.md` (GPT-6.2 Sol)
 - `plan-opus.md` (Claude Opus 5.5)
