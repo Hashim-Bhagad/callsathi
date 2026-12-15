@@ -49,6 +49,27 @@ class _AskScreenState extends ConsumerState<AskScreen> {
     _bindPerson();
   }
 
+  GoRouter? _router;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final r = GoRouter.maybeOf(context);
+    if (identical(r, _router)) return;
+    _router?.routerDelegate.removeListener(_routeChanged);
+    _router = r?..routerDelegate.addListener(_routeChanged);
+  }
+
+  /// The tab stays mounted under pushed screens, so Back from one, or a link
+  /// to `/memory` (even for the Person already bound), does not run
+  /// [initState] again: Ask is shown again, and an idle session ends.
+  void _routeChanged() {
+    if (_router?.routerDelegate.currentConfiguration.uri.path != Routes.memory) return;
+    scheduleMicrotask(() {
+      if (mounted) ref.read(askControllerProvider.notifier).opened();
+    });
+  }
+
   @override
   void didUpdateWidget(AskScreen old) {
     super.didUpdateWidget(old);
@@ -67,6 +88,7 @@ class _AskScreenState extends ConsumerState<AskScreen> {
 
   @override
   void dispose() {
+    _router?.routerDelegate.removeListener(_routeChanged);
     _ctrl.dispose();
     _scroll.dispose();
     super.dispose();

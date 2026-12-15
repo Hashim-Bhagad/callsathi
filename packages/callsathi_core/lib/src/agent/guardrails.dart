@@ -11,7 +11,7 @@ library;
 
 export '../memory/ask_history.dart' show noteEvidence, noteLabels;
 
-import '../memory/ask_history.dart' show noteEvidence, noteLabels;
+import '../memory/ask_history.dart' show askAnswerSentences, citedKeys, noteEvidence, noteLabels;
 import '../memory/database.dart';
 import '../retrieval/call_search.dart';
 import '../retrieval/models.dart';
@@ -190,9 +190,20 @@ class AnswerGuard {
   final CallSearch search;
 
   GuardedAnswer check(String raw, TurnContext ctx) {
-    final cleaned = raw.replaceAll(RegExp(r'<think>[\s\S]*?</think>'), '');
-    final segments = <Object>[]; // String or (kind, id)
+    var cleaned = raw.replaceAll(RegExp(r'<think>[\s\S]*?</think>'), '');
     final dropped = <String>[];
+    // A citation this turn may use whose row is gone (its Person deleted or
+    // marked Private, its call reprocessed, while the agent ran) takes its
+    // whole sentence with it: the words around the chip are that row's claim.
+    final gone = _goneRefs(cleaned, ctx);
+    if (gone.isNotEmpty) {
+      cleaned = [
+        for (final s in askAnswerSentences(cleaned))
+          if (!citedKeys(s).any(gone.contains)) s.trim(),
+      ].join(' ');
+      dropped.addAll(gone);
+    }
+    final segments = <Object>[]; // String or (kind, id)
     var last = 0;
     final citedPassages = <int>[];
     final citedNotes = <int>[];
@@ -455,6 +466,26 @@ class AnswerGuard {
   }
 
   Map<int, String> _loadNotes(List<int> ids) => noteLabels(db, ids);
+
+  /// The `p:ID` / `n:ID` keys [text] cites that [ctx] allows but that are no
+  /// longer in Memory.
+  Set<String> _goneRefs(String text, TurnContext ctx) {
+    final p = <int>{}, n = <int>{};
+    for (final m in citationPattern.allMatches(text)) {
+      final id = int.parse(m.group(2)!);
+      if (m.group(1) == 'p' && ctx.passageIds.contains(id)) p.add(id);
+      if (m.group(1) == 'n' && ctx.noteSectionIds.contains(id)) n.add(id);
+    }
+    if (p.isEmpty && n.isEmpty) return const {};
+    final liveP = {for (final h in search.loadPassages(p)) h.passageId};
+    final liveN = _loadNotes(n.toList()).keys.toSet();
+    return {
+      for (final id in p)
+        if (!liveP.contains(id)) 'p:$id',
+      for (final id in n)
+        if (!liveN.contains(id)) 'n:$id',
+    };
+  }
 }
 
 /// The numbers one source (or a claim's sources) supports.

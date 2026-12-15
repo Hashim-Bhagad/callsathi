@@ -67,6 +67,9 @@ class CoreAskBackend implements AskBackend, ResumableAskBackend {
   Stream<AskEvent> ask(String question, {int? personId}) async* {
     final service = await _service;
     final q = question.trim();
+    // The controller always passes the session's scope: none means "Ask
+    // about everyone", so a follow-up must not stay on an earlier Person.
+    if (personId == null) _conversation.unbind();
 
     // A follow-up or a Person-bound question needs the agent, not keywords.
     final followUp = service.isFollowUp(_conversation);
@@ -89,6 +92,8 @@ class CoreAskBackend implements AskBackend, ResumableAskBackend {
             [for (final p in people) p.id],
             r.passages.take(3).toList(),
             offline: r.offline,
+            // A card left out because its Person is gone still counts.
+            alsoFrom: [for (final c in r.people) c.personId],
           ),
         );
       }

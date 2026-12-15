@@ -8,6 +8,7 @@ library;
 
 import 'dart:convert';
 
+import '../memory/ask_history.dart' show evidenceOwners;
 import '../memory/database.dart';
 import '../ports/ports.dart';
 import '../retrieval/call_search.dart';
@@ -26,6 +27,11 @@ class TurnContext {
   /// Note section ids that appeared in this turn's tool results.
   final Set<int> noteSectionIds = {};
 
+  /// Every Person a tool returned during this turn (a hit's, a contact, a
+  /// Promise's, a call's, a clip's, a Note's, a draft's), so the stored turn
+  /// is found when any of them is erased ([AskAnswer.evidencePeople]).
+  final Set<int> personIds = {};
+
   /// search_calls hits in first-seen order (the source cards).
   final List<PassageHit> hits = [];
   final List<DraftCard> drafts = [];
@@ -34,6 +40,7 @@ class TurnContext {
   void addHits(Iterable<PassageHit> hs) {
     for (final h in hs) {
       passageIds.add(h.passageId);
+      personIds.add(h.personId);
       for (final n in h.neighbours) {
         passageIds.add(n.passageId);
       }
@@ -200,7 +207,7 @@ class AskTools {
     try {
       return switch (name) {
         'search_calls' => await _searchCalls(args, ctx, start),
-        'get_contact' => _getContact(args, start),
+        'get_contact' => _getContact(args, ctx, start),
         'get_promises' => _getPromises(args, ctx, start),
         'get_call' => _getCall(args, ctx, start),
         'get_clip' => _getClip(args, ctx, start),
@@ -243,7 +250,7 @@ class AskTools {
     );
   }
 
-  ToolOutcome _getContact(Map<String, dynamic> a, String start) {
+  ToolOutcome _getContact(Map<String, dynamic> a, TurnContext ctx, String start) {
     final id = _int(a, 'person_id');
     final name = _str(a, 'name_or_role');
     final number = _str(a, 'number');
@@ -251,6 +258,7 @@ class AskTools {
       throw ToolArgumentError('give person_id, name_or_role or number');
     }
     final people = search.findPeople(personId: id, nameOrRole: name, number: number);
+    ctx.personIds.addAll(people.map((p) => p.personId));
     return ToolOutcome(
       {'people': [for (final p in people) p.toToolJson()]},
       label: '$start, ${people.length} found',
@@ -314,6 +322,7 @@ class AskTools {
     ];
     for (final r in rows) {
       if (r['passage_id'] != null) ctx.passageIds.add(r['passage_id'] as int);
+      ctx.personIds.add(r['person_id'] as int);
     }
     return ToolOutcome({'promises': list}, label: '$start, ${list.length} found', count: list.length);
   }
@@ -326,6 +335,7 @@ class AskTools {
       [callId],
     ).firstOrNull;
     if (c == null) return ToolOutcome.error('no call with id $callId', label: '$start: not found');
+    ctx.personIds.add(c['person_id'] as int);
     final ps = db.db.select(
       'SELECT id, idx, t_start_ms, rewrite_en, text_original FROM passage WHERE call_id = ? ORDER BY idx LIMIT 60',
       [callId],
@@ -369,12 +379,13 @@ class AskTools {
   ToolOutcome _getClip(Map<String, dynamic> a, TurnContext ctx, String start) {
     final id = _int(a, 'passage_id', required: true)!;
     final r = db.db.select(
-      'SELECT p.call_id, p.t_start_ms, p.t_end_ms, c.audio_path, c.audio_expires_at, c.pinned '
+      'SELECT p.call_id, p.t_start_ms, p.t_end_ms, c.person_id, c.audio_path, c.audio_expires_at, c.pinned '
       'FROM passage p JOIN call c ON c.id = p.call_id WHERE p.id = ?',
       [id],
     ).firstOrNull;
     if (r == null) return ToolOutcome.error('no passage with id $id', label: '$start: not found');
     ctx.passageIds.add(id);
+    ctx.personIds.add(r['person_id'] as int);
     final expires = r['audio_expires_at'] as int?;
     final hasAudio =
         r['audio_path'] != null && (r['pinned'] == 1 || expires == null || expires > clock.nowMs());
@@ -396,7 +407,9 @@ class AskTools {
     final res = await search.searchNotes(query, personId: _int(a, 'person_id'));
     for (final n in res.hits) {
       ctx.noteSectionIds.add(n.sectionId);
+      if (n.personId != null) ctx.personIds.add(n.personId!);
     }
+    ctx.personIds.addAll(evidenceOwners(db, const [], [for (final n in res.hits) n.sectionId]));
     if (res.offline) ctx.offline = true;
     return ToolOutcome(
       {'notes': [for (final n in res.hits) n.toToolJson()]},
@@ -408,11 +421,12 @@ class AskTools {
   ToolOutcome _createTask(Map<String, dynamic> a, TurnContext ctx, String start) {
     final id = _int(a, 'promise_id', required: true)!;
     final p = db.db.select(
-      'SELECT pr.owed_by, pr.status, pr.what, pr.due_at, pr.passage_id, pe.display_name, pe.role, t.id AS task_id '
+      'SELECT pr.owed_by, pr.status, pr.what, pr.due_at, pr.passage_id, pr.person_id, pe.display_name, pe.role, t.id AS task_id '
       'FROM promise pr JOIN person pe ON pe.id = pr.person_id LEFT JOIN task t ON t.promise_id = pr.id WHERE pr.id = ?',
       [id],
     ).firstOrNull;
     if (p == null) return ToolOutcome.error('no Promise with id $id', label: '$start: not found');
+    ctx.personIds.add(p['person_id'] as int);
     if (p['owed_by'] != 'user') {
       return ToolOutcome.error(
         'refused: Promise $id is owed by the Other party. Only Promises the User owes can become Tasks.',
@@ -439,10 +453,11 @@ class AskTools {
   ToolOutcome _addEvent(Map<String, dynamic> a, TurnContext ctx, String start) {
     final taskId = _int(a, 'task_id', required: true)!;
     final t = db.db.select(
-      'SELECT t.title, p.owed_by FROM task t JOIN promise p ON p.id = t.promise_id WHERE t.id = ?',
+      'SELECT t.title, p.owed_by, p.person_id FROM task t JOIN promise p ON p.id = t.promise_id WHERE t.id = ?',
       [taskId],
     ).firstOrNull;
     if (t == null) return ToolOutcome.error('no Task with id $taskId', label: '$start: not found');
+    ctx.personIds.add(t['person_id'] as int);
     if (t['owed_by'] != 'user') {
       return ToolOutcome.error('refused: Task $taskId is not for a Promise the User owes', label: '$start: refused');
     }
@@ -464,6 +479,7 @@ class AskTools {
     if (body.length > DraftConfirmer.maxMessageLength) throw ToolArgumentError('body_en is too long');
     final p = db.db.select('SELECT display_name, role FROM person WHERE id = ?', [personId]).firstOrNull;
     if (p == null) return ToolOutcome.error('no Person with id $personId', label: '$start: not found');
+    ctx.personIds.add(personId);
     final phone = db.db.select('SELECT e164 FROM person_phone WHERE person_id = ? ORDER BY e164 LIMIT 1', [personId])
         .firstOrNull?['e164'] as String?;
     if (phone == null) return ToolOutcome.error('Person $personId has no number', label: '$start: no number');

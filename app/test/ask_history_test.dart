@@ -497,4 +497,178 @@ void main() {
       semantics.dispose();
     });
   });
+
+  // Second review: each test fails without its fix.
+  group('second review fixes', () {
+    late _HeldBackend held;
+    List<Override> heldOverride() => [askBackendProvider.overrideWith((ref) => held = _HeldBackend(ref.read(memoryRepoProvider)))];
+
+    Future<void> send(WidgetTester tester, String q) async {
+      await tester.enterText(find.byKey(const Key('askField')), q);
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('askSend')));
+      await tester.pump();
+    }
+
+    int personNamed(ProviderContainer c, String name) => c.read(peopleProvider).firstWhere((p) => p.title.startsWith(name)).id;
+
+    Future<void> erase(WidgetTester tester, ProviderContainer c, String name, {bool private = false}) async {
+      final id = personNamed(c, name);
+      await c.read(memoryActionsProvider).runAsync((r) => private ? r.markPrivate(id) : r.deletePerson(id));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('finding 1: a question still running when anyone is erased is not shown, spoken or saved', (tester) async {
+      await pumpApp(tester, overrides: heldOverride());
+      await _openMemory(tester);
+      final c = _container(tester);
+      final answer = (await SampleAskBackend(c.read(memoryRepoProvider), stepDelay: Duration.zero)
+              .ask('What did the tile guy quote?')
+              .toList())
+          .whereType<AskAnswerEvent>()
+          .single;
+      await send(tester, 'What did the tile guy quote?');
+      // Someone the answer does not cite: its evidence still looks live.
+      await erase(tester, c, 'Mehta');
+      expect(find.text(askMemoryChangedText), findsOneWidget, reason: 'the run stops at once');
+      held.finish(answer);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Ramesh quoted'), findsNothing);
+      expect(find.text(askMemoryChangedText), findsOneWidget);
+      expect(c.read(askHistoryProvider).count(), 0);
+      expectNoFakeWord(tester);
+    });
+
+    testWidgets('finding 3: Ask is unbound when its Person is marked Private outside the Person page', (tester) async {
+      await pumpApp(tester, overrides: heldOverride());
+      await _openMemory(tester);
+      final c = _container(tester);
+      c.read(askPersonProvider.notifier).set(personNamed(c, 'Ramesh'));
+      await tester.pumpAndSettle();
+      await erase(tester, c, 'Ramesh', private: true);
+      expect(c.read(askPersonProvider), isNull);
+      await send(tester, 'any news?');
+      expect(held.asked, [null], reason: 'not scoped to an id that names nobody');
+    });
+
+    testWidgets('finding 3: a store switch with nothing on screen unbinds Ask too', (tester) async {
+      await pumpApp(tester, overrides: heldOverride());
+      await _openMemory(tester);
+      final c = _container(tester);
+      c.read(askPersonProvider.notifier).set(personNamed(c, 'Ramesh'));
+      await tester.pumpAndSettle();
+      final file = c.read(memoryDatabaseProvider);
+      file.db.execute("INSERT INTO person(display_name, updated_at) VALUES ('Asha', 0)");
+      file.db.execute(
+        "INSERT INTO call(person_id, source_key, e164, direction, started_at) VALUES (?, 'real:1', '+919800000009', 'in', 1000)",
+        [file.db.lastInsertRowId],
+      );
+      c.read(memoryActionsProvider).refresh();
+      await tester.pumpAndSettle();
+      expect(identical(c.read(askHistoryProvider).m, file), isTrue);
+      expect(c.read(askPersonProvider), isNull);
+    });
+
+    testWidgets('finding 6: a draft is taken away once its answer\'s evidence changes', (tester) async {
+      await pumpApp(tester, overrides: heldOverride());
+      await _openMemory(tester);
+      final c = _container(tester);
+      final db = c.read(askHistoryProvider).m;
+      final p = db.db.select(
+        'SELECT p.id, p.call_id, p.t_start_ms, p.text_original, c.started_at FROM passage p JOIN call c ON c.id = p.call_id '
+        'WHERE c.source_key = ? ORDER BY p.idx LIMIT 1',
+        [SampleKeys.ramesh],
+      ).single;
+      await send(tester, 'tile quote');
+      held.finish(AskAnswerEvent(AskAnswer(
+        text: 'Ramesh quoted ₹12,000 for 20 boxes.',
+        citations: [
+          Citation(
+            callId: p['call_id'] as int,
+            personName: 'Ramesh',
+            callStartedAtMs: p['started_at'] as int,
+            tStartMs: p['t_start_ms'] as int,
+            quote: p['text_original'] as String,
+          ),
+        ],
+        drafts: const [DraftAction(kind: DraftKind.whatsapp, title: 'WhatsApp to Ramesh', body: 'As discussed: 20 boxes.')],
+      )));
+      await tester.pumpAndSettle();
+      expect(c.read(askHistoryProvider).count(), 1);
+      expect(c.read(askControllerProvider).single.answer!.drafts, hasLength(1));
+      db.db.execute('UPDATE passage SET text_original = ? WHERE id = ?', ['Kal baat karte hain.', p['id']]);
+      c.read(memoryActionsProvider).refresh();
+      await tester.pumpAndSettle();
+      expect(c.read(askControllerProvider).single.answer!.text, ResolvedAskTurn.goneText);
+      expect(c.read(askControllerProvider).single.answer!.drafts, isEmpty);
+    });
+
+    testWidgets('finding 7: a Retry still running when someone is erased saves nothing', (tester) async {
+      await pumpApp(tester, overrides: heldOverride());
+      await _openMemory(tester);
+      final c = _container(tester);
+      await send(tester, 'tile quote');
+      held.finish(_retryable);
+      await tester.pumpAndSettle();
+      c.read(askControllerProvider.notifier).retry(c.read(askControllerProvider).single.id);
+      await tester.pump();
+      await erase(tester, c, 'Mehta');
+      expect(find.text(askMemoryChangedText), findsOneWidget);
+      held.finish(const AskAnswerEvent(AskAnswer(text: 'A second try.', canRetry: true, asSources: true)));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('A second try'), findsNothing);
+      final saved = c.read(askHistoryProvider).conversation(c.read(askControllerProvider.notifier).conversationId).single;
+      expect(saved.answer.answerText, 'These calls match your words.', reason: 'the row is left as it was');
+    });
+
+    testWidgets('finding 8: Back to Ask after the idle reset starts fresh', (tester) async {
+      var now = DateTime.now();
+      pinAppClock(() => now);
+      addTearDown(() => pinAppClock(null));
+      await pumpApp(tester, overrides: instant);
+      await _openMemory(tester);
+      await _ask(tester, 'What did the tile guy quote?');
+      final c = _container(tester);
+      expect(c.read(askControllerProvider), hasLength(1));
+      await tester.tap(find.byTooltip('Settings').first);
+      await tester.pumpAndSettle();
+      now = now.add(const Duration(minutes: 11));
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(c.read(askControllerProvider), isEmpty);
+    });
+
+    testWidgets('finding 8: a clock that jumped back ends the session', (tester) async {
+      var now = DateTime.now();
+      pinAppClock(() => now);
+      addTearDown(() => pinAppClock(null));
+      await pumpApp(tester, overrides: instant);
+      await _openMemory(tester);
+      await _ask(tester, 'What did the tile guy quote?');
+      final c = _container(tester);
+      now = now.subtract(const Duration(minutes: 20));
+      c.read(askControllerProvider.notifier).opened();
+      await tester.pumpAndSettle();
+      expect(c.read(askControllerProvider), isEmpty);
+    });
+  });
+
+  test('finding 9: an answer citing a call with no Passages left is not stored or shown', () {
+    final db = MemoryDatabase.inMemory();
+    addTearDown(db.close);
+    db.db.execute("INSERT INTO person(id, display_name, updated_at) VALUES (1, 'Raju', 0)");
+    db.db.execute("INSERT INTO call(id, person_id, source_key, e164, direction, started_at) VALUES (1, 1, 'k', '+919800000002', 'in', 1000)");
+    const cite = Citation(callId: 1, personName: 'Raju', callStartedAtMs: 1000, tStartMs: 500, quote: 'Parcel kal aayega.');
+    const a = AskAnswer(text: 'The parcel comes tomorrow.', citations: [cite]);
+    expect(askTurnAnswerFromCitations(a, db), isNull);
+    db.db.execute('INSERT INTO passage(id, call_id, person_id, idx, turn_from, turn_to, t_start_ms, t_end_ms, text_original) '
+        "VALUES (9, 1, 1, 0, 0, 1, 2000, 3000, 'Parcel kal aayega.')");
+    expect(askTurnAnswerFromCitations(a, db)!.passageIds, [9], reason: 'a moment before the first Passage opens it');
+  });
+
+  test('finding 10: the Settings count survives a store that cannot be read', () {
+    final c = ProviderContainer(overrides: [askHistoryProvider.overrideWith((ref) => throw StateError('closed'))]);
+    addTearDown(c.dispose);
+    expect(c.read(askHistoryCountProvider), 0);
+  });
 }
