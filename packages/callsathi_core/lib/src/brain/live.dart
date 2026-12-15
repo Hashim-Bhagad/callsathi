@@ -154,6 +154,11 @@ extension _Live on CallBrain {
       return;
     }
     if(live.socket!=null) return;
+    if(live.socketFatal) {
+      trust.setOnline(false);
+      _present(a);
+      return;
+    }
     final epoch=++live.streamEpoch;
     bool valid()=>epoch==live.streamEpoch && _active(a);
     void status(bool up)=>_dispatch((){
@@ -175,9 +180,15 @@ extension _Live on CallBrain {
         // The transcriber gave up its own reconnects. Drop it so a later
         // retry opens a fresh one, and try again ourselves after a pause (H4).
         if(!valid()) return;
+        // A refused key or a fatal error cannot be fixed by retrying (L-N3).
+        final fatal=socket is SarvamRealtimeTranscriber && socket.fatal;
         _disconnect(live);
         trust.setOnline(false);
         _present(a);
+        if(fatal) {
+          live.socketFatal=true;
+          return;
+        }
         _retrySocketLater(a,live);
       })));
       live.socketSubs.add(socket.events.listen((e)=>_dispatch((){
@@ -305,15 +316,7 @@ extension _Live on CallBrain {
       return;
     }
     if(!windows.firstSighting(signal.eventId)) return;
-    bool show(BrainStore store,CallRef ref,OtpShieldDecision d) {
-      if(!d.fire || !store.otp(ref,TrustEventInput(kind:'otp',tMs:signal.receivedAtMs,value:'fired',detail:d.toJson()))) return false;
-      if(simulated) {
-        replay!.shields++;
-      } else {
-        _overlay.showOtpShield();
-      }
-      return true;
-    }
+    bool show(BrainStore store,CallRef ref,OtpShieldDecision d)=>_fireShield(store,ref,signal,d,simulated);
     if(a!=null && _phase==BrainPhase.active) {
       final live=a.live!;
       final decision=OtpShield.decideSignal(sms:signal,callStartedAtMs:a.offHook,callEndedAtMs:null,
@@ -325,5 +328,19 @@ extension _Live on CallBrain {
     for(final w in windows.windows.reversed) {
       if(signal.receivedAtMs>=w.endedAtMs && show(_store,w.call,w.decide(signal))) return;
     }
+    // An earpiece outgoing call gets its window only from the late call-log
+    // read. Keep the signal until then, or a code sent just after hang-up
+    // is lost (N2).
+    windows.hold(signal,_elapsed);
+  }
+
+  bool _fireShield(BrainStore store,CallRef ref,SmsSignal signal,OtpShieldDecision d,bool simulated) {
+    if(!d.fire || !store.otp(ref,TrustEventInput(kind:'otp',tMs:signal.receivedAtMs,value:'fired',detail:d.toJson()))) return false;
+    if(simulated) {
+      replay!.shields++;
+    } else {
+      _overlay.showOtpShield();
+    }
+    return true;
   }
 }

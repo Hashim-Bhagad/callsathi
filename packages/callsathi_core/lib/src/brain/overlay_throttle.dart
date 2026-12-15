@@ -77,6 +77,11 @@ class OverlayThrottle {
   /// [dismiss] is closing (H5).
   void showOtpShield() => _chain = _chain.then((_) => _guard(_sink.showOtpShield));
 
+  /// Any other window effect (the User's Dismiss on an OTP shield): it runs
+  /// after every earlier effect and before later ones, so it cannot race a
+  /// shield or call view that is opening (N3). Not cancelled by [dismiss].
+  void runInOrder(Future<void> Function() op) => _chain = _chain.then((_) => _guard(op));
+
   void _enqueue(int gen, Future<void> Function() op) {
     _chain = _chain.then((_) => gen == _generation ? _guard(op) : null);
   }

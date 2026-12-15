@@ -1,11 +1,14 @@
-// Trust check review fixes (H3, H4, H6, L1, L5, M6). Fake clock and LLM only.
+// Trust check review fixes (H3, H4, H6, L1, L5, M6, N1, L-N2, L-N3). Fake clock
+// and LLM only.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/testing.dart' show MemoryLog;
 import 'package:callsathi_core/trust.dart';
 import 'package:test/test.dart';
+import 'package:web_socket_channel/web_socket_channel.dart' show WebSocketChannelException;
 
 import 'helpers.dart';
 
@@ -152,6 +155,84 @@ void main() {
     });
   });
 
+  group('N1 hits Tier 2 answered stay out of the fallback', () {
+    /// A genuine bank officer: two strong hits in two segments, both warnings,
+    /// and Tier 2 confirms neither.
+    Future<Harness> declinedTwice({bool periodic = true}) async {
+      final h = Harness(periodic: periodic);
+      h.llm.enqueueJson(Harness.answer());
+      h.llm.enqueueJson(Harness.answer());
+      h.llm.responder = (_) => Completer<ChatResult>().future;
+      h.windows(humanLogit, 3);
+      h.say("Please don't share your OTP with anyone");
+      expect(h.llm.requests, hasLength(1), reason: 'a strong hit');
+      await pumpEventQueue();
+      h.say('Do not install AnyDesk if anyone asks');
+      expect(h.llm.requests, hasLength(2), reason: 'a second strong hit');
+      await pumpEventQueue();
+      expect(h.level, TrustLevel.beCareful, reason: 'strong hits that were not confirmed');
+      return h;
+    }
+
+    test('two declined hits, then a periodic timeout: the level stays', () async {
+      final h = await declinedTwice();
+      h.advance(const Duration(seconds: 12));
+      expect(h.llm.requests, hasLength(3), reason: 'the 20 s check started');
+      h.advance(const Duration(seconds: 4)); // and timed out
+      expect(h.session.eventLog.map((e) => e.value), contains('timeout'));
+      expect(h.level, TrustLevel.beCareful);
+      expect(h.states.map((s) => s.level), isNot(contains(TrustLevel.likelyScam)));
+    });
+
+    test('a periodic error does the same', () async {
+      final h = await declinedTwice();
+      h.llm.responder = (_) => Future.error(const SocketException('down'));
+      h.advance(const Duration(seconds: 12));
+      await pumpEventQueue();
+      expect(h.llm.requests, hasLength(3));
+      expect(h.level, TrustLevel.beCareful);
+    });
+
+    test('offline, a new strong hit does not sweep the declined ones', () async {
+      final h = await declinedTwice(periodic: false);
+      h.session.setOnline(false);
+      h.say('OTP bata dijiye');
+      h.session.setOnline(true);
+      h.advance(const Duration(seconds: 1));
+      expect(h.level, TrustLevel.beCareful, reason: 'one new hit, one segment');
+      expect(h.states.map((s) => s.level), isNot(contains(TrustLevel.likelyScam)));
+    });
+
+    test('two hits that got no answer still fall back to Likely scam', () async {
+      final h = Harness();
+      h.llm.responder = (_) => Completer<ChatResult>().future;
+      h.windows(humanLogit, 3);
+      h.say('OTP bata dijiye');
+      h.say('AnyDesk install karo');
+      h.advance(const Duration(seconds: 5));
+      expect(h.level, TrustLevel.likelyScam);
+    });
+  });
+
+  group('L-N2 weak words the User said', () {
+    test('do not lower the level (no third way down)', () async {
+      final h = Harness(periodic: true);
+      h.llm.responder = (_) async => ChatResult(
+        message: const {},
+        toolCalls: const [],
+        content: jsonEncode(Harness.answer(signals: [Harness.signal('secrecy', 'kisi ko mat batana', byOther: false)])),
+      );
+      h.windows(humanLogit, 3);
+      h.say('turant karo');
+      h.say('kisi ko mat batana');
+      expect(h.level, TrustLevel.beCareful, reason: 'two weak categories');
+      h.advance(const Duration(seconds: 12));
+      await pumpEventQueue();
+      expect(h.llm.requests, hasLength(1), reason: 'the 20 s check ran');
+      expect(h.level, TrustLevel.beCareful, reason: 'the level only rises');
+    });
+  });
+
   group('L5 detection gaps', () {
     test('"OTP de do" and a curly "Don’t tell anyone" are heard', () {
       expect(ScamLexicon.scan('OTP de do jaldi').map((h) => h.category), contains(ScamCategory.credentialRequest));
@@ -164,6 +245,33 @@ void main() {
       expect(OtpShield.isOtp('Your OTP is 4829'), isTrue);
       expect(OtpShield.isDelivery('HDFC Bank OTP 4829. Card used at a recorder shop'), isFalse);
       expect(OtpShield.isDelivery('OTP 4829 for your order'), isTrue);
+    });
+
+    test('a card OTP that says "order" still fires on a risky call', () {
+      const card = 'OTP 482913 for your order of Rs 49,999 on HDFC Bank Card XX12';
+      expect(OtpShield.isDelivery(card), isFalse);
+      expect(OtpShield.isDelivery('Bank OTP 4829 in order to verify your account'), isFalse);
+      expect(OtpShield.isDelivery('Courier OTP 5521 for your bank card parcel'), isTrue, reason: 'a card delivery');
+      final d = OtpShield.decide(
+        sms: card,
+        nowMs: 1000,
+        callStartedAtMs: 0,
+        callEndedAtMs: null,
+        level: TrustLevel.likelyScam,
+        party: PartyKind.unsavedPerson,
+      );
+      expect(d.fire, isTrue);
+      final signal = SmsSignal.classify(card, eventId: 'c', receivedAtMs: 1000);
+      expect(
+        OtpShield.decideSignal(
+          sms: signal,
+          callStartedAtMs: 0,
+          callEndedAtMs: null,
+          level: TrustLevel.likelyScam,
+          party: PartyKind.unsavedPerson,
+        ).fire,
+        isTrue,
+      );
     });
 
     test('periodic checks also run on a Saved contact the User opted in', () {
@@ -210,6 +318,33 @@ void main() {
       expect(connected, isNotEmpty, reason: 'the failed first connect is reported');
       expect(client.gaveUp, isTrue);
       expect(connected.every((c) => !c), isTrue);
+      await client.dispose();
+    });
+
+    test('a refused key (HTTP 401) is fatal and logged once, with no key', () async {
+      final log = MemoryLog();
+      var attempts = 0;
+      final client = SarvamRealtimeTranscriber(
+        apiKey: 'sk_secret_key',
+        clock: FakeClock(),
+        backoff: const [Duration(milliseconds: 5), Duration(milliseconds: 5)],
+        log: log,
+        connector: (uri, headers) async {
+          attempts++;
+          throw WebSocketChannelException.from(const WebSocketException('not upgraded', 401));
+        },
+      );
+      final done = Completer<void>();
+      client.connected.listen((_) {}, onDone: done.complete);
+      await client.start(languageCode: 'hi-IN', keyterms: const []);
+      await done.future.timeout(const Duration(seconds: 2));
+      expect(attempts, 1, reason: 'no reconnect after a refused key');
+      expect(client.fatal, isTrue);
+      expect(client.gaveUp, isTrue);
+      final warns = log.lines.where((l) => l.contains('warn:')).toList();
+      expect(warns, hasLength(1));
+      expect(warns.single, contains('401'));
+      expect(log.lines.join('\n'), isNot(contains('sk_secret_key')));
       await client.dispose();
     });
   });
