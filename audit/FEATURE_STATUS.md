@@ -63,7 +63,8 @@ Some items appear in more than one source: NPU export, model download, AES-GCM a
 | Two Android plugins kept in the repo, PR #24 (you approved) | `flutter_overlay_window` 1.0.2 and `flutter_foreground_task` 11.0.3 are in `third_party/` with small patches. `third_party/README.md` lists each patch and why it exists. |
 | Notifications, PR #25 | Recaps are hidden on a secure lock screen and the scam warning is not. The "Tap to turn on call protection" notice shows once per outage, and also after an app update. The daily digest is checked when the app opens and every hour from the Guard. |
 | Amounts, Promises and the digest, PR #26 | Amounts such as "saadhe teen hazaar" and "pachpan hazaar" are read correctly, and an unclear phrase uses the model's value. Done and cancelled Promises stay that way when a Call is digested again. A time said in the Call sets the due time. The digest never shows a bare number. |
-| Key proxy, PR #27 | `tools/cloud_proxy` is a Cloudflare Worker that holds the Fireworks and Sarvam keys, so a public APK carries only an app token. On Dec 15 it ran on a laptop and the app's own clients used it against the real providers: chat, embeddings, voice Ask, the realtime socket and a batch job all worked. It is not deployed yet. |
+| Key proxy, PR #27 | `tools/cloud_proxy` is a Cloudflare Worker that holds the Fireworks and Sarvam keys, so a public APK carries only an app token. It went live on Cloudflare on Dec 15. The app's own clients used it against the real providers: chat, embeddings, voice Ask, the realtime socket and a batch job all worked, and a wrong token got 401. |
+| Signed public APK, PR #29 | The release workflow builds the APK to share: signed with CallSathi's own key, with a real version, and with only the Worker's address and app token inside. It ends as a draft release for a person to publish. v0.1.1, which held both keys and used the debug key, is off Releases. |
 | App start, People, sharing and Debug, PR #28 | If the phone's key store fails, the app says so and offers the log instead of staying on the launch screen. A shared Proof clip has a neutral file name and marks a guessed name as "Probably". Debug says what the Guard did with a replay. |
 
 ## Still partial
@@ -90,7 +91,7 @@ Some items appear in more than one source: NPU export, model download, AES-GCM a
   - Moving VoiceGuard to an FFI isolate, only if the plugin stalls.
   - The `sqlcipher` source fallback.
 - **Changed:**
-  - Public builds use the [Cloudflare Worker](../tools/cloud_proxy/README.md) for provider keys. Tested locally. Deployment and a phone check are pending.
+  - Public builds use the [Cloudflare Worker](../tools/cloud_proxy/README.md) for provider keys. Live since Dec 15. A phone check is pending.
   - Gemini became Fireworks (ADR-0009).
   - Float32 BLOB scans became sqlite-vec with BLOBs as the source of truth (ADR-0008).
   - The overlay is 98% opaque instead of 92%, your choice today.
@@ -126,9 +127,9 @@ These were left as they are on purpose. Each needs a frozen file, a decision or 
 
 ## Checks run after all of today's changes
 
-Latest, after the review fixes (PRs #11 to #15):
-- GitHub CI on `main` at `cd0806f`: app analyze and 490 tests pass. Core was not run again because PR #15 changed only the app. At `3fcb14e`, core analyze and 755 tests pass, and no core file changed after it.
-- The profile APK built from `cd0806f` with the demo keys is in the [v0.1.1 pre-release](https://github.com/Hashim-Bhagad/callsathi/releases/tag/v0.1.1): `callsathi-v0.1.1-profile-arm64.apk`, 109,081,509 bytes, SHA-256 starting `f6f3e8244591`. It has not been run on a phone.
+Latest, after PRs #17 to #29:
+- GitHub CI on `main` at `ddb975f`, with PRs #21 to #28 merged: core analyze and 822 tests pass, app analyze and 567 tests pass, and the profile APK builds without keys.
+- The public APK is on the [Releases page](https://github.com/Hashim-Bhagad/callsathi/releases). It has not been run on a phone.
 
 Earlier, GitHub CI on `main` after PR #2 (`d5985c3`): core analyze and 647 tests pass, app analyze and 308 tests pass. The local runs below came before that fix.
 
