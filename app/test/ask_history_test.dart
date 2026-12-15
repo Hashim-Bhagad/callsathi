@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:callsathi/data/ask_backend.dart';
+import 'package:callsathi/data/clock.dart';
+import 'package:callsathi/data/sample_data.dart' show SampleKeys;
 import 'package:callsathi/data/ask_history.dart';
 import 'package:callsathi/data/core_ask_backend.dart';
 import 'package:callsathi/data/memory_repo.dart';
@@ -12,6 +14,7 @@ import 'package:callsathi_core/ask.dart' show ConfirmCheck;
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
 import 'package:callsathi_core/memory.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -36,6 +39,42 @@ class _ResumeBackend implements AskBackend, ResumableAskBackend {
   @override
   void resumeConversation(List<AskTurnRecord> turns) => resumed = turns;
 }
+
+/// A backend whose answer arrives only when the test sends it, so Memory
+/// can change while a question is on its way.
+class _HeldBackend implements AskBackend {
+  _HeldBackend(this.repo);
+  final MemoryRepo repo;
+
+  /// The scope of every question asked, in order.
+  final asked = <int?>[];
+  StreamController<AskEvent>? open;
+
+  @override
+  bool get isSample => true;
+  @override
+  void newConversation() {}
+  @override
+  Stream<AskEvent> ask(String question, {int? personId}) {
+    asked.add(personId);
+    return (open = StreamController<AskEvent>()).stream;
+  }
+
+  /// Sends [e] and ends the run.
+  void finish(AskEvent e) {
+    open!
+      ..add(e)
+      ..close();
+  }
+
+  @override
+  Future<List<Citation>> sources(String question, {int? personId}) async => const [];
+  @override
+  Future<ConfirmCheck> confirm(DraftAction draft, {String? editedBody, String? editedTitle}) async =>
+      const ConfirmCheck.ok({});
+}
+
+const _retryable = AskAnswerEvent(AskAnswer(text: 'These calls match your words.', canRetry: true, asSources: true));
 
 ProviderContainer _container(WidgetTester tester) => ProviderScope.containerOf(tester.element(find.byType(MaterialApp)));
 
@@ -241,5 +280,221 @@ void main() {
     expect(r.passageIds, [7]);
     expect(r.fingerprints, {'p:7': AskHistory.fingerprint('Parcel kal aayega.')});
     expect(r.citeMs, {'p:7': 134000});
+  });
+
+  group('review fixes', () {
+    late _HeldBackend held;
+    List<Override> heldOverride() => [askBackendProvider.overrideWith((ref) => held = _HeldBackend(ref.read(memoryRepoProvider)))];
+
+    Future<void> send(WidgetTester tester, String q) async {
+      await tester.enterText(find.byKey(const Key('askField')), q);
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('askSend')));
+      await tester.pump();
+    }
+
+    int personNamed(ProviderContainer c, String name) => c.read(peopleProvider).firstWhere((p) => p.title.startsWith(name)).id;
+
+    testWidgets('finding 1: an answer that arrives after its Person was deleted is not shown and not saved', (tester) async {
+      await pumpApp(tester, overrides: heldOverride());
+      await _openMemory(tester);
+      final c = _container(tester);
+      final repo = c.read(memoryRepoProvider);
+      // The agent has read Ramesh's call; then he is deleted before the answer arrives.
+      final answer = (await SampleAskBackend(repo, stepDelay: Duration.zero).ask('What did the tile guy quote?').toList())
+          .whereType<AskAnswerEvent>()
+          .single;
+      await send(tester, 'What did the tile guy quote?');
+      await c.read(memoryActionsProvider).runAsync((r) => r.deletePerson(personNamed(c, 'Ramesh')));
+      await tester.pumpAndSettle();
+      held.finish(answer);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Ramesh quoted'), findsNothing);
+      expect(c.read(askHistoryProvider).count(), 0);
+    });
+
+    testWidgets('finding 1: a Retry whose saved row was erased is not saved again', (tester) async {
+      await pumpApp(tester, overrides: heldOverride());
+      await _openMemory(tester);
+      final c = _container(tester);
+      await send(tester, 'tile quote');
+      held.finish(_retryable);
+      await tester.pumpAndSettle();
+      final history = c.read(askHistoryProvider);
+      expect(history.count(), 1);
+      history.clear(); // An erase took the row; the screen has not refreshed yet.
+      c.read(askControllerProvider.notifier).retry(c.read(askControllerProvider).single.id);
+      held.finish(_retryable);
+      await tester.pumpAndSettle();
+      expect(history.count(), 0);
+      expect(c.read(askControllerProvider), isEmpty);
+    });
+
+    testWidgets('finding 2: a Sample question still running when the first real call arrives never reaches the Memory file',
+        (tester) async {
+      await pumpApp(tester, overrides: heldOverride());
+      await _openMemory(tester);
+      final c = _container(tester);
+      final file = c.read(memoryDatabaseProvider);
+      expect(identical(c.read(askHistoryProvider).m, file), isFalse, reason: 'the screens show the Sample');
+      await send(tester, 'What did the tile guy quote?');
+
+      file.db.execute("INSERT INTO person(display_name, updated_at) VALUES ('Asha', 0)");
+      file.db.execute(
+        "INSERT INTO call(person_id, source_key, e164, direction, started_at) VALUES (?, 'real:1', '+919800000009', 'in', 1000)",
+        [file.db.lastInsertRowId],
+      );
+      c.read(memoryActionsProvider).refresh();
+      await tester.pumpAndSettle();
+      expect(identical(c.read(askHistoryProvider).m, file), isTrue, reason: 'now the real store');
+
+      held.finish(_retryable);
+      await tester.pumpAndSettle();
+      expect(AskHistory(file).count(), 0);
+      expect(file.db.select('SELECT count(*) AS n FROM ask_turn').single['n'], 0);
+    });
+
+    /// A recent saved turn citing two of Ramesh's sample Passages.
+    Future<(int, int)> seedTwoSources(ProviderContainer c, List<(String, String)> turns) async {
+      final history = c.read(askHistoryProvider);
+      final rows = history.m.db.select(
+        'SELECT p.id, p.text_original FROM passage p JOIN call c ON c.id = p.call_id WHERE c.source_key = ? ORDER BY p.idx LIMIT 2',
+        [SampleKeys.ramesh],
+      );
+      final a = rows[0]['id'] as int, b = rows[1]['id'] as int;
+      final prints = {for (final r in rows) 'p:${r['id']}': AskHistory.fingerprint(r['text_original'] as String)};
+      final now = appNow().millisecondsSinceEpoch;
+      for (final (i, (q, text)) in turns.indexed) {
+        history.add(AskTurnRecord(
+          conversationId: 'two',
+          question: q,
+          createdAt: now - 60000 + i,
+          answer: AskTurnAnswer(
+            status: AskTurnStatus.answered,
+            answerText: text.replaceAll('#A', '$a').replaceAll('#B', '$b'),
+            passageIds: [a, b],
+            fingerprints: prints,
+          ),
+        ));
+      }
+      return (a, b);
+    }
+
+    testWidgets('finding 4: when one source goes, uncited text and claims that cite it go; the rest stays', (tester) async {
+      await pumpApp(tester, overrides: instant);
+      final c = _container(tester);
+      final (a, _) = await seedTwoSources(c, [
+        ('partial?', 'The delivery is Friday [[p:#A]]. The price is ₹12,000 [[p:#B]]. The Friday slot is confirmed.'),
+        ('both?', 'Both calls agree on Monday [[p:#A]][[p:#B]]. The rate stays fixed [[p:#B]].'),
+      ]);
+      await _openMemory(tester);
+      expect(find.textContaining('The Friday slot is confirmed'), findsOneWidget);
+      expect(find.textContaining('Both calls agree on Monday'), findsOneWidget);
+
+      c.read(askHistoryProvider).m.db.execute('DELETE FROM passage WHERE id = ?', [a]);
+      c.read(memoryActionsProvider).refresh();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Friday'), findsNothing, reason: 'its claim and the uncited sentence go');
+      expect(find.textContaining('The price is ₹12,000.'), findsOneWidget);
+      expect(find.textContaining('Monday'), findsNothing, reason: 'a claim with one source gone goes');
+      expect(find.textContaining('The rate stays fixed.'), findsOneWidget);
+    });
+
+    testWidgets('finding 5: a Memory refresh gives the rebuilt backend the session again', (tester) async {
+      final backends = <_ResumeBackend>[];
+      await pumpApp(tester, overrides: [
+        askBackendProvider.overrideWith((ref) {
+          final b = _ResumeBackend(SampleAskBackend(ref.watch(memoryRepoProvider), stepDelay: Duration.zero));
+          backends.add(b);
+          return b;
+        }),
+      ]);
+      final c = _container(tester);
+      c.read(askHistoryProvider).add(AskTurnRecord(
+        conversationId: 'recent',
+        question: 'A recent question',
+        createdAt: DateTime.now().millisecondsSinceEpoch - 60000,
+        answer: const AskTurnAnswer(status: AskTurnStatus.noAnswer, answerText: "I couldn't find that in your calls."),
+      ));
+      await _openMemory(tester);
+      expect(backends.last.resumed?.map((t) => t.question), ['A recent question']);
+      final before = backends.length;
+      c.read(memoryActionsProvider).refresh();
+      await tester.pumpAndSettle();
+      expect(backends.length, greaterThan(before), reason: 'the refresh rebuilt the backend');
+      expect(backends.last.resumed?.map((t) => t.question), ['A recent question']);
+    });
+
+    testWidgets('finding 5: coming back to Ask after the idle reset starts fresh', (tester) async {
+      var now = DateTime.now();
+      pinAppClock(() => now);
+      addTearDown(() => pinAppClock(null));
+      await pumpApp(tester, overrides: instant);
+      final c = _container(tester);
+      c.read(askHistoryProvider).add(AskTurnRecord(
+        conversationId: 'recent',
+        question: 'A recent question',
+        createdAt: now.millisecondsSinceEpoch - 60000,
+        answer: const AskTurnAnswer(status: AskTurnStatus.noAnswer, answerText: "I couldn't find that in your calls."),
+      ));
+      await _openMemory(tester);
+      expect(find.text('A recent question'), findsOneWidget);
+      await tester.tap(find.text('Calls'));
+      await tester.pumpAndSettle();
+      now = now.add(const Duration(minutes: 11));
+      await _openMemory(tester);
+      expect(find.text('A recent question'), findsNothing);
+      expect(c.read(askControllerProvider), isEmpty);
+    });
+
+    testWidgets('finding 6: Retry asks about the same Person after the session was unbound', (tester) async {
+      await pumpApp(tester, overrides: heldOverride());
+      await _openMemory(tester);
+      final c = _container(tester);
+      final ramesh = personNamed(c, 'Ramesh');
+      c.read(askPersonProvider.notifier).set(ramesh);
+      await tester.pumpAndSettle();
+      await send(tester, 'any news?');
+      held.finish(_retryable);
+      await tester.pumpAndSettle();
+      c.read(askPersonProvider.notifier).set(null);
+      c.read(askControllerProvider.notifier).retry(c.read(askControllerProvider).single.id);
+      held.finish(_retryable);
+      await tester.pumpAndSettle();
+      expect(held.asked, [ramesh, ramesh]);
+      final saved = c.read(askHistoryProvider).conversation(c.read(askControllerProvider.notifier).conversationId).single;
+      expect(saved.personId, ramesh);
+    });
+
+    testWidgets('finding 7: Settings counts and clears the Memory file while the screens show the Sample', (tester) async {
+      await pumpApp(tester, overrides: instant);
+      final c = _container(tester);
+      final file = AskHistory(c.read(memoryDatabaseProvider));
+      file.add(const AskTurnRecord(
+        conversationId: 'real',
+        question: 'A real question',
+        createdAt: 1,
+        answer: AskTurnAnswer(status: AskTurnStatus.noAnswer, answerText: "I couldn't find that in your calls."),
+      ));
+      expect(c.read(usingSampleProvider), isTrue);
+      final semantics = tester.ensureSemantics();
+      await tester.tap(find.byTooltip('Settings').first);
+      await tester.pumpAndSettle();
+      await dragUntilFound(tester, find.byKey(const Key('askHistoryCount')), find.byType(Scrollable).first);
+      await tester.ensureVisible(find.byKey(const Key('clearAskHistory')));
+      await tester.pumpAndSettle();
+      expect(find.text('1 Ask question saved'), findsOneWidget);
+      expect(
+        tester.getSemantics(find.byKey(const Key('clearAskHistory'))),
+        isSemantics(label: 'Clear Ask history', isButton: true, isEnabled: true),
+      );
+      await tester.tap(find.byKey(const Key('clearAskHistory')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('confirmClearAskHistory')));
+      await tester.pumpAndSettle();
+      expect(file.count(), 0);
+      expect(find.text('0 Ask questions saved'), findsOneWidget);
+      semantics.dispose();
+    });
   });
 }

@@ -2,7 +2,7 @@
 
 **Build `CallBrain` as a single-owner, event-driven state machine with one active session, a separate post-call queue, and cancellable asynchronous operations.** Keep the Trust rules inside `TrustSession` and recording ingestion inside the Memory package. The brain owns their lifetimes, decides which inputs they receive, and controls when their outputs can cause side effects.
 
-I reviewed the requested [SPEC.md](/home/hashim/iqoo-hackathon/callsathi/docs/SPEC.md), [FINAL_PLAN.md](/home/hashim/iqoo-hackathon/callsathi/docs/planning/FINAL_PLAN.md), [GLOSSARY.md](/home/hashim/iqoo-hackathon/callsathi/GLOSSARY.md), frozen DTOs, ports, schema, platform API, and the existing database implementation. I also checked [ADR-0007](/home/hashim/iqoo-hackathon/callsathi/docs/adr/0007-user-can-stream-a-saved-contact.md) and Android’s platform documentation.
+I reviewed the requested [SPEC.md](../SPEC.md), [FINAL_PLAN.md](../planning/FINAL_PLAN.md), [GLOSSARY.md](../../GLOSSARY.md), frozen DTOs, ports, schema, platform API, and the existing database implementation. I also checked [ADR-0007](../adr/0007-user-can-stream-a-saved-contact.md) and Android’s platform documentation.
 
 No repository files were changed.
 
@@ -468,7 +468,7 @@ Do not use it for:
 
 The model session should remain loaded in one place. If ONNX inference stalls the platform thread, use a persistent inference isolate or native worker as FINAL_PLAN allows.
 
-One significant risk in the existing [database.dart](/home/hashim/iqoo-hackathon/callsathi/packages/callsathi_core/lib/src/memory/database.dart) is that `sqlite3` operations are synchronous. A three-second busy timeout could freeze the entire Guard isolate.
+One significant risk in the existing [database.dart](../../packages/callsathi_core/lib/src/memory/database.dart) is that `sqlite3` operations are synchronous. A three-second busy timeout could freeze the entire Guard isolate.
 
 Keep both engines' write transactions extremely short. Never perform HTTP, file copies or asynchronous operations inside `MemoryDatabase.transaction`. If lock contention appears in the device spike, move the Guard's single DB connection to a dedicated persistent database isolate. Do not add a new connection for each operation.
 
@@ -478,7 +478,7 @@ Keep both engines' write transactions extremely short. Never perform HTTP, file 
 
 ### 3.1 Write schedule
 
-The current [schema.dart](/home/hashim/iqoo-hackathon/callsathi/packages/callsathi_core/lib/src/memory/schema.dart) already supports provisional Calls through nullable `ended_at`. No new table is required for the first implementation.
+The current [schema.dart](../../packages/callsathi_core/lib/src/memory/schema.dart) already supports provisional Calls through nullable `ended_at`. No new table is required for the first implementation.
 
 | Moment | Durable operation |
 |---|---|
@@ -529,7 +529,7 @@ A hanging socket close must never delay capture shutdown.
 
 This is the most important persistence issue in the frozen contracts.
 
-[`CallLogEntry.sourceKey`](/home/hashim/iqoo-hackathon/callsathi/packages/callsathi_core/lib/src/ports/ports.dart) is:
+[`CallLogEntry.sourceKey`](../../packages/callsathi_core/lib/src/ports/ports.dart) is:
 
 ```dart
 'log:$e164:$startedAtMs'
@@ -732,7 +732,7 @@ Never enqueue SMS as a retryable ingestion job.
 
 If hang-up and the deadline are simultaneously queued, process an already-observed terminal event first. A delayed timer must never authorize sending after the call has ended.
 
-The existing [database configuration](/home/hashim/iqoo-hackathon/callsathi/packages/callsathi_core/lib/src/memory/database.dart) uses WAL with `synchronous=NORMAL`. Committed transactions survive an application-process crash, but a device power failure can lose a recent transaction. If once-only alerts must survive sudden power loss, use `synchronous=FULL` for the connection handling durable claims. [SQLite synchronous documentation](https://www.sqlite.org/pragma.html#pragma_synchronous)
+The existing [database configuration](../../packages/callsathi_core/lib/src/memory/database.dart) uses WAL with `synchronous=NORMAL`. Committed transactions survive an application-process crash, but a device power failure can lose a recent transaction. If once-only alerts must survive sudden power loss, use `synchronous=FULL` for the connection handling durable claims. [SQLite synchronous documentation](https://www.sqlite.org/pragma.html#pragma_synchronous)
 
 ### 4.3 VoiceGuard unload
 
@@ -910,7 +910,7 @@ The Flutter `TaskHandler` should do little more than:
 - Provide the latest phone and speaker snapshots.
 - Dispose subscriptions on destruction.
 
-The current [PlatformApi](/home/hashim/iqoo-hackathon/callsathi/app/lib/platform/platform_api.dart) exposes protection start/stop but lacks a generic command and live-state channel. Add a separate Guard bridge or a typed platform extension, updating `FakePlatformApi` if the interface is extended.
+The current [PlatformApi](../../app/lib/platform/platform_api.dart) exposes protection start/stop but lacks a generic command and live-state channel. Add a separate Guard bridge or a typed platform extension, updating `FakePlatformApi` if the interface is extended.
 
 Keep the pure Dart core completely independent of Flutter service APIs.
 
@@ -956,7 +956,7 @@ Safety requirements:
 
 Prefer a separate in-memory replay database or a separate sample store. This keeps replay data out of real Caller briefs and retrieval without requiring every query to remember a filter.
 
-Use the existing `FakeClock`, `FakeConnectivity`, `FakeLlmClient` and `RecordingNotifier` from [fakes.dart](/home/hashim/iqoo-hackathon/callsathi/packages/callsathi_core/lib/src/testing/fakes.dart).
+Use the existing `FakeClock`, `FakeConnectivity`, `FakeLlmClient` and `RecordingNotifier` from [fakes.dart](../../packages/callsathi_core/lib/src/testing/fakes.dart).
 
 **`FakeClock.advance()` alone is insufficient.** A deterministic scheduler must also execute due deadlines and permit fake asynchronous completions to be released in arbitrary order.
 
@@ -1060,7 +1060,7 @@ Keep Guard startup tied to a visible User action. A microphone foreground servic
 
 This is the most important platform issue I found outside the existing plan.
 
-The current [Android build configuration](/home/hashim/iqoo-hackathon/callsathi/app/android/app/build.gradle.kts:23) inherits Flutter's target SDK. The installed [Flutter SDK configuration](/home/hashim/development/flutter/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt:34) currently specifies API 36.
+The current [Android build configuration](../../app/android/app/build.gradle.kts#L23) inherits Flutter's target SDK. The installed Flutter SDK configuration (Flutter SDK, `packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt:34`) currently specifies API 36.
 
 On Android 17:
 

@@ -345,7 +345,7 @@ class _AskHistoryTile extends ConsumerWidget {
       trailing: TextButton(
         key: const Key('clearAskHistory'),
         onPressed: n == 0 ? null : () => _clear(context, ref, n),
-        child: const Text('Clear'),
+        child: Semantics(label: 'Clear Ask history', excludeSemantics: true, child: const Text('Clear')),
       ),
     );
   }

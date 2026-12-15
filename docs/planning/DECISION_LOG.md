@@ -4,7 +4,7 @@ Decided Dec 14, 2026 by Claude Fable 5.2. This file records every point the thre
 
 - **Neon** = Gemini 4 Neon's plan. **Sol** = GPT-6.2 Sol's plan. **Opus** = Claude Opus 5.5's plan. "Review" means that architect's review file.
 - **Evidence types:** *local* = I read the file or counted it myself. *docs* = fetched from the vendor's page on Dec 14. *summary* = the page was read through a tool summary, not verbatim, so treat it as likely but not certain.
-- File paths under `voice-guard-hashim/` are relative to `/home/hashim/`.
+- File paths under `voice-guard-hashim/` are relative to `~/`.
 
 ## Contested points
 

@@ -79,7 +79,7 @@ class AskService {
         for (final r in db.db.select('SELECT id, text_original FROM passage WHERE id IN (SELECT value FROM json_each(?))',
             [jsonEncode(passages.toList())]))
           'p:${r['id']}': r['text_original'] as String,
-        for (final e in noteLabels(db, notes.toList()).entries) 'n:${e.key}': e.value,
+        for (final e in noteEvidence(db, notes.toList()).entries) 'n:${e.key}': e.value.text,
       },
       livePeople: (ids) => _live('person', ids),
     );
