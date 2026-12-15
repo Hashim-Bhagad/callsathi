@@ -6,7 +6,7 @@ library;
 import 'package:callsathi_core/ask.dart' show BlobScanIndex, chooseVectorIndex;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart'
-    show AfterCallPipeline, MemoryStore, PersonLifecycle, PrivateGate, drainCleanupJobs;
+    show AfterCallPipeline, JobKind, MemoryStore, PersonLifecycle, PrivateGate, drainCleanupJobs;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/api_keys.dart';
@@ -48,6 +48,12 @@ Future<void> runRetentionSweep(
   );
 }
 
+/// The job kinds a background drain leaves queued. Without the recording
+/// opt-in, nothing made from call audio runs, but Notes and Person edits are
+/// still embedded for meaning search (Jobs L5).
+Set<String>? backgroundSkipKinds({required bool recordingOptIn}) =>
+    recordingOptIn ? null : JobKind.fromCallAudio;
+
 /// When the Guard was killed: run due jobs (find_recording -> stt_submit ->
 /// stt_poll -> digest -> embed) through the core AfterCallPipeline, the same
 /// way the Guard's job queue would. Without both API keys the cloud steps
@@ -62,7 +68,7 @@ Future<void> drainJobQueue(MemoryDatabase db, {required Log log, SecretStore? se
   // A killed Guard must not let WorkManager bypass the recording opt-in.
   final prefs = await SharedPreferences.getInstance();
   await prefs.reload();
-  if (prefs.getBool(ProfileKeys.recordingOptIn) != true) return;
+  final skipKinds = backgroundSkipKinds(recordingOptIn: prefs.getBool(ProfileKeys.recordingOptIn) == true);
   final gate = await PrivateGate.open(db, secrets ?? KeystoreSecretStore());
   final fireworks = CloudClients.fireworks();
   final stt = CloudClients.sarvamBatch();
@@ -83,7 +89,7 @@ Future<void> drainJobQueue(MemoryDatabase db, {required Log log, SecretStore? se
       widget: HomeScreenWidgetRefresher(),
       log: log,
     );
-    final ran = await pipeline.drain();
+    final ran = await pipeline.drain(skipKinds: skipKinds);
     log.log('Jobs', LogLevel.info, 'job-queue drain: $ran jobs run');
   } finally {
     fireworks.close();

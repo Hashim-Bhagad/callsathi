@@ -21,6 +21,10 @@ abstract final class JobKind {
 
   /// Jobs that need the network. They are not attempted while offline.
   static const remote = {sttSubmit, sttPoll, digest, embed, embedPerson, embedNote};
+
+  /// Jobs that work on a Call's audio or on what was made from it. Without
+  /// the recording opt-in only Notes and Person edits are embedded (Jobs L5).
+  static const fromCallAudio = {findRecording, sttSubmit, sttPoll, digest, embed};
 }
 
 /// The payload and token returned by the same atomic claim. A previous
@@ -40,8 +44,17 @@ class JobQueue {
   /// waits for a Connectivity change ([unparkAll]).
   static const retryDelays = [Duration(seconds: 30), Duration(minutes: 2), Duration(minutes: 10)];
 
-  /// `next_run_at` of a job waiting for a Connectivity change.
+  /// `next_run_at` of a job waiting for a Connectivity change. The time it
+  /// was parked goes in its payload as `parked_at`.
   static const parkedAt = 8640000000000000;
+
+  /// A job that failed this many times fails for good (Jobs M3). A lease left
+  /// behind by a killed engine counts as a failure.
+  static const maxAttempts = 8;
+
+  /// True when the next failure of [job] is its last. Erasure cleanup never
+  /// gives up: it is local, and the files of an erased Person must go.
+  static bool isLastAttempt(JobRow job) => job.kind != JobKind.cleanup && job.attempts + 1 >= maxAttempts;
 
   int enqueue(String kind, {int? callId, Map<String, Object?>? payload, int? runAtMs}) {
     final now = _clock.nowMs();
@@ -67,10 +80,14 @@ class JobQueue {
     ];
   }
 
-  /// The earliest `next_run_at` of a queued, unparked job (for scheduling a wake-up).
-  int? nextRunAt() {
-    final v = _m.db.select("SELECT min(next_run_at) AS t FROM job WHERE state = 'queued' AND next_run_at < ?",
-        [parkedAt]).first['t'];
+  /// The earliest `next_run_at` of a queued, unparked job (for scheduling a
+  /// wake-up). Pass the kinds the drain skips (remote ones while offline):
+  /// a job it never claims stays due and would wake it on every tick (Jobs M4).
+  int? nextRunAt({Set<String>? skipKinds}) {
+    final skip = skipKinds?.toList() ?? const <String>[];
+    final notIn = skip.isEmpty ? '' : ' AND kind NOT IN (${List.filled(skip.length, '?').join(', ')})';
+    final v = _m.db.select("SELECT min(next_run_at) AS t FROM job WHERE state = 'queued' AND next_run_at < ?$notIn",
+        [parkedAt, ...skip]).first['t'];
     return v as int?;
   }
 
@@ -116,36 +133,77 @@ class JobQueue {
 
   /// Local jobs (file cleanup, the recording search) keep retrying at the
   /// longest delay, even offline: no Connectivity change would wake them.
+  /// After [maxAttempts] failures the job fails for good ([isLastAttempt]);
+  /// the caller marks its Call.
   bool fail(JobClaim job, String error, {Map<String, Object?>? payload}) {
+    final p = payload == null ? null : jsonEncode(payload);
+    if (isLastAttempt(job)) {
+      return _update(job,
+          "state = 'failed', $_release, attempts = attempts + 1, last_error = ?, payload_json = COALESCE(?, payload_json)",
+          [_short(error), p]);
+    }
     final delay = job.attempts < retryDelays.length
         ? retryDelays[job.attempts]
         : !JobKind.remote.contains(job.kind) ? retryDelays.last : null;
-    final next = delay == null ? parkedAt : _clock.nowMs() + delay.inMilliseconds;
+    if (delay == null) {
+      return _update(job,
+          "state = 'queued', $_release, attempts = attempts + 1, next_run_at = ?, last_error = ?, "
+          "payload_json = json_set(COALESCE(?, payload_json, '{}'), '\$.parked_at', ?)",
+          [parkedAt, _short(error), p, _clock.nowMs()]);
+    }
     return _update(job,
         "state = 'queued', $_release, attempts = attempts + 1, next_run_at = ?, last_error = ?, "
         "payload_json = COALESCE(?, payload_json)",
-        [next, _short(error), payload == null ? null : jsonEncode(payload)]);
+        [_clock.nowMs() + delay.inMilliseconds, _short(error), p]);
   }
 
   bool failPermanently(JobClaim job, String error) =>
       _update(job, "state = 'failed', $_release, last_error = ?", [_short(error)]);
 
-  /// After a Connectivity change: every parked job runs now.
-  int unparkAll() {
-    _m.db.execute("UPDATE job SET next_run_at = ? WHERE state = 'queued' AND next_run_at >= ?", [_clock.nowMs(), parkedAt]);
+  /// After a Connectivity change: every parked job runs now. With
+  /// [parkedFor], only jobs parked at least that long ago: WorkManager starts
+  /// a fresh engine every 15 minutes, and a failing job must not rerun on
+  /// each one (Jobs M3).
+  int unparkAll({Duration? parkedFor}) {
+    final now = _clock.nowMs();
+    final older = parkedFor == null ? '' : " AND COALESCE(json_extract(payload_json, '\$.parked_at'), 0) <= ?";
+    final where = "state = 'queued' AND next_run_at >= ?$older";
+    final args = [parkedAt, if (parkedFor != null) now - parkedFor.inMilliseconds];
+    // Read first: an UPDATE that matches nothing still commits, and each
+    // commit wakes the Guard's queue check and the open app (Jobs M4).
+    if (_m.db.select('SELECT 1 FROM job WHERE $where LIMIT 1', args).isEmpty) return 0;
+    _m.db.execute('UPDATE job SET next_run_at = ? WHERE $where', [now, ...args]);
     return _m.db.updatedRows;
   }
 
   /// Jobs left `running` by a killed engine run again. A job whose lease has
   /// not passed belongs to a live engine (the Guard and WorkManager share the
   /// queue) and is left alone, so no step runs twice at once.
+  ///
+  /// A lost lease counts as an attempt (Jobs M3): a job that kills its engine
+  /// every time, such as an upload stopped at WorkManager's 10-minute limit,
+  /// fails for good after [maxAttempts], and so does its Call ("Try again").
   int recoverRunning({String? kind}) {
-    _m.db.execute(
-      "UPDATE job SET state = 'queued', $_release WHERE state = 'running' AND (lease_until IS NULL OR lease_until <= ?) "
-      "${kind == null ? '' : 'AND kind = ?'}",
-      [_clock.nowMs(), ?kind],
-    );
-    return _m.db.updatedRows;
+    final now = _clock.nowMs();
+    final expired = "job.state = 'running' AND (job.lease_until IS NULL OR job.lease_until <= ?)"
+        "${kind == null ? '' : ' AND job.kind = ?'}";
+    // Read first, as in [unparkAll]: this runs on every drain.
+    if (_m.db.select('SELECT 1 FROM job WHERE $expired LIMIT 1', [now, ?kind]).isEmpty) return 0;
+    const last = "job.kind != 'cleanup' AND job.attempts + 1 >= ?";
+    return inTx(_m, () {
+      // An embed failure leaves the Call readable, as in the pipeline.
+      _m.db.execute(
+        "UPDATE call SET ingest_state = 'failed' WHERE EXISTS (SELECT 1 FROM job WHERE job.call_id = call.id AND "
+        "$expired AND $last AND job.kind != 'embed' AND json_extract(job.payload_json, '\$.rev') = call.ingest_rev)",
+        [now, ?kind, maxAttempts],
+      );
+      _m.db.execute(
+        "UPDATE job SET state = CASE WHEN $last THEN 'failed' ELSE 'queued' END, attempts = attempts + 1, "
+        "last_error = 'lease expired', $_release WHERE $expired",
+        [maxAttempts, now, ?kind],
+      );
+      return _m.db.updatedRows;
+    });
   }
 
   int cancelForCall(int callId) {
