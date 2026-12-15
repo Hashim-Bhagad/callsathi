@@ -18,9 +18,12 @@ import '../ingest/digest.dart';
 import '../ingest/pipeline.dart';
 import '../ingest/stt.dart';
 import '../memory/ask_history.dart';
+import '../memory/jobs.dart';
+import '../memory/lifecycle.dart';
 import '../memory/database.dart';
 import '../memory/private_gate.dart';
 import '../memory/repositories.dart';
+import '../memory/values.dart';
 import '../memory/vector_index.dart';
 import '../ports/ports.dart';
 import 'fakes.dart';
@@ -70,6 +73,14 @@ Future<SampleMemory> seedSampleMemory(
   final callIds = <int>[];
   for (final (i, sc) in _script.indexed) {
     final who = _people[sc.who]!;
+    // Already seeded (a second tap), or the number belongs to a real Person:
+    // the Sample never adds to, renames or leaves rows on someone real.
+    if (s.calls.bySourceKey('sample:$i') != null) continue;
+    final real = s.m.db.select(
+      'SELECT 1 FROM person_phone pp JOIN person p ON p.id = pp.person_id WHERE pp.e164 = ? AND p.is_sample = 0',
+      [normaliseOrRaw(who.e164)],
+    );
+    if (real.isNotEmpty) continue;
     final personId = s.people.ensureForNumber(who.e164, contact: who.contact, isSample: true);
     personIds[sc.who] = personId;
     final built = _build(sc);
@@ -124,15 +135,56 @@ Future<SampleMemory> seedSampleMemory(
   return SampleMemory(store: s, personIds: personIds, callIds: callIds);
 }
 
-/// Removes every Sample Person (and so every Sample Call and its rows), and
-/// every stored Ask turn that was asked of the Sample or cites it.
+/// Removes every Sample Person (and so every Sample Call and its rows),
+/// every Sample Call (even one on a real Person), every stored Ask turn that
+/// was asked of the Sample or cites it, their queued person and Note
+/// embeddings, and the meta rows keyed by their Calls. Their audio and
+/// Proof-clip files are queued as a `cleanup` job (run it with
+/// [removeSampleMemory], `drainCleanupJobs`, or the next pipeline drain).
+/// Returns how many Sample People went.
 int clearSampleMemory(MemoryStore store, {VectorIndex? vectors}) {
+  final m = store.m;
   final n = store.tx(() {
-    AskHistory(store.m).forgetSample();
-    store.m.db.execute('DELETE FROM person WHERE is_sample = 1');
-    return store.m.db.updatedRows;
+    AskHistory(m).forgetSample();
+    const sampleCalls = 'SELECT id FROM call WHERE is_sample = 1 OR person_id IN (SELECT id FROM person WHERE is_sample = 1)';
+    final paths = <String>{
+      for (final r in m.db.select('SELECT audio_path FROM call WHERE audio_path IS NOT NULL AND id IN ($sampleCalls)'))
+        r['audio_path'] as String,
+      for (final r in m.db.select('SELECT file_path FROM proof_clip WHERE file_path IS NOT NULL AND call_id IN ($sampleCalls)'))
+        r['file_path'] as String,
+    };
+    for (final r in m.db.select(sampleCalls)) {
+      final id = r['id'] as int;
+      m.db.execute('DELETE FROM meta WHERE key IN (?, ?)', [ProofClipRepository.clipPinKey(id), userSpeakersKey(id)]);
+    }
+    m.db.execute(
+      "UPDATE job SET state = 'cancelled', lease_until = NULL, claim_token = NULL WHERE state IN ('queued','running') AND ("
+      "(kind = 'embed_person' AND json_extract(payload_json, '\$.person_id') IN (SELECT id FROM person WHERE is_sample = 1)) OR "
+      "(kind = 'embed_note' AND json_extract(payload_json, '\$.note_id') IN (SELECT n.id FROM note n "
+      'LEFT JOIN person p ON p.id = n.person_id LEFT JOIN call c ON c.id = n.call_id '
+      'WHERE p.is_sample = 1 OR c.is_sample = 1)))',
+    );
+    if (paths.isNotEmpty) store.jobs.enqueue(JobKind.cleanup, payload: {'paths': paths.toList()});
+    m.db.execute('DELETE FROM call WHERE is_sample = 1');
+    m.db.execute('DELETE FROM person WHERE is_sample = 1');
+    return m.db.updatedRows;
   });
   vectors?.evict();
+  return n;
+}
+
+/// [clearSampleMemory], then deletes the files it queued and refreshes the
+/// home-screen widget so no Sample Promise stays on it. What the app's
+/// "Remove sample" action should call.
+Future<int> removeSampleMemory(
+  MemoryStore store, {
+  VectorIndex? vectors,
+  AudioFiles files = const IoAudioFiles(),
+  WidgetRefresher? widget,
+}) async {
+  final n = clearSampleMemory(store, vectors: vectors);
+  await drainCleanupJobs(store.m, clock: store.clock, files: files);
+  if (widget != null) await store.promises.refreshWidget(widget);
   return n;
 }
 

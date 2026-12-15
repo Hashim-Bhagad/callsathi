@@ -290,8 +290,11 @@ void main() {
     h.hang();
     await flush();
     h.logEntry(start,duration:12);
-    await h.advance(45000);
-    await h.brain.drainDueJobs();
+    // A just-ended Call polls on the usual schedule: two size reads apart.
+    for(var i=0;i<4 && h.stt.uploads.isEmpty;i++) {
+      await h.advance(i==0 ? 45000 : 2000);
+      await h.brain.drainDueJobs();
+    }
     expect(h.stt.uploads,hasLength(1));
     final digest=Completer<ChatResult>();
     h.llm.responder=(_)=>digest.future;

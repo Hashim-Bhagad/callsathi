@@ -31,9 +31,10 @@ abstract final class LocalLog {
     _pending.clear();
   }
 
-  static final _digits = RegExp(r'\+?\d[\d \-]{4,}\d');
+  static final _digits = RegExp(r'\+?\d[\d \-.]{2,}\d');
 
-  /// Masks every run of 6 or more digits (with spaces or dashes inside).
+  /// Masks every run of 4 or more digits (with spaces, dashes or dots
+  /// inside): phone numbers, and OTP codes, which can be 4 digits long.
   static String redact(String message) => message.replaceAll(_digits, '<digits>');
 
   /// One line: UTC time, level, tag, message. Never throws.

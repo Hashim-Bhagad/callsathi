@@ -134,7 +134,9 @@ List<TriageItem> rankMissedCalls(MemoryDatabase m,
       "SELECT e164, trust_level FROM call WHERE person_id = ? AND direction = 'missed' AND started_at = ? "
       'AND (is_sample = 0 OR $sample) AND is_replay = 0 ORDER BY id DESC LIMIT 1',
       [personId, lastAt],
-    ).first;
+    ).firstOrNull;
+    // Erased by another engine between the reads.
+    if (last == null) continue;
     final personRows = m.db.select('SELECT * FROM person WHERE id = ?', [personId]);
     if (personRows.isEmpty) continue;
     final person = PersonRow.fromRow(personRows.first);

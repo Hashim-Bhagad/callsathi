@@ -59,6 +59,9 @@ class MemoryDatabase {
         if (key.length != 32) throw ArgumentError('database key must be 32 bytes');
         db.execute("PRAGMA key = '${_hex(key)}'");
       }
+      // Before the first read: another engine may hold the write lock (a
+      // migration, a checkpoint), and SQLite's default is to fail at once.
+      db.execute('PRAGMA busy_timeout = 3000');
       final probed = _checks();
       if (requireCipher && probed.cipherVersion == null) {
         // Dart can silently fall back to the system SQLite: refuse to store
@@ -67,7 +70,9 @@ class MemoryDatabase {
       }
       try {
         db.select('SELECT count(*) FROM sqlite_master');
-      } on SqliteException {
+      } on SqliteException catch (e) {
+        // Busy or locked is another engine at work, not a wrong key.
+        if (e.resultCode == 5 || e.resultCode == 6) rethrow;
         throw StartupCheckFailed('Memory could not be opened with this key (wrong key, or not a Memory file)');
       }
       final compiledFts5 = (fts5Available ?? true) && probed.fts5;
@@ -202,21 +207,24 @@ class MemoryDatabase {
   /// so existing writes and delete triggers work unchanged while search falls
   /// back to LIKE.
   static void migrate(Database db, {bool fts5 = true}) {
-    var current = db.select('PRAGMA user_version').first.columnAt(0) as int;
-    while (current < migrations.length) {
-      final next = current + 1;
+    int version() => db.select('PRAGMA user_version').first.columnAt(0) as int;
+    while (version() < migrations.length) {
       db.execute('BEGIN IMMEDIATE');
       try {
-        for (final stmt in migrations[current]) {
-          db.execute(fts5 ? stmt : _rewriteFts5ToPlainTable(stmt));
+        // Read again under the write lock: another engine may have applied
+        // this step while this one waited.
+        final current = version();
+        if (current < migrations.length) {
+          for (final stmt in migrations[current]) {
+            db.execute(fts5 ? stmt : _rewriteFts5ToPlainTable(stmt));
+          }
+          db.execute('PRAGMA user_version = ${current + 1}');
         }
-        db.execute('PRAGMA user_version = $next');
         db.execute('COMMIT');
       } catch (_) {
-        db.execute('ROLLBACK');
+        if (!db.autocommit) db.execute('ROLLBACK');
         rethrow;
       }
-      current = next;
     }
   }
 

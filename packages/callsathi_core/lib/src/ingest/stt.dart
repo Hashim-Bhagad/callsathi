@@ -195,7 +195,7 @@ class SarvamBatchClient implements SttBatch {
       for (final d in (j['job_details'] as List?) ?? const [])
         if (d is Map) d,
     ];
-    final ok = details.where((d) => d['state'] == 'Success').toList();
+    final ok = details.where((d) => '${d['state']}'.toLowerCase() == 'success').toList();
     final out = ok.map((d) => d['outputs']).whereType<List>().expand((o) => o).whereType<Map>().firstOrNull;
     final outName = out?['file_name'] as String?;
     if (outName != null && outName.isNotEmpty) _outputs[jobId] = outName;
@@ -208,6 +208,8 @@ class SarvamBatchClient implements SttBatch {
       ),
       'completed' || 'partiallycompleted' => const SttJobStatus(SttJobState.completed),
       'failed' => SttJobStatus(SttJobState.failed, error: (error == null || error.isEmpty) ? fileError : error),
+      // Other end states never complete: polling them for an hour helps nobody.
+      'cancelled' || 'canceled' || 'expired' || 'aborted' => SttJobStatus(SttJobState.failed, error: 'job $s'),
       'running' || 'processing' => const SttJobStatus(SttJobState.running),
       _ => const SttJobStatus(SttJobState.pending),
     };
@@ -225,7 +227,10 @@ class SarvamBatchClient implements SttBatch {
     final get = await _send(() => _client.get(Uri.parse(url)), 'stt download');
     _check(get, 'stt download');
     // A long call's diarized transcript can be hundreds of KB.
-    return decodeJsonOffThread(get.bodyBytes, _transcriptFromJson);
+    final turns = await decodeJsonOffThread(get.bodyBytes, _transcriptFromJson);
+    // The Guard runs for days: the name is not needed once downloaded.
+    _outputs.remove(jobId);
+    return turns;
   }
 
   static String? _signedUrl(Object? urls, String name) {

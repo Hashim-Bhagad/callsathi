@@ -41,6 +41,15 @@ void main() {
     expect(text, contains('2 parts second line'), reason: 'one line per entry');
   });
 
+  test('4- and 5-digit codes and dotted numbers are masked too', () {
+    LocalLog.write('Sms', LogLevel.warn, 'code 4829, pin 48291, number 98765.43210, 3 tries');
+    final text = current();
+    for (final d in ['4829', '48291', '98765', '43210']) {
+      expect(text, isNot(contains(d)));
+    }
+    expect(text, contains('3 tries'));
+  });
+
   test('rotates so both files stay under 500 KB, and export joins them oldest first', () async {
     final filler = 'x' * 1000;
     for (var i = 0; i < 1200; i++) {
@@ -54,8 +63,9 @@ void main() {
     final path = await LocalLog.export();
     final text = File(path!).readAsStringSync();
     expect(text.length, total);
-    expect(text, contains('line 1199 '));
-    expect(text.indexOf(RegExp('line \\d+ ')), lessThan(text.indexOf('line 1199 ')));
+    // 4-digit line numbers are masked like codes; 3-digit ones stay.
+    expect(text, contains('line 999 '));
+    expect(text.indexOf(RegExp('line \\d+ ')), lessThan(text.indexOf('line 999 ')));
   });
 
   test('export is null when nothing was logged', () async {

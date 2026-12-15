@@ -22,8 +22,10 @@ class DevLog implements Log {
     LocalLog.write(tag, level, message);
     if (level != LogLevel.debug) AndroidLogcat.write(tag, level, LocalLog.redact(message));
     if (level == LogLevel.debug && kReleaseMode) return;
+    // Only debug lines go out as written; the rest are masked here too.
+    final shown = level == LogLevel.debug ? message : LocalLog.redact(message);
     developer.log(
-      message,
+      shown,
       name: 'CallSathi.$tag',
       level: switch (level) {
         LogLevel.debug => 500,
@@ -32,6 +34,6 @@ class DevLog implements Log {
         LogLevel.error => 1000,
       },
     );
-    if (!kReleaseMode) debugPrint('[$tag] ${level.name}: $message');
+    if (!kReleaseMode) debugPrint('[$tag] ${level.name}: $shown');
   }
 }

@@ -395,7 +395,8 @@ void main() {
       await hooks.onPicked!(call.id, candidates.single);
 
       final row = real.db.select('SELECT audio_path, ingest_state FROM call WHERE id = ?', [call.id]).first;
-      expect(row['audio_path'], '/private/audio/call_${call.id}.m4a');
+      // Every copy has a name of its own, so two picks never share a file.
+      expect(row['audio_path'], matches(RegExp('^/private/audio/call_${call.id}_[0-9A-F]{32}\\.m4a\$')));
       expect(row['ingest_state'], 'queued_offline');
       final jobs = real.db.select("SELECT state FROM job WHERE call_id = ? AND kind = 'stt_submit'", [call.id]);
       expect(jobs.map((r) => r['state']), contains('queued'));

@@ -11,16 +11,20 @@ library;
 
 import 'dart:io';
 
+import 'package:callsathi_core/callsathi_core.dart' show MemoryDatabase;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_vault.dart';
 
 class LockedAudio {
-  LockedAudio(this.prefs, this.vault);
+  LockedAudio(this.prefs, this.vault, {this.memory});
 
   final SharedPreferences prefs;
   final AudioVault vault;
+
+  /// The Memory file, when open: rows that name a deleted file are cleared.
+  final MemoryDatabase? Function()? memory;
 
   static const prefsKey = 'audio_locked_files_v1';
 
@@ -38,15 +42,59 @@ class LockedAudio {
       if (await File(path).exists()) path,
   ];
 
-  /// Deletes the listed files (only from the vault's own folders) and the
-  /// list. Returns how many were removed.
+  /// Deletes the listed files (only from the vault's own folders). Memory
+  /// no longer points at them: a Call has no audio (and a transcription
+  /// still waiting for it stops, keeping the Call as metadata only), a
+  /// Proof clip has no file. A file that could not be deleted stays listed.
+  /// Returns how many were removed.
   Future<int> deleteAll() async {
     final paths = await pending();
+    final gone = <String>[];
+    final failed = <String>[];
     for (final path in paths) {
-      await vault.delete(path);
+      try {
+        await vault.delete(path);
+        gone.add(path);
+      } on Object {
+        failed.add(path);
+      }
     }
-    await prefs.remove(prefsKey);
-    return paths.length;
+    if (failed.isEmpty) {
+      await prefs.remove(prefsKey);
+    } else {
+      await prefs.setStringList(prefsKey, failed);
+    }
+    _forget(gone);
+    return gone.length;
+  }
+
+  void _forget(List<String> paths) {
+    final m = memory?.call();
+    if (m == null || paths.isEmpty) return;
+    try {
+      m.transaction(() {
+        for (final path in paths) {
+          final calls = [for (final r in m.db.select('SELECT id FROM call WHERE audio_path = ?', [path])) r['id'] as int];
+          for (final id in calls) {
+            m.db.execute(
+              "UPDATE job SET state = 'cancelled', lease_until = NULL, claim_token = NULL "
+              "WHERE call_id = ? AND kind = 'stt_submit' AND state IN ('queued','running')",
+              [id],
+            );
+            m.db.execute(
+              "UPDATE call SET audio_path = NULL, ingest_state = CASE WHEN ingest_state IN ('transcribing','queued_offline') "
+              "AND NOT EXISTS (SELECT 1 FROM job WHERE call_id = call.id AND state IN ('queued','running')) "
+              "THEN 'metadata_only' ELSE ingest_state END WHERE id = ?",
+              [id],
+            );
+          }
+          m.db.execute('UPDATE proof_clip SET file_path = NULL WHERE file_path = ?', [path]);
+        }
+      });
+    } on Object {
+      // Memory closing: the rows name files that are gone, which the player
+      // reports as no audio.
+    }
   }
 }
 

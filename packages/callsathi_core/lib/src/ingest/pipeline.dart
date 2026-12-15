@@ -108,21 +108,16 @@ class AfterCallPipeline {
   /// At hang-up, after the brain wrote the Call row. Private people and
   /// unknown Call ids get nothing. Short or unanswered Calls stay metadata-only.
   Future<void> onCallEnded(CallEnded e) async {
-    if (store.gate.isPrivate(e.e164)) {
-      await _deleteQuietly(e.tempWavPath);
-      return;
-    }
-    final call = store.calls.byId(e.callId);
-    if (call == null) {
-      await _deleteQuietly(e.tempWavPath);
-      return;
-    }
-    if (!e.answered || call.durationS < minTalkSeconds) {
-      store.calls.setIngestState(call.id, IngestState.metadataOnly);
-      await _deleteQuietly(e.tempWavPath);
-      return;
-    }
-    store.tx(() {
+    // The Private check, the read and the write are one transaction, so a
+    // Person marked Private meanwhile gets no recording job.
+    final queued = store.tx(() {
+      if (store.gate.isPrivate(e.e164)) return false;
+      final call = store.calls.byId(e.callId);
+      if (call == null) return false;
+      if (!e.answered || call.durationS < minTalkSeconds) {
+        store.calls.setIngestState(call.id, IngestState.metadataOnly);
+        return false;
+      }
       enqueueRecordingSearch(
         _jobs,
         callId: call.id,
@@ -132,7 +127,9 @@ class AfterCallPipeline {
         speakerOnSeconds: e.speakerOnSeconds,
       );
       store.calls.setIngestState(call.id, IngestState.awaitingRecording);
+      return true;
     });
+    if (!queued) await _deleteQuietly(e.tempWavPath);
   }
 
   /// Enqueues the catch-up recording search for a Call found in the call log
@@ -162,6 +159,7 @@ class AfterCallPipeline {
 
   bool _repaired = false;
   bool _versionsChecked = false;
+  bool _unparked = false;
   Future<int>? _draining;
 
   /// Runs every due job until none is due now. Safe to call often; concurrent
@@ -175,6 +173,14 @@ class AfterCallPipeline {
     if (!_repaired) {
       repairRecordingSearches();
       _repaired = true;
+    }
+    // Parked jobs wait for a Connectivity change, which a fresh engine (a
+    // restarted Guard, WorkManager) never sees when it starts online: run
+    // them once per engine.
+    if (!_unparked && connectivity.isOnline) {
+      _unparked = true;
+      final n = _jobs.unparkAll();
+      if (n > 0) log.log(_tag, LogLevel.info, 'unparked $n jobs');
     }
     // A new digest or embedding version rebuilds older Calls from their
     // stored turns, once per process (FINAL_PLAN 3, "Versioning"). Only
@@ -206,31 +212,57 @@ class AfterCallPipeline {
     unawaited(drain());
   });
 
-  /// The files the User can choose from for "Pick the recording".
+  /// The files the User can choose from for "Pick the recording": never one
+  /// already attached to another Call, nor one whose name holds a Private
+  /// person's number.
   Future<List<RecordingCandidate>> candidatesForPick(int callId) async {
     final call = store.calls.byId(callId);
     if (call == null) return const [];
     final end = call.endedAt ?? call.startedAt + call.durationS * 1000;
-    return recordings.query(
-      fromMs: call.startedAt - recordingWindowBefore.inMilliseconds,
-      toMs: end + recordingWindowAfter.inMilliseconds,
+    return _usable(
+      call.id,
+      await recordings.query(
+        fromMs: call.startedAt - recordingWindowBefore.inMilliseconds,
+        toMs: end + recordingWindowAfter.inMilliseconds,
+      ),
     );
   }
 
-  /// The User picked the recording.
-  Future<void> pickRecording(int callId, RecordingCandidate candidate) async {
+  /// A keyed hash of a recording's source URI (never the URI itself: a
+  /// dialer file name can hold a phone number), stored on the Call it was
+  /// attached to.
+  String recordingKey(String uri) => store.gate.hmacOf('recording:$uri');
+
+  /// [uri] is already attached to a Call other than [callId].
+  bool _claimedElsewhere(int callId, String uri) => _m.db
+      .select('SELECT 1 FROM call WHERE recording_uri_hmac = ? AND id != ?', [recordingKey(uri), callId])
+      .isNotEmpty;
+
+  /// [candidates] that may become [callId]'s recording: not another Call's,
+  /// and not named after a Private person's number.
+  List<RecordingCandidate> _usable(int callId, List<RecordingCandidate> candidates) => [
+    for (final c in candidates)
+      if (!_claimedElsewhere(callId, c.uri) && !filenamePhones(c.displayName).any(store.gate.isPrivate)) c,
+  ];
+
+  /// The User picked the recording. Returns false when the Call is gone,
+  /// changed meanwhile (another pick won), or the file belongs to another
+  /// Call.
+  Future<bool> pickRecording(int callId, RecordingCandidate candidate) async {
     final call = store.calls.byId(callId);
-    if (call == null) return;
-    await _attach(call, call.ingestRev, candidate, tempWav: null);
+    if (call == null) return false;
+    final ok = await _attach(call, call.ingestRev, candidate, tempWav: null);
     await drain();
+    return ok;
   }
 
   /// The User declined to pick: use the live capture if there is one, else
-  /// keep the Call as metadata only.
+  /// keep the Call as metadata only. Only for a Call that is waiting for a
+  /// pick, so a second tap queues nothing more.
   Future<void> skipPick(int callId) async {
-    final call = store.calls.byId(callId);
-    if (call == null) return;
     store.tx(() {
+      final call = store.calls.byId(callId);
+      if (call == null || call.ingestState != IngestState.needsRecordingPick || _jobs.hasActive(callId)) return;
       if (call.audioSource == AudioSource.liveCapture && call.hasAudio) {
         _jobs.enqueue(JobKind.sttSubmit, callId: callId, payload: {'rev': call.ingestRev});
         store.calls.setIngestState(callId, IngestState.transcribing);
@@ -260,7 +292,9 @@ class AfterCallPipeline {
     var queued = 0;
     final rows = _m.db.select(
       "SELECT id, proc_version, ingest_rev, ingest_state FROM call WHERE ingest_state IN ('indexed','needs_reprocessing') "
-      'AND EXISTS (SELECT 1 FROM turn WHERE turn.call_id = call.id)',
+      // Sample Calls keep the version they were seeded with: reprocessing
+      // them would spend model calls and post their notifications as real.
+      'AND is_sample = 0 AND EXISTS (SELECT 1 FROM turn WHERE turn.call_id = call.id)',
     );
     for (final r in rows) {
       final id = r['id'] as int;
@@ -363,7 +397,7 @@ class AfterCallPipeline {
       _jobs.complete(job);
     } on ApiError catch (e) {
       if (!e.retryable && e.status >= 400 && e.status != 408) {
-        _permanentFailure(job, e.toString());
+        _permanentFailure(job, 'ApiError ${e.status}');
         log.log(_tag, LogLevel.warn, '${job.kind} failed: ${e.status}');
       } else {
         _retry(job, e);
@@ -381,7 +415,9 @@ class AfterCallPipeline {
   });
 
   void _retry(JobClaim job, Object e) => store.tx(() {
-    if (!_jobs.fail(job, '${e.runtimeType}: $e')) return;
+    // Only the type and status: a message can echo a file name with a
+    // number, or text the model was sent.
+    if (!_jobs.fail(job, e is ApiError ? 'ApiError ${e.status}' : '${e.runtimeType}')) return;
     log.log(_tag, LogLevel.info, '${job.kind} will retry: ${e.runtimeType}');
     if (const {JobKind.sttSubmit, JobKind.sttPoll, JobKind.digest}.contains(job.kind) &&
         (e is ApiTimeout || e is ApiError || !connectivity.isOnline)) {
@@ -435,9 +471,12 @@ class AfterCallPipeline {
     final isLast = catchUp || poll >= recordingPollOffsets.length - 1;
     final ended = _endedAt(call);
 
-    var candidates = await recordings.query(
-      fromMs: call.startedAt - recordingWindowBefore.inMilliseconds,
-      toMs: ended + recordingWindowAfter.inMilliseconds,
+    var candidates = _usable(
+      call.id,
+      await recordings.query(
+        fromMs: call.startedAt - recordingWindowBefore.inMilliseconds,
+        toMs: ended + recordingWindowAfter.inMilliseconds,
+      ),
     );
     var previous = {
       for (final e in ((job.payload['sizes'] as Map?) ?? const {}).entries) e.key as String: e.value as int,
@@ -461,9 +500,13 @@ class AfterCallPipeline {
       case AcceptRecording(:final candidate):
         await _attach(call, rev, candidate, tempWav: tempWav, job: job);
       case WaitForRecording(:final sizes):
+        // A late poll (Doze, a busy engine) still waits before the next one,
+        // so the size check compares two reads some time apart.
+        final planned = ended + recordingPollOffsets[poll + 1].inMilliseconds;
+        final soonest = _clock.nowMs() + minRecordingPollGap.inMilliseconds;
         _jobs.reschedule(
           job,
-          ended + recordingPollOffsets[poll + 1].inMilliseconds,
+          planned > soonest ? planned : soonest,
           payload: {...job.payload, 'poll': poll + 1, 'sizes': sizes},
         );
       case PickRecording() || NoRecording():
@@ -492,43 +535,62 @@ class AfterCallPipeline {
     }
   }
 
-  void _setAudio(CallRow call, String path, AudioSource source) {
-    _m.db.execute('UPDATE call SET audio_path = ?, audio_source = ?, audio_expires_at = ? WHERE id = ?', [
-      path,
-      source.wire,
-      _endedAt(call) + audioRetention.inMilliseconds,
-      call.id,
-    ]);
+  void _setAudio(CallRow call, String path, AudioSource source, {String? recordingUri}) {
+    _m.db.execute(
+      'UPDATE call SET audio_path = ?, audio_source = ?, audio_expires_at = ?, recording_uri_hmac = ? WHERE id = ?',
+      [path, source.wire, _endedAt(call) + audioRetention.inMilliseconds, recordingUri == null ? null : recordingKey(recordingUri), call.id],
+    );
   }
 
-  Future<void> _attach(CallRow call, int rev, RecordingCandidate c, {required String? tempWav, JobClaim? job}) async {
-    if (job != null && _current(job) == null) return;
+  /// Copies [c] into the vault and makes it the Call's audio. A recording
+  /// is attached to one Call only (`call.recording_uri_hmac`). A manual pick
+  /// ([job] null) replaces whatever the Call had: its jobs are cancelled,
+  /// its speech-to-text job id is cleared and its rev moves on, so an
+  /// earlier pick or search can no longer write. Returns whether it was
+  /// attached.
+  Future<bool> _attach(CallRow call, int rev, RecordingCandidate c, {required String? tempWav, JobClaim? job}) async {
+    if (job != null && _current(job) == null) return false;
+    if (_claimedElsewhere(call.id, c.uri)) {
+      if (job != null) _needsPick(job, call, rev, tempWav);
+      return false;
+    }
     final dot = c.displayName.lastIndexOf('.');
     final ext = dot > 0 ? c.displayName.substring(dot) : '.m4a';
     // Concurrent copies and deferred cleanup must not share a destination
-    // when a claim expires or SQLite reuses the deleted Call's row id.
-    // A manual pick can keep its usual filename only when no earlier
-    // cleanup is pending. Automatic copies are unique to their claim.
-    final copyId =
-        job?.token ??
-        _m.db
-            .select(
-              "SELECT hex(randomblob(16)) AS token FROM job WHERE kind = 'cleanup' AND state IN ('queued','running') LIMIT 1",
-            )
-            .firstOrNull?['token'];
-    final suffix = copyId == null ? '' : '_$copyId';
-    final path = await recordings.copyToPrivate(c.uri, fileName: 'call_${call.id}$suffix$ext');
+    // when a claim expires or SQLite reuses the deleted Call's row id:
+    // every copy has a name of its own.
+    final copyId = job?.token ?? _m.db.select('SELECT hex(randomblob(16)) AS token').first['token'];
+    final path = await recordings.copyToPrivate(c.uri, fileName: 'call_${call.id}_$copyId$ext');
     final ok = store.tx(() {
       if (!_finish(job, call.id, rev)) return false;
-      _setAudio(call, path, AudioSource.dialer);
-      _jobs.enqueue(JobKind.sttSubmit, callId: call.id, payload: {'rev': rev});
+      // Read again: another pick or engine may have changed it meanwhile.
+      final now = store.calls.byId(call.id);
+      if (now == null || _claimedElsewhere(call.id, c.uri)) return false;
+      var current = rev;
+      if (job == null) {
+        _jobs.cancelForCall(call.id);
+        current = nextIngestRev(_m);
+        _m.db.execute('UPDATE call SET ingest_rev = ?, stt_job_id = NULL WHERE id = ?', [current, call.id]);
+      }
+      _setAudio(now, path, AudioSource.dialer, recordingUri: c.uri);
+      _jobs.enqueue(JobKind.sttSubmit, callId: call.id, payload: {'rev': current});
       store.calls.setIngestState(call.id, IngestState.transcribing);
-      final discard = <String>{?call.audioPath, ?tempWav}..remove(path);
+      final discard = <String>{?now.audioPath, ?tempWav}..remove(path);
       if (discard.isNotEmpty) _jobs.enqueue(JobKind.cleanup, payload: {'paths': discard.toList()});
       return true;
     });
     if (!ok) await _deleteQuietly(path);
+    return ok;
   }
+
+  /// The search found a file another Call already has: the User picks.
+  void _needsPick(JobClaim job, CallRow call, int rev, String? tempWav) => store.tx(() {
+    if (!_finish(job, call.id, rev)) return;
+    store.calls.setIngestState(call.id, IngestState.needsRecordingPick);
+    if (tempWav != null) {
+      _jobs.enqueue(JobKind.cleanup, payload: {'paths': [tempWav]});
+    }
+  });
 
   // -------------------------------------------------------------------------
   // Speech-to-text
@@ -555,11 +617,12 @@ class AfterCallPipeline {
       if (_current(job) == null) return;
       final created = await stt.createJob(languageCode: profile.languageCode, keyterms: keyterms);
       final stored = store.tx(() {
-        if (!committer.isCurrent(call.id, rev) || !_jobs.updatePayload(job, {...job.payload, 'phase': 'created'})) {
-          return false;
-        }
-        _m.db.execute('UPDATE call SET stt_job_id = ? WHERE id = ?', [created, call.id]);
-        return true;
+        if (!committer.isCurrent(call.id, rev) || !_jobs.owns(job)) return false;
+        // Another engine's submit for this Call stored its job first: that
+        // one is transcribing, this one stops (never two Sarvam jobs).
+        _m.db.execute('UPDATE call SET stt_job_id = ? WHERE id = ? AND stt_job_id IS NULL', [created, call.id]);
+        if (_m.db.updatedRows != 1) return false;
+        return _jobs.updatePayload(job, {...job.payload, 'phase': 'created'});
       });
       if (!stored) return;
       jobId = created;
@@ -573,7 +636,22 @@ class AfterCallPipeline {
     }
     if (phase == 'uploaded') {
       if (_current(job) == null) return;
-      await stt.start(jobId);
+      // A retry may follow a start that reached Sarvam but whose reply was
+      // lost: a job already running or done is polled, not started again.
+      var started = false;
+      if (job.attempts > 0) {
+        final s = await stt.status(jobId);
+        started = s.state == SttJobState.running || s.state == SttJobState.completed;
+      }
+      if (!started) {
+        try {
+          await stt.start(jobId);
+        } on ApiError catch (e) {
+          if (e.status != 400 && e.status != 409) rethrow;
+          final s = await stt.status(jobId);
+          if (s.state != SttJobState.running && s.state != SttJobState.completed) rethrow;
+        }
+      }
     }
     // A stored id without a pending upload/start is polled, never resubmitted.
     store.tx(() {
@@ -660,7 +738,9 @@ class AfterCallPipeline {
       for (final t in turns)
         ChunkTurn(idx: t.idx, startMs: t.tStartMs, endMs: t.tEndMs, text: t.textOriginal, speakerId: t.speakerId),
     ]);
-    final person = store.people.byId(call.personId)!;
+    // The Person may be erased between the reads above and this one.
+    final person = store.people.byId(call.personId);
+    if (person == null) return false;
     final profile = UserProfile.load(_m);
     final input = DigestInput(
       callStartMs: call.startedAt,
@@ -732,6 +812,9 @@ class AfterCallPipeline {
     final detail = store.calls.detail(callId);
     if (detail == null || detail.call.ingestRev != rev) return;
     final call = detail.call;
+    // The Sample is never presented as a real call: no notification, and
+    // above all no scam warning (SPEC story 98).
+    if (call.isSample) return;
     final n = detail.firmPromises.length;
     // Call detail hides the recap on a likely scam and on scam signs found
     // after an unchecked call, so the notification does not offer one.
@@ -786,7 +869,8 @@ class AfterCallPipeline {
       for (final p in store.calls.passages(call.id))
         if (p.embedText != null) p,
     ];
-    final person = store.people.byId(call.personId)!;
+    final person = store.people.byId(call.personId);
+    if (person == null) return false;
     final profileText = person.profileText;
     final texts = [for (final p in passages) p.embedText!, ?profileText];
     if (texts.isEmpty) return false;
@@ -800,7 +884,11 @@ class AfterCallPipeline {
       for (final (i, p) in passages.indexed) {
         _writeVector(VectorKind.passage, p.id, vecs[i], extraSql: ', embed_ver = ?', extra: [embeddings.modelId]);
       }
-      if (profileText != null) _writeVector(VectorKind.person, person.id, vecs.last);
+      // Not when the profile changed while the embedding ran: a newer job
+      // embeds the new text.
+      if (profileText != null && store.people.byId(person.id)?.profileText == profileText) {
+        _writeVector(VectorKind.person, person.id, vecs.last);
+      }
       _m.db.execute('UPDATE call SET proc_version = ? WHERE id = ?', [procVersion, call.id]);
       return true;
     });
@@ -812,6 +900,7 @@ class AfterCallPipeline {
     final text = person?.profileText;
     if (person == null || text == null || !_jobs.owns(job)) return;
     final vecs = await embeddings.embed([text]);
+    if (vecs.length != 1) throw ApiError(200, 'embedding count ${vecs.length} != 1', retryable: true);
     store.tx(() {
       if (!_jobs.complete(job)) return;
       final now = store.people.byId(person.id);
@@ -824,12 +913,25 @@ class AfterCallPipeline {
     final noteId = job.payload['note_id'] as int?;
     final note = noteId == null ? null : store.notes.byId(noteId);
     if (note == null || note.sections.isEmpty || !_jobs.owns(job)) return;
-    final texts = [for (final s in note.sections) s.heading == null ? s.body : '${s.heading}. ${s.body}'];
+    // The Note's title goes with each section, so "tile rates" finds a
+    // Note titled that way.
+    final title = note.title?.trim();
+    final texts = [
+      for (final s in note.sections)
+        [if (title != null && title.isNotEmpty) title, ?s.heading, s.body].join('. '),
+    ];
     final vecs = await embeddings.embed(texts);
+    if (vecs.length != texts.length) {
+      throw ApiError(200, 'embedding count ${vecs.length} != ${texts.length}', retryable: true);
+    }
     store.tx(() {
       if (!_jobs.complete(job)) return;
       for (final (i, s) in note.sections.indexed) {
-        final exists = _m.db.select('SELECT 1 FROM note_section WHERE id = ? AND body = ?', [s.id, s.body]).isNotEmpty;
+        // Only while the section still says what was embedded.
+        final exists = _m.db.select(
+          'SELECT 1 FROM note_section ns JOIN note n ON n.id = ns.note_id WHERE ns.id = ? AND ns.body = ? AND ns.heading IS ? AND n.title IS ?',
+          [s.id, s.body, s.heading, note.title],
+        ).isNotEmpty;
         if (exists) _writeVector(VectorKind.noteSection, s.id, vecs[i]);
       }
     });

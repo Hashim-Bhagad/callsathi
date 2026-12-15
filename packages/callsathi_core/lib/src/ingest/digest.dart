@@ -151,7 +151,7 @@ Map<String, dynamic> digestJsonSchema(List<String> speakerIds) {
   return obj({
     'user_speaker_id': {
       'type': 'string',
-      'enum': [...speakerIds, 'unknown'],
+      'enum': {...speakerIds, 'unknown'}.toList(),
     },
     'speaker_confidence': {'type': 'number', 'minimum': 0, 'maximum': 1},
     'summary_en': {
@@ -225,9 +225,11 @@ List<Map<String, dynamic>> buildDigestMessages(DigestInput input) {
       ? 'an unsaved person'
       : '${input.personName}${input.personRole == null ? '' : ' (${input.personRole})'}'
           '${input.isSavedContact ? ', a saved contact' : ', an unsaved person'}';
-  final user = input.userName == null
-      ? 'the User'
-      : 'the User (${input.userName}${input.userBusiness == null ? '' : ', ${input.userBusiness}'})';
+  // A blank onboarding answer is stored as an empty string.
+  final name = input.userName?.trim(), business = input.userBusiness?.trim();
+  final user = name == null || name.isEmpty
+      ? (business == null || business.isEmpty ? 'the User' : 'the User ($business)')
+      : 'the User ($name${business == null || business.isEmpty ? '' : ', $business'})';
   final system = [
     'One phone call between $user and $who. Call date: ${formatPromptDate(input.callStartMs)}. '
         'Direction: ${input.direction == CallDirection.outgoing ? 'out' : 'in'}. '
@@ -270,8 +272,13 @@ class DigestInvalid implements Exception {
 }
 
 final _asciiNumber = RegExp(r'\d+(?:\.\d+)?');
-Set<String> _numbers(String s) =>
-    {for (final m in _asciiNumber.allMatches(s.replaceAllMapped(RegExp(r'(\d),(?=\d)'), (m) => m[1]!))) m[0]!};
+
+/// The numbers in [s]: commas dropped, Devanagari digits read as ASCII, and
+/// a zero decimal part ("12,000.00") the same as none.
+Set<String> _numbers(String s) => {
+      for (final m in _asciiNumber.allMatches(_asciiDigits(s).replaceAllMapped(RegExp(r'(\d),(?=\d)'), (m) => m[1]!)))
+        m[0]!.replaceFirst(RegExp(r'\.0+$'), ''),
+    };
 
 /// Parses and validates a digest answer: every Passage id exactly once, every
 /// turn_idx exists, and each rewrite keeps every number of its Passage.
@@ -417,10 +424,15 @@ DigestOutput validateDigest(String? content, DigestInput input) {
   }
 
   final turnText = {for (final t in input.turns) t.idx: t.text};
-  final saidAmounts = {
-    for (final e in entities)
-      if (e.kind == EntityKind.amount && e.valueNum != null) e.valueNum!.round(),
-  };
+  // Amounts said near each turn, parsed from the words when possible (the
+  // model's value_num can be wrong): a Promise is backed only by an amount
+  // said in its own turn or the turns next to it.
+  final amountsByTurn = <int, Set<int>>{};
+  for (final e in entities) {
+    if (e.kind != EntityKind.amount) continue;
+    final v = parseAmountPaise(e.rawText) ?? e.valueNum?.round();
+    if (v != null) amountsByTurn.putIfAbsent(e.turnIdx, () => {}).add(v);
+  }
   final promises = <DigestPromise>[];
   for (final (i, raw) in ((j['promises'] as List?) ?? const []).indexed) {
     if (raw is! Map) continue;
@@ -438,7 +450,7 @@ DigestOutput validateDigest(String? content, DigestInput input) {
       final supported = promiseEvidenceHolds(
         window: [turnText[t - 1], turnText[t], turnText[t + 1]].nonNulls.join(' '),
         amountPaise: amount,
-        saidAmountsPaise: saidAmounts,
+        saidAmountsPaise: {...?amountsByTurn[t - 1], ...?amountsByTurn[t], ...?amountsByTurn[t + 1]},
         dueDate: dueDate,
         duePhrase: duePhrase,
       );
@@ -479,6 +491,7 @@ DigestOutput validateDigest(String? content, DigestInput input) {
     }
   }
 
+  final recap = field<String>(j, 'recap_draft', 'root');
   if (errors.isNotEmpty) throw DigestInvalid(errors);
   passages.sort((a, b) => a.id.compareTo(b.id));
   return DigestOutput(
@@ -489,7 +502,7 @@ DigestOutput validateDigest(String? content, DigestInput input) {
     entities: entities,
     promises: promises,
     otherParty: other,
-    recapDraft: (j['recap_draft'] as String?)?.trim(),
+    recapDraft: recap?.trim(),
     scamSignals: scam,
   );
 }

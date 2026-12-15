@@ -42,12 +42,18 @@ class UserProfile {
 List<String> buildKeyterms(MemoryDatabase m, UserProfile profile) {
   final names = [
     for (final r in m.db.select(
-        "SELECT display_name FROM person WHERE display_name IS NOT NULL AND display_name != '' ORDER BY call_count DESC, id LIMIT 30"))
+        "SELECT display_name FROM person WHERE display_name IS NOT NULL AND display_name != '' AND is_sample = 0 "
+        // Only names that are shown: a saved contact, the User's edit, or an
+        // inferred name with evidence (an unproven guess is not taught to
+        // the speech model).
+        "AND (contact_lookup_key IS NOT NULL OR name_source != 'inferred' OR name_evidence IS NOT NULL) "
+        'ORDER BY call_count DESC, id LIMIT 30'))
       r['display_name'] as String
   ];
   final out = <String>[];
   final seen = <String>{};
-  for (final t in [...profile.businessTerms, ...names, 'OTP', 'UPI', 'KYC']) {
+  // OTP, UPI and KYC first, so the 50-term cap never drops them.
+  for (final t in ['OTP', 'UPI', 'KYC', ...profile.businessTerms, ...names]) {
     final v = t.trim();
     if (v.isEmpty || v.length > 64 || !seen.add(v.toLowerCase())) continue;
     out.add(v);
