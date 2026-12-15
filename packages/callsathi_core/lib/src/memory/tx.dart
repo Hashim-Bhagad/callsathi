@@ -7,6 +7,19 @@ import 'database.dart';
 /// nest).
 T inTx<T>(MemoryDatabase m, T Function() body) => m.db.autocommit ? m.transaction(body) : body();
 
+/// Runs [body] inside one read transaction (BEGIN DEFERRED), so every read
+/// in it sees the same snapshot: another engine's delete cannot land between
+/// two of them. Inside an open transaction it just runs [body].
+T readSnapshot<T>(MemoryDatabase m, T Function() body) {
+  if (!m.db.autocommit) return body();
+  m.db.execute('BEGIN DEFERRED');
+  try {
+    return body();
+  } finally {
+    if (!m.db.autocommit) m.db.execute('COMMIT');
+  }
+}
+
 const String _ingestRevSeqKey = 'ingest_rev_seq';
 
 /// The next value for `call.ingest_rev`, from a counter in `meta` that only
