@@ -48,6 +48,6 @@ cd app && flutter analyze && flutter test
 
 - Repo: `Hashim-Bhagad/callsathi` (private). `main` must always pass CI.
 - Every change goes on its own branch (`feat/...`, `fix/...`, `docs/...`, `chore/...`) and reaches `main` through a pull request. Do not push to `main` directly.
-- CI (`.github/workflows/ci.yml`) runs analyze and the core and app tests on GitHub's machines. Prefer CI over running the full app suite on the laptop.
+- CI (`.github/workflows/ci.yml`) runs analyze, the core and app tests, and the Android profile APK build on GitHub's machines. Prefer pushing a branch and letting CI do it. Before any `flutter build`, Gradle build or full app suite on the laptop, ask the User first so they can pause their own work. Other local checks are one file at a time, wrapped in `systemd-run --user --scope -p MemoryMax=4G -p MemorySwapMax=0 -p CPUQuota=200% nice -n 19`.
 - Never commit `app/dart_defines.json`, `.env` files, keystores, models over a few MB, videos or APKs. Videos and APKs go in GitHub Releases.
 - History must be honest: no rewritten dates and no force-push to `main`. The hackathon checks repos against its HackTracker record.
