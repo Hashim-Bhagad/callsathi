@@ -328,10 +328,9 @@ packages:
   flutter_foreground_task:
     dependency: "direct main"
     description:
-      name: flutter_foreground_task
-      sha256: fe0e8c88fbdeb703161e20c54ffd10593fb112ccfa068c989ad2a93d28e4b976
-      url: "https://pub.dev"
-    source: hosted
+      path: "../third_party/flutter_foreground_task"
+      relative: true
+    source: path
     version: "11.0.3"
   flutter_lints:
     dependency: "direct dev"
@@ -397,10 +396,9 @@ packages:
   flutter_overlay_window:
     dependency: "direct main"
     description:
-      name: flutter_overlay_window
-      sha256: "1cf8c180747c04b28bab12159b68ff8525ea9bb5210af959838a255345b5d74b"
-      url: "https://pub.dev"
-    source: hosted
+      path: "../third_party/flutter_overlay_window"
+      relative: true
+    source: path
     version: "1.0.2"
   flutter_riverpod:
     dependency: "direct main"

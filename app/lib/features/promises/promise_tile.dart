@@ -59,6 +59,26 @@ bool isDateOnlyDue(int dueAtMs) {
   return (start: start, end: start.add(const Duration(minutes: 30)));
 }
 
+/// The calendar entry's text. A name inferred from the call is not stated
+/// as fact, and the "Probably: " label never lands mid-sentence:
+/// "Promised on a call with Raju (not confirmed) on 3 Dec."
+String calendarDescription(String personName, int callStartedAtMs) {
+  const probably = 'Probably: ';
+  final day = formatDayMonth(callStartedAtMs);
+  return personName.startsWith(probably)
+      ? 'Promised on a call with ${personName.substring(probably.length)} (not confirmed) on $day.'
+      : 'Promised to $personName on a call on $day.';
+}
+
+/// "Due 16 Dec", "Due 16 Dec 12:00" or "Was due 16 Dec", with the words
+/// that were said after it: `Due 16 Dec 12:00 · "kal dopahar 12 baje tak"`.
+String dueLabel(int dueAtMs, String? duePhrase, {required bool overdue}) {
+  final day = formatDueDay(dueAtMs);
+  final when = isDateOnlyDue(dueAtMs) ? day : '$day ${formatClock(dueAtMs)}';
+  final phrase = duePhrase == null || duePhrase.trim().isEmpty ? '' : ' · "${duePhrase.trim()}"';
+  return '${overdue ? 'Was due' : 'Due'} $when$phrase';
+}
+
 class PromiseTile extends ConsumerWidget {
   const PromiseTile({
     super.key,
@@ -133,7 +153,7 @@ class PromiseTile extends ConsumerWidget {
       title: p.what,
       start: slot.start,
       end: slot.end,
-      description: 'Promised to ${p.personName} on a call on ${formatDayMonth(p.callStartedAt)}.',
+      description: calendarDescription(p.personName, p.callStartedAt),
     );
     if (opened) {
       actions.run((r) => r.confirmTask(p.id, toCalendar: true));
@@ -237,7 +257,7 @@ class PromiseTile extends ConsumerWidget {
                     if (p.amountPaise != null) Text(formatPaise(p.amountPaise!), style: mono),
                     if (p.dueAt != null)
                       Text(
-                        overdue ? 'Was due ${formatDueDay(p.dueAt!)}' : 'Due ${formatDueDay(p.dueAt!)}',
+                        dueLabel(p.dueAt!, p.duePhrase, overdue: overdue),
                         style: mono.copyWith(color: overdue ? Palette.paper : Palette.grey500),
                       )
                     else if (p.duePhrase != null)

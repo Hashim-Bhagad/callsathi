@@ -107,18 +107,57 @@ String formatRupees(int paise) {
 }
 
 const Map<String, double> _numberWords = {
-  // Hindi / Hinglish
+  // Hindi / Hinglish, 1 to 20
   'ek': 1, 'do': 2, 'teen': 3, 'tin': 3, 'char': 4, 'chaar': 4, 'paanch': 5, 'panch': 5, 'chhe': 6, 'chhah': 6,
-  'chhai': 6, 'saat': 7, 'aath': 8, 'nau': 9, 'das': 10, 'gyarah': 11, 'gyara': 11, 'barah': 12, 'baarah': 12,
-  'bara': 12, 'baara': 12, 'terah': 13, 'chaudah': 14, 'pandrah': 15, 'solah': 16, 'satrah': 17, 'atharah': 18,
-  'unnis': 19, 'bees': 20, 'pachees': 25, 'pachchis': 25, 'tees': 30, 'chalis': 40, 'chaalis': 40, 'pachas': 50,
-  'pachaas': 50, 'sattar': 70, 'assi': 80, 'nabbe': 90, 'dedh': 1.5, 'dhai': 2.5, 'adhai': 2.5, 'dhaai': 2.5,
+  'chhai': 6, 'saat': 7, 'aath': 8, 'nau': 9, 'das': 10, 'gyarah': 11, 'gyara': 11, 'barah': 12,
+  'baarah': 12, 'bara': 12, 'baara': 12, 'terah': 13, 'chaudah': 14, 'pandrah': 15, 'solah': 16, 'satrah': 17,
+  'atharah': 18, 'unnis': 19, 'bees': 20,
+  // 21 to 99
+  'ikkis': 21, 'ikkees': 21, 'bais': 22, 'baais': 22, 'baees': 22, 'teis': 23, 'chaubis': 24,
+  'chaubees': 24, 'pachees': 25, 'pachchis': 25, 'pacchis': 25, 'chhabbis': 26, 'chabbis': 26, 'sattais': 27,
+  'sattaees': 27, 'atthais': 28, 'athais': 28, 'untis': 29, 'unatees': 29, 'tees': 30, 'ikattis': 31,
+  'iktees': 31, 'battis': 32, 'battees': 32, 'taintis': 33, 'tetis': 33, 'chautis': 34, 'chauntees': 34,
+  'paintis': 35, 'pentees': 35, 'chhattis': 36, 'chattis': 36, 'saintis': 37, 'sentees': 37, 'adtis': 38,
+  'artees': 38, 'untalis': 39, 'untaalees': 39, 'chalis': 40, 'chaalis': 40, 'chalees': 40, 'iktalis': 41,
+  'bayalis': 42, 'tentalis': 43, 'taintalis': 43, 'chavalis': 44, 'chawalis': 44, 'paintalis': 45,
+  'chhiyalis': 46, 'saintalis': 47, 'adtalis': 48, 'unchas': 49, 'pachas': 50, 'pachaas': 50, 'ikyavan': 51,
+  'ikyaawan': 51, 'bavan': 52, 'baawan': 52, 'tirpan': 53, 'chauvan': 54, 'chauwan': 54, 'pachpan': 55,
+  'chhappan': 56, 'chappan': 56, 'sattavan': 57, 'sattawan': 57, 'atthavan': 58, 'atthawan': 58, 'unsath': 59,
+  'saath': 60, 'sath': 60, 'iksath': 61, 'basath': 62, 'tirsath': 63, 'chausath': 64, 'painsath': 65,
+  'chhiyasath': 66, 'sadsath': 67, 'adsath': 68, 'unhattar': 69, 'sattar': 70, 'ikhattar': 71, 'bahattar': 72,
+  'tihattar': 73, 'chauhattar': 74, 'pachattar': 75, 'pachhattar': 75, 'chhihattar': 76, 'sathattar': 77,
+  'athattar': 78, 'unasi': 79, 'assi': 80, 'ikyasi': 81, 'bayasi': 82, 'tirasi': 83, 'chaurasi': 84,
+  'pachasi': 85, 'chhiyasi': 86, 'sattasi': 87, 'athasi': 88, 'navasi': 89, 'nabbe': 90,
+  'ikyanve': 91, 'banve': 92, 'tiranve': 93, 'chauranve': 94, 'pachanve': 95, 'chhiyanve': 96,
+  'sattanve': 97, 'atthanve': 98, 'ninyanve': 99,
+  // Fractions said as one word
+  'dedh': 1.5, 'derh': 1.5, 'dhai': 2.5, 'adhai': 2.5, 'dhaai': 2.5,
   // English
   'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10,
-  'eleven': 11, 'twelve': 12, 'fifteen': 15, 'twenty': 20, 'thirty': 30, 'forty': 40, 'fifty': 50,
+  'eleven': 11, 'twelve': 12, 'thirteen': 13, 'fourteen': 14, 'fifteen': 15, 'sixteen': 16, 'seventeen': 17,
+  'eighteen': 18, 'nineteen': 19, 'twenty': 20, 'thirty': 30, 'forty': 40, 'fifty': 50, 'sixty': 60,
+  'seventy': 70, 'eighty': 80, 'ninety': 90,
   // Devanagari
   'एक': 1, 'दो': 2, 'तीन': 3, 'चार': 4, 'पांच': 5, 'पाँच': 5, 'दस': 10, 'बारह': 12, 'बीस': 20, 'पचास': 50,
+  'साठ': 60, 'डेढ़': 1.5, 'डेढ': 1.5, 'ढाई': 2.5,
 };
+
+/// Words that change the next number: "saadhe teen" is 3.5, "sava do" is
+/// 2.25, "paune do" is 1.75. With no number before the multiplier they
+/// stand for 1: "sava sau" is 125, "paune sau" is 75.
+const Map<String, double> _fractionWords = {
+  'saadhe': 0.5, 'sadhe': 0.5, 'saade': 0.5, 'sade': 0.5, 'saarhe': 0.5, 'साढ़े': 0.5, 'साढे': 0.5,
+  'sava': 0.25, 'sawa': 0.25, 'savaa': 0.25, 'sawaa': 0.25, 'सवा': 0.25,
+  'paune': -0.25, 'pone': -0.25, 'paone': -0.25, 'पौने': -0.25,
+};
+
+/// English says 25 as two words ("twenty five"). Hindi has one word for it, so
+/// "saath do" is never 62.
+const Set<String> _englishTens = {'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'};
+const Set<String> _englishUnits = {'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'};
+
+/// 60, but also the everyday word for "with" ("Raju ke saath").
+const Set<String> _sixtyOrWith = {'saath', 'sath'};
 
 const Map<String, int> _multipliers = {
   'sau': 100, 'hundred': 100, 'सौ': 100,
@@ -130,34 +169,96 @@ const Map<String, int> _multipliers = {
 /// Parses a spoken or written rupee amount into paise.
 ///
 /// "12 hazaar" -> 1,200,000; "barah hazaar paanch sau" -> 1,250,000;
-/// "₹12,000" -> 1,200,000; "1.5 lakh" -> 15,000,000; "12k" -> 1,200,000.
-/// Returns null when no number is found.
+/// "₹12,000" -> 1,200,000; "1.5 lakh" -> 15,000,000; "12k" -> 1,200,000;
+/// "saadhe teen hazaar" -> 350,000; "ek lakh saath hazaar" -> 16,000,000.
+///
+/// Returns null when no number is found, and when the words do not read as
+/// one amount: an unknown word between a number and its multiplier ("ek
+/// lakh kuch hazaar"), or two numbers that do not combine ("das bees
+/// hazaar"). "saath" after an unknown word means "with" ("Raju ke saath"), not
+/// 60. The caller then uses the model's value, never a wrong partial
+/// reading.
 int? parseAmountPaise(String raw) {
   var s = raw.toLowerCase().replaceAll(',', '').replaceAll('₹', ' ').replaceAll('/-', ' ');
   s = s.replaceAll(RegExp(r'\b(rs|inr|rupees?|rupaye|rupaiye|rupay|rupiya|रुपये|रुपए)\b\.?', unicode: true), ' ');
   final tokens = RegExp(r'\d+(?:\.\d+)?|[\p{L}\p{M}]+', unicode: true).allMatches(s).map((m) => m[0]!).toList();
   double total = 0, current = 0;
   var sawNumber = false;
-  for (final t in tokens) {
-    final n = double.tryParse(t) ?? _numberWords[t];
+  // A fraction word waiting for its number.
+  double? fraction;
+  // An unknown word came after the last number.
+  var gap = false;
+  // Whether "sau" came after the last number.
+  var afterHundred = false;
+  for (var i = 0; i < tokens.length; i++) {
+    final t = tokens[i];
+    final before = i == 0 ? null : tokens[i - 1];
+    final f = _fractionWords[t];
+    if (f != null) {
+      if (fraction != null || gap) return null;
+      fraction = f;
+      continue;
+    }
+    final isWith = _sixtyOrWith.contains(t) && before != null && !_isAmountWord(before);
+    var n = isWith ? null : double.tryParse(t) ?? _numberWords[t];
     if (n != null) {
+      if (gap || !n.isFinite) return null;
+      if (fraction != null) {
+        n += fraction;
+        fraction = null;
+      }
+      if (current != 0) {
+        // "teen sau pachas" (350) and "twenty five" (25) combine; any other
+        // pair of numbers ("das bees") is a range or a mishearing.
+        final tensThenUnit = _englishTens.contains(before) && _englishUnits.contains(t);
+        if (!(afterHundred && n < 100) && !tensThenUnit) return null;
+      }
       current += n;
+      afterHundred = false;
       sawNumber = true;
       continue;
     }
     final mult = _multipliers[t];
-    if (mult != null && sawNumber) {
-      if (mult == 100) {
-        current = (current == 0 ? 1 : current) * 100;
-      } else {
-        total += (current == 0 ? 1 : current) * mult;
-        current = 0;
+    if (mult != null) {
+      if (gap) return null;
+      if (current == 0) {
+        if (fraction != null) {
+          current = 1 + fraction;
+          fraction = null;
+          sawNumber = true;
+        } else if (sawNumber) {
+          // "lakh hazaar": a multiplier with no number of its own.
+          return null;
+        } else {
+          continue;
+        }
       }
+      if (mult == 100) {
+        current *= 100;
+        afterHundred = true;
+      } else {
+        total += current * mult;
+        current = 0;
+        afterHundred = false;
+      }
+      continue;
     }
+    // A connector can separate whole groups ("do hazaar aur paanch sau").
+    if ((t == 'aur' || t == 'and') && (current == 0 || afterHundred) && fraction == null) continue;
+    if (sawNumber || fraction != null) gap = true;
   }
-  if (!sawNumber) return null;
-  return ((total + current) * 100).round();
+  final paise = (total + current) * 100;
+  if (!sawNumber || fraction != null || !paise.isFinite) return null;
+  return paise.round();
 }
+
+bool _isAmountWord(String t) =>
+    double.tryParse(t) != null ||
+    _numberWords.containsKey(t) ||
+    _fractionWords.containsKey(t) ||
+    _multipliers.containsKey(t) ||
+    t == 'aur' ||
+    t == 'and';
 
 // ---------------------------------------------------------------------------
 // Dates
@@ -223,3 +324,76 @@ DateTime? resolveDuePhrase(String? phrase, int callStartMs) {
   }
   return null;
 }
+
+/// Prefer the spoken day, then the model's resolved date. A clear time on
+/// its own means the next occurrence of that time after the Call began.
+int? resolveDueAtMs(String? phrase, String? modelDate, int callStartMs) {
+  final day = resolveDuePhrase(phrase, callStartMs) ?? parseIsoDate(modelDate);
+  final minutes = dueTimeOfDayMinutes(phrase);
+  if (minutes == null) return day == null ? null : endOfIstDayMs(day);
+  if (day != null) return istDayTimeMs(day, minutes);
+  final today = istDayTimeMs(istDate(callStartMs), minutes);
+  return today < callStartMs ? today + Duration.millisecondsPerDay : today;
+}
+
+/// The time of day a due phrase says, as minutes after midnight IST, or
+/// null when it says none clearly.
+///
+/// "12 baje" is noon. "subah 9 baje" is 09:00, "dopahar 2 baje" 14:00,
+/// "shaam 7 baje" 19:00, "raat 9 baje" 21:00, "5 pm" 17:00, and "saadhe 5
+/// baje shaam" 17:30. A bare hour other than 12 ("5 baje") could be
+/// morning or evening, so it gives null, and so do "raat 12 baje" (the end
+/// of the day, already the default), a night hour after midnight, and a
+/// negated phrase.
+int? dueTimeOfDayMinutes(String? phrase) {
+  if (phrase == null) return null;
+  final p = ' ${phrase.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}: ]', unicode: true), ' ')} ';
+  bool has(String w) => p.contains(' $w ');
+  if (has('nahi') || has('nahin') || has('नहीं') || has('not') || has('mat')) return null;
+  // An hour in digits may touch its unit ("5pm"); a word needs a space
+  // ("shaam" is not "sha" + "am").
+  final times = RegExp(
+    r' (?:(saadhe|sadhe|saade|sava|sawa|paune) )?(?:(\d{1,2})(?::(\d{2}))? ?|([a-z]+) )(baje|bje|bajey|baj|o clock|oclock|am|pm|a m|p m)(?= )',
+  ).allMatches(p).where((m) => m[2] != null || _numberWords.containsKey(m[4]));
+  final m = times.singleOrNull;
+  if (m == null) return null;
+  final hour = m[2] != null ? int.parse(m[2]!) : _numberWords[m[4]!]!;
+  if (hour < 1 || hour > 12 || hour != hour.truncate()) return null;
+  var minute = m[3] == null ? 0 : int.parse(m[3]!);
+  if (minute > 59) return null;
+  if (m[1] != null && m[3] != null) return null; // "saadhe 5:30" is not a time
+  var h = hour.toInt();
+  if (m[1] != null) minute += (_fractionWords[m[1]]! * 60).round();
+  final unit = m[5]!;
+  final pm = unit == 'pm' || unit == 'p m';
+  final am = unit == 'am' || unit == 'a m';
+  final morning = has('subah') || has('subha') || has('savere') || has('sawere') || has('morning');
+  final afternoon = has('dopahar') || has('dopehar') || has('dupahar') || has('dopaher') || has('afternoon');
+  final evening = has('shaam') || has('sham') || has('evening');
+  final night = has('raat') || has('rat') || has('night');
+  if ([morning, afternoon, evening, night].where((b) => b).length > 1 && !(am || pm)) return null;
+  if (am) {
+    if (h == 12) h = 0;
+  } else if (pm) {
+    if (h != 12) h += 12;
+  } else if (evening) {
+    if (h < 4 || h == 12) return null;
+    h += 12;
+  } else if (afternoon) {
+    if (h > 6 && h != 12) return null;
+    if (h != 12) h += 12;
+  } else if (night) {
+    if (h == 12 || h < 7) return null;
+    h += 12;
+  } else if (morning) {
+    if (h == 12) return null;
+  } else if (h != 12) {
+    return null;
+  }
+  final total = h * 60 + minute;
+  return total >= 0 && total < 24 * 60 ? total : null;
+}
+
+/// Unix ms of [minutes] after midnight IST on [date] (an IST calendar date).
+int istDayTimeMs(DateTime date, int minutes) =>
+    DateTime.utc(date.year, date.month, date.day).add(Duration(minutes: minutes)).subtract(istOffset).millisecondsSinceEpoch;

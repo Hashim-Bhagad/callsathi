@@ -6,7 +6,7 @@
 # - Core: the core package.
 # - App: the app or the core package.
 # - Android APK, on a pull request: only when the Android host, the Gradle
-#   setup or a dependency changes. Dart changes are already checked by
+#   setup, a vendored plugin (third_party/) or a dependency changes. Dart changes are already checked by
 #   analyze and the tests.
 # - Android APK, on main: after any app or core change, so main always has
 #   an APK to download.
@@ -61,8 +61,10 @@ jobs:
             app:
               - 'app/**'
               - 'packages/callsathi_core/**'
+              - 'third_party/**'
             android:
               - 'app/android/**'
+              - 'third_party/**'
               - 'app/pubspec.yaml'
               - 'app/pubspec.lock'
               - 'app/dart_defines.example.json'
@@ -188,6 +190,27 @@ jobs:
           sha256sum "$apk"
           echo "Native libraries in the APK (bytes, uncompressed):"
           unzip -l "$apk" 'lib/*' | awk '$4 ~ /^lib\// {print $1, $4}' | sort -rn
+      - name: Check that every arm64 library is 16 KB page aligned
+        # One 4 KB aligned library puts the whole app in page-size compat mode,
+        # with a warning at first launch, on a phone with a 16 KB page kernel
+        # (developer.android.com/guide/practices/page-sizes).
+        run: |
+          apk=build/app/outputs/flutter-apk/app-profile.apk
+          dir=$(mktemp -d)
+          unzip -q "$apk" 'lib/arm64-v8a/*.so' -d "$dir"
+          bad=0
+          for so in "$dir"/lib/arm64-v8a/*.so; do
+            # Hexagon libraries (the QNN Skel) are loaded by the DSP, not the Android linker.
+            if readelf -h "$so" | grep -q 'QUALCOMM DSP6'; then continue; fi
+            for align in $(readelf -lW "$so" | awk '$1 == "LOAD" {print $NF}'); do
+              if (( align < 16384 )); then
+                echo "::error::$(basename "$so") has a LOAD segment aligned to $align (needs 0x4000 or more)"
+                bad=1
+                break
+              fi
+            done
+          done
+          exit $bad
       - name: Keep the APK for 5 days
         uses: actions/upload-artifact@v7
         with:

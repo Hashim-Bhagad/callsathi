@@ -175,29 +175,36 @@ class AfterCallPipeline {
   Future<int>? _draining;
 
   /// Runs every due job until none is due now. Safe to call often; concurrent
-  /// calls share one run. Remote jobs wait while offline. Returns jobs run.
-  Future<int> drain() => _draining ??= _drain().whenComplete(() => _draining = null);
+  /// calls share one run (the first caller's [skipKinds] apply). Remote jobs
+  /// wait while offline, and [skipKinds] are left queued. Returns jobs run.
+  Future<int> drain({Set<String>? skipKinds}) => _draining ??= _drain(skipKinds).whenComplete(() => _draining = null);
 
-  Future<int> _drain() async {
+  /// A fresh engine runs a parked job again only if it was parked this long
+  /// ago, so a job that keeps failing runs at most once an hour (Jobs M3).
+  static const unparkAfter = Duration(hours: 1);
+
+  Future<int> _drain(Set<String>? skipKinds) async {
     var ran = 0;
     // Jobs a killed engine left running come back once their lease passes.
     _jobs.recoverRunning();
-    if (!_repaired) {
+    // A drain that skips kinds (no recording opt-in) queues no new searches.
+    if (!_repaired && skipKinds == null) {
       repairRecordingSearches();
       _repaired = true;
     }
     // Parked jobs wait for a Connectivity change, which a fresh engine (a
     // restarted Guard, WorkManager) never sees when it starts online: run
-    // them once per engine.
+    // them once per engine, if parked at least [unparkAfter] ago.
     if (!_unparked && connectivity.isOnline) {
       _unparked = true;
-      final n = _jobs.unparkAll();
+      final n = _jobs.unparkAll(parkedFor: unparkAfter);
       if (n > 0) log.log(_tag, LogLevel.info, 'unparked $n jobs');
     }
     // A new digest or embedding version rebuilds older Calls from their
     // stored turns, once per process (FINAL_PLAN 3, "Versioning"). Only
     // online: a build without cloud keys reports offline and has no models.
-    if (!_versionsChecked && connectivity.isOnline) {
+    // Not in a drain that skips kinds: it would mark Calls it cannot finish.
+    if (!_versionsChecked && connectivity.isOnline && skipKinds == null) {
       _versionsChecked = true;
       final queued = queueReprocessForVersionChange();
       if (queued > 0) log.log(_tag, LogLevel.info, 'reprocess queued for $queued calls');
@@ -205,7 +212,8 @@ class AfterCallPipeline {
     for (var round = 0; round < 1000; round++) {
       final online = connectivity.isOnline;
       if (!online) _markOffline();
-      final due = _jobs.due(skipKinds: online ? null : JobKind.remote);
+      final skip = {...?skipKinds, if (!online) ...JobKind.remote};
+      final due = _jobs.due(skipKinds: skip.isEmpty ? null : skip);
       if (due.isEmpty) break;
       for (final candidate in due) {
         final job = _jobs.claim(candidate.id, kind: candidate.kind);
@@ -443,9 +451,17 @@ class AfterCallPipeline {
   });
 
   void _retry(JobClaim job, Object e) => store.tx(() {
+    final last = JobQueue.isLastAttempt(job);
     // Only the type and status: a message can echo a file name with a
     // number, or text the model was sent.
     if (!_jobs.fail(job, e is ApiError ? 'ApiError ${e.status}' : '${e.runtimeType}')) return;
+    if (last) {
+      // The queue gave up (Jobs M3): the Call shows "Try again" instead of
+      // a step that never ends. An embed failure leaves the Call readable.
+      log.log(_tag, LogLevel.warn, '${job.kind} failed after ${JobQueue.maxAttempts} tries: ${e.runtimeType}');
+      if (job.kind != JobKind.embed) _setJobState(job, IngestState.failed);
+      return;
+    }
     log.log(_tag, LogLevel.info, '${job.kind} will retry: ${e.runtimeType}');
     if (const {JobKind.sttSubmit, JobKind.sttPoll, JobKind.digest}.contains(job.kind) &&
         (e is ApiTimeout || e is ApiError || !connectivity.isOnline)) {
@@ -461,12 +477,16 @@ class AfterCallPipeline {
     ]);
   }
 
-  void _markOffline() {
-    _m.db.execute(
-      "UPDATE call SET ingest_state = 'queued_offline' WHERE ingest_state IN ('transcribing','digesting') AND EXISTS "
+  static const _waitingOffline = "ingest_state IN ('transcribing','digesting') AND EXISTS "
       "(SELECT 1 FROM job WHERE state = 'queued' AND kind IN ('stt_submit','stt_poll','digest') "
-      "AND call_id = call.id AND json_extract(payload_json, '\$.rev') = call.ingest_rev)",
-    );
+      "AND call_id = call.id AND json_extract(payload_json, '\$.rev') = call.ingest_rev)";
+
+  void _markOffline() {
+    // Read first: an UPDATE that matches nothing still commits, and each
+    // commit wakes the Guard's queue check and re-reads every list in the
+    // open app (Jobs M4). This runs on every drain while offline.
+    if (_m.db.select('SELECT 1 FROM call WHERE $_waitingOffline LIMIT 1').isEmpty) return;
+    _m.db.execute("UPDATE call SET ingest_state = 'queued_offline' WHERE $_waitingOffline");
   }
 
   /// Re-check after every await before starting a subsequent remote step.

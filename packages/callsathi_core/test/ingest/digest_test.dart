@@ -329,6 +329,66 @@ void main() {
       expect(d.tasks.single.dueAt, advance.dueAt);
     });
 
+    test('Feat H1: an amount said with a fraction word is read right and the Promise stays firm', () async {
+      final h = Harness();
+      final turns = [
+        const SttTurn(speakerId: '0', startMs: 0, endMs: 3000, text: 'Ramesh bhai, advance kitna?'),
+        const SttTurn(speakerId: '1', startMs: 3600, endMs: 6000, text: 'Saadhe teen hazaar bhej do'),
+        const SttTurn(speakerId: '0', startMs: 6600, endMs: 10000, text: 'Theek hai, shukravar tak bhejta hoon'),
+        const SttTurn(speakerId: '1', startMs: 10600, endMs: 13000, text: 'Ek lakh saath hazaar ka poora order hai'),
+      ];
+      final id = await h.ingest(
+        contact: rameshContact,
+        turns: turns,
+        digests: [
+          standardDigest(
+            rewrite: 'The User asks the advance. Ramesh says ₹3,500 (saadhe teen hazaar). The User will send it by Friday. '
+                'The full order is ₹1,60,000 (ek lakh saath hazaar).',
+            entities: [
+              {'passage_id': 0, 'turn_idx': 1, 'kind': 'amount', 'raw_text': 'saadhe teen hazaar', 'value_num': 350000, 'unit': 'paise', 'value_date': null},
+              {'passage_id': 0, 'turn_idx': 3, 'kind': 'amount', 'raw_text': 'ek lakh saath hazaar', 'value_num': 16000000, 'unit': 'paise', 'value_date': null},
+            ],
+            promises: [
+              {'owed_by': 'user', 'what': 'Send ₹3,500 advance', 'amount_paise': 350000, 'due_date': null, 'due_phrase': 'shukravar tak', 'turn_idx': 2, 'confidence': 0.9},
+            ],
+          ),
+        ],
+      );
+      final d = h.store.calls.detail(id)!;
+      expect(d.entities.where((e) => e.kind == EntityKind.amount).map((e) => e.valueNum), [350000, 16000000]);
+      final p = d.promises.single;
+      expect(p.amountPaise, 350000);
+      expect(p.confidence, 0.9);
+      expect(h.store.promises.openLists().youOwe.single.id, p.id);
+    });
+
+    test('Feat L3: a time said in the due phrase is kept; a date alone is due at the end of the day', () async {
+      final h = Harness();
+      final turns = [
+        const SttTurn(speakerId: '0', startMs: 0, endMs: 3000, text: 'Parcel kab aayega?'),
+        const SttTurn(speakerId: '1', startMs: 3600, endMs: 6000, text: 'Aaj dopahar 12 baje tak aa jaunga'),
+        const SttTurn(speakerId: '0', startMs: 6600, endMs: 10000, text: 'Theek hai, main kal tak paise bhejta hoon'),
+      ];
+      final id = await h.ingest(
+        contact: rameshContact,
+        turns: turns,
+        digests: [
+          standardDigest(
+            rewrite: 'The User asks when the parcel comes. Ramesh will bring it today by 12 noon. The User will pay tomorrow.',
+            entities: const [],
+            promises: [
+              {'owed_by': 'other', 'what': 'Bring the parcel', 'amount_paise': null, 'due_date': null, 'due_phrase': 'aaj dopahar 12 baje tak', 'turn_idx': 1, 'confidence': 0.9},
+              {'owed_by': 'user', 'what': 'Pay for the parcel', 'amount_paise': null, 'due_date': null, 'due_phrase': 'kal tak', 'turn_idx': 2, 'confidence': 0.9},
+            ],
+          ),
+        ],
+      );
+      final d = h.store.calls.detail(id)!;
+      // The call is on Sat Dec 6 2025 (IST).
+      expect(d.promises.firstWhere((p) => p.owedBy == OwedBy.other).dueAt, istDayTimeMs(DateTime.utc(2025, 12, 6), 12 * 60));
+      expect(d.promises.firstWhere((p) => p.owedBy == OwedBy.user).dueAt, endOfIstDayMs(DateTime.utc(2025, 12, 7)));
+    });
+
     test('scam-signal quotes come from the original turn, and speaker-off calls get the warning', () async {
       final h = Harness();
       final turns = [
@@ -398,6 +458,94 @@ void main() {
       expect(h.count('turn'), 4);
       expect(h.stt.created, isEmpty); // speech-to-text never runs twice
       expect(h.call(id).ingestState, IngestState.indexed);
+    });
+
+    test('Feat M1: a re-digest that moves a done or cancelled Promise to another turn keeps it closed', () async {
+      final h = Harness();
+      final id = await h.ingest(contact: rameshContact);
+      final before = h.store.promises.forCall(id);
+      final advance = before.firstWhere((p) => p.owedBy == OwedBy.user);
+      final quote = before.firstWhere((p) => p.owedBy == OwedBy.other);
+      h.store.promises.markDone(advance.id);
+      h.store.promises.cancel(quote.id);
+      expect(h.store.promises.byId(advance.id)!.userConfirmed, isTrue);
+      expect(h.store.promises.byId(quote.id)!.userConfirmed, isTrue);
+      // A row closed before this fix has user_confirmed = 0: it is kept too.
+      h.m.db.execute('UPDATE promise SET user_confirmed = 0 WHERE id = ?', [quote.id]);
+
+      // The new digest ties each commitment to the turn before.
+      h.llm.enqueueJson(standardDigest(promises: [
+        {'owed_by': 'user', 'what': 'Send ₹5,000 advance to Ramesh', 'amount_paise': 500000, 'due_date': null, 'due_phrase': 'shukravar tak', 'turn_idx': 1, 'confidence': 0.9},
+        {'owed_by': 'other', 'what': 'Send the tile quote.', 'amount_paise': null, 'due_date': null, 'due_phrase': 'kal tak', 'turn_idx': 2, 'confidence': 0.85},
+      ]));
+      h.pipeline.reprocess(id);
+      await h.runUntilIdle();
+
+      final after = h.store.promises.forCall(id);
+      expect(after.map((p) => p.id).toSet(), {advance.id, quote.id});
+      expect(h.store.promises.byId(advance.id)!.status, 'done');
+      expect(h.store.promises.byId(advance.id)!.turnIdx, 1);
+      expect(h.store.promises.byId(quote.id)!.status, 'cancelled');
+      expect(h.store.promises.openLists().youOwe, isEmpty);
+      expect(h.store.promises.openLists().owedToYou, isEmpty);
+      expect(h.store.tasks.forPromise(advance.id)!.state, 'done');
+      expect(h.count('task'), 1);
+
+      // A digest that fails twice keeps only the transcript, and the closed rows.
+      final bad = standardDigest()..['passages'] = [];
+      h.llm.enqueueJson(bad);
+      h.llm.enqueueJson(bad);
+      h.pipeline.reprocess(id);
+      await h.runUntilIdle();
+      expect(h.store.promises.forCall(id).map((p) => p.status).toSet(), {'done', 'cancelled'});
+    });
+
+    test('Feat M1: after Swap speakers a repeated closed Promise stays closed on the chosen side', () async {
+      final h = Harness();
+      final id = await h.ingest(contact: rameshContact);
+      final quote = h.store.promises.forCall(id).singleWhere((p) => p.owedBy == OwedBy.other);
+      h.store.promises.markDone(quote.id);
+      h.store.promises.swapSpeakers(id);
+      final repeated = {'owed_by': 'other', 'what': 'Send   the TILE quote!', 'confidence': 0.85};
+      h.llm.enqueueJson(standardDigest(promises: [
+        {...repeated, 'turn_idx': 2},
+        {...repeated, 'turn_idx': 3},
+      ]));
+      h.pipeline.reprocess(id);
+      await h.runUntilIdle();
+      final after = h.store.promises.forCall(id).single;
+      expect(after.id, quote.id);
+      expect(after.owedBy, OwedBy.user);
+      expect(after.status, 'done');
+      expect(h.store.tasks.forPromise(quote.id)!.state, 'done');
+      expect(h.store.promises.nextThree(), isEmpty);
+    });
+
+    test('Feat M1: a done Promise and a draft can trade turns without trading status', () async {
+      final h = Harness();
+      const advance = {'owed_by': 'user', 'what': 'Send advance', 'confidence': 0.9};
+      const quote = {'owed_by': 'user', 'what': 'Check quote', 'confidence': 0.9};
+      final id = await h.ingest(digests: [
+        standardDigest(promises: [
+          {...advance, 'turn_idx': 0},
+          {...quote, 'turn_idx': 2},
+        ]),
+      ]);
+      final original = h.store.promises.forCall(id).first;
+      h.store.promises.markDone(original.id);
+      h.llm.enqueueJson(standardDigest(promises: [
+        {...quote, 'turn_idx': 0},
+        {...advance, 'turn_idx': 2},
+      ]));
+      h.pipeline.reprocess(id);
+      await h.runUntilIdle();
+      final after = h.store.promises.forCall(id);
+      expect(after, hasLength(2));
+      expect(after.last.id, original.id);
+      expect(after.last.what, 'Send advance');
+      expect(after.last.status, 'done');
+      expect(h.store.promises.openLists().youOwe.single.what, 'Check quote');
+      expect(h.store.tasks.forPromise(after.first.id)!.state, 'draft');
     });
 
     test('a Promise said again on a later call is not listed twice while the first is open', () async {
