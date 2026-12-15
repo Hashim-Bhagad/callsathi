@@ -2,17 +2,26 @@
 // containers, deep-link routing, picked-file candidates, and the app
 // re-reading Memory when the Guard says it changed. Host-only, offline.
 
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:callsathi/app.dart';
 import 'package:callsathi/data/providers.dart';
+import 'package:callsathi/platform/adapters/recording_source.dart';
+import 'package:callsathi/platform/android_platform_api.dart';
 import 'package:callsathi/platform/audio_clip.dart';
 import 'package:callsathi/platform/deep_links.dart';
 import 'package:callsathi/platform/platform_api.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'helpers.dart';
+
+class _UnusedPrefs implements SharedPreferencesAsync {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('No preferences expected');
+}
 
 /// PCM16 mono WAV at [rate] Hz where sample i has value i (mod 32768), with an
 /// extra LIST chunk before `data` to check that other chunks are skipped.
@@ -112,9 +121,21 @@ void main() {
     expect(container.read(memoryRevisionProvider), before + 1);
   });
 
+  test('Feat L6: the app rejects bad WAVs before contacting the Guard', () async {
+    final prefs = _UnusedPrefs();
+    final api = AndroidPlatformApi(prefs: prefs, recordings: DeviceRecordingSource(prefs: prefs));
+    final dir = await Directory.systemTemp.createTemp('replay-check');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/sample.wav');
+    expect(await api.replayCall(file.path), ReplayOutcome.unreadable);
+    await file.writeAsBytes(wav(rate: 44100));
+    expect(await api.replayCall(file.path), ReplayOutcome.badFormat);
+    expect(file.existsSync(), isTrue, reason: 'leave the original alone');
+  });
+
   test('FakePlatformApi records replay, contact and clip requests', () async {
     final api = FakePlatformApi();
-    expect(await api.replayCall('/r.wav'), isTrue);
+    expect(await api.replayCall('/r.wav'), ReplayOutcome.started);
     expect(api.replays, ['/r.wav']);
     expect(await api.saveContact(name: 'Raju - Plumber', e164: '+919800000003'), isTrue);
     expect(api.savedContactRequests.single, ('Raju - Plumber', '+919800000003'));

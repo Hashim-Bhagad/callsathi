@@ -42,6 +42,37 @@ List<int> histogram(List<double> scores, {int bins = 10}) {
   return out;
 }
 
+/// The threshold slider's ends. The Trust policy rejects 0 and 1
+/// (`ModelThresholds.fromJson` needs 0 < T_lo <= T_hi < 1).
+const thresholdMin = 0.01;
+const thresholdMax = 0.99;
+
+/// True when the Guard will accept these thresholds.
+bool validThresholds(double tLo, double tHi) => tLo >= thresholdMin && tLo <= tHi && tHi <= thresholdMax;
+
+// Old versions allowed 0 and 1. Let the User repair those overrides
+// without passing an out-of-range or inverted pair to RangeSlider.
+RangeValues _savedRange(Object? saved) {
+  if (saved case {'t_lo': num lo, 't_hi': num hi} when lo <= hi) {
+    return RangeValues(
+      lo.toDouble().clamp(thresholdMin, thresholdMax),
+      hi.toDouble().clamp(thresholdMin, thresholdMax),
+    );
+  }
+  return const RangeValues(0.5, 0.8);
+}
+
+/// What Debug says after a replay request: what the Guard actually did.
+String replayOutcomeText(ReplayOutcome outcome) => switch (outcome) {
+  ReplayOutcome.started => 'Replay started. Look for the REPLAY label.',
+  ReplayOutcome.notRunning => 'Turn on call protection first, then replay.',
+  ReplayOutcome.busy => 'Call protection is busy with a call or another replay. Try again when it ends.',
+  ReplayOutcome.badFormat => 'This file is not a 16 kHz mono 16-bit WAV. Convert it, then replay.',
+  ReplayOutcome.unreadable => "Couldn't read this file.",
+  ReplayOutcome.failed => "Call protection couldn't start the replay. Try again.",
+  ReplayOutcome.noReply => 'Call protection did not answer within ${replayReplyWait.inSeconds} seconds.',
+};
+
 /// Hidden developer screen (long-press the version line in Settings).
 class DebugScreen extends ConsumerStatefulWidget {
   const DebugScreen({super.key});
@@ -56,11 +87,14 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
   /// Picks a WAV and asks the Guard to replay it as a call (labelled Replay).
   Future<void> _replay() async {
     final api = ref.read(platformApiProvider);
-    final path = await api.pickReplayWav();
-    if (path == null) return;
-    final sent = await api.replayCall(path);
-    if (!mounted) return;
-    _snack(sent ? 'Replay sent to call protection.' : 'Turn on call protection first, then replay.');
+    try {
+      final path = await api.pickReplayWav();
+      if (path == null) return;
+      final outcome = await api.replayCall(path);
+      if (mounted) _snack(replayOutcomeText(outcome));
+    } on Object {
+      if (mounted) _snack(replayOutcomeText(ReplayOutcome.failed));
+    }
   }
 
   /// Shares the rotating local log (info, warn and error lines only).
@@ -113,10 +147,8 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
     final store = ref.watch(memoryDatabaseProvider).info;
     final modelId = facts?.modelId ?? 'aasist-l-indic-v0.1';
     final realRepo = ref.watch(realMemoryRepoProvider);
-    final saved = realRepo.policyOverrides()[modelId] as Map?;
-    final range =
-        _thresholds ??
-        RangeValues((saved?['t_lo'] as num?)?.toDouble() ?? 0.5, (saved?['t_hi'] as num?)?.toDouble() ?? 0.8);
+    final saved = realRepo.policyOverrides()[modelId];
+    final range = _thresholds ?? _savedRange(saved);
     final bins = histogram(scores);
     final t = Theme.of(context).textTheme;
     final mono = CsType.of(context).mono.copyWith(fontSize: 12);
@@ -240,12 +272,27 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
                     Text('T_hi ${range.end.toStringAsFixed(2)}', style: mono),
                   ],
                 ),
-                RangeSlider(values: range, divisions: 100, onChanged: (v) => setState(() => _thresholds = v)),
+                RangeSlider(
+                  key: const Key('thresholdSlider'),
+                  values: range,
+                  min: thresholdMin,
+                  max: thresholdMax,
+                  divisions: 98,
+                  onChanged: (v) => setState(() => _thresholds = v),
+                ),
                 Row(
                   children: [
                     OutlinedButton(
+                      key: const Key('saveOverride'),
                       onPressed: () {
-                        realRepo.setPolicyOverride(modelId, tLo: range.start, tHi: range.end);
+                        // The Trust policy accepts 0 < T_lo <= T_hi < 1 only.
+                        final lo = double.parse(range.start.toStringAsFixed(2));
+                        final hi = double.parse(range.end.toStringAsFixed(2));
+                        if (!validThresholds(lo, hi)) {
+                          _snack('T_lo and T_hi must be between $thresholdMin and $thresholdMax. Not saved.');
+                          return;
+                        }
+                        realRepo.setPolicyOverride(modelId, tLo: lo, tHi: hi);
                         ref.read(memoryActionsProvider).refresh();
                         // The Guard reads thresholds at its own start: tell it now.
                         GuardService.settingsChanged();

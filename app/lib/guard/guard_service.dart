@@ -153,11 +153,10 @@ abstract final class GuardService {
   static Stream<void> get memoryChanged =>
       messages.where((m) => m[GuardMsg.type] == GuardMsg.memoryChanged).map((_) {});
 
-  /// Asks the Guard to replay [wavPath]. False if the Guard is not running.
-  static Future<bool> replay(String wavPath) async {
-    if (!await isRunning()) return false;
-    send({GuardMsg.type: GuardMsg.replay, GuardMsg.replayPath: wavPath});
-    return true;
+  /// Wait for the Guard to accept or refuse the replay.
+  static Future<ReplayOutcome> replay(String wavPath) async {
+    if (!await isRunning()) return ReplayOutcome.notRunning;
+    return requestReplay(wavPath, messages: messages, send: send);
   }
 
   /// Debug can open mid-call. Request the current source as well as changes.

@@ -9,6 +9,7 @@ import 'dart:convert';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart' show splitNoteSections;
 
+import '../ui/format.dart' show formatDayMonth;
 import 'clock.dart';
 
 /// Source keys of the sample calls (stable, so the sample Ask backend can cite them).
@@ -687,6 +688,10 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
         [pid],
       );
     }
+    // The whole timeline shifts before 13:15, including the quoted amounts.
+    final shifted = day0 != today;
+    final latestDay = shifted ? 'Yesterday' : 'Today';
+    final priorDay = shifted ? formatDayMonth(at(1, 0)) : 'Yesterday';
     void brief(int pid, CallerBrief b) =>
         x.execute('UPDATE person SET brief_json = ? WHERE id = ?', [jsonEncode(b.toJson()), pid]);
     brief(
@@ -695,8 +700,8 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
         kind: BriefKind.probably,
         personId: raju,
         title: 'Probably: Raju, courier',
-        subtitle: '2 calls, last today',
-        lastCallLine: 'Today: a parcel from Jaipur, coming by 12 noon',
+        subtitle: '2 calls, last ${latestDay.toLowerCase()}',
+        lastCallLine: '$latestDay: a parcel from Jaipur, coming by 12 noon',
         owedToYou: const ['Bring the Jaipur parcel'],
         callCount: 2,
         lastCallAtMs: at(0, 8, 40),
@@ -709,10 +714,10 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
         personId: ramesh,
         title: 'Ramesh, tile supplier',
         subtitle: '2 calls',
-        lastCallLine: 'Yesterday: 20 boxes of tiles quoted at ₹12,000',
+        lastCallLine: '$priorDay: 20 boxes of tiles quoted at ₹12,000',
         youOwe: const ['Send ₹5,000 advance'],
         owedToYou: const ['Deliver 20 boxes by Friday'],
-        lastAmountLine: '₹12,000 yesterday',
+        lastAmountLine: shifted ? '₹12,000 on $priorDay' : '₹12,000 yesterday',
         callCount: 2,
         lastCallAtMs: at(0, 12, 30),
         isSavedContact: true,
@@ -741,7 +746,7 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
         personId: sunita,
         title: 'Probably: Sunita, customer',
         subtitle: '2 calls',
-        lastCallLine: 'Yesterday: tiles promised for Friday',
+        lastCallLine: '$priorDay: tiles promised for Friday',
         youOwe: const ['Deliver tiles on Friday'],
         callCount: 2,
         lastCallAtMs: at(1, 18, 30),

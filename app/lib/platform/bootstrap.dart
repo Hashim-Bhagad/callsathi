@@ -21,6 +21,36 @@ import 'platform_api.dart';
 import 'providers.dart';
 import 'storage.dart';
 
+/// The phone's key store failed: a Keystore or flutter_secure_storage error
+/// (`resetOnError` is off on purpose, so a failure throws instead of making a
+/// new key that would lock Memory for good). [cause] is the error's type only.
+class KeysUnavailable implements Exception {
+  const KeysUnavailable(this.cause);
+  final String cause;
+
+  @override
+  String toString() => 'KeysUnavailable($cause)';
+}
+
+/// Reads the keys, and creates the ones that are missing. Returns whether the
+/// audio key was already stored. On any failure it logs the error type and
+/// throws [KeysUnavailable].
+Future<bool> openKeys(KeystoreSecretStore secrets, {Log log = const DevLog()}) async {
+  try {
+    final hadAudioKey = await secrets.hasAudioKey();
+    await secrets.ensureKeys();
+    return hadAudioKey;
+  } on Object catch (e) {
+    log.log('Bootstrap', LogLevel.error, 'Keys did not open: ${e.runtimeType}');
+    throw KeysUnavailable(e.runtimeType.toString());
+  }
+}
+
+/// The overrides for the key error screen: only the platform, so the User
+/// can share the log (a plain file, no key needed). Memory keeps the
+/// in-memory default and nothing is written.
+List<Override> keysErrorOverrides() => [platformApiProvider.overrideWith((_) => AndroidPlatformApi())];
+
 /// Initialises the plugins the app engine owns and returns the Riverpod
 /// overrides that swap the fakes for the Android implementations:
 /// [platformApiProvider], [memoryDatabaseProvider] (the Keystore-keyed
@@ -28,13 +58,15 @@ import 'storage.dart';
 /// AfterCallPipeline) and the port providers in `providers.dart`.
 ///
 /// Requires `WidgetsFlutterBinding.ensureInitialized()` first.
-Future<List<Override>> platformOverrides() async {
+///
+/// Throws [KeysUnavailable] when the phone's key store cannot be read. Then
+/// nothing else has started, and `main.dart` shows the key error screen.
+Future<List<Override>> platformOverrides({KeystoreSecretStore? keyStore}) async {
   const log = DevLog();
-  final secrets = KeystoreSecretStore();
+  final secrets = keyStore ?? KeystoreSecretStore();
   // Create the keys here, before the Guard can start, so two engines never
   // race to create them.
-  final hadAudioKey = await secrets.hasAudioKey();
-  await secrets.ensureKeys();
+  final hadAudioKey = await openKeys(secrets, log: log);
   MemoryDatabase? db;
   final locked = LockedAudio(await SharedPreferences.getInstance(), AudioVault.device, memory: () => db);
   if (!hadAudioKey) {

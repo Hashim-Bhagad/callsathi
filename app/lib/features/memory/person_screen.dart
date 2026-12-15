@@ -282,23 +282,37 @@ class PersonScreen extends ConsumerWidget {
   }
 
   Future<void> _markPrivate(BuildContext context, WidgetRef ref, PersonRow p) async {
+    final preview = ref.read(usingSampleProvider);
+    final sample = p.isSample || preview;
     final ok = await _confirmErase(
       context,
       ref,
       title: 'Mark ${p.name} as Private?',
-      body: 'Their calls will be ignored from now on, and everything already in Memory about them is erased.',
+      body: sample
+          ? 'This removes the Sample person. Your real Private people stay the same.'
+          : 'Their calls will be ignored from now on, and everything already in Memory about them is erased.',
       action: 'Mark as Private',
     );
     if (!ok || !context.mounted) return;
     final actions = ref.read(memoryActionsProvider);
-    // A Sample person lives only in the preview: nothing reaches the real
-    // Private list, the Private gate or the Guard.
-    if (p.isSample || ref.read(usingSampleProvider)) {
-      await actions.runAsync((r) => r.markPrivate(p.id));
-      _endAskAbout(ref, p.id);
+    // Debug can seed Sample people into real Memory. Never gate their numbers.
+    if (sample) {
+      // A first real call may have arrived while the dialog was open.
+      // The same id in the other store can belong to someone else.
+      if (preview != ref.read(usingSampleProvider)) return;
+      final endAsk = _endAskAboutLater(ref, p.id);
+      await actions.runAsync((r) => r.deletePerson(p.id));
+      if (!preview) GuardService.privacyChanged();
+      endAsk();
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Sample person removed from the preview. Your real Private people are unchanged.')),
+        SnackBar(
+          content: Text(
+            preview
+                ? 'Sample person removed from the preview. Your real Private people are unchanged.'
+                : 'Sample person removed. Your real Private people are unchanged.',
+          ),
+        ),
       );
       context.pop();
       return;
