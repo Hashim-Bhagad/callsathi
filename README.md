@@ -330,7 +330,7 @@ callsathi/
   tools/mock_cloud/         Local stand-in for Fireworks AI and Sarvam, for emulator demos without keys
   audit/                    Feature audit against docs/SPEC.md, FINAL_PLAN.md, and ADRs
   docs/                     Spec, plan, ADRs (0001 to 0009), architecture diagram, pitch deck, hackathon docs
-  .github/workflows/ci.yml  Offline CI for core and app analyze + tests
+  .github/workflows/ci.yml  CI: core and app analyze + tests, Android APK build
   AGENTS.md                 Rules for coding agents working in this repo
   BRAND.md  GLOSSARY.md     Signal theme, writing rules, and exact product terminology
 ```
@@ -340,7 +340,7 @@ callsathi/
 ## How We Work
 
 - **`main` stays green.** Every change goes on its own branch (`feat/...`, `fix/...`, `docs/...`, `chore/...`) and lands via a pull request. No direct pushes to `main`.
-- **CI on GitHub Actions.** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `dart analyze --fatal-infos`, `dart test`, `flutter analyze`, and `flutter test` completely offline on every PR and push to `main`.
+- **CI on GitHub Actions.** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `dart analyze --fatal-infos`, `dart test`, `flutter analyze`, and `flutter test` offline, and builds the Android profile APK, on every PR and push to `main`.
 - **No binaries or secrets in git.** API keys (`dart_defines.json`, `.env`), keystores, large model weights, demo videos, and APKs are never committed. Videos and APKs live in [GitHub Releases](https://github.com/Hashim-Bhagad/callsathi/releases).
 
 ---
