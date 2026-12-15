@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../data/providers.dart';
+import 'memory/ask_controller.dart' show askControllerProvider;
 import '../platform/platform_api.dart';
 import '../router/router.dart';
 import '../theme/tokens.dart';
@@ -41,7 +42,19 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       ref.read(memoryActionsProvider).refresh();
+      if (widget.shell.currentIndex == _memoryTab) _askOpened();
       _ensureProtection().whenComplete(_sweepRetention);
+    }
+  }
+
+  static const _memoryTab = 1;
+
+  /// Ask is shown again: an idle session ends (see `AskController.opened`).
+  void _askOpened() {
+    try {
+      ref.read(askControllerProvider.notifier).opened();
+    } on Object {
+      // Ask not ready; it checks again when a question is asked.
     }
   }
 
@@ -92,7 +105,10 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
             ),
             child: NavigationBar(
               selectedIndex: shell.currentIndex,
-              onDestinationSelected: (i) => shell.goBranch(i, initialLocation: i == shell.currentIndex),
+              onDestinationSelected: (i) {
+                if (i == _memoryTab) _askOpened();
+                shell.goBranch(i, initialLocation: i == shell.currentIndex);
+              },
               destinations: [
                 const NavigationDestination(
                   icon: Icon(Icons.call_outlined),

@@ -41,6 +41,11 @@ class _AskScreenState extends ConsumerState<AskScreen> {
   @override
   void initState() {
     super.initState();
+    // An idle session ends when Ask is shown again (the tab is kept alive,
+    // so the shell also calls this when the Memory tab is picked).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) ref.read(askControllerProvider.notifier).opened();
+    });
     _bindPerson();
   }
 
