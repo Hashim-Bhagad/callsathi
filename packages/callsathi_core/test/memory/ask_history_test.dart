@@ -141,7 +141,7 @@ void main() {
       ));
       final row = m.db.select('SELECT status, error_code, answer_text FROM ask_turn').single;
       expect([row['status'], row['error_code'], row['answer_text']], ['error', 'memory', null]);
-      expect(h.updateAnswer(id, const AskTurnAnswer(status: AskTurnStatus.noAnswer, answerText: 'x')), isTrue);
+      expect(h.updateAnswer(id!, const AskTurnAnswer(status: AskTurnStatus.noAnswer, answerText: 'x')), isTrue);
       expect(h.conversation('c').single.answer.status, AskTurnStatus.noAnswer);
       expect(h.count(), 1);
     });
@@ -318,6 +318,208 @@ void main() {
       expect(rec.offline, isTrue);
       expect(rec.passageIds.length, lessThanOrEqualTo(3));
       expect(rec.fingerprints.keys, [for (final id in rec.passageIds) 'p:$id']);
+    });
+  });
+
+  // Review fixes: each test fails without its fix.
+  group('review fixes', () {
+    late Harness h;
+    late AskHistory history;
+    setUp(() {
+      h = Harness();
+      history = AskHistory(h.mdb);
+    });
+    tearDown(() => h.close());
+
+    String textOf(int passageId) =>
+        h.mdb.db.select('SELECT text_original FROM passage WHERE id = ?', [passageId]).single['text_original'] as String;
+
+    AskTurnRecord answered(String marked, List<int> passages, {int? personId, List<int> people = const [], String convo = 'c'}) =>
+        AskTurnRecord(
+          conversationId: convo,
+          question: 'q',
+          createdAt: h.clock.nowMs(),
+          personId: personId,
+          answer: AskTurnAnswer(
+            status: AskTurnStatus.answered,
+            answerText: marked,
+            passageIds: passages,
+            evidencePeople: people,
+            fingerprints: {for (final id in passages) 'p:$id': AskHistory.fingerprint(textOf(id))},
+          ),
+        );
+
+    PersonLifecycle lifecycle() => PersonLifecycle(
+          store: MemoryStore(h.mdb, gate: PrivateGate.withKey(h.mdb, Uint8List(32))),
+          files: FakeAudioFiles(),
+          vectors: h.index,
+        );
+
+    test('finding 1: a turn whose scope or evidence Person was erased is not saved', () async {
+      final d = h.demo;
+      final late = answered('Ramesh quoted ₹12,000 [[p:${d.pTileQuote}]].', [d.pTileQuote], people: [d.ramesh]);
+      final scoped = answered("I couldn't find that.", const [], personId: d.ramesh);
+      expect(history.check(late), AskEvidence.live);
+      // The erase lands after the agent read the call, before the save.
+      await lifecycle().markPrivate(d.ramesh);
+      expect(history.check(late), AskEvidence.erased);
+      expect(history.add(late), isNull);
+      expect(history.add(scoped), isNull);
+      expect(history.count(), 0);
+    });
+
+    test('finding 1: a Retry whose row was erased is never inserted again', () {
+      final id = history.add(answered('x [[p:${h.demo.pDakiya}]].', [h.demo.pDakiya]))!;
+      history.delete(id);
+      expect(history.updateAnswer(id, const AskTurnAnswer(status: AskTurnStatus.noAnswer, answerText: 'y')), isFalse);
+      expect(history.count(), 0);
+    });
+
+    test('finding 1: a Person erase still finds a turn after its cited call was deleted first', () async {
+      final d = h.demo;
+      h.llm.enqueueToolCalls([
+        {'name': 'get_clip', 'args': {'passage_id': d.pTileQuote}},
+      ]);
+      h.llm.enqueueText('Ramesh quoted ₹12,000 [[p:${d.pTileQuote}]].');
+      final ans = await h.service.ask('What did the tile guy quote?').answer;
+      final rec = askTurnAnswerOf(ans);
+      expect(rec.evidencePeople, contains(d.ramesh), reason: 'captured with the evidence');
+      history.add(AskTurnRecord(conversationId: 'c', question: 'q', createdAt: 1, answer: rec));
+      h.mdb.db.execute('DELETE FROM call WHERE id = ?', [d.rameshCall1]);
+      expect(history.count(), 1);
+      await lifecycle().deletePerson(d.ramesh);
+      expect(history.count(), 0);
+    });
+
+    test('finding 3: an edited Note body with the same id, title and heading is not live', () async {
+      final d = h.demo;
+      h.llm.enqueueToolCalls([
+        {'name': 'search_notes', 'args': {'query': 'bulk discount'}},
+      ]);
+      final section = d.noteSections.first;
+      h.llm.enqueueText('Your pitch says this [[n:$section]].');
+      final a = await h.service.ask('pitch notes?').answer;
+      final rec = askTurnAnswerOf(a);
+      expect(rec.noteSectionIds, [section]);
+      final id = history.add(AskTurnRecord(conversationId: 'c', question: 'pitch notes?', createdAt: h.clock.nowMs(), answer: rec))!;
+      final stored = history.conversation('c').single;
+      expect(stored.id, id);
+      expect(history.check(stored), AskEvidence.live);
+
+      h.mdb.db.execute('UPDATE note_section SET body = ? WHERE id = ?', ['Prices go up next month.', section]);
+      expect(history.check(stored), AskEvidence.stale);
+      final r = history.resolve(stored);
+      expect(r.notes, isEmpty);
+      expect(r.text, ResolvedAskTurn.goneText);
+      expect(restoreAskConversation(history, [stored]).exchanges, isEmpty);
+
+      // The in-memory session drops it too before the next question.
+      final convo = AskConversation()..record('pitch notes?', a, atMs: h.clock.nowMs());
+      h.llm.enqueueText("I couldn't find that.");
+      await h.service.ask('and the rate?', conversation: convo).answer;
+      expect(convo.exchanges.where((e) => e.noteSectionIds.contains(section)), isEmpty);
+    });
+
+    test('finding 3: a cited id with no stored fingerprint is not live', () {
+      final d = h.demo;
+      final r = AskTurnRecord(
+        conversationId: 'c',
+        question: 'q',
+        createdAt: 1,
+        answer: AskTurnAnswer(
+          status: AskTurnStatus.answered,
+          answerText: 'Raju is bringing the parcel [[p:${d.pDakiya}]].',
+          passageIds: [d.pDakiya],
+        ),
+      );
+      expect(history.check(r), AskEvidence.stale);
+      expect(history.resolve(r).text, ResolvedAskTurn.goneText);
+      expect(history.resolve(r).passages, isEmpty);
+    });
+
+    test('finding 4: partial loss keeps only the sentences whose every citation still matches', () {
+      final d = h.demo;
+      final p1 = d.pTileDelivery, p2 = d.pTileQuote;
+      final r = answered(
+        'The delivery is Friday [[p:$p1]]. The price is ₹12,000 [[p:$p2]]. The Friday slot is confirmed.',
+        [p1, p2],
+      );
+      expect(history.resolve(r).text, 'The delivery is Friday. The price is ₹12,000. The Friday slot is confirmed.');
+      h.mdb.db.execute('DELETE FROM passage WHERE id = ?', [p1]);
+      final left = history.resolve(r);
+      expect(left.text, 'The price is ₹12,000.');
+      expect(left.text, isNot(contains('Friday')));
+    });
+
+    test('finding 4: a claim citing two sources goes when either one is gone', () {
+      final d = h.demo;
+      final p1 = d.pTileDelivery, p2 = d.pTileQuote;
+      final r = answered('Friday works for both [[p:$p1]][[p:$p2]]. The price is ₹12,000 [[p:$p2]].', [p1, p2]);
+      h.mdb.db.execute('UPDATE passage SET text_original = ? WHERE id = ?', ['Kal milte hain.', p1]);
+      expect(history.resolve(r).text, 'The price is ₹12,000.');
+      h.mdb.db.execute('DELETE FROM passage WHERE id = ?', [p2]);
+      expect(history.resolve(r).text, ResolvedAskTurn.goneText);
+    });
+
+    test('finding 5: a "not found" turn whose source cards changed is not restored', () {
+      final d = h.demo;
+      final t = AskTurnRecord(
+        conversationId: 'c',
+        question: 'q',
+        createdAt: h.clock.nowMs(),
+        answer: AskTurnAnswer(
+          status: AskTurnStatus.noAnswer,
+          answerText: "I couldn't find that in your calls.",
+          passageIds: [d.pDakiya],
+          fingerprints: {'p:${d.pDakiya}': AskHistory.fingerprint(textOf(d.pDakiya))},
+        ),
+      );
+      expect(restoreAskConversation(history, [t]).exchanges, hasLength(1));
+      h.mdb.db.execute('UPDATE passage SET text_original = ? WHERE id = ?', ['Kal milte hain.', d.pDakiya]);
+      expect(restoreAskConversation(history, [t]).exchanges, isEmpty);
+    });
+
+    test('finding 6: Retry stores its scope with its answer', () {
+      final d = h.demo;
+      final id = history.add(answered("I couldn't find that.", const [], personId: d.ramesh))!;
+      expect(history.updateAnswer(id, const AskTurnAnswer(status: AskTurnStatus.noAnswer, answerText: 'y'), personId: null), isTrue);
+      expect(history.conversation('c').single.personId, isNull);
+      expect(history.updateAnswer(id, const AskTurnAnswer(status: AskTurnStatus.noAnswer, answerText: 'z'), personId: d.dakiya),
+          isTrue);
+      expect(history.conversation('c').single.personId, d.dakiya);
+    });
+
+    test('finding 8: damaged rows never block a read or a privacy erase', () async {
+      final d = h.demo;
+      history.add(answered('Raju is bringing the parcel [[p:${d.pDakiya}]].', [d.pDakiya]));
+      expect(
+        () => h.mdb.db.execute("INSERT INTO ask_turn(conversation_id, question, created_at, status, passage_ids_json) "
+            "VALUES ('c', 'bad', 2, 'no_answer', 'not json')"),
+        throwsA(isA<SqliteException>()),
+        reason: 'the write boundary checks the JSON shape',
+      );
+      h.mdb.db.execute('PRAGMA ignore_check_constraints = ON');
+      for (final (col, value) in [
+        ('passage_ids_json', 'not json'),
+        ('people_ids_json', '{"a": 1}'),
+        ('passage_ids_json', '[1.5]'),
+        ('fingerprints_json', '[]'),
+      ]) {
+        h.mdb.db.execute(
+          "INSERT INTO ask_turn(conversation_id, question, created_at, status, $col) VALUES ('c', 'damaged', 3, 'no_answer', ?)",
+          [value],
+        );
+      }
+      h.mdb.db.execute('PRAGMA ignore_check_constraints = OFF');
+      expect(history.count(), 5);
+      expect(history.conversation('c').map((t) => t.question), ['q'], reason: 'damaged rows are skipped');
+      expect(history.resumable(nowMs: h.clock.nowMs())?.map((t) => t.question), ['q']);
+
+      await lifecycle().markPrivate(d.ramesh);
+      expect(history.conversation('c').map((t) => t.question), ['q'], reason: 'unrelated turn stays');
+      expect(history.count(), 1, reason: 'damaged rows go with the erase');
+      await lifecycle().deletePerson(d.dakiya);
+      expect(history.count(), 0);
     });
   });
 }

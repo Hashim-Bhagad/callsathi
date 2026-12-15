@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
 import 'package:callsathi_core/memory.dart'
-    show AskErrorCode, AskHistory, AskStepRecord, AskTurnAnswer, AskTurnRecord, AskTurnStatus, ResolvedAskTurn;
+    show AskErrorCode, AskEvidence, AskHistory, AskStepRecord, AskTurnAnswer, AskTurnRecord, AskTurnStatus, ResolvedAskTurn;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/ask_backend.dart';
@@ -60,7 +60,9 @@ const askMemoryErrorText = "Couldn't reach Memory. Try again.";
 
 /// A stored turn as the Ask screen shows it, checked against Memory now
 /// (see `AskHistory.resolve`): evidence that is gone or changed is not shown.
-AskTurn askTurnOf(int id, ResolvedAskTurn r, MemoryRepo repo) {
+/// [drafts] keeps the drafts of an answer already on screen (each is read
+/// again from Memory when the User confirms it).
+AskTurn askTurnOf(int id, ResolvedAskTurn r, MemoryRepo repo, {List<DraftAction> drafts = const []}) {
   final rec = r.record;
   final a = rec.answer;
   final steps = [
@@ -105,6 +107,7 @@ AskTurn askTurnOf(int id, ResolvedAskTurn r, MemoryRepo repo) {
           options: options,
           notes: [for (final n in r.notes) NoteSource(noteSectionId: n.id, label: n.label)],
           unverified: r.unverified,
+          drafts: drafts,
           notFound: a.status == AskTurnStatus.noAnswer,
           offline: a.offline,
           canRetry: a.canRetry,
@@ -116,21 +119,53 @@ AskTurn askTurnOf(int id, ResolvedAskTurn r, MemoryRepo repo) {
   }
 }
 
+/// One run of a question, captured when it starts: the store and backend it
+/// runs against and its scope, so a late result can only land where it was
+/// asked, and only while that store is still the one on screen.
+class _Run {
+  _Run(this.history, this.backend, this.personId);
+  final AskHistory history;
+  final AskBackend backend;
+  final int? personId;
+
+  MemoryDatabase get store => history.m;
+
+  /// What the result showed, captured with its evidence when it arrived.
+  AskTurnAnswer? record;
+  bool fromSample = false;
+}
+
 class AskController extends Notifier<List<AskTurn>> {
   final _subs = <int, StreamSubscription<AskEvent>>{};
   final _timers = <int, Timer>{};
   int _next = 0;
 
+  /// After this long without a question the session is over (the core's
+  /// `AskConversation.idleReset`).
+  static const idleReset = Duration(minutes: 10);
+
   /// This session's id in Ask history. A new one on [newConversation].
   late String _conversationId;
   String get conversationId => _conversationId;
 
-  /// Screen turn id -> saved `ask_turn` row id, and the store they are in.
-  final _rows = <int, int>{};
-  MemoryDatabase? _savedIn;
+  /// The store this session lives in. When the screens switch store (the
+  /// first real call arrives, or the last one is removed) the session ends.
+  MemoryDatabase? _store;
 
-  /// The Person each running turn was asked about.
-  final _personOf = <int, int?>{};
+  /// Screen turn id -> saved `ask_turn` row id (in [_store]).
+  final _rows = <int, int>{};
+
+  /// The running (or not yet saved) run of each turn.
+  final _runs = <int, _Run>{};
+
+  /// The Person each turn was asked about. Retry keeps it.
+  final _scope = <int, int?>{};
+
+  /// How much of each saved turn's evidence was gone when it was last drawn.
+  final _shown = <int, int>{};
+
+  /// When the latest question was asked.
+  int _lastAt = 0;
 
   @override
   List<AskTurn> build() {
@@ -145,120 +180,317 @@ class AskController extends Notifier<List<AskTurn>> {
     // A Person deleted or marked Private, a call reprocessed: drop what
     // the saved rows no longer back.
     ref.listen(memoryRevisionProvider, (_, _) => _recheck());
+    // The backend is rebuilt on every Memory refresh: give the new one this
+    // session's follow-up context again.
+    ref.listen(askBackendProvider, (prev, next) {
+      if (!identical(prev, next)) _resume(next);
+    });
     _conversationId = AskHistory.newConversationId(_now());
     return _restore();
   }
 
   static int _now() => appNow().millisecondsSinceEpoch;
 
+  AskHistory? _history() {
+    try {
+      return ref.read(askHistoryProvider);
+    } on Object {
+      return null;
+    }
+  }
+
   /// The latest saved session, when it is recent enough to follow up on
   /// (the core's idle reset); older ones are in History.
   List<AskTurn> _restore() {
     try {
       final history = ref.read(askHistoryProvider);
-      final turns = history.resumable(nowMs: _now());
+      _store = history.m;
+      final turns = history.resumable(nowMs: _now(), idleReset: idleReset);
       if (turns == null || turns.isEmpty) return const [];
       final repo = ref.read(memoryRepoProvider);
       _conversationId = turns.first.conversationId;
-      _savedIn = history.m;
-      final backend = ref.read(askBackendProvider);
-      if (backend case final ResumableAskBackend r) r.resumeConversation(turns);
+      _lastAt = turns.last.createdAt;
       final person = turns.last.personId;
       if (person != null && repo.person(person) != null) {
         Future.microtask(() {
           if (ref.mounted && ref.read(askPersonProvider) == null) ref.read(askPersonProvider.notifier).set(person);
         });
       }
-      return [
+      final out = [
         for (final t in turns)
           () {
             final id = _next++;
             _rows[id] = t.id!;
-            return askTurnOf(id, history.resolve(t), repo);
+            _scope[id] = t.personId;
+            final r = history.resolve(t);
+            _shown[id] = r.dropped;
+            return askTurnOf(id, r, repo);
           }(),
       ];
+      final backend = ref.read(askBackendProvider);
+      if (backend case final ResumableAskBackend r) r.resumeConversation(turns);
+      return out;
     } on Object {
       return const [];
     }
   }
 
+  /// Rebuilds [backend]'s follow-up context from this session's saved
+  /// turns (each checked against Memory now, see `restoreAskConversation`).
+  void _resume(AskBackend backend) {
+    if (backend is! ResumableAskBackend || _rows.isEmpty) return;
+    final resumable = backend as ResumableAskBackend;
+    final history = _history();
+    if (history == null || !identical(history.m, _store)) return;
+    try {
+      resumable.resumeConversation(history.conversation(_conversationId));
+    } on Object {
+      // Memory may be closing; the next question starts without context.
+    }
+  }
+
+  /// Ask is shown again (its tab, or the app came back): a session idle for
+  /// longer than [idleReset] is over, so it is not shown as one to follow up.
+  void opened() {
+    if (state.isEmpty || _subs.isNotEmpty) return;
+    if (_now() - _lastAt > idleReset.inMilliseconds) newConversation(personId: ref.read(askPersonProvider));
+  }
+
+  /// True when the screens now show another store than this session's.
+  bool _storeMoved() {
+    final history = _history();
+    return history != null && _store != null && !identical(history.m, _store);
+  }
+
+  /// The screens switched store: what is on screen, and anything still
+  /// running, belongs to the old one. Nothing of it is saved.
+  void _storeChanged() => newConversation();
+
   /// Drops turns whose saved rows were deleted (privacy), and re-checks the
   /// evidence of the rest; a turn whose sources changed is shown as stored
   /// now, so a stale quote never stays on screen.
   void _recheck() {
-    if (_rows.isEmpty) return;
+    if (_storeMoved()) {
+      if (state.isNotEmpty || _runs.isNotEmpty) {
+        _storeChanged();
+      } else {
+        _store = _history()?.m;
+      }
+      return;
+    }
+    if (state.isEmpty) return;
     try {
       final history = ref.read(askHistoryProvider);
-      if (!identical(history.m, _savedIn)) return;
       final stored = {for (final t in history.conversation(_conversationId)) t.id!: t};
       final repo = ref.read(memoryRepoProvider);
       var changed = false;
       final next = <AskTurn>[];
       for (final t in state) {
         final row = _rows[t.id];
-        if (row == null || !t.done) {
+        if (row == null) {
+          // On screen but not saved yet: check what arrived again.
+          final run = _runs[t.id];
+          final rec = run?.record;
+          if (run != null && rec != null && t.done && t.error == null) {
+            final probe = _probe(t, run, rec);
+            final verdict = run.history.check(probe);
+            if (verdict == AskEvidence.erased) {
+              _forget(t.id);
+              changed = true;
+              continue;
+            }
+            if (verdict == AskEvidence.stale) {
+              final r = run.history.resolve(probe);
+              if (r.dropped != (_shown[t.id] ?? 0)) {
+                _shown[t.id] = r.dropped;
+                next.add(askTurnOf(t.id, r, repo, drafts: t.answer?.drafts ?? const []).copyWith(steps: t.steps));
+                changed = true;
+                continue;
+              }
+            }
+          }
           next.add(t);
           continue;
         }
         final rec = stored[row];
         if (rec == null) {
-          _rows.remove(t.id);
+          _forget(t.id);
           changed = true;
           continue;
         }
+        if (!t.done) {
+          next.add(t);
+          continue;
+        }
         final r = history.resolve(rec);
-        if (r.dropped > 0) {
-          next.add(askTurnOf(t.id, r, repo));
+        // Only when what is gone changed: an answer is not rebuilt (and its
+        // draft cards not reset) on every refresh.
+        if (r.dropped != (_shown[t.id] ?? 0)) {
+          _shown[t.id] = r.dropped;
+          next.add(askTurnOf(t.id, r, repo, drafts: t.answer?.drafts ?? const []));
           changed = true;
         } else {
           next.add(t);
         }
       }
-      if (changed) state = next;
+      if (changed) {
+        state = next;
+        ref.read(askHistoryRevisionProvider.notifier).bump();
+      }
     } on Object {
       // Memory may be closing; the screen keeps what it has.
     }
   }
 
-  /// Saves a finished turn (Retry updates its row). Never fails the turn.
-  void _save(int id) {
+  /// Forgets everything about screen turn [id] (not the screen list).
+  void _forget(int id) {
+    _subs.remove(id)?.cancel();
+    _timers.remove(id)?.cancel();
+    _rows.remove(id);
+    _runs.remove(id);
+    _scope.remove(id);
+    _shown.remove(id);
+  }
+
+  /// Takes turn [id] off the screen: its Person or evidence was erased, or
+  /// its saved row was. Its row goes too, so it is never shown again.
+  void _drop(int id, _Run run) {
+    final row = _rows[id];
+    _forget(id);
+    if (row != null) {
+      try {
+        run.history.delete(row);
+      } on Object {
+        // Gone already.
+      }
+    }
+    state = [for (final t in state) if (t.id != id) t];
+    try {
+      ref.read(askHistoryRevisionProvider.notifier).bump();
+    } on Object {
+      // Disposed.
+    }
+  }
+
+  AskTurnRecord _probe(AskTurn t, _Run run, AskTurnAnswer rec) => AskTurnRecord(
+        conversationId: _conversationId,
+        question: t.question,
+        byVoice: t.byVoice,
+        personId: run.personId,
+        createdAt: _now(),
+        isSample: run.backend.isSample || run.fromSample,
+        answer: rec,
+      );
+
+  /// [run] is still the live run of turn [id], in this session's store.
+  bool _current(int id, _Run run) => identical(_runs[id], run) && identical(run.store, _store);
+
+  /// A result arrived: it is captured with its evidence and checked before
+  /// it is drawn or spoken. One whose Person or evidence was erased on the
+  /// way is dropped; one whose sources changed is drawn as they are now.
+  void _arrive(int id, _Run run, {AskAnswer? answer, AskPeopleEvent? people}) {
+    _timers.remove(id)?.cancel();
+    if (!_current(id, run)) return;
+    if (_storeMoved()) {
+      _storeChanged();
+      return;
+    }
+    final t = state.where((x) => x.id == id).firstOrNull;
+    if (t == null) return;
+    final AskTurnAnswer? rec;
+    try {
+      rec = answer != null
+          ? answer.record ?? askTurnAnswerFromCitations(answer, run.store)
+          : people!.record ?? askTurnAnswerFromPeople(people, run.store);
+    } on Object {
+      _update(id, (t) => t.copyWith(error: askMemoryErrorText));
+      return;
+    }
+    run.fromSample = answer?.fromSample ?? people!.fromSample;
+    final AskEvidence verdict;
+    try {
+      verdict = rec == null ? AskEvidence.erased : run.history.check(_probe(t, run, rec));
+    } on Object {
+      _update(id, (t) => t.copyWith(error: askMemoryErrorText));
+      return;
+    }
+    if (verdict == AskEvidence.erased) {
+      _drop(id, run);
+      return;
+    }
+    run.record = rec;
+    final firstPeople = t.people == null;
+    if (verdict == AskEvidence.stale) {
+      final r = run.history.resolve(_probe(t, run, rec!));
+      _shown[id] = r.dropped;
+      _update(id, (_) => askTurnOf(id, r, ref.read(memoryRepoProvider)).copyWith(steps: t.steps));
+      if (answer != null || firstPeople) _speakIfVoice(id, r.text);
+      return;
+    }
+    _shown[id] = 0;
+    if (answer != null) {
+      _update(id, (t) => t.copyWith(answer: answer));
+      _speakIfVoice(id, answer.speakable);
+      return;
+    }
+    final e = people!;
+    // Keyword cards first, then the merged ones replace them: the answer is
+    // spoken once, for the first.
+    _update(id, (t) => t.copyWith(people: e));
+    if (!firstPeople) return;
+    _speakIfVoice(
+        id,
+        e.people.isNotEmpty
+            ? 'I found ${e.people.take(2).map((p) => p.title).join(' and ')}${e.people.length > 2 ? ', and ${e.people.length - 2} more' : ''}. They are on the screen.'
+            : e.passages.isNotEmpty
+                ? 'I found ${e.passages.length == 1 ? 'one moment' : '${e.passages.length} moments'} in your calls. They are on the screen.'
+                : "I couldn't find anyone by that name.");
+  }
+
+  /// Saves a finished turn into the store its run started in (Retry updates
+  /// its row, with its scope). Never fails the turn on screen, but a result
+  /// whose Person or evidence was erased, or whose saved row was, is taken
+  /// off the screen and never saved again.
+  void _save(int id, _Run run) {
     final t = state.where((x) => x.id == id).firstOrNull;
     if (t == null || !t.done) return;
+    if (_storeMoved()) {
+      _storeChanged();
+      return;
+    }
     try {
-      final history = ref.read(askHistoryProvider);
-      final backend = ref.read(askBackendProvider);
-      final db = history.m;
-      final AskTurnAnswer base;
-      var sample = backend.isSample;
-      if (t.error != null) {
-        base = const AskTurnAnswer.error(AskErrorCode.memory);
-      } else if (t.answer case final a?) {
-        base = a.record ?? askTurnAnswerFromCitations(a, db);
-        sample = sample || a.fromSample;
-      } else {
-        final p = t.people!;
-        base = p.record ?? askTurnAnswerFromPeople(p, db);
-        sample = sample || p.fromSample;
-      }
+      final base = t.error != null ? const AskTurnAnswer.error(AskErrorCode.memory) : run.record;
+      if (base == null) return;
       final answer = base.withSteps([
         for (final s in t.steps) AskStepRecord(kind: s.kind.name, label: s.label, elapsedMs: s.elapsedMs),
       ]);
+      final sample = run.backend.isSample || run.fromSample;
       final row = _rows[id];
-      if (row != null && identical(db, _savedIn) && history.updateAnswer(row, answer, isSample: sample)) {
-        // Retry: same row, new answer.
+      if (row != null) {
+        if (!run.history.updateAnswer(row, answer, personId: run.personId, isSample: sample)) {
+          _drop(id, run);
+          return;
+        }
       } else {
-        _rows[id] = history.add(AskTurnRecord(
+        final added = run.history.add(AskTurnRecord(
           conversationId: _conversationId,
           question: t.question,
           byVoice: t.byVoice,
-          personId: _personOf[id],
+          personId: run.personId,
           createdAt: _now(),
           isSample: sample,
           answer: answer,
         ));
-        _savedIn = db;
+        if (added == null) {
+          _drop(id, run);
+          return;
+        }
+        _rows[id] = added;
       }
+      _runs.remove(id);
       ref.read(askHistoryRevisionProvider.notifier).bump();
+      final backend = ref.read(askBackendProvider);
+      if (!identical(backend, run.backend)) _resume(backend);
     } on Object {
       // History is a convenience: the answer on screen stands.
     }
@@ -271,18 +503,28 @@ class AskController extends Notifier<List<AskTurn>> {
   void ask(String question, {bool byVoice = false}) {
     final q = question.trim();
     if (q.isEmpty) return;
+    // A question in another store, or after the idle reset, starts fresh.
+    if (_storeMoved()) _storeChanged();
+    opened();
     final id = _next++;
+    _lastAt = _now();
     state = [...state, AskTurn(id: id, question: q, byVoice: byVoice)];
-    _start(id, q);
+    _start(id, q, personId: ref.read(askPersonProvider));
   }
 
-  /// Retry replaces the turn's result with a fresh run.
+  /// Retry replaces the turn's result with a fresh run, about the same
+  /// Person as the first run, even if the session was unbound since.
   void retry(int id) {
     final turn = state.firstWhere((t) => t.id == id);
     _subs.remove(id)?.cancel();
     _timers.remove(id)?.cancel();
+    if (_storeMoved()) {
+      _storeChanged();
+      return;
+    }
+    _lastAt = _now();
     state = [for (final t in state) t.id == id ? AskTurn(id: id, question: turn.question, byVoice: turn.byVoice) : t];
-    _start(id, turn.question);
+    _start(id, turn.question, personId: _scope[id]);
   }
 
   /// Clears the screen and starts a fresh session: earlier questions no
@@ -298,7 +540,11 @@ class AskController extends Notifier<List<AskTurn>> {
     _subs.clear();
     _timers.clear();
     _rows.clear();
-    _personOf.clear();
+    _runs.clear();
+    _scope.clear();
+    _shown.clear();
+    _lastAt = 0;
+    _store = _history()?.m;
     _conversationId = AskHistory.newConversationId(_now());
     ref.read(askBackendProvider).newConversation();
     ref.read(askPersonProvider.notifier).set(personId);
@@ -312,48 +558,44 @@ class AskController extends Notifier<List<AskTurn>> {
     newConversation(personId: ref.read(askPersonProvider));
   }
 
-  void _start(int id, String q) {
-    final backend = ref.read(askBackendProvider);
-    final personId = ref.read(askPersonProvider);
-    _personOf[id] = personId;
+  void _start(int id, String q, {required int? personId}) {
+    final _Run run;
+    try {
+      run = _Run(ref.read(askHistoryProvider), ref.read(askBackendProvider), personId);
+    } on Object {
+      _update(id, (t) => t.copyWith(error: askMemoryErrorText));
+      return;
+    }
+    _store ??= run.store;
+    _runs[id] = run;
+    _scope[id] = personId;
+    final backend = run.backend;
     _timers[id] = Timer(ref.read(askTimeoutProvider), () async {
       final current = state.where((t) => t.id == id).firstOrNull;
       if (current == null || current.done) return;
       final sources = await backend.sources(q, personId: personId);
+      if (!ref.mounted || !_current(id, run)) return;
       _update(id, (t) => t.done ? t : t.copyWith(fallback: sources));
     });
     _subs[id] = backend.ask(q, personId: personId).listen(
       (e) {
         switch (e) {
           case AskStepEvent(:final step):
-            _update(id, (t) => t.copyWith(steps: [...t.steps, step]));
+            if (_current(id, run)) _update(id, (t) => t.copyWith(steps: [...t.steps, step]));
           case AskAnswerEvent(:final answer):
-            _timers.remove(id)?.cancel();
-            _update(id, (t) => t.copyWith(answer: answer));
-            _speakIfVoice(id, answer.speakable);
-          case AskPeopleEvent(:final people, :final passages):
-            _timers.remove(id)?.cancel();
-            // Keyword cards first, then the merged ones replace them: the
-            // answer is spoken once, for the first.
-            final first = state.where((t) => t.id == id).firstOrNull?.people == null;
-            _update(id, (t) => t.copyWith(people: e));
-            if (!first) break;
-            _speakIfVoice(
-                id,
-                people.isNotEmpty
-                    ? 'I found ${people.take(2).map((p) => p.title).join(' and ')}${people.length > 2 ? ', and ${people.length - 2} more' : ''}. They are on the screen.'
-                    : passages.isNotEmpty
-                        ? 'I found ${passages.length == 1 ? 'one moment' : '${passages.length} moments'} in your calls. They are on the screen.'
-                        : "I couldn't find anyone by that name.");
+            _arrive(id, run, answer: answer);
+          case AskPeopleEvent():
+            _arrive(id, run, people: e);
         }
       },
       onError: (Object _) {
         _timers.remove(id)?.cancel();
-        _update(id, (t) => t.copyWith(error: askMemoryErrorText));
+        if (_current(id, run)) _update(id, (t) => t.copyWith(error: askMemoryErrorText));
       },
       onDone: () {
+        if (!_current(id, run)) return;
         _subs.remove(id);
-        _save(id);
+        _save(id, run);
       },
     );
   }
