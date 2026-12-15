@@ -296,10 +296,14 @@ class NoteRow {
     required this.title,
     required this.body,
     required this.updatedAt,
+    this.callId,
     this.isSample = false,
   });
   final int id;
   final int? personId;
+
+  /// The call the Note was made during (a chip saved on a live call), if any.
+  final int? callId;
   final String kind;
   final String? title;
   final String body;
@@ -310,7 +314,16 @@ class NoteRow {
   final bool isSample;
 
   NoteRow asSample() =>
-      NoteRow(id: id, personId: personId, kind: kind, title: title, body: body, updatedAt: updatedAt, isSample: true);
+      NoteRow(
+        id: id,
+        personId: personId,
+        callId: callId,
+        kind: kind,
+        title: title,
+        body: body,
+        updatedAt: updatedAt,
+        isSample: true,
+      );
 }
 
 class JobRow {

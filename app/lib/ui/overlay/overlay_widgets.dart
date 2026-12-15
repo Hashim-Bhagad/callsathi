@@ -586,7 +586,14 @@ class _Inset extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final padded = Padding(padding: const EdgeInsets.all(Space.md), child: child);
+    // With a corner button, the text stops short of its 48 dp column, so no
+    // line runs under it.
+    final padded = Padding(
+      padding: action == null
+          ? const EdgeInsets.all(Space.md)
+          : const EdgeInsets.fromLTRB(Space.md, Space.md, Shape.minTouch, Space.md),
+      child: child,
+    );
     return Container(
       width: action == null ? null : double.infinity,
       decoration: BoxDecoration(

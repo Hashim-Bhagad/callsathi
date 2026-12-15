@@ -319,6 +319,24 @@ void main() {
       expectNoFakeWord(tester);
     });
 
+    testWidgets('UI M14: a long answer never runs under the Ask again button', (tester) async {
+      const long = 'Kajaria GVT 2x2 is ₹48 per sq ft, and the 600 by 1200 slab is ₹62 per sq ft '
+          'with free delivery inside the city limits for orders over 500 sq ft.';
+      await tester.pumpWidget(
+        themed(
+          OverlayCard(
+            view: live,
+            haptics: false,
+            quickAnswer: const QuickAnswerView(QuickAnswerState.answered, text: long),
+            onQuickAnswer: () {},
+          ),
+        ),
+      );
+      final button = tester.getRect(find.byKey(const Key('quickAnswerAgain')));
+      final text = tester.getRect(find.text(long));
+      expect(text.right, lessThanOrEqualTo(button.left), reason: 'answer $text, button $button');
+    });
+
     test('the Guard message round-trips', () {
       const a = QuickAnswerView(QuickAnswerState.answered, text: 'Yes', source: 'Ramesh · 3 Dec · 02:14');
       final b = QuickAnswerView.fromJson(a.toJson())!;

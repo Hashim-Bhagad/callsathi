@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:callsathi/features/settings/on_phone_ai_screen.dart';
+import 'package:callsathi/platform/model_download.dart' show ModelDownloadNoSpace;
 import 'package:callsathi/platform/platform_api.dart';
+import 'package:callsathi/ui/model_check_card.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -130,11 +132,12 @@ void main() {
     expect(find.byKey(const Key('modelDownloadBar')), findsNothing);
     expect(
       find.text(
-        'The voice model download failed, so this check used the smaller built-in model (AASIST-L). '
-        'Tap Run again to try the download again.',
+        "The full voice model didn't download, so this check used the smaller built-in model (AASIST-L). "
+        'Check your internet connection, then tap Run again.',
       ),
       findsOneWidget,
     );
+    expect(find.textContaining('Connection closed'), findsNothing, reason: 'never the raw download error');
     expect(find.text('Run again'), findsOneWidget);
     expect(find.text('42'), findsOneWidget);
     expectNoFakeWord(tester);
@@ -224,9 +227,96 @@ void main() {
     await _toModelStep(tester);
     await tester.tap(find.text('Run model check'));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('modelDownloadFailed')), findsOneWidget);
-    expect(find.text('The voice model needs 795 MB free, and the phone has 400 MB'), findsOneWidget);
+    expect(
+      find.text(
+        "The full voice model didn't download, so this check used the smaller built-in model (AASIST-L). "
+        'It needs 795 MB free, and the phone has 400 MB. Free up space, then tap Run again.',
+      ),
+      findsOneWidget,
+    );
     expectNoFakeWord(tester);
+  });
+
+  // UI L5 (c).
+  testWidgets('a failed check with a failed download names no model it used, and shows no raw error', (tester) async {
+    final api = _DownloadingApi(
+      const ModelCheckResult(
+        modelId: 'aasist-l-indic-v0.1',
+        executionProvider: 'CPU',
+        msPerWindow: 0,
+        error: 'OrtException: could not load',
+        downloadError: 'Download failed: HTTP 403',
+      ),
+    )..finish.complete();
+    await pumpApp(tester, onboarded: false, platform: api);
+    await _toModelStep(tester);
+    await tester.tap(find.text('Run model check'));
+    await tester.pumpAndSettle();
+    expect(find.text('MODEL CHECK FAILED'), findsOneWidget);
+    expect(find.text("The voice model didn't run on this phone."), findsOneWidget);
+    expect(
+      find.text('The voice model download also failed. Check your internet connection, then tap Run again.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('this check used'), findsNothing);
+    expect(find.textContaining('AASIST-L'), findsNothing);
+    expect(find.textContaining('HTTP'), findsNothing);
+    expect(find.textContaining('403'), findsNothing);
+    expect(find.textContaining('OrtException'), findsNothing);
+    expectNoFakeWord(tester);
+  });
+
+  // UI L5 (c).
+  test('download problems are one plain line, with sizes in MB', () {
+    String line(String raw) => modelDownloadProblem(raw, again: 'Run again');
+    // Each message ModelDownload can throw.
+    expect(line('Download failed: HTTP 403'), 'Check your internet connection, then tap Run again.');
+    expect(line('Download failed: Connection reset by peer'), 'Check your internet connection, then tap Run again.');
+    expect(line('Download stalled'), 'Check your internet connection, then tap Run again.');
+    expect(line('The download stopped (TlsException)'), 'Check your internet connection, then tap Run again.');
+    expect(
+      line('Download stopped at 123456789 of 356000000 bytes'),
+      'It stopped at 123 of 356 MB. Check your internet connection, then tap Run again.',
+    );
+    expect(
+      line(ModelDownloadNoSpace(neededBytes: 794100000, freeBytes: 400900000).message),
+      'It needs 795 MB free, and the phone has 400 MB. Free up space, then tap Run again.',
+    );
+    expect(
+      line('The phone ran out of space while saving the voice model'),
+      'The phone ran out of space. Free up space, then tap Run again.',
+    );
+    expect(line('Could not save the voice model: Read-only file system'), "The phone couldn't save it. Tap Run again to try once more.");
+    expect(
+      line('The downloaded model failed its SHA-256 check'),
+      'The file arrived damaged, so it was deleted. Tap Run again to download it again.',
+    );
+    expect(line('Download needs a SHA-256 to check'), "This version of CallSathi can't download it.");
+    expect(modelDownloadProblem('Download stalled', again: 'Check again'), 'Check your internet connection, then tap Check again.');
+  });
+
+  testWidgets('a failed check waiting for Wi-Fi does not say which model it used', (tester) async {
+    final api = _DownloadingApi(
+      const ModelCheckResult(
+        modelId: 'aasist-l-indic-v0.1',
+        executionProvider: 'CPU',
+        msPerWindow: 0,
+        error: 'x',
+        downloadNeedsWifi: true,
+      ),
+    )..finish.complete();
+    await pumpApp(tester, onboarded: false, platform: api);
+    await _toModelStep(tester);
+    await tester.tap(find.text('Run model check'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'The full voice model is 356 MB, so it downloads on Wi-Fi. '
+        'Connect to Wi-Fi and tap Run again, or use mobile data now.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('this check used'), findsNothing);
   });
 
   testWidgets('Model check on the NPU says so', (tester) async {

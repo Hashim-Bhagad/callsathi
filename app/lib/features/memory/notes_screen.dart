@@ -112,11 +112,12 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
     final actions = ref.read(memoryActionsProvider);
     repo.deleteNote(n.id);
     actions.refresh();
-    // Undo writes it again (Ask and Pitch mode index it again too).
+    // Undo writes it again, still tied to its Person and call (Ask and Pitch
+    // mode index it again too).
     _snack(
       n.kind == 'pitch' ? 'Pitch Note deleted.' : 'Note deleted.',
       undo: () {
-        repo.addNote(title: n.title, body: n.body, personId: n.personId, kind: n.kind);
+        repo.addNote(title: n.title, body: n.body, personId: n.personId, callId: n.callId, kind: n.kind);
         actions.refresh();
       },
     );

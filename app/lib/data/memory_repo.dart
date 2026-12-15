@@ -444,6 +444,7 @@ class MemoryRepo {
       NoteRow(
         id: r['id'] as int,
         personId: r['person_id'] as int?,
+        callId: r['call_id'] as int?,
         kind: r['kind'] as String,
         title: r['title'] as String?,
         body: r['body'] as String,
@@ -804,8 +805,8 @@ class MemoryRepo {
 
   /// A new Note through the core: it is split into sections, indexed for
   /// search and queued for embedding, so Ask and Pitch mode can find it.
-  int addNote({required String body, String? title, int? personId, String kind = 'general'}) =>
-      _core.notes.create(kind: kind, body: body, title: title, personId: personId);
+  int addNote({required String body, String? title, int? personId, int? callId, String kind = 'general'}) =>
+      _core.notes.create(kind: kind, body: body, title: title, personId: personId, callId: callId);
 
   /// The User's edit of a Note: its sections, search entries and embedding
   /// are rebuilt from the new text.

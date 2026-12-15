@@ -68,15 +68,76 @@ abstract final class LocalLog {
     }
   }
 
+  /// Held while one engine appends to or rotates the file. Every engine
+  /// (app, Guard, workmanager, overlay) runs in its own isolate of one
+  /// process. File locks do not exclude each other there, and Dart's append
+  /// mode seeks to the end and then writes (no O_APPEND), so two engines
+  /// writing at once overwrite each other's lines. The lock is a file
+  /// created with O_EXCL: only one creator wins.
+  static const lockFileName = 'callsathi.log.lock';
+
+  /// A lock older than this was left by an engine that died holding it.
+  static const staleLock = Duration(seconds: 30);
+
+  /// How long a writer waits for the lock, at most, before it writes
+  /// without it. Logging never blocks the caller for longer.
+  static const lockWait = Duration(milliseconds: 20);
+
   static void _append(Directory dir, String line) {
+    final lock = File('${dir.path}/$lockFileName');
+    final locked = _takeLock(lock);
     try {
       final file = File('${dir.path}/$fileName');
-      if (file.existsSync() && file.lengthSync() + line.length > maxBytes ~/ 2) {
+      // Only the lock holder rotates: an engine without it just appends, so
+      // two engines that both saw the file full never rename it twice.
+      if (locked && file.existsSync() && file.lengthSync() + line.length > maxBytes ~/ 2) {
         file.renameSync('${dir.path}/$oldFileName');
       }
+    } on Object {
+      // A failed rotation still writes the line below.
+    }
+    try {
       File('${dir.path}/$fileName').writeAsStringSync(line, mode: FileMode.append, flush: true);
     } on Object {
       // Logging must never break the caller.
+    } finally {
+      if (locked) {
+        try {
+          lock.deleteSync();
+        } on Object {
+          // Gone already (taken over as stale).
+        }
+      }
+    }
+  }
+
+  /// Takes the lock, waiting at most [lockWait]. A lock older than
+  /// [staleLock] is removed and taken. False: write without it.
+  static bool _takeLock(File lock) {
+    final deadline = DateTime.now().add(lockWait);
+    var staleChecked = false;
+    while (true) {
+      try {
+        lock.createSync(exclusive: true);
+        return true;
+      } on FileSystemException {
+        // Held by another engine, or left by one that died.
+      } on Object {
+        return false;
+      }
+      if (!staleChecked) {
+        staleChecked = true;
+        try {
+          if (DateTime.now().difference(lock.lastModifiedSync()) > staleLock) {
+            lock.deleteSync();
+            continue;
+          }
+        } on Object {
+          // Released between the two calls: try again below.
+        }
+      }
+      if (!DateTime.now().isBefore(deadline)) return false;
+      sleep(const Duration(milliseconds: 1));
     }
   }
 

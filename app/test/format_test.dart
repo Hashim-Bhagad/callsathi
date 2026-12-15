@@ -27,6 +27,15 @@ void main() {
     expect(formatPhone('+919812345601'), '+91 98123 45601');
   });
 
+  test('UI L4: amounts keep their paise, and whole rupees show none', () {
+    expect(formatPaise(12050), '₹120.50');
+    expect(formatPaise(12000), '₹120');
+    expect(formatPaise(1200000), '₹12,000');
+    expect(formatPaise(1250005), '₹12,500.05');
+    expect(formatPaise(99), '₹0.99');
+    expect(formatPaise(0), '₹0');
+  });
+
   test('a relative date chip also says the day it means', () {
     expect(chipLabel(const DetailChip(kind: EntityKind.date, rawText: 'kal', valueDate: '2026-12-16')), 'kal · 16 Dec');
     expect(

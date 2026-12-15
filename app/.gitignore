@@ -49,3 +49,6 @@ app.*.map.json
 
 # API keys for --dart-define-from-file (copy dart_defines.example.json)
 dart_defines.json
+
+# Golden test diff images (written on a failed golden comparison)
+test/screenshots/failures/

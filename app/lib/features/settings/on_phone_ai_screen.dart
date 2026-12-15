@@ -7,6 +7,7 @@ import '../../platform/providers.dart' show vectorIndexProvider;
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
+import '../../ui/model_check_card.dart';
 
 /// Chooses the VectorIndex first, so `VectorIndexStatus.current` (what the
 /// platform reports as the vector index) is set before the facts are read.
@@ -89,6 +90,8 @@ class OnPhoneAiScreen extends ConsumerWidget {
               ),
             ),
             const SizedBox(height: 12),
+            const _CheckAgain(),
+            const SizedBox(height: 12),
             Card(
               child: Column(
                 children: [
@@ -112,10 +115,20 @@ class OnPhoneAiScreen extends ConsumerWidget {
             ),
             const SizedBox(height: 16),
             Text(
-              'The trained model (fp32, on a computer): 2.97% EER and 0.996 ROC-AUC on 3,733 held-out test clips. '
-              'The phone build (int8): 5.42% EER, and 13 of 16 team clones caught, on a paired 332-clip set.',
+              'XLS-R, the trained model (fp32, on a computer): 2.97% EER and 0.996 ROC-AUC on 3,733 held-out test clips. '
+              'XLS-R, the phone build (int8): 5.42% EER, and 13 of 16 team clones caught, on a paired 332-clip set.',
+              key: const Key('xlsrNumbers'),
               style: t.bodySmall,
             ),
+            // The numbers above are XLS-R's, so say when this phone runs the smaller model.
+            if (f.modelId.startsWith('aasist-l')) ...[
+              const SizedBox(height: 8),
+              Text(
+                'This phone runs AASIST-L, the smaller built-in model: 25.3% EER on 454 English clips.',
+                key: const Key('aasistNumbers'),
+                style: t.bodySmall,
+              ),
+            ],
             if (isNpuProvider(f.executionProvider)) ...[
               const SizedBox(height: 8),
               Text(
@@ -128,6 +141,73 @@ class OnPhoneAiScreen extends ConsumerWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Runs the same model check as the onboarding step, then reads the facts
+/// again. The button is off while a check or download runs.
+class _CheckAgain extends ConsumerStatefulWidget {
+  const _CheckAgain();
+
+  @override
+  ConsumerState<_CheckAgain> createState() => _CheckAgainState();
+}
+
+class _CheckAgainState extends ConsumerState<_CheckAgain> {
+  ModelCheckResult? _result;
+  bool _running = false;
+  ModelDownloadProgress? _download;
+
+  Future<void> _run({bool allowMobileData = false}) async {
+    setState(() => (_running = true, _download = null));
+    final r = await runModelCheckSafely(
+      ref.read(platformApiProvider),
+      allowMobileData: allowMobileData,
+      onDownloadProgress: (p) {
+        if (mounted) setState(() => _download = p);
+      },
+    );
+    if (!mounted) return;
+    setState(() => (_result = r, _running = false, _download = null));
+    // The check saved new facts (speed, model): show them.
+    ref.invalidate(onPhoneAiFactsProvider);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = _result;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        OutlinedButton.icon(
+          key: const Key('modelCheckAgain'),
+          onPressed: _running ? null : _run,
+          icon: _running
+              ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.refresh),
+          label: Text(_running ? 'Checking' : 'Check again'),
+        ),
+        if (_running && _download != null) ...[
+          const SizedBox(height: Space.md),
+          LinearProgressIndicator(key: const Key('modelDownloadBar'), value: _download!.fraction),
+          const SizedBox(height: Space.xs),
+          Text(modelDownloadLabel(_download!), style: Theme.of(context).textTheme.bodySmall),
+        ],
+        if (r != null) ...[
+          const SizedBox(height: Space.md),
+          Semantics(
+            liveRegion: true,
+            child: ModelCheckResultCard(
+              result: r,
+              again: 'Check again',
+              failedHint: 'Tap Check again. If it still fails, the voice check will not run on calls.',
+              showFacts: false,
+              onUseMobileData: _running ? null : () => _run(allowMobileData: true),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }

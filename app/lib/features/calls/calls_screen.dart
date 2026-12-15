@@ -59,6 +59,11 @@ final overlayMissingProvider = FutureProvider<List<String>>((ref) async {
 /// brief appears in the Calls tab instead (user story 16).
 final overlayAvailableProvider = FutureProvider<bool>((ref) async => (await ref.watch(overlayMissingProvider.future)).isEmpty);
 
+/// Lets a test open the Calls screen as a fresh app run, so the home-screen
+/// widget is filled again.
+@visibleForTesting
+void resetCallsWidgetFill() => _CallsScreenState._widgetFilled = false;
+
 class CallsScreen extends ConsumerStatefulWidget {
   const CallsScreen({super.key});
 
@@ -69,7 +74,9 @@ class CallsScreen extends ConsumerStatefulWidget {
 class _CallsScreenState extends ConsumerState<CallsScreen> {
   /// Once per app run: the home-screen widget gets the counts of real
   /// Memory when the app opens, so a widget placed before anything else
-  /// refreshed it shows the real numbers, not zeros.
+  /// refreshed it shows the real numbers, not zeros. A new User with no
+  /// calls (the screens show the sample) still gets 0, 0 and "No open
+  /// Promises": the fill reads real Memory, never the sample.
   static bool _widgetFilled = false;
 
   @override
@@ -79,7 +86,7 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
   }
 
   void _fillWidget() {
-    if (_widgetFilled || !mounted || ref.read(usingSampleProvider)) return;
+    if (_widgetFilled || !mounted) return;
     final WidgetRefresher widget;
     try {
       widget = ref.read(widgetRefresherProvider);
