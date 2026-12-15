@@ -27,10 +27,11 @@ Rajesh doesn't need another app to type into. He needs his phone to remember wha
 
 ## The evidence
 
-**Calls are how small businesses in India reach people**
+**For India's smallest businesses, the phone call comes first**
 
 - Among Indian micro-entrepreneurs who contact customers or suppliers by mobile, **52% of men and 57% of women use phone calls. Only 13% and 8% use instant messaging.** Calls are the top channel for both. ([GSMA survey, 2022, page 40](https://gsma.com/mobilefordevelopment/wp-content/uploads/2023/08/Understanding-women-micro-entrepreneurs-use-of-mobile-phones-for-business.pdf))
 - **67% of men and 62% of women** who use a mobile for business say they couldn't run it without one, or that it would be harder. (Same survey, page 33)
+- Customers prefer it too: **76%** of Indian consumers surveyed would rather call than use digital channels. ([Truecaller and Tata Tele, research by Kantar, 2026](https://m.thewire.in/article/ptiprnews/79-percent-indians-avoid-unknown-business-calls-reveals-truecaller-and-tata-tele-business-services-report))
 - Only **39% of India's 7.92 crore small unincorporated businesses** used the internet for business in 2025. A web CRM won't reach the rest. ([MoSPI, 2025](https://www.mospi.gov.in/uploads/latestReleases/latest_release_1778063743760_e338f15d-195f-429f-892d-aa4155c7c4ce_Press_Note_ASUSE_2025_Report-English_%281%29.pdf))
 - The average mobile subscriber in India talks for **950 minutes a month**. ([TRAI, 2025-26](https://trai.gov.in/sites/default/files/2026-10/PR_No127of2026.pdf))
 
@@ -39,6 +40,11 @@ Rajesh doesn't need another app to type into. He needs his phone to remember wha
 - **95%** of mobile users surveyed get unwanted calls every day, and **77%** get three or more. Someone like Rajesh can't ignore unknown numbers, because the next one may be a customer. ([LocalCircles, 2024](https://www.businesstoday.in/technology/news/story/95-indians-continue-to-get-unwanted-calls-daily-despite-regulatory-interventions-survey-443922-2024-09-02))
 - **47%** of Indian adults surveyed had faced an AI voice scam or knew someone who had. **69%** weren't sure they could tell an AI voice from a real one. ([McAfee, 2023](https://www.freepressjournal.in/business/ai-fake-voice-scams-hit-almost-50-indians-surveyed-by-mcafee))
 - Indians reported losing **₹22,495 crore** to cyber fraud in 2025, through calls and other channels. ([Home Ministry figures](https://www.dynamitenews.com/national/cyber-frauds-mount-to-rs22495-crore-in-2025-over-rs8000-crore-saved-through-rapid-response-system))
+
+**It is already happening**
+
+- **The voice.** In January 2026 a school teacher in Indore lost **₹97,500**. An unknown number called in a voice that was an "exact match" for her brother's, asking for urgent money for a friend's surgery. The voice was reported to be an AI clone. ([Free Press Journal](https://www.freepressjournal.in/indore/indore-cyber-crime-43-year-old-school-teacher-falls-victim-to-ai-voice-cloning-loses-97k))
+- **The deal.** In a Delhi payment dispute decided in June 2025, the buyer told the court the orders were "mostly oral, verbal on phone" and that the prices had been changed. The court ordered the buyer to pay **₹7.46 lakh plus interest**. ([Judgment, CS (COMM) 37/2024](https://indiankanoon.org/doc/108719439/))
 
 **People are already asking for this**
 
