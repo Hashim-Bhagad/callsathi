@@ -146,6 +146,11 @@ class PersonRefresher {
       } else {
         evidence = null;
       }
+    } else if (p.nameSource == 'inferred') {
+      // A reprocess no longer finds any name said: the old guess goes.
+      name = null;
+      nameConf = null;
+      evidence = null;
     }
 
     final aliases = <String>{
@@ -157,8 +162,11 @@ class PersonRefresher {
     if (wantRole && roles.isNotEmpty) {
       role = roles.last.text.toLowerCase();
       roleConf = roles.last.conf;
+    } else if (wantRole) {
+      role = null;
+      roleConf = null;
     }
-    final org = orgs.isNotEmpty ? orgs.last.text : p.org;
+    final org = orgs.isNotEmpty ? orgs.last.text : null;
 
     _m.db.execute(
       'UPDATE person SET display_name = ?, name_confidence = ?, name_evidence = ?, aliases_json = ?, role = ?, '

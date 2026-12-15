@@ -15,12 +15,22 @@ library;
 
 typedef Migration = List<String>;
 
+/// v6: which recording a Call was built from, so one dialer recording is
+/// never attached to two Calls (one of them possibly another Person's).
+/// It holds a keyed hash of the recording's source URI (the Private-gate
+/// HMAC key), never the URI or path text, which can hold a phone number.
+const Migration _v6 = [
+  'ALTER TABLE call ADD COLUMN recording_uri_hmac TEXT',
+  'CREATE UNIQUE INDEX call_recording_uri ON call(recording_uri_hmac) WHERE recording_uri_hmac IS NOT NULL',
+];
+
 const List<Migration> migrations = [
   _v1,
   _v2,
   _v3,
   _v4,
   _v5,
+  _v6,
 ];
 
 int get latestSchemaVersion => migrations.length;

@@ -22,7 +22,7 @@ void main() {
       final m = MemoryDatabase.inMemory();
       addTearDown(m.close);
       expect(m.schemaVersion, latestSchemaVersion);
-      expect(latestSchemaVersion, 5);
+      expect(latestSchemaVersion, greaterThanOrEqualTo(5));
       final cols = {for (final r in m.db.select('PRAGMA table_info(ask_turn)')) r['name'] as String};
       expect(
         cols,
@@ -58,7 +58,7 @@ void main() {
 
       final m = MemoryDatabase.open(path, requireCipher: false);
       addTearDown(m.close);
-      expect(m.schemaVersion, 5);
+      expect(m.schemaVersion, latestSchemaVersion);
       expect(m.db.select('SELECT text_original FROM passage WHERE id = 5').single['text_original'], 'dakiya aaya');
       final h = AskHistory(m);
       expect(h.count(), 0);

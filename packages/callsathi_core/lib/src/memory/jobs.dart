@@ -114,11 +114,12 @@ class JobQueue {
   bool updatePayload(JobClaim job, Map<String, Object?> payload) =>
       _update(job, 'payload_json = ?', [jsonEncode(payload)]);
 
-  /// Local file failures keep retrying at the longest delay, even offline.
+  /// Local jobs (file cleanup, the recording search) keep retrying at the
+  /// longest delay, even offline: no Connectivity change would wake them.
   bool fail(JobClaim job, String error, {Map<String, Object?>? payload}) {
     final delay = job.attempts < retryDelays.length
         ? retryDelays[job.attempts]
-        : job.kind == JobKind.cleanup ? retryDelays.last : null;
+        : !JobKind.remote.contains(job.kind) ? retryDelays.last : null;
     final next = delay == null ? parkedAt : _clock.nowMs() + delay.inMilliseconds;
     return _update(job,
         "state = 'queued', $_release, attempts = attempts + 1, next_run_at = ?, last_error = ?, "
@@ -152,13 +153,16 @@ class JobQueue {
     return _m.db.updatedRows;
   }
 
-  /// Cancels every job of a Person's Calls, plus their person-level jobs.
+  /// Cancels every job of a Person's Calls, plus their person-level jobs and
+  /// the embedding of their Notes (their own, and those of their Calls).
   int cancelForPerson(int personId) => inTx(_m, () {
         _m.db.execute(
           "UPDATE job SET state = 'cancelled', $_release WHERE state IN ('queued','running') AND "
-          '(call_id IN (SELECT id FROM call WHERE person_id = ?) OR '
-          "(kind = 'embed_person' AND json_extract(payload_json, '\$.person_id') = ?))",
-          [personId, personId],
+          '(call_id IN (SELECT id FROM call WHERE person_id = ?1) OR '
+          "(kind = 'embed_person' AND json_extract(payload_json, '\$.person_id') = ?1) OR "
+          "(kind = 'embed_note' AND json_extract(payload_json, '\$.note_id') IN "
+          '(SELECT n.id FROM note n LEFT JOIN call c ON c.id = n.call_id WHERE n.person_id = ?1 OR c.person_id = ?1)))',
+          [personId],
         );
         return _m.db.updatedRows;
       });

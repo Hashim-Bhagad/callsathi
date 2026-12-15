@@ -125,12 +125,19 @@ class PersonRepository {
   );
 
   /// After the User saved an Unsaved person to the address book.
-  void linkSavedContact(int personId, SavedContactInfo contact) => _edit(
-    personId,
-    "UPDATE person SET contact_lookup_key = ?, display_name = CASE WHEN name_source = 'user' THEN display_name ELSE ? END, "
-    "name_source = CASE WHEN name_source = 'user' THEN 'user' ELSE 'saved' END WHERE id = ?",
-    [contact.lookupKey, contact.displayName, personId],
-  );
+  /// The contact's other numbers join the Person too (a number already on
+  /// another Person stays there).
+  void linkSavedContact(int personId, SavedContactInfo contact) => _s.tx(() {
+    for (final n in contact.numbersE164) {
+      _m.db.execute('INSERT OR IGNORE INTO person_phone(e164, person_id) VALUES (?, ?)', [normaliseOrRaw(n), personId]);
+    }
+    _edit(
+      personId,
+      "UPDATE person SET contact_lookup_key = ?, display_name = CASE WHEN name_source = 'user' THEN display_name ELSE ? END, "
+      "name_source = CASE WHEN name_source = 'user' THEN 'user' ELSE 'saved' END WHERE id = ?",
+      [contact.lookupKey, contact.displayName, personId],
+    );
+  });
 
   /// "Raju - courier": the suggested name when saving an Unsaved person.
   String suggestedContactName(int personId) {
@@ -254,8 +261,10 @@ class CallRepository {
   ///
   /// Returns null (and writes nothing) for a Private person.
   int? insertLiveCall(LiveCallRecord r) {
-    if (_s.gate.isPrivate(r.e164)) return null;
+    // The gate is read inside the write transaction, so a Person marked
+    // Private meanwhile is never written.
     return _s.tx(() {
+      if (_s.gate.isPrivate(r.e164)) return null;
       final e164 = normaliseOrRaw(r.e164);
       // A repeated hang-up for the same Call returns the row already written.
       final existing = bySourceKey('${r.isReplay ? 'replay' : 'live'}:$e164:${r.startedAtMs}');
@@ -321,7 +330,11 @@ class CallRepository {
         isSample ? 1 : 0,
       ],
     );
-    return _m.db.lastInsertRowId;
+    final id = _m.db.lastInsertRowId;
+    // SQLite reuses a deleted Call's id: nothing keyed by the old Call may
+    // carry over to this one.
+    _m.db.execute('DELETE FROM meta WHERE key IN (?, ?)', [ProofClipRepository.clipPinKey(id), userSpeakersKey(id)]);
+    return id;
   });
 
   /// At ring time, after the Private gate (BRAIN_DESIGN 3.1): resolves the
@@ -338,8 +351,8 @@ class CallRepository {
     SavedContactInfo? contact,
     bool isReplay = false,
   }) {
-    if (_s.gate.isPrivate(e164)) return null;
     return _s.tx(() {
+      if (_s.gate.isPrivate(e164)) return null;
       final n = normaliseOrRaw(e164);
       final personId = _s.people.ensureForNumber(n, contact: contact);
       return insertCall(
@@ -405,16 +418,22 @@ class CallRepository {
       ]))
         r['id'] as int: PersonRow.fromRow(r),
     };
-    return [for (final c in calls) CallListItem(call: c, person: people[c.personId]!)];
+    // A Person erased between the two reads drops out of the page.
+    return [
+      for (final c in calls)
+        if (people[c.personId] case final p?) CallListItem(call: c, person: p),
+    ];
   }
 
   CallDetail? detail(int callId) {
     final call = byId(callId);
     if (call == null) return null;
+    final person = _s.people.byId(call.personId);
+    if (person == null) return null;
     final promises = _s.promises.forCall(callId);
     return CallDetail(
       call: call,
-      person: _s.people.byId(call.personId)!,
+      person: person,
       turns: turns(callId),
       passages: passages(callId),
       entities: [
@@ -526,11 +545,28 @@ class PromiseRepository {
         if (b.dueAt == null) return -1;
         return a.dueAt!.compareTo(b.dueAt!);
       });
+    final top = all.take(3).toList();
+    final names = {
+      for (final id in {for (final p in top) p.personId})
+        if (_s.people.byId(id) case final person?) id: widgetPersonName(person),
+    };
     return [
-      for (final p in all.take(3))
-        '${p.owedBy == OwedBy.user ? 'You owe ${p.personLabel ?? 'Unsaved number'}' : '${p.personLabel ?? 'Unsaved number'} owes you'}: '
-            '${p.what}${p.dueAt == null ? '' : ', ${formatDay(p.dueAt!)}'}',
+      for (final p in top)
+        if (names[p.personId] ?? 'Unsaved person' case final who)
+          '${p.owedBy == OwedBy.user ? 'You owe $who' : '$who owes you'}: '
+              '${p.what}${p.dueAt == null ? '' : ', ${formatDay(p.dueAt!)}'}',
     ];
+  }
+
+  /// The name the widget shows for [p], by the same rule as the app's
+  /// screens: a Saved contact's or the User's own name as it is; a name
+  /// inferred from what was said, with evidence, as "Probably: Raju"; and
+  /// "Unsaved person" when there is no name to show (an unproven guess is
+  /// never shown).
+  static String widgetPersonName(PersonRow p) {
+    if (!p.hasShowableName) return 'Unsaved person';
+    final confirmed = p.isSavedContact || p.nameSource != 'inferred';
+    return confirmed ? p.displayName! : 'Probably: ${p.displayName!}';
   }
 
   /// Refreshes the home-screen widget: "You owe 3 · Owed to you 2" and the next three.
@@ -585,9 +621,14 @@ class PromiseRepository {
       ))
         r['speaker_id'] as String,
     ];
+    // Owed-by follows the speakers only when they were known: with no User
+    // speaker before, a Promise's side was never tied to a speaker id.
+    final current = call.userSpeakerId;
+    final knew = ids.isEmpty || (current != null && current != 'unknown');
     if (ids.isNotEmpty) {
-      final current = call.userSpeakerId;
       final newUser = ids.firstWhere((id) => id != current, orElse: () => ids.first);
+      // The User's choice outlives a reprocess (see IngestCommitter).
+      _m.setMeta(userSpeakersKey(callId), newUser);
       _m.db.execute(
         "UPDATE turn SET speaker = CASE WHEN speaker_id = ? THEN 'user' ELSE 'other' END WHERE call_id = ?",
         [newUser, callId],
@@ -602,7 +643,7 @@ class PromiseRepository {
       );
       _m.db.execute('UPDATE call SET speaker_confidence = 1.0 WHERE id = ?', [callId]);
     }
-    final promises = forCall(callId);
+    final promises = knew ? forCall(callId) : const <PromiseRow>[];
     for (final p in promises) {
       _m.db.execute("UPDATE promise SET extraction_key = 'swap:' || id WHERE id = ?", [p.id]);
     }
@@ -618,6 +659,10 @@ class PromiseRepository {
     _s.refresher.refresh(call.personId);
   });
 }
+
+/// `meta` key of the speaker id the User chose with "Swap speakers" for a
+/// Call.
+String userSpeakersKey(int callId) => 'user_speaker_by_user:$callId';
 
 class TaskRepository {
   TaskRepository._(this._s);
@@ -694,7 +739,7 @@ class NoteRepository {
       _s.clock.nowMs(),
     ]);
     final id = _m.db.lastInsertRowId;
-    _writeSections(id, body);
+    _writeSections(id, body, title);
     return id;
   });
 
@@ -706,12 +751,22 @@ class NoteRepository {
       noteId,
     ]);
     _m.db.execute('DELETE FROM note_section WHERE note_id = ?', [noteId]);
-    _writeSections(noteId, body);
+    _writeSections(noteId, body, title);
   });
 
-  void delete(int noteId) => _m.db.execute('DELETE FROM note WHERE id = ?', [noteId]);
+  /// Deletes the Note, and the embedding still queued for it.
+  void delete(int noteId) => _s.tx(() {
+    _m.db.execute(
+      "UPDATE job SET state = 'cancelled', lease_until = NULL, claim_token = NULL WHERE kind = 'embed_note' "
+      "AND state IN ('queued','running') AND json_extract(payload_json, '\$.note_id') = ?",
+      [noteId],
+    );
+    _m.db.execute('DELETE FROM note WHERE id = ?', [noteId]);
+  });
 
-  void _writeSections(int noteId, String body) {
+  /// The title is indexed with every section's heading, so searching a
+  /// Note's title finds it.
+  void _writeSections(int noteId, String body, [String? title]) {
     final parts = splitNoteSections(body);
     for (var i = 0; i < parts.length; i++) {
       _m.db.execute('INSERT INTO note_section(note_id, idx, heading, body) VALUES (?, ?, ?, ?)', [
@@ -723,7 +778,7 @@ class NoteRepository {
       final sid = _m.db.lastInsertRowId;
       _m.db.execute('INSERT INTO note_fts(rowid, heading, body) VALUES (?, ?, ?)', [
         sid,
-        parts[i].heading ?? '',
+        [?title?.trim(), ?parts[i].heading].where((t) => t.isNotEmpty).join(' '),
         parts[i].body,
       ]);
     }

@@ -111,6 +111,7 @@ class BlobScanIndex implements VectorIndex {
     this.dimensions = 768,
     this.isolateAbove = 10000,
     this.fullScanMax = 20000,
+    this.scanRowsMax = 40000,
     int Function()? nowMs,
   })  : _nowMs = nowMs ?? _wallMs,
         _triggersInstalled = ensureVectorGenTriggers(_mdb);
@@ -129,6 +130,10 @@ class BlobScanIndex implements VectorIndex {
   /// full Passage scan covers the last 12 months of Calls only, so memory
   /// stays bounded. Candidate scans (from a SQL filter) are never capped.
   final int fullScanMax;
+
+  /// A full scan never loads more than this many vectors (about 120 MB),
+  /// even when 12 months hold more (100 calls a day): the newest win.
+  final int scanRowsMax;
   final int Function() _nowMs;
 
   @override
@@ -145,6 +150,7 @@ class BlobScanIndex implements VectorIndex {
   final Map<VectorKind, _KindCache> _cache = {};
   final Map<VectorKind, String> _workerSigs = {};
   _ScanWorker? _worker;
+  Future<_ScanWorker>? _spawning;
 
   @override
   void upsert(VectorKind kind, int id, Float32List vector) {
@@ -184,7 +190,10 @@ class BlobScanIndex implements VectorIndex {
     }
 
     // Cache miss: count valid embeddings once and load into local cache or worker.
-    final validCount = _validCount(kind, sinceMs: sinceMs);
+    // Even inside 12 months a busy year can hold far more than fits in
+    // memory: at most scanRowsMax rows load, the newest first.
+    final inWindow = _validCount(kind, sinceMs: sinceMs);
+    final validCount = inWindow > scanRowsMax ? scanRowsMax : inWindow;
     if (validCount == 0) {
       _cache[kind] = _KindCache(sig, Int64List(0), Float32List(0));
       if (_workerSigs.remove(kind) != null) _worker?.drop(kind.index);
@@ -252,7 +261,7 @@ class BlobScanIndex implements VectorIndex {
     final flatBytes = flat.buffer.asUint8List();
 
     final stmt = _mdb.db.prepare(
-      'SELECT id, ${kind.blobColumn} AS v FROM ${kind.ownerTable} WHERE ${_validWhere(kind, meta.sinceMs)} ORDER BY id',
+      'SELECT id, ${kind.blobColumn} AS v FROM ${kind.ownerTable} WHERE ${_validWhere(kind, meta.sinceMs)} ${_order(meta.sinceMs)}',
     );
     var r = 0;
     try {
@@ -276,10 +285,19 @@ class BlobScanIndex implements VectorIndex {
     for (var attempt = 0; attempt < 2; attempt++) {
       var worker = _worker;
       if (worker == null || worker.maybeExpired) {
-        worker?.shutdown();
-        worker = await _ScanWorker.spawn();
-        _worker = worker;
-        _workerSigs.clear();
+        // Two queries at once share one spawn, never two isolates.
+        final old = worker;
+        worker = await (_spawning ??= () async {
+          old?.shutdown();
+          try {
+            final w = await _ScanWorker.spawn();
+            _worker = w;
+            _workerSigs.clear();
+            return w;
+          } finally {
+            _spawning = null;
+          }
+        }());
       }
       try {
         if (_workerSigs[kind] != meta.signature) {
@@ -307,7 +325,7 @@ class BlobScanIndex implements VectorIndex {
     worker.beginLoad(kind.index, total, dimensions);
 
     final stmt = _mdb.db.prepare(
-      'SELECT id, ${kind.blobColumn} AS v FROM ${kind.ownerTable} WHERE ${_validWhere(kind, meta.sinceMs)} ORDER BY id',
+      'SELECT id, ${kind.blobColumn} AS v FROM ${kind.ownerTable} WHERE ${_validWhere(kind, meta.sinceMs)} ${_order(meta.sinceMs)}',
     );
     try {
       final chunkIds = Int64List(_streamChunkRows);
@@ -371,6 +389,9 @@ class BlobScanIndex implements VectorIndex {
   String _validWhere(VectorKind kind, int? sinceMs) =>
       '${kind.blobColumn} IS NOT NULL AND length(${kind.blobColumn}) = ?'
       '${sinceMs == null ? '' : ' AND call_id IN (SELECT id FROM call WHERE started_at >= ?)'}';
+
+  /// Newest first, so the rows read up to [scanRowsMax] are the newest.
+  String _order(int? sinceMs) => 'ORDER BY id DESC';
 
   List<Object> _validArgs(int? sinceMs) => [dimensions * 4, ?sinceMs];
 

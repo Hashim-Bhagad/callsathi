@@ -125,8 +125,12 @@ void main() {
     expect(h.levels,[c,g]);
     expect(h.store.calls.byId(2)!.durationS,11);
     expect(h.store.jobs.recent().where((j)=>j.callId==2),hasLength(1));
-    await h.advance(45000);
-    await h.brain.drainDueJobs();
+    // Just ended: the recording search polls on its usual schedule, so the
+    // file the dialer is still writing is read twice before it is used.
+    for(var i=0;i<4 && h.stt.uploads.isEmpty;i++) {
+      await h.advance(45000);
+      await h.brain.drainDueJobs();
+    }
     expect(h.stt.uploads,hasLength(1));
   });
 

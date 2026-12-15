@@ -11,7 +11,7 @@ library;
 import 'dart:convert';
 
 import '../dto/enums.dart';
-import '../llm/fireworks.dart' show FireworksModels;
+import '../llm/fireworks.dart' show FireworksModels, decodeJsonContent;
 import '../memory/database.dart';
 import '../ports/ports.dart';
 
@@ -72,7 +72,7 @@ class LiveDraftSummarizer {
   }
 
   static String _system(String? userName) => [
-        'You write a quick draft summary of a phone call for the User${userName == null ? '' : ' ($userName)'}.',
+        'You write a quick draft summary of a phone call for the User${userName == null || userName.trim().isEmpty ? '' : ' (${userName.trim()})'}.',
         'The input is live speech-to-text. It has no speaker labels, may have errors, and may mix Hindi and English.',
         'Write at most three short plain English lines: who and what, any amount or date as said, and what happens next.',
         'Write a number in digits only if the text has it in digits; otherwise use the words from the text.',
@@ -100,8 +100,9 @@ List<String> parseDraftLines(String? content) {
   if (content == null) return const [];
   final Object? j;
   try {
-    j = jsonDecode(content);
-  } on FormatException {
+    // Tolerates a ```json fence, as the digest does.
+    j = decodeJsonContent(content);
+  } on Object {
     return const [];
   }
   final raw = j is Map ? j['summary_en'] : null;

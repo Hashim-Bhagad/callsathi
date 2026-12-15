@@ -35,6 +35,9 @@ class IngestCommitter {
     if (!isCurrent(callId, rev)) return false;
     final db = store.m.db;
     db.execute('DELETE FROM turn WHERE call_id = ?', [callId]);
+    // New turns have new speaker ids: a "Swap speakers" on the old ones no
+    // longer applies.
+    db.execute('DELETE FROM meta WHERE key = ?', [userSpeakersKey(callId)]);
     if (turns.isNotEmpty) {
       final stmt = db.prepare(
         'INSERT INTO turn(call_id, idx, speaker_id, speaker, t_start_ms, t_end_ms, text_original) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -61,7 +64,9 @@ class IngestCommitter {
   }) => store.tx(() {
     if (!isCurrent(callId, rev)) return false;
     final db = store.m.db;
-    final call = store.calls.byId(callId)!;
+    final call = store.calls.byId(callId);
+    if (call == null) return false;
+    out = _keepUserSpeakers(callId, out);
     final turns = store.calls.turns(callId);
     final byIdx = {for (final t in turns) t.idx: t};
     final known = out.speakerConfidence >= speakerConfidenceThreshold && out.userSpeakerId != 'unknown';
@@ -179,15 +184,22 @@ class IngestCommitter {
   }) => store.tx(() {
     if (!isCurrent(callId, rev)) return false;
     final db = store.m.db;
-    final call = store.calls.byId(callId)!;
+    final call = store.calls.byId(callId);
+    if (call == null) return false;
     final byIdx = {for (final t in store.calls.turns(callId)) t.idx: t};
     db.execute("UPDATE turn SET speaker = 'unknown' WHERE call_id = ?", [callId]);
     final writtenPassages = _writePassages(callId, call.personId, chunks, byIdx, const {});
-    db.execute('UPDATE call SET ingest_state = ?, proc_version = ? WHERE id = ?', [
-      IngestState.needsReprocessing.wire,
-      failedDigestVersion,
-      callId,
-    ]);
+    // What an earlier digest found no longer stands: only the transcript
+    // does. The User's confirmed Promises and saved details stay, and so
+    // does a live draft summary (never a digest's).
+    db.execute('DELETE FROM entity WHERE call_id = ? AND user_saved = 0', [callId]);
+    db.execute('DELETE FROM promise WHERE call_id = ? AND user_confirmed = 0', [callId]);
+    db.execute(
+      'UPDATE call SET ingest_state = ?, proc_version = ?, user_speaker_id = NULL, speaker_confidence = NULL, '
+      'summary_en = CASE WHEN summary_is_draft = 1 THEN summary_en ELSE NULL END, recap_draft = NULL, '
+      'scam_signals_json = NULL WHERE id = ?',
+      [IngestState.needsReprocessing.wire, failedDigestVersion, callId],
+    );
     store.refresher.refresh(call.personId);
     _writeSearchText(call, writtenPassages);
     return true;
@@ -201,8 +213,16 @@ class IngestCommitter {
     Map<int, DigestPassage> digest,
   ) {
     final db = store.m.db;
+    // Saved details point at the Passage they came from, which cascades:
+    // unlink them first, and link them (and Promises and Proof clips, which
+    // have no cascade) to the new Passages after.
+    db.execute('UPDATE entity SET passage_id = NULL WHERE call_id = ? AND user_saved = 1', [callId]);
     db.execute('DELETE FROM passage WHERE call_id = ?', [callId]); // the trigger clears passage_fts
-    if (chunks.isEmpty) return const [];
+    if (chunks.isEmpty) {
+      db.execute('UPDATE promise SET passage_id = NULL WHERE call_id = ?', [callId]);
+      db.execute('UPDATE proof_clip SET passage_id = NULL WHERE call_id = ?', [callId]);
+      return const [];
+    }
     final out = <_WrittenPassage>[];
     final stmt = db.prepare(
       'INSERT INTO passage(call_id, person_id, idx, turn_from, turn_to, t_start_ms, t_end_ms, text_original, rewrite_en, keywords_en) '
@@ -222,7 +242,49 @@ class IngestCommitter {
     } finally {
       stmt.close();
     }
+    const byTurn = 'SELECT p.id FROM passage p WHERE p.call_id = ?1 AND p.turn_from <= turn_idx AND p.turn_to >= turn_idx LIMIT 1';
+    db.execute('UPDATE entity SET passage_id = ($byTurn) WHERE call_id = ?1 AND user_saved = 1 AND turn_idx IS NOT NULL', [callId]);
+    db.execute('UPDATE promise SET passage_id = ($byTurn) WHERE call_id = ?1', [callId]);
+    db.execute(
+      'UPDATE proof_clip SET passage_id = (SELECT p.id FROM passage p WHERE p.call_id = ?1 '
+      'AND p.t_start_ms <= proof_clip.t_start_ms AND p.t_end_ms >= proof_clip.t_start_ms ORDER BY p.idx LIMIT 1) '
+      'WHERE call_id = ?1',
+      [callId],
+    );
     return out;
+  }
+
+  /// "Swap speakers" is the User's word on who is who: a later digest of the
+  /// same turns keeps it, and Promises the model put on the wrong side are
+  /// turned round, so a reprocess neither undoes nor duplicates the swap.
+  DigestOutput _keepUserSpeakers(int callId, DigestOutput out) {
+    final chosen = store.m.getMeta(userSpeakersKey(callId));
+    if (chosen == null || chosen == out.userSpeakerId) return out;
+    final flip = out.userSpeakerId != 'unknown';
+    return DigestOutput(
+      userSpeakerId: chosen,
+      speakerConfidence: 1.0,
+      summary: out.summary,
+      passages: out.passages,
+      entities: out.entities,
+      promises: [
+        for (final p in out.promises)
+          flip
+              ? DigestPromise(
+                  owedBy: p.owedBy == OwedBy.user ? OwedBy.other : OwedBy.user,
+                  what: p.what,
+                  turnIdx: p.turnIdx,
+                  confidence: p.confidence,
+                  amountPaise: p.amountPaise,
+                  dueDate: p.dueDate,
+                  duePhrase: p.duePhrase,
+                )
+              : p,
+      ],
+      otherParty: out.otherParty,
+      recapDraft: out.recapDraft,
+      scamSignals: out.scamSignals,
+    );
   }
 
   void _writePromises(
@@ -244,7 +306,8 @@ class IngestCommitter {
               owedBy: p.owedBy,
               what: '${prev.what}; ${p.what}',
               turnIdx: p.turnIdx,
-              confidence: prev.confidence > p.confidence ? prev.confidence : p.confidence,
+              // The less sure of the two: a tentative one never becomes firm.
+              confidence: prev.confidence < p.confidence ? prev.confidence : p.confidence,
               amountPaise: prev.amountPaise ?? p.amountPaise,
               dueDate: prev.dueDate ?? p.dueDate,
               duePhrase: prev.duePhrase ?? p.duePhrase,
@@ -290,10 +353,13 @@ class IngestCommitter {
   bool _openElsewhere(CallRow c, String owedBy, String what, int? amount, int? dueAt) {
     String norm(String s) => s.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').replaceAll(RegExp(r'[\s.!]+$'), '').trim();
     final want = norm(what);
+    // Only a firm one stands in: a Possible Promise, one that needs review,
+    // or one from the Sample or a replay never hides a new firm Promise.
     final rows = store.m.db.select(
-      "SELECT what FROM promise WHERE person_id = ? AND call_id <> ? AND status = 'open' AND owed_by = ? "
-      'AND amount_paise IS ? AND due_at IS ?',
-      [c.personId, c.id, owedBy, amount, dueAt],
+      "SELECT pr.what FROM promise pr JOIN call oc ON oc.id = pr.call_id WHERE pr.person_id = ? AND pr.call_id <> ? "
+      "AND pr.status = 'open' AND pr.owed_by = ? AND pr.amount_paise IS ? AND pr.due_at IS ? "
+      'AND (pr.user_confirmed = 1 OR (pr.confidence >= ? AND pr.needs_review = 0)) AND oc.is_sample = 0 AND oc.is_replay = 0',
+      [c.personId, c.id, owedBy, amount, dueAt, firmPromiseConfidence],
     );
     return rows.any((r) => norm(r['what'] as String) == want);
   }
@@ -304,7 +370,8 @@ class IngestCommitter {
   /// person_text actually differs, avoiding unnecessary FTS5 re-indexing).
   void _writeSearchText(CallRow call, List<_WrittenPassage> passages) {
     final db = store.m.db;
-    final person = store.people.byId(call.personId)!;
+    final person = store.people.byId(call.personId);
+    if (person == null) return;
     final personText = passagePersonText(person);
     final title = callTitle(person, call);
     if (passages.isNotEmpty) {

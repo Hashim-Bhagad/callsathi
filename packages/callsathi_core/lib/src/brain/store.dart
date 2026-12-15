@@ -232,7 +232,14 @@ class BrainStore {
     } else if(call.ingestState==IngestState.metadataOnly && !call.hasAudio &&
         m.db.select('SELECT 1 FROM job WHERE call_id=?',[id]).isEmpty) {
       memory.calls.setIngestState(id,IngestState.awaitingRecording);
-      memory.jobs.enqueue(JobKind.findRecording,callId:id,payload:{'rev':call.ingestRev,'poll':0,'catch_up':true});
+      // Just ended (an outgoing call heard on the earpiece): the dialer may
+      // still be writing its file, so poll on the usual schedule.
+      final ended=call.endedAt??end;
+      if(memory.clock.nowMs()-ended<recordingPollOffsets.last.inMilliseconds) {
+        enqueueRecordingSearch(memory.jobs,callId:id,rev:call.ingestRev,endedAtMs:ended);
+      } else {
+        memory.jobs.enqueue(JobKind.findRecording,callId:id,payload:{'rev':call.ingestRev,'poll':0,'catch_up':true});
+      }
     }
     memory.refresher.refresh(call.personId);
     return true;

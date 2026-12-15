@@ -248,7 +248,12 @@ void main() {
       await h.flush(11000);
       h.idle();
       await h.flush();
-      await h.flush(46000);
+      // Time moves on in steps, as on a phone: a poll that runs late still
+      // waits minRecordingPollGap before the next, so one 46 s jump would
+      // leave the later polls queued.
+      for (var i = 0; i < 23; i++) {
+        await h.flush(2000);
+      }
       expect(h.stt.uploads.single.path, endsWith('.wav'));
       await h.flush(1500);
       h.messages.clear();

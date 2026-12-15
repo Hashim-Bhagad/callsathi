@@ -86,30 +86,41 @@ class MissedCallIngestor {
     final since = watermark == 0 ? 0 : watermark - overlap.inMilliseconds;
     final entries = await callLog.entriesSince(since < 0 ? 0 : since);
     final inserted = <int>[];
-    for (final e in entries) {
-      final e164 = normaliseOrRaw(e.e164);
-      if (store.gate.isPrivate(e164)) {
-        _count(CallLogOutcome.excluded);
-        advanceWatermark(e.startedAtMs);
-        continue;
-      }
-      final cutoff = deletionCutoff(e164);
-      if (cutoff != null && e.startedAtMs <= cutoff) {
-        _count(CallLogOutcome.excluded);
-        advanceWatermark(e.startedAtMs);
-        continue;
-      }
+    // After an entry left for a later run, the watermark stays before it.
+    var hold = false;
+    for (final raw in entries) {
+      final e164 = normaliseOrRaw(raw.e164);
+      // The key is built from the normalised number, as the Guard builds it.
+      final e = CallLogEntry(
+        e164: e164,
+        direction: raw.direction,
+        startedAtMs: raw.startedAtMs,
+        durationS: raw.durationS,
+        cachedName: raw.cachedName,
+      );
       final contact = await contacts.lookupByNumber(e164);
       final (outcome, id) = store.tx(() {
-        advanceWatermark(e.startedAtMs);
-        // Re-check inside the transaction: the gate may have changed meanwhile.
+        // Every Private check runs inside the transaction, so a Person marked
+        // Private meanwhile gets no row. A number of a Private Saved contact
+        // that was not hashed yet (added to the contact later) is gated now.
         final deletedBefore = deletionCutoff(e164);
-        if (store.gate.isPrivate(e164) || (deletedBefore != null && e.startedAtMs <= deletedBefore)) {
+        final privateContact = contact != null &&
+            (store.gate.isPrivateContact(contact.lookupKey) || contact.numbersE164.any(store.gate.isPrivate));
+        if (privateContact) store.gate.addNumbers([e164]);
+        if (privateContact || store.gate.isPrivate(e164) || (deletedBefore != null && e.startedAtMs <= deletedBefore)) {
+          if (!hold) advanceWatermark(e.startedAtMs);
           return (CallLogOutcome.excluded, null);
         }
-        if (store.calls.bySourceKey(e.sourceKey) != null) return (CallLogOutcome.duplicate, null);
+        if (store.calls.bySourceKey(e.sourceKey) != null) {
+          if (!hold) advanceWatermark(e.startedAtMs);
+          return (CallLogOutcome.duplicate, null);
+        }
         final live = _liveCandidates(e, e164);
-        if (live.length > 1) return (CallLogOutcome.ambiguous, null);
+        if (live.length > 1) {
+          hold = true;
+          return (CallLogOutcome.ambiguous, null);
+        }
+        if (!hold) advanceWatermark(e.startedAtMs);
         if (live.length == 1) {
           _canonicalise(live.single, e);
           return (CallLogOutcome.reconciled, live.single.id);

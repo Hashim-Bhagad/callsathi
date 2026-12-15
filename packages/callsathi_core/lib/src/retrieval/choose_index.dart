@@ -32,7 +32,9 @@ Future<VectorIndex> chooseVectorIndex(
 }) async {
   VectorIndex fallback(String reason) {
     dropVecTriggers(db);
-    db.setMeta(vecIndexStaleMetaKey, '1');
+    // A new value each time, so an engine rebuilding meanwhile does not
+    // clear a fallback that came after its read.
+    db.setMeta(vecIndexStaleMetaKey, '1:${DateTime.now().microsecondsSinceEpoch}');
     log.log(vectorLogTag, LogLevel.warn, 'using blob-scan: $reason');
     return BlobScanIndex(db, reason: reason, dimensions: dimensions);
   }
@@ -62,15 +64,18 @@ Future<VectorIndex> chooseVectorIndex(
     return fallback('vec0 setup failed: $e');
   }
 
-  final stale = db.getMeta(vecIndexStaleMetaKey) == '1';
+  final staleMark = db.getMeta(vecIndexStaleMetaKey);
+  final stale = staleMark != null && staleMark.startsWith('1');
   for (final kind in VectorKind.values) {
     final c = index.counts(kind);
-    if (stale || (c.vec == 0 && c.blobs > 0)) {
+    // Any drift, not only an empty vec0 (deletes made while another engine
+    // ran without the vec0 triggers leave extra rows).
+    if (stale || c.vec != c.blobs) {
       await index.rebuild(kind);
       log.log(vectorLogTag, LogLevel.info, 'rebuilt ${kind.vecTable} from ${c.blobs} BLOBs');
     }
   }
-  if (stale) db.setMeta(vecIndexStaleMetaKey, null);
+  if (stale) db.db.execute('DELETE FROM meta WHERE key = ? AND value = ?', [vecIndexStaleMetaKey, staleMark]);
   log.log(vectorLogTag, LogLevel.info, 'using sqlite-vec ${index.version} '
       '(person_id metadata: ${index.personMetadata ? 'yes' : 'no'})');
   return index;

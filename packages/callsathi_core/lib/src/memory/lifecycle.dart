@@ -118,6 +118,32 @@ class PersonLifecycle {
 
   static const _tag = 'CallSathiMemory';
 
+  /// On app open and when contacts change: re-hashes every Private Saved
+  /// contact's numbers ([PrivateGate.resyncContacts]), then erases, as "Mark
+  /// as Private" does, every Person already in Memory under one of those
+  /// numbers or that contact (a number added to the contact after it was
+  /// made Private, or one that was on a separate Unsaved Person).
+  ///
+  /// Safe against an ingest running at the same time: the new HMACs are
+  /// committed first, and every ingest checks the gate inside its own write
+  /// transaction, so a Call either lands before them (and is found here) or
+  /// is refused. Returns how many People were erased.
+  Future<int> resyncPrivateContacts(ContactsSource contacts) async {
+    await store.gate.resyncContacts(contacts);
+    final ids = store.tx(() => <int>{
+          for (final r in store.m.db.select(
+              'SELECT p.id FROM person p JOIN private_contact pc ON pc.lookup_key = p.contact_lookup_key'))
+            r['id'] as int,
+          for (final r in store.m.db.select('SELECT e164, person_id FROM person_phone'))
+            if (store.gate.isPrivate(r['e164'] as String)) r['person_id'] as int,
+        });
+    var n = 0;
+    for (final id in ids) {
+      if ((await markPrivate(id)).deleted) n++;
+    }
+    return n;
+  }
+
   /// Erases a Person: audio, transcripts, rewrites, Promises, Tasks, Notes,
   /// Proof clips, vectors and the stored Ask turns about them. A late processing result cannot bring any of it
   /// back (jobs are cancelled and `ingest_rev` is bumped first; every commit
@@ -157,6 +183,11 @@ class PersonLifecycle {
       // Stored Ask turns that cite them or were about them go too. This runs
       // first, while their Passages and Notes still say whose they are.
       final askTurns = AskHistory(m).forgetPerson(personId);
+      // Meta rows keyed by their Call ids: a reused id must not inherit one.
+      for (final r in m.db.select('SELECT id FROM call WHERE person_id = ?', [personId])) {
+        final id = r['id'] as int;
+        m.db.execute('DELETE FROM meta WHERE key IN (?, ?)', [ProofClipRepository.clipPinKey(id), userSpeakersKey(id)]);
+      }
       m.db.execute('DELETE FROM person WHERE id = ?', [personId]);
       // An overlapping call-log re-scan must not re-import their old Calls
       // (BRAIN_DESIGN 3.4). Later Calls from a deleted (not Private) number
