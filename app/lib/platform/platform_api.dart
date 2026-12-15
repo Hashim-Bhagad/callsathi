@@ -273,18 +273,22 @@ String proofClipExtension(String sourcePath) {
   return '.m4a';
 }
 
-/// The core's "Pick the recording" steps (`AfterCallPipeline.candidatesForPick`
-/// and `pickRecording`) and "Try again" on a failed Call
+/// The core's "Pick the recording" steps (`AfterCallPipeline.candidatesForPick`,
+/// `pickRecording` and `skipPick`) and "Try again" on a failed Call
 /// (`AfterCallPipeline.retryFailed`). Defaults do nothing; the data layer
 /// overrides [recordingPickHooksProvider] to connect them.
 class RecordingPickHooks {
-  const RecordingPickHooks({this.candidates, this.onPicked, this.tryAgain});
+  const RecordingPickHooks({this.candidates, this.onPicked, this.onSkip, this.tryAgain});
 
   /// Files that could be this Call's recording. Null or empty: file picker only.
   final Future<List<RecordingCandidate>> Function(int callId)? candidates;
 
   /// The User chose [chosen] (a candidate, or `file:<path>` from the picker).
   final Future<void> Function(int callId, RecordingCandidate chosen)? onPicked;
+
+  /// The User has no recording to pick: the Call keeps its own live capture
+  /// if it has one, else only its details (`AfterCallPipeline.skipPick`).
+  final Future<void> Function(int callId)? onSkip;
 
   /// "Try again" on a failed Call. False when there is nothing to try again
   /// from (no transcript and no audio).

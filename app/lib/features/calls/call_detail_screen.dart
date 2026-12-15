@@ -221,6 +221,9 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
               noCloudKeys: !ref.watch(cloudKeysProvider) && !c.isSample,
               busy: _busy,
               onPick: c.ingestState == IngestState.needsRecordingPick ? () => _pickRecording(c) : null,
+              onSkip: c.ingestState == IngestState.needsRecordingPick && ref.watch(recordingPickHooksProvider).onSkip != null
+                  ? () => _skipPick(c)
+                  : null,
               onTryAgain: c.ingestState == IngestState.failed && (c.hasAudio || detail.turns.isNotEmpty)
                   ? () => _tryAgain(c)
                   : null,
@@ -508,6 +511,24 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
     }
   }
 
+  /// "No recording": the Call keeps its own capture if it has one, else
+  /// only its details. Nothing is attached.
+  Future<void> _skipPick(CallRow c) async {
+    if (_busy) return;
+    final onSkip = ref.read(recordingPickHooksProvider).onSkip;
+    final actions = ref.read(memoryActionsProvider);
+    if (onSkip == null) return;
+    setState(() => _busy = true);
+    try {
+      await actions.runAsync((_) => onSkip(c.id));
+      if (mounted) _snack('No recording attached. The call details are kept.');
+    } on Object {
+      if (mounted) _snack("Couldn't save that. Try again.");
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   /// "Pick the recording": the core's candidates first, then any audio file.
   Future<void> _pickRecording(CallRow c) async {
     if (_busy) return;
@@ -755,6 +776,7 @@ class _StatusCard extends StatelessWidget {
   const _StatusCard({
     required this.state,
     this.onPick,
+    this.onSkip,
     this.onTryAgain,
     this.inProgress = false,
     this.audioOff = false,
@@ -766,6 +788,9 @@ class _StatusCard extends StatelessWidget {
   /// The pick or the retry is running: its button waits, with a spinner.
   final bool busy;
   final VoidCallback? onPick;
+
+  /// "No recording", next to "Pick the recording".
+  final VoidCallback? onSkip;
 
   /// "Try again" on a failed call, when there is a transcript or audio to
   /// try again from.
@@ -791,7 +816,7 @@ class _StatusCard extends StatelessWidget {
         : switch (state) {
             IngestState.awaitingRecording => 'Your dialer saves it after the call. It is picked up on its own.',
             IngestState.needsRecordingPick =>
-              'More than one recording could match. Pick the right one, so the wrong file is never attached.',
+              "CallSathi isn't sure which recording is this call's. Pick the right one, so the wrong file is never attached.",
             IngestState.queuedOffline =>
               noCloudKeys
                   ? 'This build has no cloud keys, so it cannot be turned into text yet.'
@@ -843,10 +868,22 @@ class _StatusCard extends StatelessWidget {
             const SizedBox(height: 12),
             Padding(
               padding: const EdgeInsets.only(left: 30),
-              child: OutlinedButton.icon(
-                onPressed: busy ? null : onPick,
-                icon: busy ? const _ButtonSpinner() : const Icon(Icons.audio_file_outlined, size: 18),
-                label: const Text('Pick the recording'),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: busy ? null : onPick,
+                    icon: busy ? const _ButtonSpinner() : const Icon(Icons.audio_file_outlined, size: 18),
+                    label: const Text('Pick the recording'),
+                  ),
+                  if (onSkip != null)
+                    TextButton(
+                      key: const Key('skipPick'),
+                      onPressed: busy ? null : onSkip,
+                      child: const Text('No recording'),
+                    ),
+                ],
               ),
             ),
           ],

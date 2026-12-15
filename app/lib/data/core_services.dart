@@ -112,11 +112,12 @@ final afterCallPipelineProvider = FutureProvider<AfterCallPipeline>((ref) async 
 });
 
 /// "Pick the recording" and "Try again" over [afterCallPipelineProvider]: the
-/// core's `candidatesForPick`, `pickRecording` and `retryFailed`.
+/// core's `candidatesForPick`, `pickRecording`, `skipPick` and `retryFailed`.
 /// `platformOverrides()` installs it as `recordingPickHooksProvider`.
 RecordingPickHooks recordingPickHooks(Ref ref) => RecordingPickHooks(
   candidates: (callId) async => (await ref.read(afterCallPipelineProvider.future)).candidatesForPick(callId),
   onPicked: (callId, chosen) async => (await ref.read(afterCallPipelineProvider.future)).pickRecording(callId, chosen),
+  onSkip: (callId) async => (await ref.read(afterCallPipelineProvider.future)).skipPick(callId),
   tryAgain: (callId) async {
     final pipeline = await ref.read(afterCallPipelineProvider.future);
     if (!pipeline.retryFailed(callId)) return false;
