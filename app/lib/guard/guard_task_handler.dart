@@ -7,9 +7,11 @@ import 'package:callsathi_core/callsathi_core.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 import '../overlay/overlay_protocol.dart';
+import '../platform/adapters/notifier.dart';
 import '../platform/adapters/overlay_sink.dart';
 import '../platform/dev_log.dart';
 import 'call_detector.dart';
+import 'daily_digest_job.dart';
 import 'guard_brain.dart';
 import 'guard_brain_binding.dart';
 import 'guard_protocol.dart';
@@ -34,6 +36,7 @@ class GuardTaskHandler extends TaskHandler {
   StreamSubscription<CallEvent>? _calls;
   StreamSubscription<SmsSignal>? _sms;
   Future<void>? _starting;
+  Timer? _digestTimer;
   bool _destroyed = false;
 
   @override
@@ -68,10 +71,31 @@ class GuardTaskHandler extends TaskHandler {
         },
       );
       FlutterForegroundTask.sendDataToMain({GuardMsg.type: GuardMsg.started});
+      unawaited(ProtectionReminder.clear());
+      _scheduleDigest();
     } catch (_) {
       _log.log('Guard', LogLevel.error, 'Guard startup failed. Capture disabled.');
       FlutterForegroundTask.sendDataToMain({GuardMsg.type: GuardMsg.stopped});
       if (!_destroyed) unawaited(FlutterForegroundTask.stopService());
+    }
+  }
+
+  // A timer in the existing Guard engine needs no wake lock or exact alarm.
+  // Recalculate after a delayed wake-up. Leave active calls undisturbed.
+  void _scheduleDigest() {
+    final now = DateTime.now();
+    _digestTimer = Timer(DailyDigestJob.nextGuardCheck(now).difference(now), () {
+      if (_destroyed) return;
+      _scheduleDigest();
+      if (_brain?.token == null) unawaited(_tryDigest());
+    });
+  }
+
+  Future<void> _tryDigest() async {
+    try {
+      await DailyDigestJob.maybeShow(log: _log);
+    } on Object catch (e) {
+      _log.log('Digest', LogLevel.warn, 'daily digest failed: ${e.runtimeType}');
     }
   }
 
@@ -138,6 +162,7 @@ class GuardTaskHandler extends TaskHandler {
   Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {
     _destroyed = true;
     await _starting;
+    _digestTimer?.cancel();
     if (_port != null) {
       IsolateNameServer.removePortNameMapping(guardPortName);
       _port!.close();

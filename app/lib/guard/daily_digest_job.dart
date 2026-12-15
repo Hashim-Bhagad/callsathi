@@ -3,8 +3,10 @@
 ///
 /// It rides on the 15-minute guard-watch WorkManager job instead of an exact
 /// alarm: no exact-alarm permission, it survives reboots, and a phone in Doze
-/// gets it at its next maintenance window. Nothing is posted on a day with
-/// nothing to report.
+/// gets it at its next maintenance window. Because Doze can skip every
+/// window between 20:00 and midnight, the app also tries on open and resume,
+/// and the idle Guard tries hourly from 20:00. Nothing is posted on a day
+/// with nothing to report.
 library;
 
 import 'package:callsathi_core/callsathi_core.dart';
@@ -15,6 +17,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../platform/adapters/notifier.dart';
 import '../platform/adapters/secret_store.dart';
+import '../platform/dev_log.dart';
 import '../platform/storage.dart';
 
 abstract final class DailyDigestJob {
@@ -26,6 +29,12 @@ abstract final class DailyDigestJob {
 
   static const hour = 20;
 
+  /// Next local hour from 20:00 through 23:00. No daytime polling.
+  static DateTime nextGuardCheck(DateTime local) {
+    if (local.hour == 23) return DateTime(local.year, local.month, local.day + 1, hour);
+    return DateTime(local.year, local.month, local.day, local.hour < hour ? hour : local.hour + 1);
+  }
+
   /// After midnight it is no longer "today's" digest: skip it.
   static bool isDue(DateTime local, String? lastDay) => local.hour >= hour && lastDay != dayKey(local);
 
@@ -35,9 +44,10 @@ abstract final class DailyDigestJob {
   /// Posts today's digest when it is due. Safe to call from any engine and
   /// as often as wanted.
   static Future<void> maybeShow({required Log log, DateTime? now}) async {
+    final local = now ?? DateTime.now();
+    if (local.hour < hour) return;
     final prefs = SharedPreferencesAsync();
     if (!(await prefs.getBool(enabledPrefKey) ?? true)) return;
-    final local = now ?? DateTime.now();
     if (!isDue(local, await prefs.getString(lastDayPrefKey))) return;
     // The day is marked only once it is handled (posted, or nothing to
     // report), so a failure to open Memory or post retries on the next tick.
@@ -62,8 +72,25 @@ abstract final class DailyDigestJob {
     }
   }
 
-  /// Fixed, so a repeat post replaces the earlier one.
-  static const notificationId = 4200;
+  /// Fixed, so a repeat post replaces the earlier one. An erase or a mark
+  /// Private cancels it ([LocalNotifier.cancelCalls]).
+  static const notificationId = LocalNotifier.digestId;
+
+  /// App open and resume (Jobs M6, L3): fix the calls summary, and post
+  /// today's digest if no watch tick did. Never throws.
+  static Future<void> onAppOpen({
+    DateTime? now,
+    Future<void> Function({required Log log, DateTime? now}) digest = maybeShow,
+  }) async {
+    await LocalNotifier.syncCallsSummary();
+    final local = now ?? DateTime.now();
+    if (local.hour < hour) return;
+    try {
+      await digest(log: const DevLog(), now: local);
+    } on Object {
+      // The next watch tick or app open tries again.
+    }
+  }
 
   static Future<void> show(DailyDigest d) async {
     await LocalNotifications.init();
@@ -80,8 +107,10 @@ abstract final class DailyDigestJob {
           priority: Priority.low,
           icon: 'ic_stat_guard',
           autoCancel: true,
-          // Lock screen shows only "CallSathi": the digest names people.
-          visibility: NotificationVisibility.private,
+          // Nothing on a secure lock screen: the digest names people, shows
+          // unsaved numbers and amounts, and `private` still shows all of it
+          // under Android's default "Show sensitive content" setting.
+          visibility: NotificationVisibility.secret,
           styleInformation: InboxStyleInformation(d.body, contentTitle: d.title),
         ),
       ),
@@ -102,3 +131,7 @@ class DailyDigestSetting extends AsyncNotifier<bool> {
 }
 
 final dailyDigestSettingProvider = AsyncNotifierProvider<DailyDigestSetting, bool>(DailyDigestSetting.new);
+
+/// What the shell runs on app open and resume ([DailyDigestJob.onAppOpen]).
+/// Tests override it to record the calls.
+final appOpenNotificationsProvider = Provider<Future<void> Function()>((ref) => DailyDigestJob.onAppOpen);
