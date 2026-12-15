@@ -210,4 +210,67 @@ void main() {
       d.deleteSync(recursive: true);
     }
   });
+
+  // Recheck H1: a real ENOSPC. On Linux every write to /dev/full fails with
+  // errno 28, so a .part that links there plays a full disk.
+  group('a full disk while saving', () {
+    late HttpServer server;
+    late Directory dir;
+    final body = Uint8List.fromList(List<int>.generate(3 << 20, (i) => i & 0xff));
+    final hash = sha256.convert(body).toString();
+
+    setUp(() async {
+      dir = Directory.systemTemp.createTempSync('enospc_test');
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        req.response.contentLength = body.length;
+        req.response.add(body);
+        await req.response.close();
+      });
+    });
+
+    tearDown(() async {
+      await server.close(force: true);
+      dir.deleteSync(recursive: true);
+    });
+
+    test('ends with an out-of-space error and removes the part file, never hangs', () async {
+      final dest = File('${dir.path}/model.bin');
+      final part = Link('${dest.path}.part')..createSync('/dev/full');
+      await expectLater(
+        ModelDownload.fetch(
+          url: Uri.parse('http://127.0.0.1:${server.port}/m'),
+          sha256Hex: hash,
+          dest: dest,
+        ).timeout(const Duration(seconds: 20)),
+        throwsA(isA<ModelDownloadException>().having((e) => e.message, 'message', contains('ran out of space'))),
+      );
+      expect(part.existsSync(), isFalse, reason: 'the part file goes, so the phone is not left full');
+    }, skip: File('/dev/full').existsSync() ? false : 'needs /dev/full (Linux)');
+  });
+
+  // Recheck L8.
+  group('byte math', () {
+    test('a part file larger than the model counts as nothing left, never as negative', () {
+      final d = Directory.systemTemp.createTempSync('clamp_test');
+      try {
+        final dest = File('${d.path}/model.bin');
+        File('${dest.path}.part').writeAsBytesSync(List<int>.filled(500, 1));
+        expect(ModelDownload.remainingBytes(dest, 300), 0);
+        expect(ModelDownload.remainingBytes(dest, 800), 300);
+        expect(ModelDownload.remainingBytes(File('${d.path}/none.bin'), 800), 800);
+      } finally {
+        d.deleteSync(recursive: true);
+      }
+    });
+
+    test('progress never reads over 100%', () {
+      expect(const ModelDownloadProgress(receivedBytes: 900, totalBytes: 600).fraction, 1.0);
+    });
+
+    test('the pinned sizes apply only to the pinned files', () {
+      expect(ModelFiles.npuOnnxPinned, isTrue);
+      expect(ModelFiles.npuBinPinned, isTrue);
+    });
+  });
 }

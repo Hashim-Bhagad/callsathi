@@ -40,8 +40,11 @@ import java.util.concurrent.Executors
  *
  * One session for the whole process: the app engine (model check) and the
  * Guard engine (calls) share one worker thread and one session. While one
- * engine holds the session, a load from the other answers code "busy", so
- * the 645 MB context binary is never in memory twice.
+ * engine holds the session, or while any job runs, a load or window answers
+ * "busy" at once (never queued), so the 645 MB context binary is never in
+ * memory twice and no call waits behind a hung DSP. When the Dart side gives
+ * up on a slow job, it sends "abandon", and the job closes its session when
+ * it finally ends.
  *
  * `probe` reports facts only (chip, Android version, providers, build); the
  * Dart side decides whether the phone is supported, so that rule has tests.
@@ -85,7 +88,23 @@ object VoiceGuardNpu {
     // Read and written on [worker] only.
     private var session: OrtSession? = null
     private var inputName: String? = null
+
+    /** The engine that holds [session]. Written on [worker], read on main too. */
+    @Volatile
     private var owner: BinaryMessenger? = null
+
+    /**
+     * A load, window or close on [worker]. [abandoned]: the Dart side gave up
+     * waiting (a time limit), so when it does finish, its session is closed
+     * at once instead of staying loaded with nobody to use it.
+     */
+    private class Job(val messenger: BinaryMessenger) {
+        @Volatile
+        var abandoned = false
+    }
+
+    /** The job on [worker] now. Main thread only. */
+    private var running: Job? = null
 
     /** Call once from Application.onCreate, on the main thread. */
     fun setDspPath(context: Context) {
@@ -109,23 +128,44 @@ object VoiceGuardNpu {
                 }
                 "load" -> {
                     val path = args?.get("path") as? String
-                    if (path == null) {
-                        result.success(mapOf("ok" to false, "code" to "missing", "error" to "no path"))
-                    } else {
-                        onThread(worker, result) { load(path, messenger) }
+                    val busy = busyFor(messenger)
+                    when {
+                        path == null -> result.success(mapOf("ok" to false, "code" to "missing", "error" to "no path"))
+                        // Answer at once: queued behind a busy or hung worker, a
+                        // load would wait out the Dart time limit.
+                        busy != null -> result.success(mapOf("ok" to false, "code" to "busy", "error" to busy))
+                        else -> onWorker(messenger, result, asChannelError = false) { load(path, messenger) }
                     }
                 }
                 "infer" -> {
                     val window = args?.get("window") as? FloatArray
-                    if (window == null || window.size != WINDOW_SAMPLES) {
-                        result.error("bad_window", "window must be $WINDOW_SAMPLES floats", null)
-                    } else {
-                        onThreadOrError(result) { infer(window, messenger) }
+                    val busy = busyFor(messenger)
+                    when {
+                        window == null || window.size != WINDOW_SAMPLES ->
+                            result.error("bad_window", "window must be $WINDOW_SAMPLES floats", null)
+                        busy != null -> result.error("npu_busy", busy, null)
+                        else -> onWorker(messenger, result, asChannelError = true) { infer(window, messenger) }
                     }
                 }
-                "unload" -> onThread(worker, result) {
-                    if (owner === messenger) close()
-                    null
+                "unload" -> {
+                    val job = running
+                    when {
+                        // Our own call is still running: close when it ends.
+                        job != null && job.messenger === messenger -> {
+                            job.abandoned = true
+                            result.success(null)
+                        }
+                        // The other engine's job: this engine holds no session.
+                        job != null -> result.success(null)
+                        else -> onWorker(messenger, result, asChannelError = false) {
+                            if (owner === messenger) close()
+                            null
+                        }
+                    }
+                }
+                "abandon" -> {
+                    abandon(messenger)
+                    result.success(null)
                 }
                 else -> result.notImplemented()
             }
@@ -134,14 +174,104 @@ object VoiceGuardNpu {
 
     fun detach(messenger: BinaryMessenger) {
         MethodChannel(messenger, CHANNEL).setMethodCallHandler(null)
-        try {
-            worker.execute { if (owner === messenger) close() }
-        } catch (t: Throwable) {
-            Log.w(TAG, "detach: ${t.javaClass.simpleName}")
+        abandon(messenger)
+    }
+
+    /**
+     * Main thread. The engine stopped waiting: a running job of its own closes
+     * its session when it ends; an idle session of its own closes now.
+     */
+    private fun abandon(messenger: BinaryMessenger) {
+        val job = running
+        if (job != null && job.messenger === messenger) {
+            job.abandoned = true
+            return
+        }
+        if (job == null && owner === messenger) {
+            try {
+                worker.execute { if (owner === messenger) close() }
+            } catch (t: Throwable) {
+                Log.w(TAG, "abandon: ${t.javaClass.simpleName}")
+            }
         }
     }
 
-    /** Runs [block] on [executor]; a throw becomes `{ok: false, code: "host", error}`. */
+    /** Main thread. Why [messenger] cannot use the NPU now, or null. */
+    private fun busyFor(messenger: BinaryMessenger): String? {
+        val job = running
+        if (job != null) {
+            return if (job.messenger === messenger && job.abandoned) {
+                "the NPU is still finishing a call that took too long"
+            } else {
+                "the NPU is busy"
+            }
+        }
+        val holder = owner
+        if (holder != null && holder !== messenger) return "the NPU is in use by the other engine"
+        return null
+    }
+
+    /**
+     * Main thread. Runs [block] on [worker] as the [running] job. A throw
+     * becomes a channel error ([asChannelError]: npu_busy or npu_failed) or a
+     * `{ok: false, code, error}` result. A job its engine abandoned closes
+     * its session when it ends.
+     */
+    private fun onWorker(
+        messenger: BinaryMessenger,
+        result: MethodChannel.Result,
+        asChannelError: Boolean,
+        block: () -> Any?,
+    ) {
+        val job = Job(messenger)
+        running = job
+        try {
+            worker.execute {
+                var reply: () -> Unit = {}
+                try {
+                    val v = block()
+                    reply = { result.success(v) }
+                } catch (e: BusyException) {
+                    val why = e.message
+                    if (asChannelError) {
+                        reply = { result.error("npu_busy", why, null) }
+                    } else {
+                        reply = { result.success(mapOf("ok" to false, "code" to "busy", "error" to why)) }
+                    }
+                } catch (t: Throwable) {
+                    val why = describe(t)
+                    if (asChannelError) {
+                        reply = { result.error("npu_failed", why, null) }
+                    } else {
+                        reply = { result.success(mapOf("ok" to false, "code" to "host", "error" to why)) }
+                    }
+                }
+                if (job.abandoned && owner === messenger) close()
+                main.post {
+                    if (running === job) running = null
+                    // Abandoned after the check above: close it now, before any
+                    // later call from this engine (the worker runs in order).
+                    if (job.abandoned && owner === messenger) {
+                        try {
+                            worker.execute { if (owner === messenger) close() }
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "late close: ${t.javaClass.simpleName}")
+                        }
+                    }
+                    reply()
+                }
+            }
+        } catch (t: Throwable) {
+            running = null
+            if (asChannelError) {
+                result.error("npu_busy", describe(t), null)
+            } else {
+                result.success(mapOf("ok" to false, "code" to "busy", "error" to describe(t)))
+            }
+        }
+    }
+
+    /** Runs [block] on [executor] ([quick]); a throw becomes `{ok: false, code: "host", error}`. */
     private fun onThread(executor: ExecutorService, result: MethodChannel.Result, block: () -> Any?) {
         try {
             executor.execute {
@@ -150,24 +280,6 @@ object VoiceGuardNpu {
                     main.post { result.success(v) }
                 } catch (t: Throwable) {
                     main.post { result.success(mapOf("ok" to false, "code" to "host", "error" to describe(t))) }
-                }
-            }
-        } catch (t: Throwable) {
-            result.error("npu_busy", describe(t), null)
-        }
-    }
-
-    /** Runs [block] on [worker]; a throw becomes channel error npu_failed. */
-    private fun onThreadOrError(result: MethodChannel.Result, block: () -> Any?) {
-        try {
-            worker.execute {
-                try {
-                    val v = block()
-                    main.post { result.success(v) }
-                } catch (e: BusyException) {
-                    main.post { result.error("npu_busy", e.message, null) }
-                } catch (t: Throwable) {
-                    main.post { result.error("npu_failed", describe(t), null) }
                 }
             }
         } catch (t: Throwable) {

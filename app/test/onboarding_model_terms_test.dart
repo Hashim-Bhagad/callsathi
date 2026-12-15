@@ -210,6 +210,25 @@ void main() {
     expect(find.textContaining('AASIST-L'), findsNothing);
   });
 
+  // Recheck M5.
+  testWidgets('a failed download shows its reason, such as too little space', (tester) async {
+    final api = _DownloadingApi(
+      const ModelCheckResult(
+        modelId: 'aasist-l-indic-v0.1',
+        executionProvider: 'CPU',
+        msPerWindow: 42,
+        downloadError: 'The voice model needs 795 MB free, and the phone has 400 MB',
+      ),
+    )..finish.complete();
+    await pumpApp(tester, onboarded: false, platform: api);
+    await _toModelStep(tester);
+    await tester.tap(find.text('Run model check'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('modelDownloadFailed')), findsOneWidget);
+    expect(find.text('The voice model needs 795 MB free, and the phone has 400 MB'), findsOneWidget);
+    expectNoFakeWord(tester);
+  });
+
   testWidgets('Model check on the NPU says so', (tester) async {
     final api = _DownloadingApi(
       const ModelCheckResult(modelId: 'xlsr-aasist-indic-v0.1-fp16-npu', executionProvider: 'QNN_HTP', msPerWindow: 64),

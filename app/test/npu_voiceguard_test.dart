@@ -119,9 +119,15 @@ class _Host {
             return {'logit': double.nan, 'ms': ms};
           case 'inf':
             return {'logit': double.infinity, 'ms': ms};
+          case final Map<String, Object?> reply:
+            return reply;
           case final num v:
             return {'logit': v.toDouble(), 'ms': ms};
         }
+        return null;
+      case 'abandon':
+        // Answered at once on the main thread, like the host.
+        loadHangs = false;
         return null;
       case 'unload':
         return null;
@@ -168,7 +174,6 @@ void main() {
   final window = Float32List(64600);
 
   setUp(() {
-    NpuChannel.hung = false;
     prefs = _Prefs();
     settings = NpuSettings(prefs: prefs);
     dir = Directory.systemTemp.createTempSync('npu_test');
@@ -191,9 +196,10 @@ void main() {
     bool npuOnPhone = true,
     Future<File?> Function()? findNpu,
     bool recordLastWindow = true,
+    Object? cpuLoadError,
   }) => VoiceGuardChooser(
     createCpu: () {
-      final e = FakeVoiceGuardEngine(modelId: ModelFiles.xlsrId, defaultLogit: -3);
+      final e = FakeVoiceGuardEngine(modelId: ModelFiles.xlsrId, defaultLogit: -3, loadError: cpuLoadError);
       cpuEngines.add(e);
       return e;
     },
@@ -333,15 +339,57 @@ void main() {
       await runner.dispose();
     });
 
-    test('a window over 4 s after the warm-up moves the rest to the CPU', () async {
+    test('a window over 4 s after the warm-up keeps its NPU score, and the CPU takes the next one', () async {
       final h = host();
       final e = chooser();
       await e.load();
       expect(await e.infer(window), 2.5); // warm-up
       h.ms = 4500;
       expect(await e.infer(window), 2.5, reason: 'the slow score still counts');
-      expect(e.onNpu, isFalse);
+      expect(e.modelId, ModelFiles.npuId, reason: 'the runner reads the model id after the window');
       expect(await settings.failureFor(key), contains('4500 ms'));
+      expect(await e.infer(window), -3);
+      expect(e.onNpu, isFalse);
+      expect(h.count('unload'), 1, reason: 'the NPU is unloaded before the CPU model loads');
+    });
+
+    // Recheck M4.
+    test('through VoiceGuardRunner, the slow window is labelled with the NPU model, not the CPU one', () async {
+      host().script.addAll([
+        {'logit': 2.5, 'ms': 60},
+        {'logit': 2.0, 'ms': 4500},
+      ]);
+      final clock = FakeClock();
+      final runner = VoiceGuardRunner(engine: chooser(), clock: clock);
+      final scores = <VoiceScore>[];
+      runner.scores.listen(scores.add);
+      expect(await runner.onRinging(), isTrue);
+      runner.startCall(outgoing: false);
+      runner.setSpeakerOn(true);
+      for (var i = 0; i < 100; i++) {
+        clock.advance(const Duration(milliseconds: 100));
+        runner.addPcm(_speech(1600, i * 1600));
+        await pumpEventQueue(times: 5);
+      }
+      expect(scores.length, greaterThanOrEqualTo(3));
+      expect(scores[0].modelId, ModelFiles.npuId);
+      expect((scores[1].modelId, scores[1].logit), (ModelFiles.npuId, 2.0), reason: 'the slow NPU score');
+      expect(scores.skip(2).every((s) => s.modelId == ModelFiles.xlsrId && s.logit == -3), isTrue);
+      expect(runner.available, isTrue);
+      await runner.dispose();
+    });
+
+    test('if the CPU model does not load after a slow window, the NPU keeps the call', () async {
+      final h = host();
+      final e = chooser(cpuLoadError: StateError('no int8 model'));
+      await e.load();
+      await e.infer(window); // warm-up
+      h.ms = 4500;
+      await e.infer(window); // slow
+      h.ms = 60;
+      expect(await e.infer(window), 2.5, reason: 'the old code lost VoiceGuard here');
+      expect(e.onNpu, isTrue);
+      expect(h.count('load'), 2, reason: 'unloaded, the CPU failed, the NPU loaded again');
     });
   });
 
@@ -353,22 +401,49 @@ void main() {
       await e.load();
       expect(await e.infer(window), -3);
       expect(e.onNpu, isFalse);
-      expect(NpuChannel.hung, isTrue);
+      expect(h.count('abandon'), 1, reason: 'the host closes the session when the call ends');
       expect(h.count('unload'), 0, reason: 'unload would queue behind the hung call');
       expect(await settings.failureFor(key), contains('took over'));
     });
 
-    test('a hung load falls to the CPU, and later loads in this process skip the NPU at once', () async {
+    // Recheck H2.
+    test('a hung load falls to the CPU and abandons the load; "Try the NPU again" works with no restart', () async {
       final h = host()..loadHangs = true;
       final e = chooser();
       await e.load();
       expect(e.onNpu, isFalse);
       expect(e.modelId, ModelFiles.xlsrId);
+      expect(h.count('abandon'), 1);
+      expect(await settings.failureFor(key), contains('took over'));
+      // Debug: "Try the NPU again". The slow load has ended on the host.
       await settings.clearFailure();
       final next = chooser();
       await next.load();
-      expect(next.onNpu, isFalse);
-      expect(h.count('load'), 1);
+      expect(next.onNpu, isTrue, reason: 'the old code kept a process-wide "hung" latch');
+      expect(h.count('load'), 2);
+    });
+
+    test('while the host is still busy with the timed-out call, a load answers busy and is not remembered', () async {
+      final h = host()..loadCode = 'busy';
+      final e = chooser();
+      await e.load();
+      expect(e.onNpu, isFalse);
+      expect(await settings.stored(), isNull);
+      h.loadCode = 'ok';
+      final next = chooser();
+      await next.load();
+      expect(next.onNpu, isTrue, reason: 'once the host is free, the NPU is used again');
+    });
+
+    test("a probe the host itself failed is not read as the phone's facts", () async {
+      messenger.setMockMethodCallHandler(
+        methodChannel,
+        (c) async => {'ok': false, 'code': 'host', 'error': 'DeadObjectException: '},
+      );
+      final p = await channel.probe();
+      expect(p.supported, isFalse);
+      expect(p.reason, contains('DeadObjectException'));
+      expect(p.reason, isNot(contains('Android is older')));
     });
 
     test('a probe that does not answer reads as unsupported', () async {
@@ -563,10 +638,14 @@ void main() {
   // Findings 1 and 6, in the model check.
   group('model check', () {
     final fetches = <({bool npu, bool mobile})>[];
+    final events = <String>[];
     Object? int8Error;
+    Object? npuError;
     setUp(() {
       fetches.clear();
+      events.clear();
       int8Error = null;
+      npuError = null;
     });
 
     Future<void> fetch({
@@ -575,18 +654,65 @@ void main() {
       void Function(ModelDownloadProgress)? onProgress,
     }) async {
       fetches.add((npu: npu, mobile: allowMobileData));
+      events.add(npu ? 'fetch npu' : 'fetch int8');
+      if (npu && npuError != null) throw npuError!;
       if (!npu && int8Error != null) throw int8Error!;
     }
 
-    Future<ModelCheckResult> run({required bool mobile}) async {
+    Future<ModelCheckResult> run({required bool mobile, Future<NpuPlan> Function()? plan}) async {
       final r = await runVoiceModelCheck(
-        plan: () => NpuPlan.decide(channel: channel, settings: settings),
+        plan: plan ?? () => NpuPlan.decide(channel: channel, settings: settings),
         fetch: fetch,
         createEngine: chooser,
         allowMobileData: mobile,
+        deleteNpuModel: () async => events.add('delete npu'),
       );
       return r;
     }
+
+    // Recheck M5.
+    test('after an NPU failure the NPU model is deleted before the int8 download', () async {
+      host().loadCode = 'ort';
+      await run(mobile: false);
+      expect(events, ['fetch npu', 'delete npu', 'fetch int8']);
+    });
+
+    test('a download error keeps its plain message for the screen', () async {
+      host();
+      npuError = ModelDownloadNoSpace(neededBytes: 795000000, freeBytes: 400000000);
+      final r = await run(mobile: false);
+      expect(r.downloadError, 'The voice model needs 795 MB free, and the phone has 400 MB');
+      expect(r.downloadNeedsWifi, isFalse);
+    });
+
+    test('a slow NPU window during the check fetches int8 too', () async {
+      host().script.addAll([
+        {'logit': 2.5, 'ms': 60},
+        {'logit': 2.5, 'ms': 4500},
+      ]);
+      final r = await run(mobile: false);
+      expect(events, ['fetch npu', 'delete npu', 'fetch int8']);
+      expect(r.modelId, ModelFiles.xlsrId);
+      expect(r.error, isNull);
+    });
+
+    // Recheck L7.
+    test('a plan that throws still checks the model, on the CPU', () async {
+      host();
+      final r = await run(mobile: false, plan: () async => throw PlatformException(code: 'prefs'));
+      expect(r.error, isNull);
+      expect(fetches, [(npu: false, mobile: false)]);
+    });
+
+    // Recheck L9.
+    test('a Wi-Fi wait after a failed first download shows only the Wi-Fi note', () async {
+      host().loadCode = 'ort';
+      npuError = const ModelDownloadException('Download failed: HTTP 500');
+      int8Error = const ModelDownloadNeedsWifi();
+      final r = await run(mobile: false);
+      expect(r.downloadNeedsWifi, isTrue);
+      expect(r.downloadError, isNull);
+    });
 
     test('an NPU load failure fetches int8 on Wi-Fi only, even after the User allowed mobile data', () async {
       host().loadCode = 'ort';

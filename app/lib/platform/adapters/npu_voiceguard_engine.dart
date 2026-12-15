@@ -136,14 +136,22 @@ class NpuChannel {
   /// Twice the 4 s window limit.
   final Duration inferTimeout;
 
-  /// The host stopped answering a load or a window in this isolate. Its
-  /// one worker thread may still be blocked, so nothing more is sent.
-  static bool hung = false;
+  /// After a time limit: tells the host to close the session of the call
+  /// that timed out when it does end, so the 645 MB never stays loaded with
+  /// nobody to use it. Never waited on. While that call runs, the host
+  /// answers every load and window "busy" at once, so nothing queues behind
+  /// it, and a later load (say after "Try the NPU again") works as soon as
+  /// it ends, with no restart.
+  void _abandon() {
+    unawaited(_channel.invokeMethod<void>('abandon').timeout(probeTimeout).then<void>((_) {}, onError: (Object _) {}));
+  }
 
   Future<NpuProbe> probe({bool anySnapdragon = false}) async {
     try {
       final m = await _channel.invokeMapMethod<String, Object?>('probe').timeout(probeTimeout);
       if (m == null) return NpuProbe.unavailable;
+      // The host's own failure, not facts about the phone.
+      if (m['ok'] == false) return NpuProbe(supported: false, reason: 'probe failed: ${m['error'] ?? 'unknown'}');
       return NpuProbe.fromFacts(m, anySnapdragon: anySnapdragon);
     } on MissingPluginException {
       return NpuProbe.unavailable;
@@ -165,7 +173,6 @@ class NpuChannel {
   }
 
   Future<NpuLoadResult> load(String path) async {
-    if (hung) return const NpuLoadResult(ok: false, error: 'the NPU host stopped answering', hung: true);
     try {
       final m = await _channel.invokeMapMethod<String, Object?>('load', {'path': path}).timeout(loadTimeout);
       if (m == null) return const NpuLoadResult(ok: false, error: 'no answer');
@@ -182,7 +189,7 @@ class NpuChannel {
     } on PlatformException catch (e) {
       return NpuLoadResult(ok: false, error: '${e.code}: ${e.message}');
     } on TimeoutException {
-      hung = true;
+      _abandon();
       return NpuLoadResult(
         ok: false,
         error: 'the NPU load took over ${loadTimeout.inSeconds} s',
@@ -194,12 +201,11 @@ class NpuChannel {
 
   /// The raw logit and the native time in ms. Throws [NpuFailure].
   Future<({double logit, int ms})> infer(Float32List window) async {
-    if (hung) throw const NpuFailure('the NPU host stopped answering', remember: false, hung: true);
     final Map<String, Object?>? m;
     try {
       m = await _channel.invokeMapMethod<String, Object?>('infer', {'window': window}).timeout(inferTimeout);
     } on TimeoutException {
-      hung = true;
+      _abandon();
       throw NpuFailure('a window took over ${inferTimeout.inSeconds} s', remember: true, hung: true);
     } on MissingPluginException {
       throw const NpuFailure('no NPU host on this build', remember: false);
@@ -212,9 +218,9 @@ class NpuChannel {
     return (logit: logit.toDouble(), ms: (m?['ms'] as num?)?.toInt() ?? 0);
   }
 
-  /// Never waits on a hung host.
+  /// The host answers at once, even while a call of this engine still runs
+  /// (it then closes the session when that call ends).
   Future<void> unload() async {
-    if (hung) return;
     try {
       await _channel.invokeMethod<void>('unload').timeout(probeTimeout);
     } on MissingPluginException {
@@ -222,7 +228,7 @@ class NpuChannel {
     } on PlatformException {
       // The session is gone either way.
     } on TimeoutException {
-      // The worker is busy; the session closes when the engine detaches.
+      _abandon();
     }
   }
 }
@@ -434,6 +440,11 @@ class VoiceGuardChooser implements VoiceGuardEngine {
   VoiceGuardEngine? _inner;
   String _failureKey = NpuSettings.keyFor(null);
 
+  /// A slow NPU window asked for the CPU. The switch happens before the next
+  /// window, so the slow window's score still carries the NPU model id (the
+  /// runner reads [modelId] after [infer]) and its own thresholds.
+  bool _cpuSwitchDue = false;
+
   /// Why the NPU is not in use, after [load] (null while it is).
   String? npuSkipReason;
 
@@ -478,6 +489,7 @@ class VoiceGuardChooser implements VoiceGuardEngine {
   @override
   Future<void> load() async {
     if (_inner?.isLoaded ?? false) return;
+    _cpuSwitchDue = false;
     npuError = null;
     npuFailureRemembered = false;
     npuWanted = false;
@@ -516,12 +528,17 @@ class VoiceGuardChooser implements VoiceGuardEngine {
 
   /// A failed NPU window is scored again on the CPU, which keeps the rest of
   /// the session, so the runner never sees a failure and VoiceGuard keeps
-  /// running. A window over [slowWindowMs] (after the warm-up) also moves
-  /// to the CPU, after its score is returned.
+  /// running. A window over [slowWindowMs] (after the warm-up) keeps its NPU
+  /// score, and the CPU takes over from the next window.
   @override
   Future<double> infer(Float32List window) async {
-    final inner = _inner;
+    var inner = _inner;
     if (inner == null) throw StateError('VoiceGuard is not loaded');
+    if (_cpuSwitchDue && inner is NpuVoiceGuardEngine) {
+      _cpuSwitchDue = false;
+      await _slowToCpu(inner);
+      inner = _inner!;
+    }
     if (inner is! NpuVoiceGuardEngine) return inner.infer(window);
     final double logit;
     try {
@@ -538,13 +555,35 @@ class VoiceGuardChooser implements VoiceGuardEngine {
     final ms = inner.lastMs;
     if (inner.windowsSinceLoad > 1 && ms != null && ms > slowWindowMs) {
       await _npuFailed('a window took $ms ms, over the $slowWindowMs ms limit', remember: true);
-      await _toCpu(inner, null, hung: false);
+      _cpuSwitchDue = true;
     }
     return logit;
   }
 
-  /// Swaps in the CPU engine, and scores [window] on it when given.
-  Future<double> _toCpu(NpuVoiceGuardEngine npu, Float32List? window, {required bool hung}) async {
+  /// The NPU still works, only slowly: unload it first (645 MB and the CPU
+  /// model never sit in memory together), load the CPU model, and if that
+  /// fails, go back to the NPU rather than lose VoiceGuard for the call.
+  Future<void> _slowToCpu(NpuVoiceGuardEngine npu) async {
+    try {
+      await npu.unload();
+    } on Object {
+      // Closed or not, the CPU model loads next.
+    }
+    final cpu = createCpu();
+    try {
+      await cpu.load();
+      _inner = cpu;
+    } on Object catch (e) {
+      log.log(_tag, LogLevel.warn, 'the CPU model did not load (${e.runtimeType}); staying on the NPU');
+      await npu.load();
+      _inner = npu;
+    }
+  }
+
+  /// The NPU failed: swaps in the CPU engine and scores [window] on it. If
+  /// the CPU model does not load either, the error goes to the caller, and
+  /// the CPU engine stays current so the next [load] tries it again.
+  Future<double> _toCpu(NpuVoiceGuardEngine npu, Float32List window, {required bool hung}) async {
     if (hung) {
       // The host's worker may still be inside the hung call: never wait on it.
       unawaited(npu.unload().catchError((Object _) {}));
@@ -557,13 +596,8 @@ class VoiceGuardChooser implements VoiceGuardEngine {
     }
     final cpu = createCpu();
     _inner = cpu;
-    try {
-      await cpu.load();
-    } on Object {
-      _inner = null;
-      rethrow;
-    }
-    return window == null ? 0 : cpu.infer(window);
+    await cpu.load();
+    return cpu.infer(window);
   }
 
   Future<void> _npuFailed(String error, {required bool remember}) async {

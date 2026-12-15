@@ -80,7 +80,8 @@ class ModelDownloadProgress {
   final int? totalBytes;
 
   /// 0 to 1, or null when the server did not send a size.
-  double? get fraction => totalBytes == null || totalBytes == 0 ? null : receivedBytes / totalBytes!;
+  double? get fraction =>
+      totalBytes == null || totalBytes == 0 ? null : (receivedBytes / totalBytes!).clamp(0.0, 1.0).toDouble();
 }
 
 class OnPhoneAiFacts {

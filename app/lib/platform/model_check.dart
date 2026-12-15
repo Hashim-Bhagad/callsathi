@@ -25,7 +25,9 @@ typedef ModelFetch = Future<void> Function({
 /// - If the NPU then fails here (at load or in a window) and the failure is
 ///   remembered, XLS-R int8 is fetched for the CPU. The User agreed to mobile
 ///   data for the NPU model's size only, so this second download waits for
-///   Wi-Fi and the result asks again with the int8 size.
+///   Wi-Fi and the result asks again with the int8 size. The failed NPU
+///   model is deleted first ([deleteNpuModel]), so its 645 MB does not stop
+///   the int8 download for lack of space.
 Future<ModelCheckResult> runVoiceModelCheck({
   required Future<NpuPlan> Function() plan,
   required ModelFetch fetch,
@@ -33,8 +35,15 @@ Future<ModelCheckResult> runVoiceModelCheck({
   required bool allowMobileData,
   void Function(ModelDownloadProgress)? onProgress,
   Future<void> Function(Map<String, Object?> facts)? saveFacts,
+  Future<void> Function()? deleteNpuModel,
 }) async {
-  final p = await plan();
+  NpuPlan p;
+  try {
+    p = await plan();
+  } on Object catch (e) {
+    // Preferences or the host could not be read: check on the CPU model.
+    p = NpuPlan(wanted: false, reason: 'could not check the NPU (${e.runtimeType})');
+  }
   String? downloadError;
   var needsWifi = false;
   var downloadNpu = p.wanted;
@@ -46,8 +55,13 @@ Future<ModelCheckResult> runVoiceModelCheck({
       needsWifi = false;
     } on ModelDownloadNeedsWifi {
       needsWifi = true;
+      downloadError = null;
+    } on ModelDownloadException catch (e) {
+      downloadError = e.message;
+      needsWifi = false;
     } on Object catch (e) {
-      downloadError = e.toString();
+      downloadError = 'The download stopped (${e.runtimeType})';
+      needsWifi = false;
     }
   }
 
@@ -55,10 +69,16 @@ Future<ModelCheckResult> runVoiceModelCheck({
   var engine = createEngine();
   try {
     await engine.load();
-    var ms = await _timeOneWindow(engine);
-    if (engine.npuWanted && !engine.onNpu && engine.npuFailureRemembered) {
+    // A failed NPU load is already known: skip timing a window for nothing.
+    var ms = engine.npuWanted && engine.npuFailureRemembered ? 0 : await _timeOneWindow(engine);
+    if (engine.npuWanted && engine.npuFailureRemembered) {
       downloadNpu = false;
       await engine.unload();
+      try {
+        await deleteNpuModel?.call();
+      } on Object {
+        // Space is checked again before the int8 download.
+      }
       await download(npu: false, mobileData: false);
       engine = createEngine();
       await engine.load();

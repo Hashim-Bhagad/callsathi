@@ -87,4 +87,15 @@ void main() {
     );
     expect(find.byKey(const Key('npuFailureTitle')), findsNothing);
   });
+
+  // Recheck L9.
+  testWidgets('with no build from the probe, the failure is not called an earlier build', (tester) async {
+    messenger.setMockMethodCallHandler(channel, (call) async => {'ok': false, 'code': 'host', 'error': 'x'});
+    final settings = NpuSettings(prefs: _Prefs());
+    await settings.rememberFailure(NpuSettings.keyFor(_build), 'ort: 5000');
+    await tester.pumpWidget(themed(NpuDebugCard(settings: settings, onChanged: () {})));
+    await tester.pumpAndSettle();
+    expect(find.text('The NPU failed on this phone before:'), findsOneWidget);
+    expect(find.textContaining('earlier app or system build'), findsNothing);
+  });
 }

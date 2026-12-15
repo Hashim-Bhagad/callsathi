@@ -149,13 +149,13 @@ abstract final class ModelDownload {
               url: Uri.parse('$npuUrlBase/${ModelFiles.npuOnnxName}'),
               sha256Hex: ModelFiles.expectedNpuOnnxSha256,
               target: ModelFiles.npuOnnxTarget,
-              expectedBytes: ModelFiles.npuOnnxBytes,
+              expectedBytes: ModelFiles.npuOnnxPinned ? ModelFiles.npuOnnxBytes : null,
             ),
             ModelPart(
               url: Uri.parse('$npuUrlBase/${ModelFiles.npuBinName}'),
               sha256Hex: ModelFiles.expectedNpuBinSha256,
               target: ModelFiles.npuBinTarget,
-              expectedBytes: ModelFiles.npuBinBytes,
+              expectedBytes: ModelFiles.npuBinPinned ? ModelFiles.npuBinBytes : null,
             ),
           ],
           freeBytes: () async => const NpuChannel().freeBytes((await modelsDir()).path),
@@ -190,6 +190,32 @@ abstract final class ModelDownload {
     Future<int?> Function()? freeBytes,
     HttpClient? client,
   }) async {
+    try {
+      return await _ensureFolder(
+        parts: parts,
+        existing: existing,
+        matches: matches,
+        allowMobileData: allowMobileData,
+        onUnmeteredNetwork: onUnmeteredNetwork,
+        onProgress: onProgress,
+        freeBytes: freeBytes,
+        client: client,
+      );
+    } on FileSystemException catch (e) {
+      throw _fileError(e);
+    }
+  }
+
+  static Future<File?> _ensureFolder({
+    required List<ModelPart> parts,
+    required Future<File?> Function() existing,
+    required Future<bool> Function(File file, String sha256Hex) matches,
+    required bool allowMobileData,
+    required Future<bool> Function() onUnmeteredNetwork,
+    void Function(ModelDownloadProgress)? onProgress,
+    Future<int?> Function()? freeBytes,
+    HttpClient? client,
+  }) async {
     if (await existing() != null) return null;
     final dests = [for (final p in parts) await p.target()];
     final have = [for (var i = 0; i < parts.length; i++) await matches(dests[i], parts[i].sha256Hex)];
@@ -199,8 +225,7 @@ abstract final class ModelDownload {
       var needed = headroomBytes;
       for (var i = 0; i < parts.length; i++) {
         if (have[i]) continue;
-        final partial = File('${dests[i].path}.part');
-        needed += parts[i].expectedBytes! - (partial.existsSync() ? partial.lengthSync() : 0);
+        needed += remainingBytes(dests[i], parts[i].expectedBytes!);
       }
       final free = await freeBytes();
       if (free != null && free < needed) throw ModelDownloadNoSpace(neededBytes: needed, freeBytes: free);
@@ -252,14 +277,18 @@ abstract final class ModelDownload {
     Future<int?> Function()? freeBytes,
     HttpClient? client,
   }) async {
-    if (await existing() != null) return null;
-    if (!allowMobileData && !await onUnmeteredNetwork()) throw const ModelDownloadNeedsWifi();
-    final dest = await target();
-    if (expectedBytes != null && freeBytes != null) {
-      final partial = File('${dest.path}.part');
-      final needed = headroomBytes + expectedBytes - (partial.existsSync() ? partial.lengthSync() : 0);
-      final free = await freeBytes();
-      if (free != null && free < needed) throw ModelDownloadNoSpace(neededBytes: needed, freeBytes: free);
+    final File dest;
+    try {
+      if (await existing() != null) return null;
+      if (!allowMobileData && !await onUnmeteredNetwork()) throw const ModelDownloadNeedsWifi();
+      dest = await target();
+      if (expectedBytes != null && freeBytes != null) {
+        final needed = headroomBytes + remainingBytes(dest, expectedBytes);
+        final free = await freeBytes();
+        if (free != null && free < needed) throw ModelDownloadNoSpace(neededBytes: needed, freeBytes: free);
+      }
+    } on FileSystemException catch (e) {
+      throw _fileError(e);
     }
     return fetch(url: url, sha256Hex: sha256Hex, dest: dest, onProgress: onProgress, client: client);
   }
@@ -315,7 +344,11 @@ abstract final class ModelDownload {
           await response.drain<void>();
           throw ModelDownloadException('Download failed: HTTP ${response.statusCode}');
       }
-      final sink = part.openWrite(mode: have == 0 ? FileMode.writeOnly : FileMode.append);
+      // RandomAccessFile, not IOSink: each write is awaited (real backpressure),
+      // and a write error such as ENOSPC is thrown here, at the write. An
+      // IOSink reports it on `done` instead, and a later flush() then waits
+      // forever, or close() replaces it with "File closed".
+      final raf = await part.open(mode: have == 0 ? FileMode.writeOnly : FileMode.append);
       var received = have;
       var reported = -1;
       void report() {
@@ -328,17 +361,21 @@ abstract final class ModelDownload {
       }
 
       report();
+      var failed = true;
       try {
         await for (final chunk in response.timeout(idleTimeout)) {
-          sink.add(chunk);
+          await raf.writeFrom(chunk);
           received += chunk.length;
           report();
         }
+        await raf.flush();
+        failed = false;
       } finally {
         try {
-          await sink.flush();
-        } finally {
-          await sink.close();
+          await raf.close();
+        } on FileSystemException {
+          // An earlier error is the one that matters; a close error alone is.
+          if (!failed) rethrow;
         }
       }
       if (total != null && received != total) {
@@ -352,19 +389,37 @@ abstract final class ModelDownload {
     } on HttpException catch (e) {
       throw ModelDownloadException('Download failed: ${e.message}');
     } on FileSystemException catch (e) {
-      // ENOSPC (28): the part file only keeps the phone full, so it goes.
-      if (e.osError?.errorCode == 28) {
-        try {
-          if (part.existsSync()) part.deleteSync();
-        } on FileSystemException {
-          // Nothing more to free.
-        }
-        throw const ModelDownloadException('The phone ran out of space while saving the voice model');
-      }
-      throw ModelDownloadException('Could not save the voice model: ${e.osError?.message ?? e.message}');
+      throw _fileError(e, part: part);
     } finally {
       if (client == null) http.close(force: true);
     }
+  }
+
+  /// A file error as a [ModelDownloadException]. ENOSPC (28): the part file
+  /// only keeps the phone full, so it goes.
+  static ModelDownloadException _fileError(FileSystemException e, {File? part}) {
+    if (e.osError?.errorCode == 28) {
+      if (part != null) {
+        try {
+          if (FileSystemEntity.isLinkSync(part.path)) {
+            Link(part.path).deleteSync();
+          } else if (part.existsSync()) {
+            part.deleteSync();
+          }
+        } on FileSystemException {
+          // Nothing more to free.
+        }
+      }
+      return const ModelDownloadException('The phone ran out of space while saving the voice model');
+    }
+    return ModelDownloadException('Could not save the voice model: ${e.osError?.message ?? e.message}');
+  }
+
+  /// Bytes still to fetch for a part of [expected] bytes, given its part file.
+  static int remainingBytes(File dest, int expected) {
+    final partial = File('${dest.path}.part');
+    final have = partial.existsSync() ? partial.lengthSync() : 0;
+    return (expected - have).clamp(0, expected);
   }
 
   static Future<File> _verify(File part, File dest, String sha256Hex) async {

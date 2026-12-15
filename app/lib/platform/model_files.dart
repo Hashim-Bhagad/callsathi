@@ -59,6 +59,11 @@ abstract final class ModelFiles {
   static const expectedNpuOnnxSha256 = String.fromEnvironment('NPU_ONNX_SHA256', defaultValue: _npuOnnxPin);
   static const expectedNpuBinSha256 = String.fromEnvironment('NPU_BIN_SHA256', defaultValue: _npuBinPin);
 
+  /// The files are the pinned ones (no --dart-define override), so their
+  /// pinned sizes apply.
+  static bool get npuOnnxPinned => expectedNpuOnnxSha256.toLowerCase() == _npuOnnxPin;
+  static bool get npuBinPinned => expectedNpuBinSha256.toLowerCase() == _npuBinPin;
+
   /// The NPU model's own folder (app-private).
   static Future<Directory> npuDir() async => Directory('${(await modelsDir()).path}/$npuDirName');
 

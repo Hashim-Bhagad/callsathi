@@ -473,7 +473,9 @@ class _NpuDebugCardState extends State<NpuDebugCard> {
     final soc = probe?.socModel ?? 'not reported';
     final failure = _failure;
     final t = Theme.of(context).textTheme;
-    final thisBuild = failure != null && probe != null && failure.key == NpuSettings.keyFor(probe.buildKey);
+    // Without a build from the probe (no answer), the build cannot be compared.
+    final buildKnown = probe?.buildKey != null;
+    final thisBuild = failure != null && buildKnown && failure.key == NpuSettings.keyFor(probe!.buildKey);
     return SectionCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -503,7 +505,9 @@ class _NpuDebugCardState extends State<NpuDebugCard> {
           if (failure != null) ...[
             const SizedBox(height: 8),
             Text(
-              thisBuild
+              !buildKnown
+                  ? 'The NPU failed on this phone before:'
+                  : thisBuild
                   ? 'The NPU failed on this phone, so VoiceGuard uses the CPU:'
                   : 'The NPU failed on an earlier app or system build. This build will try it again:',
               key: const Key('npuFailureTitle'),

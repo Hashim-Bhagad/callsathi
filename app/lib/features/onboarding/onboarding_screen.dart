@@ -978,6 +978,12 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
                     key: const Key('modelDownloadFailed'),
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
+                  const SizedBox(height: Space.xs),
+                  Text(
+                    r.downloadError!,
+                    key: const Key('modelDownloadError'),
+                    style: CsType.of(context).mono.copyWith(color: Palette.grey500, fontSize: 12),
+                  ),
                 ],
                 if (r.downloadNeedsWifi) ...[
                   const SizedBox(height: Space.sm),

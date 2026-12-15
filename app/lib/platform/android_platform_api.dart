@@ -24,6 +24,7 @@ import 'adapters/voiceguard_engine.dart';
 import 'local_log.dart';
 import 'model_check.dart';
 import 'model_download.dart';
+import 'model_files.dart';
 import 'platform_api.dart';
 import 'screening_channel.dart';
 import 'audio_vault.dart';
@@ -364,6 +365,11 @@ class AndroidPlatformApi implements PlatformApi {
     allowMobileData: allowMobileData,
     onProgress: onDownloadProgress,
     saveFacts: OnnxVoiceGuardEngine.saveLastCheck,
+    // App-private copy only; a model pushed to external storage stays.
+    deleteNpuModel: () async {
+      final dir = await ModelFiles.npuDir();
+      if (dir.existsSync()) await dir.delete(recursive: true);
+    },
   );
 
   @override
