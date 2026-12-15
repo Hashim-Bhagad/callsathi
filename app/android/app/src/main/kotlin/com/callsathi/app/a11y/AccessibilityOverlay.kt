@@ -54,7 +54,10 @@ internal class AccessibilityOverlay(private val service: CallMicService) {
         resize(width, height, drag)
         view.setOnTouchListener { _, event -> dragPill(event) }
         view.attachToFlutterEngine(renderer)
+        view.isFocusable = true
+        view.isFocusableInTouchMode = true
         manager.addView(view, params)
+        if (fullScreen) view.requestFocus()
         val bundle = FlutterInjector.instance().flutterLoader().findAppBundlePath()
         renderer.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint(bundle, "accessibilityOverlayMain"))
         renderer.lifecycleChannel.appIsResumed()
@@ -69,9 +72,22 @@ internal class AccessibilityOverlay(private val service: CallMicService) {
         params.height = if (height > 0) px(height) else LayoutParams.MATCH_PARENT
         params.x = if (draggable) pillX else 0
         params.y = if (draggable) pillY else 0
+        // Only the full-screen OTP shield takes key focus, so Back reaches
+        // Flutter and dismisses it. The pill and card leave keys to the call.
+        fullScreen = width <= 0 && height <= 0 && !drag
+        params.flags = if (fullScreen) {
+            LayoutParams.FLAG_HARDWARE_ACCELERATED
+        } else {
+            LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_HARDWARE_ACCELERATED
+        }
     }
 
-    private fun update(): Boolean = runCatching { manager.updateViewLayout(view, params) }.isSuccess
+    private var fullScreen = false
+
+    private fun update(): Boolean = runCatching {
+        manager.updateViewLayout(view, params)
+        if (fullScreen) view.requestFocus()
+    }.isSuccess
 
     private fun move(x: Int, y: Int): Boolean {
         if (!draggable) return false

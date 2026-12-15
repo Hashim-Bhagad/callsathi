@@ -104,14 +104,19 @@ extension _Live on CallBrain {
     if(a==null || token!=key || epoch!=a.epoch || pcm.isEmpty || !_active(a)) return;
     final live=a.live!;
     if((!a.replay && !live.capturing) || live.captureFailed || at<a.offHook! || at<(a.lastRoute??0)) return;
+    // Chunks arrive with platform jitter and in bursts after a stall (M1).
+    // A late chunk within pcmGapMs, or an early one within pcmEarlyMs, is
+    // the same stream; only a real gap resets the audio evidence.
     final expected=live.nextPcm;
-    if(expected!=null && at<expected-100) return;
-    if(expected!=null && at>expected+100 && a.speaker) {
+    if(expected!=null && at<expected-CallBrain.pcmEarlyMs) return;
+    if(expected!=null && at>expected+CallBrain.pcmGapMs && a.speaker) {
       _model.engine.invalidate();
       live.trust!.interruptAudio();
       live.trust!.tick();
     }
-    live.nextPcm=at+(pcm.length/32).round();
+    // A burst continues from where the stream was, not from its arrival.
+    final base=expected!=null && at<expected && at>=expected-CallBrain.pcmEarlyMs ? expected : at;
+    live.nextPcm=base+(pcm.length/32).round();
     try {
       live.sink?.add(pcm);
       if(live.sink!=null) live.bytes+=pcm.length;
@@ -166,7 +171,15 @@ extension _Live on CallBrain {
       final socket=(a.replay ? replay!.realtimeFactory : realtimeFactory)();
       live.socket=socket;
       // Sarvam owns its 1/2/4 s reconnects. No competing timer here.
-      live.socketSubs.add(socket.connected.listen(status,onError:(Object _)=>status(false),onDone:()=>status(false)));
+      live.socketSubs.add(socket.connected.listen(status,onError:(Object _)=>status(false),onDone:()=>_dispatch((){
+        // The transcriber gave up its own reconnects. Drop it so a later
+        // retry opens a fresh one, and try again ourselves after a pause (H4).
+        if(!valid()) return;
+        _disconnect(live);
+        trust.setOnline(false);
+        _present(a);
+        _retrySocketLater(a,live);
+      })));
       live.socketSubs.add(socket.events.listen((e)=>_dispatch((){
         if(!valid() || !live.connected || !connectivity.isOnline || !e.isFinal) return;
         if(!live.finals.add((e.startS,e.endS,e.text))) return;
@@ -190,6 +203,16 @@ extension _Live on CallBrain {
     } catch (_) {
       status(false);
     }
+  }
+
+  /// Sarvam's own 1, 2 and 4 s reconnects are spent. One more attempt per
+  /// [socketRetryMs] while the call stays streamed and the phone online.
+  void _retrySocketLater(Attempt a,LiveSession live) {
+    final epoch=live.streamEpoch;
+    scheduler.schedule(const Duration(milliseconds:CallBrain.socketRetryMs),()=>_dispatch((){
+      if(a!=_current || live.socket!=null || live.streamEpoch!=epoch || !_active(a)) return;
+      _syncSocket(a);
+    }));
   }
 
   void _matchPitch(Attempt a,PitchMatcher matcher,int epoch,String text) {
@@ -271,8 +294,17 @@ extension _Live on CallBrain {
     if(simulated!=(a?.replay??false) || !signal.isOtp || signal.eventId.isEmpty) return;
     final windows=simulated ? _simulated : _shield;
     final age=_wall.nowMs()-signal.receivedAtMs;
-    if(!windows.firstSighting(signal.eventId) || age<0 || age>=OtpShield.afterCallMs) return;
-    if(a!=null && !_allowed(a)) return;
+    if(age<0 || age>=OtpShield.afterCallMs) return;
+    // A new call still being identified (contacts lookup) must not drop an
+    // OTP for a previous call's window, unless its number is Private (M3).
+    // Private, suppressed and ambiguous calls still block it, as before.
+    final identifying=a!=null && _phase==BrainPhase.identifying && a.live==null;
+    if(identifying) {
+      if(a.number==null || _store.isPrivate(a.number!)) return;
+    } else if(a!=null && !_allowed(a)) {
+      return;
+    }
+    if(!windows.firstSighting(signal.eventId)) return;
     bool show(BrainStore store,CallRef ref,OtpShieldDecision d) {
       if(!d.fire || !store.otp(ref,TrustEventInput(kind:'otp',tMs:signal.receivedAtMs,value:'fired',detail:d.toJson()))) return false;
       if(simulated) {

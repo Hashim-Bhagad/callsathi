@@ -66,7 +66,7 @@ void main() {
   });
 
   tearDown(() async {
-    await sink.dismiss();
+    await sink.dismissAll();
     for (final channel in [window, service, plugin, renderer]) {
       binary.setMockMethodCallHandler(channel, null);
     }
@@ -191,7 +191,7 @@ void main() {
     final port = ReceivePort();
     addTearDown(port.close);
     sink.resendLast(accessibilityPort: port.sendPort);
-    expect(await port.first, {OverlayMsg.type: OverlayMsg.otpShield});
+    expect(await port.first, {OverlayMsg.type: OverlayMsg.otpShield, OverlayMsg.shieldId: 1});
     await sink.dismissShield();
     expect(native.last.method, 'closeOverlay');
     expect(sink.active, isNull);
@@ -218,7 +218,7 @@ void main() {
     expect(normal.last, 'closeOverlay');
   });
 
-  test('the shield and first frame share one opening, and hang-up waits for it', () async {
+  test('the shield and first frame share one opening; hang-up waits and leaves the shield up', () async {
     final opening = Completer<bool>();
     binary.setMockMethodCallHandler(window, (call) async {
       native.add(call);
@@ -229,6 +229,10 @@ void main() {
     final pending = [sink.show(view), sink.showOtpShield(), sink.dismiss()];
     opening.complete(true);
     await Future.wait(pending);
+    // H5: a code that came just before hang-up keeps its warning.
+    expect(native.map((c) => c.method), ['showOverlay']);
+    expect(sink.active, OverlayPath.accessibility);
+    await sink.dismissShield(id: sink.shieldId);
     expect(native.map((c) => c.method), ['showOverlay', 'closeOverlay']);
     expect(sink.active, isNull);
   });

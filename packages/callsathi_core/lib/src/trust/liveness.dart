@@ -165,8 +165,12 @@ class LivenessChallenge {
     status: _status,
     expiresAtMs: expiresAtMs,
     manual: manual,
-    detail: _detail,
+    // Once the User's reading is heard, tell them to stop and listen: a
+    // second reading by the User would count as the Other party's (M6).
+    detail: _detail ?? (isPending && _userRead ? waitForThem : null),
   );
+
+  static const waitForThem = 'Wait for them. Do not repeat it.';
 
   /// Feeds one final segment heard during the challenge. [aiVoice] is true
   /// when the windows recorded during the response read as `ai`.
