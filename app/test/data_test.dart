@@ -317,8 +317,12 @@ void main() {
     await c.read(memoryActionsProvider).seedSampleIntoMemory();
     final row = real.db
         .select(
+          // An Unsaved person with one number: a picked contact with that
+          // number is them. A Saved contact who only shares it is kept.
           'SELECT pp.person_id AS id, pp.e164 AS e164 FROM person_phone pp '
-          'JOIN call ON call.person_id = pp.person_id LIMIT 1',
+          'JOIN person p ON p.id = pp.person_id AND p.contact_lookup_key IS NULL '
+          'JOIN call ON call.person_id = pp.person_id '
+          'WHERE (SELECT count(*) FROM person_phone x WHERE x.person_id = pp.person_id) = 1 LIMIT 1',
         )
         .first;
     final personId = row['id'] as int;

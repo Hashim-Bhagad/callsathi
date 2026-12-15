@@ -1,6 +1,7 @@
 // The Private resync on app open and resume (after-call re-check N1, N2;
 // UI re-check N3, N6, N7; after-call M14's call ids).
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart' show privatePersonCandidates;
 import 'package:callsathi_core/testing.dart';
 import 'package:test/test.dart';
 
@@ -138,5 +139,30 @@ void main() {
       expect(h.gate.isPrivate(_mom), isTrue);
       expect(h.gate.isPrivateContact('lk:mom'), isTrue);
     });
+  });
+
+  test('picker rule: only the picked contact and fully covered Unsaved people are offered', () async {
+    final h = Harness();
+    const shop = SavedContactInfo(lookupKey: 'lk:shop', displayName: 'Shop', numbersE164: [_shopLandline, _shopMobile]);
+    final shopPerson = h.store.people.ensureForNumber(_shopLandline, contact: shop);
+    final momPerson = h.store.people.ensureForNumber(_mom,
+        contact: const SavedContactInfo(lookupKey: 'lk:mom', displayName: 'Mom', numbersE164: [_mom]));
+    final unsavedOnMom = h.store.people.ensureForNumber('+919800000044');
+    final unsavedHalf = h.store.people.ensureForNumber('+919800000055');
+    h.m.db.execute('INSERT INTO person_phone(e164, person_id) VALUES (?, ?)', ['+919800000066', unsavedHalf]);
+    final ids = privatePersonCandidates(h.m,
+        lookupKeys: ['lk:mom'], numbers: [_mom, _shopLandline, '+919800000044', '+919800000055']);
+    expect(ids, [momPerson, unsavedOnMom]);
+    expect(ids, isNot(contains(shopPerson)));
+    expect(ids, isNot(contains(unsavedHalf)));
+
+    // Picked Mom: her contact and numbers go in the gate, then the erase checks again.
+    h.gate.addContact(const SavedContactInfo(
+        lookupKey: 'lk:mom', displayName: 'Mom', numbersE164: [_mom, _shopLandline, '+919800000044']));
+    expect((await h.lifecycle.markPrivateIfPrivate(shopPerson)).deleted, isFalse, reason: 'shares a number only');
+    expect((await h.lifecycle.markPrivateIfPrivate(momPerson)).deleted, isTrue);
+    expect((await h.lifecycle.markPrivateIfPrivate(unsavedOnMom)).deleted, isTrue);
+    expect(h.gate.isPrivate(_shopMobile), isFalse);
+    expect(h.gate.isPrivateContact('lk:shop'), isFalse);
   });
 }

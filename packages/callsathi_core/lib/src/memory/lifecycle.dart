@@ -12,6 +12,7 @@ import 'jobs.dart';
 import 'models.dart';
 import 'repositories.dart';
 import 'tx.dart';
+import 'values.dart';
 import 'vector_index.dart';
 
 /// Deletes files in app-private storage. The real one uses dart:io; tests
@@ -125,6 +126,31 @@ class RetentionResult {
   final int jobsPruned;
 }
 
+/// The People in Memory who become Private with these Saved contacts: the
+/// Person linked to one of [lookupKeys], and each Unsaved person all of
+/// whose numbers are in [numbers]. A Saved contact who only shares a number
+/// is not one of them: their Memory stays, and only that number is gated.
+/// The Private picker offers these; [PersonLifecycle.markPrivateIfPrivate]
+/// then checks the same rule against the gate before each erase, as the
+/// resume resync ([PersonLifecycle.resyncPrivateContacts]) does.
+List<int> privatePersonCandidates(MemoryDatabase m,
+    {Iterable<String> lookupKeys = const [], Iterable<String> numbers = const []}) {
+  final keys = lookupKeys.toSet().toList();
+  final nums = {for (final n in numbers) normaliseOrRaw(n)}.toList();
+  if (keys.isEmpty && nums.isEmpty) return const [];
+  return [
+    for (final row in m.db.select(
+      'SELECT id FROM person WHERE contact_lookup_key IN (SELECT value FROM json_each(?1)) '
+      'UNION SELECT p.id FROM person p WHERE p.contact_lookup_key IS NULL '
+      'AND EXISTS (SELECT 1 FROM person_phone pp WHERE pp.person_id = p.id) '
+      'AND NOT EXISTS (SELECT 1 FROM person_phone pp WHERE pp.person_id = p.id '
+      'AND pp.e164 NOT IN (SELECT value FROM json_each(?2))) ORDER BY 1',
+      [jsonEncode(keys), jsonEncode(nums)],
+    ))
+      row.values.first as int,
+  ];
+}
+
 class PersonLifecycle {
   PersonLifecycle({
     required this.store,
@@ -172,7 +198,9 @@ class PersonLifecycle {
     final r = await gate.resyncContactNumbers(contacts);
     final db = store.m.db;
     if (db.select('SELECT 1 FROM private_contact LIMIT 1').isEmpty) return PrivateResync(added: r.added);
-    // Candidates only: each erase below decides inside its own transaction.
+    // Candidates only: each erase below decides inside its own transaction
+    // ([_isPrivate]). An Unsaved person on any of these numbers is checked,
+    // since their other numbers may have been gated by an earlier mark.
     final ids = [
       for (final row in db.select(
         'SELECT p.id FROM person p JOIN private_contact pc ON pc.lookup_key = p.contact_lookup_key '
@@ -192,6 +220,14 @@ class PersonLifecycle {
     }
     return PrivateResync(added: r.added, erasedPersonIds: erasedPeople, erasedCallIds: erasedCalls);
   }
+
+  /// "Mark as Private" for someone the Private picker just made Private
+  /// (their contact or numbers are in the gate already): erases them only
+  /// if they are Private by the same rule as the resume resync, read inside
+  /// the erase transaction. A Saved contact who only shares a gated number
+  /// is kept, with nothing of theirs added to the gate.
+  Future<DeletionResult> markPrivateIfPrivate(int personId) =>
+      _erase(personId, makePrivate: true, onlyIf: _isPrivate);
 
   /// Read inside the erase transaction: Private by their Saved contact, or
   /// an Unsaved person with no number left outside the gate.

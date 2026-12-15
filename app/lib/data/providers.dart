@@ -433,15 +433,23 @@ class ProfileNotifier extends Notifier<UserProfile> {
     repo.addPrivateLookupKeys(keys);
     final cancel = ref.read(cancelCallNotificationsProvider);
     final calls = <int>[];
-    for (final id in erase) {
-      calls.addAll((await repo.markPrivate(id)).callIds);
+    final erased = <int>[];
+    if (erase.isNotEmpty) {
+      // The same rule as the resume resync, checked against the gate now.
+      final lifecycle = await ref.read(personLifecycleProvider.future);
+      for (final id in erase) {
+        final d = await lifecycle.markPrivateIfPrivate(id);
+        if (!d.deleted) continue;
+        erased.add(id);
+        calls.addAll(d.callIds);
+      }
     }
     if (calls.isNotEmpty) await cancel(calls);
-    if (erase.isNotEmpty) ref.read(memoryActionsProvider).refresh();
+    if (erased.isNotEmpty) ref.read(memoryActionsProvider).refresh();
     ref.invalidateSelf();
     ref.invalidate(privateNumberCountProvider);
     GuardService.privacyChanged();
-    return erase;
+    return erased;
   }
 
   /// Hashes numbers added to a Private Saved contact since it was picked
