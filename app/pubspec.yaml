@@ -37,8 +37,11 @@ dependencies:
   cupertino_icons: ^1.0.8
   flutter_riverpod: ^3.5.0
   go_router: ^18.2.0
-  flutter_foreground_task: ^11.0.3
-  flutter_overlay_window: ^1.0.2
+  # Vendored with small Android fixes; see third_party/README.md.
+  flutter_foreground_task:
+    path: ../third_party/flutter_foreground_task
+  flutter_overlay_window:
+    path: ../third_party/flutter_overlay_window
   phone_state: ^4.0.1
   another_telephony: ^0.4.1
   record: ^7.2.0
