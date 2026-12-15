@@ -26,6 +26,8 @@ Future<void> _writer((String dir, int id, SendPort out) args) async {
   for (var j = 0; j < _linesPerWriter; j++) {
     LocalLog.write('test', LogLevel.info, 'w$id-l$j');
   }
+  // Lines held while the other engine had the lock are written before exit.
+  await LocalLog.flush();
   Isolate.exit(out, 'done');
 }
 
@@ -127,8 +129,44 @@ void main() {
     expect(File('${dir.path}/${LocalLog.lockFileName}').existsSync(), isFalse);
   });
 
-  test('while another engine holds a fresh lock, the line is still written and nothing rotates', timeout: const Timeout(Duration(seconds: 30)), () {
-    final started = DateTime.now();
+  test('a slow lock holder: writes return at once, the lines wait, and none is lost or reordered', timeout: const Timeout(Duration(seconds: 30)), () async {
+    final dir = Directory.systemTemp.createTempSync('cs_log_');
+    addTearDown(() {
+      LocalLog.useDirectory(null);
+      dir.deleteSync(recursive: true);
+    });
+    final before = _fillToLimit(dir);
+    final lock = File('${dir.path}/${LocalLog.lockFileName}')..writeAsStringSync('');
+    LocalLog.useDirectory(dir);
+    // Another engine holds the lock for 100 ms, however slow this machine is:
+    // it is released only after every write below has returned.
+    final slowest = Stopwatch();
+    var worst = Duration.zero;
+    for (var j = 0; j < 20; j++) {
+      slowest
+        ..reset()
+        ..start();
+      LocalLog.write('test', LogLevel.info, 'held-$j');
+      if (slowest.elapsed > worst) worst = slowest.elapsed;
+    }
+    // 20 ms cap, plus room for a busy machine's scheduler.
+    expect(worst, lessThan(LocalLog.lockWait + const Duration(milliseconds: 80)), reason: 'a write never waits long');
+    final now = File('${dir.path}/${LocalLog.fileName}').readAsStringSync();
+    expect(now, isNot(contains('held-')), reason: 'nothing is appended without the lock');
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    lock.deleteSync();
+    await LocalLog.flush();
+
+    final current = File('${dir.path}/${LocalLog.fileName}').readAsStringSync();
+    final held = [for (var j = 0; j < 20; j++) 'test: held-$j'];
+    final order = [for (final l in current.split('\n')) if (l.contains('test: held-')) l.substring(l.indexOf('test: '))];
+    expect(order, held, reason: 'every held line, once, in order');
+    expect(File('${dir.path}/${LocalLog.oldFileName}').readAsStringSync(), before.map((l) => '$l\n').join(),
+        reason: 'rotated once, under the lock, with no line from before lost');
+    expect(lock.existsSync(), isFalse);
+  });
+
+  test('a lock that never frees: held lines are written after the give-up time, never kept forever', timeout: const Timeout(Duration(seconds: 30)), () async {
     final dir = Directory.systemTemp.createTempSync('cs_log_');
     addTearDown(() {
       LocalLog.useDirectory(null);
@@ -137,10 +175,10 @@ void main() {
     _fillToLimit(dir);
     File('${dir.path}/${LocalLog.lockFileName}').writeAsStringSync('');
     LocalLog.useDirectory(dir);
-    LocalLog.write('test', LogLevel.info, 'held');
-    expect(File('${dir.path}/${LocalLog.oldFileName}').existsSync(), isFalse);
-    expect(File('${dir.path}/${LocalLog.fileName}').readAsStringSync(), endsWith('test: held\n'));
-    expect(DateTime.now().difference(started), lessThan(const Duration(seconds: 1)), reason: 'the wait is bounded');
+    LocalLog.write('test', LogLevel.info, 'stuck');
+    await LocalLog.flush();
+    expect(File('${dir.path}/${LocalLog.fileName}').readAsStringSync(), endsWith('test: stuck\n'));
+    expect(File('${dir.path}/${LocalLog.oldFileName}').existsSync(), isFalse, reason: 'only a lock holder rotates');
     expect(File('${dir.path}/${LocalLog.lockFileName}').existsSync(), isTrue, reason: "another engine's lock is left alone");
   });
 }
