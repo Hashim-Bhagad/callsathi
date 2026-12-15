@@ -32,15 +32,21 @@ import 'dart:isolate';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:crypto/crypto.dart';
 
+import 'adapters/npu_voiceguard_engine.dart' show NpuChannel;
 import 'model_files.dart';
+import 'storage.dart' show modelsDir;
 import 'platform_api.dart' show ModelDownloadProgress;
 
 /// One file of a model folder (the NPU model is model.onnx plus model.bin).
 class ModelPart {
-  const ModelPart({required this.url, required this.sha256Hex, required this.target});
+  const ModelPart({required this.url, required this.sha256Hex, required this.target, this.expectedBytes});
   final Uri url;
   final String sha256Hex;
   final Future<File> Function() target;
+
+  /// The pinned size, so progress has one total from the start and the free
+  /// space check knows what is needed.
+  final int? expectedBytes;
 }
 
 /// The download is waiting for Wi-Fi: the phone is on mobile data (or no
@@ -49,6 +55,17 @@ class ModelDownloadNeedsWifi implements Exception {
   const ModelDownloadNeedsWifi();
   @override
   String toString() => 'The voice model downloads on Wi-Fi';
+}
+
+/// Not enough free space for the download (checked before it starts).
+class ModelDownloadNoSpace extends ModelDownloadException {
+  ModelDownloadNoSpace({required this.neededBytes, required this.freeBytes})
+    : super(
+        'The voice model needs ${(neededBytes / 1000000).ceil()} MB free, '
+        'and the phone has ${(freeBytes / 1000000).floor()} MB',
+      );
+  final int neededBytes;
+  final int freeBytes;
 }
 
 class ModelDownloadException implements Exception {
@@ -108,6 +125,9 @@ abstract final class ModelDownload {
           allowMobileData: allowMobileData,
           onUnmeteredNetwork: onWifi,
           onProgress: onProgress,
+          // The int8 file is about 356 MB; its exact size is not pinned.
+          expectedBytes: xlsrMegabytes * 1000 * 1000,
+          freeBytes: () async => const NpuChannel().freeBytes((await modelsDir()).path),
         );
       } finally {
         _inFlight = null;
@@ -129,13 +149,16 @@ abstract final class ModelDownload {
               url: Uri.parse('$npuUrlBase/${ModelFiles.npuOnnxName}'),
               sha256Hex: ModelFiles.expectedNpuOnnxSha256,
               target: ModelFiles.npuOnnxTarget,
+              expectedBytes: ModelFiles.npuOnnxBytes,
             ),
             ModelPart(
               url: Uri.parse('$npuUrlBase/${ModelFiles.npuBinName}'),
               sha256Hex: ModelFiles.expectedNpuBinSha256,
               target: ModelFiles.npuBinTarget,
+              expectedBytes: ModelFiles.npuBinBytes,
             ),
           ],
+          freeBytes: () async => const NpuChannel().freeBytes((await modelsDir()).path),
           existing: ModelFiles.findNpu,
           matches: ModelFiles.npuFileMatches,
           allowMobileData: allowMobileData,
@@ -148,11 +171,15 @@ abstract final class ModelDownload {
     }();
   }
 
+  /// Room kept free beyond the model itself.
+  static const headroomBytes = 150 * 1000 * 1000;
+
   /// [ensureNpu] without the build constants, so tests can drive it. Nothing
-  /// to do when [existing] finds the model. Otherwise the network rule
-  /// applies once, then each part that does not [matches] its hash is
-  /// fetched. Progress counts all parts together, so the bar does not jump
-  /// back. Returns the first part's file.
+  /// to do when [existing] finds the model. Otherwise, before each part that
+  /// does not [matches] its hash, the network rule is checked again (Wi-Fi
+  /// can drop between parts), then the part is fetched. With every part's
+  /// [ModelPart.expectedBytes] known, progress has one total for all parts
+  /// and the free space is checked first. Returns the first part's file.
   static Future<File?> ensureFolder({
     required List<ModelPart> parts,
     required Future<File?> Function() existing,
@@ -160,19 +187,35 @@ abstract final class ModelDownload {
     required bool allowMobileData,
     required Future<bool> Function() onUnmeteredNetwork,
     void Function(ModelDownloadProgress)? onProgress,
+    Future<int?> Function()? freeBytes,
     HttpClient? client,
   }) async {
     if (await existing() != null) return null;
-    if (!allowMobileData && !await onUnmeteredNetwork()) throw const ModelDownloadNeedsWifi();
+    final dests = [for (final p in parts) await p.target()];
+    final have = [for (var i = 0; i < parts.length; i++) await matches(dests[i], parts[i].sha256Hex)];
+    final sizesKnown = parts.every((p) => p.expectedBytes != null);
+    final total = sizesKnown ? parts.fold<int>(0, (n, p) => n + p.expectedBytes!) : null;
+    if (sizesKnown && freeBytes != null) {
+      var needed = headroomBytes;
+      for (var i = 0; i < parts.length; i++) {
+        if (have[i]) continue;
+        final partial = File('${dests[i].path}.part');
+        needed += parts[i].expectedBytes! - (partial.existsSync() ? partial.lengthSync() : 0);
+      }
+      final free = await freeBytes();
+      if (free != null && free < needed) throw ModelDownloadNoSpace(neededBytes: needed, freeBytes: free);
+    }
     final files = <File>[];
     var done = 0;
-    for (final part in parts) {
-      final dest = await part.target();
-      if (await matches(dest, part.sha256Hex)) {
+    for (var i = 0; i < parts.length; i++) {
+      final part = parts[i];
+      final dest = dests[i];
+      if (have[i]) {
         files.add(dest);
         done += dest.lengthSync();
         continue;
       }
+      if (!allowMobileData && !await onUnmeteredNetwork()) throw const ModelDownloadNeedsWifi();
       final base = done;
       final f = await fetch(
         url: part.url,
@@ -184,7 +227,7 @@ abstract final class ModelDownload {
             : (p) => onProgress(
                 ModelDownloadProgress(
                   receivedBytes: base + p.receivedBytes,
-                  totalBytes: p.totalBytes == null ? null : base + p.totalBytes!,
+                  totalBytes: total ?? (p.totalBytes == null ? null : base + p.totalBytes!),
                 ),
               ),
       );
@@ -205,11 +248,20 @@ abstract final class ModelDownload {
     required bool allowMobileData,
     required Future<bool> Function() onUnmeteredNetwork,
     void Function(ModelDownloadProgress)? onProgress,
+    int? expectedBytes,
+    Future<int?> Function()? freeBytes,
     HttpClient? client,
   }) async {
     if (await existing() != null) return null;
     if (!allowMobileData && !await onUnmeteredNetwork()) throw const ModelDownloadNeedsWifi();
-    return fetch(url: url, sha256Hex: sha256Hex, dest: await target(), onProgress: onProgress, client: client);
+    final dest = await target();
+    if (expectedBytes != null && freeBytes != null) {
+      final partial = File('${dest.path}.part');
+      final needed = headroomBytes + expectedBytes - (partial.existsSync() ? partial.lengthSync() : 0);
+      final free = await freeBytes();
+      if (free != null && free < needed) throw ModelDownloadNoSpace(neededBytes: needed, freeBytes: free);
+    }
+    return fetch(url: url, sha256Hex: sha256Hex, dest: dest, onProgress: onProgress, client: client);
   }
 
   /// Wi-Fi or Ethernet is up. A failed check counts as not on Wi-Fi, so the
@@ -240,9 +292,9 @@ abstract final class ModelDownload {
     }
     final http = client ?? (HttpClient()..connectionTimeout = const Duration(seconds: 30));
     final part = File('${dest.path}.part');
-    await part.parent.create(recursive: true);
-    var have = part.existsSync() ? part.lengthSync() : 0;
     try {
+      await part.parent.create(recursive: true);
+      var have = part.existsSync() ? part.lengthSync() : 0;
       final request = await http.getUrl(url);
       if (have > 0) request.headers.set(HttpHeaders.rangeHeader, 'bytes=$have-');
       final response = await request.close();
@@ -283,8 +335,11 @@ abstract final class ModelDownload {
           report();
         }
       } finally {
-        await sink.flush();
-        await sink.close();
+        try {
+          await sink.flush();
+        } finally {
+          await sink.close();
+        }
       }
       if (total != null && received != total) {
         throw ModelDownloadException('Download stopped at $received of $total bytes');
@@ -296,6 +351,17 @@ abstract final class ModelDownload {
       throw ModelDownloadException('Download failed: ${e.message}');
     } on HttpException catch (e) {
       throw ModelDownloadException('Download failed: ${e.message}');
+    } on FileSystemException catch (e) {
+      // ENOSPC (28): the part file only keeps the phone full, so it goes.
+      if (e.osError?.errorCode == 28) {
+        try {
+          if (part.existsSync()) part.deleteSync();
+        } on FileSystemException {
+          // Nothing more to free.
+        }
+        throw const ModelDownloadException('The phone ran out of space while saving the voice model');
+      }
+      throw ModelDownloadException('Could not save the voice model: ${e.osError?.message ?? e.message}');
     } finally {
       if (client == null) http.close(force: true);
     }

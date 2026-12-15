@@ -72,8 +72,9 @@ class SlowModelSwitch implements VoiceGuardEngine {
        _inner = create(skipXlsr: false);
 
   /// The Guard and the model check: ONNX engines, facts saved for the screen.
-  factory SlowModelSwitch.onnx({Log log = const NullLog()}) => SlowModelSwitch(
-    create: ({required skipXlsr}) => OnnxVoiceGuardEngine(log: log, skipXlsr: skipXlsr),
+  factory SlowModelSwitch.onnx({Log log = const NullLog(), bool recordLastWindow = true}) => SlowModelSwitch(
+    create: ({required skipXlsr}) =>
+        OnnxVoiceGuardEngine(log: log, skipXlsr: skipXlsr, recordLastWindow: recordLastWindow),
     memory: PrefsSlowModelMemory(),
     log: log,
     saveFacts: OnnxVoiceGuardEngine.saveLastCheck,

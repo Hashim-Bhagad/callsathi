@@ -145,7 +145,9 @@ Map<int, CalCall> parseTrustCsv(String text) {
         tMs: int.tryParse(row[cT]) ?? 0,
         weak: nums['weak'] == true,
         latencyMs: (nums['latency_ms'] as num?)?.round(),
-        modelId: nums['model'] as String?,
+        // Older exports dropped the window's model; the call's own model
+        // (its last window) is the best guess there.
+        modelId: nums['model'] as String? ?? (row[cModel].isEmpty ? null : row[cModel]),
       ),
     );
   }

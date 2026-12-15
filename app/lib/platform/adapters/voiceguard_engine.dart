@@ -22,8 +22,12 @@ class OnnxVoiceGuardEngine implements VoiceGuardEngine {
     SharedPreferencesAsync? prefs,
     this.log = const NullLog(),
     this.skipXlsr = false,
+    this.recordLastWindow = true,
   }) : _ort = runtime ?? OnnxRuntime(),
        _prefs = prefs ?? SharedPreferencesAsync();
+
+  /// False for the model check: its noise windows are not a call's last window.
+  final bool recordLastWindow;
 
   static const windowSamples = 64600;
   static const _providersDefine = String.fromEnvironment('VOICEGUARD_PROVIDERS', defaultValue: 'CPU');
@@ -40,7 +44,7 @@ class OnnxVoiceGuardEngine implements VoiceGuardEngine {
   ModelFile? _model;
   String? _sha256;
   String _provider = 'CPU';
-  late final WindowCounter _counter = WindowCounter(_prefs);
+  late final WindowCounter _counter = WindowCounter(_prefs, recordLast: recordLastWindow);
   int? lastMs;
 
   @override
@@ -165,10 +169,14 @@ class OnnxVoiceGuardEngine implements VoiceGuardEngine {
 /// Windows checked today, and the last window (model, provider, ms), for the
 /// On-phone AI screen. Shared by the CPU and NPU engines. Written every 10
 /// windows and at unload, so a call costs a handful of preference writes.
+/// A storage error is swallowed: a count must never fail a scored window.
 class WindowCounter {
-  WindowCounter(this._prefs);
+  WindowCounter(this._prefs, {this.recordLast = true});
 
   final SharedPreferencesAsync _prefs;
+
+  /// False for the model check: it counts its windows but is not a call.
+  final bool recordLast;
   int _sinceFlush = 0;
   Map<String, Object?>? _last;
 
@@ -188,12 +196,17 @@ class WindowCounter {
 
   Future<void> flush() async {
     if (_sinceFlush == 0) return;
-    final key = todayKey();
-    final n = (await _prefs.getInt(key)) ?? 0;
-    await _prefs.setInt(key, n + _sinceFlush);
+    final pending = _sinceFlush;
     _sinceFlush = 0;
-    final last = _last;
-    if (last != null) await _prefs.setString(lastWindowKey, jsonEncode(last));
+    try {
+      final key = todayKey();
+      final n = (await _prefs.getInt(key)) ?? 0;
+      await _prefs.setInt(key, n + pending);
+      final last = _last;
+      if (recordLast && last != null) await _prefs.setString(lastWindowKey, jsonEncode(last));
+    } on Object {
+      // The count is a screen fact; losing it is better than losing a window.
+    }
   }
 
   static Future<int> windowsToday({SharedPreferencesAsync? prefs}) async =>

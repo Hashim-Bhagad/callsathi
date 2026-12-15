@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:add_2_calendar/add_2_calendar.dart';
 import 'package:android_intent_plus/android_intent.dart';
@@ -24,6 +22,7 @@ import 'accessibility_channel.dart';
 import 'adapters/npu_voiceguard_engine.dart';
 import 'adapters/voiceguard_engine.dart';
 import 'local_log.dart';
+import 'model_check.dart';
 import 'model_download.dart';
 import 'platform_api.dart';
 import 'screening_channel.dart';
@@ -351,116 +350,30 @@ class AndroidPlatformApi implements PlatformApi {
   Future<ModelCheckResult> runModelCheck({
     void Function(ModelDownloadProgress progress)? onDownloadProgress,
     bool allowMobileData = false,
-  }) async {
-    // A shared APK fetches its voice model first (pinned to its Hugging Face
-    // commit and SHA-256), on Wi-Fi unless the User allowed mobile data: the
-    // NPU model on a phone that can run it, else XLS-R int8. A failed or
-    // waiting download leaves the check on what is already on the phone.
-    final plan = await NpuPlan.decide();
-    String? downloadError;
-    var needsWifi = false;
-    Future<void> download({required bool npu}) async {
-      try {
-        if (npu) {
-          await ModelDownload.ensureNpu(onProgress: onDownloadProgress, allowMobileData: allowMobileData);
-        } else {
-          await ModelDownload.ensureXlsr(onProgress: onDownloadProgress, allowMobileData: allowMobileData);
-        }
-        downloadError = null;
-        needsWifi = false;
-      } on ModelDownloadNeedsWifi {
-        needsWifi = true;
-      } on Object catch (e) {
-        downloadError = e.toString();
+  }) => runVoiceModelCheck(
+    plan: NpuPlan.decide,
+    fetch: ({required npu, required allowMobileData, onProgress}) async {
+      if (npu) {
+        await ModelDownload.ensureNpu(onProgress: onProgress, allowMobileData: allowMobileData);
+      } else {
+        await ModelDownload.ensureXlsr(onProgress: onProgress, allowMobileData: allowMobileData);
       }
-    }
-
-    await download(npu: plan.wanted);
-    var downloadNpu = plan.wanted;
-    final engine = VoiceGuardChooser.device();
-    try {
-      await engine.load();
-      if (engine.npuWanted && !engine.onNpu && engine.npuError != null) {
-        // The NPU model did not load here (remembered): fetch int8 for the CPU.
-        downloadNpu = false;
-        await engine.unload();
-        await download(npu: false);
-        await engine.load();
-      }
-      // Quiet noise (silence would be gated out on a real call; the model
-      // still runs on it). The first run warms the session; the second is
-      // timed. A timed XLS-R window over 4 s switches to AASIST-L, which is
-      // then warmed and timed too, so the result names the model that runs.
-      final rnd = Random(7);
-      final window = Float32List(OnnxVoiceGuardEngine.windowSamples);
-      for (var i = 0; i < window.length; i++) {
-        window[i] = (rnd.nextDouble() - 0.5) * 0.01;
-      }
-      var ms = 0;
-      for (var attempt = 0; attempt < 2; attempt++) {
-        final model = engine.modelId;
-        await engine.infer(window);
-        final sw = Stopwatch()..start();
-        await engine.infer(window);
-        sw.stop();
-        ms = sw.elapsedMilliseconds;
-        if (engine.modelId == model) break;
-      }
-      final result = ModelCheckResult(
-        modelId: engine.modelId,
-        executionProvider: engine.executionProvider,
-        msPerWindow: ms,
-        sha256: engine.modelSha256,
-        downloadError: downloadError,
-        downloadNeedsWifi: needsWifi,
-        downloadMegabytes: ModelDownload.megabytesFor(npu: downloadNpu),
-        xlsrTooSlowMs: engine.xlsrTooSlowMs,
-      );
-      await OnnxVoiceGuardEngine.saveLastCheck({
-        'modelId': result.modelId,
-        'provider': result.executionProvider,
-        'ms': result.msPerWindow,
-        'sha256': result.sha256,
-        'xlsrTooSlowMs': result.xlsrTooSlowMs,
-        'at': DateTime.now().millisecondsSinceEpoch,
-      });
-      return result;
-    } on Object catch (e) {
-      return ModelCheckResult(
-        modelId: engine.modelId,
-        executionProvider: engine.executionProvider,
-        msPerWindow: 0,
-        sha256: engine.modelSha256,
-        error: e.toString(),
-        downloadError: downloadError,
-        downloadNeedsWifi: needsWifi,
-        downloadMegabytes: ModelDownload.megabytesFor(npu: downloadNpu),
-      );
-    } finally {
-      await engine.unload();
-    }
-  }
+    },
+    // Its noise windows are counted but are not a call's "Last window".
+    createEngine: () => VoiceGuardChooser.device(recordLastWindow: false),
+    allowMobileData: allowMobileData,
+    onProgress: onDownloadProgress,
+    saveFacts: OnnxVoiceGuardEngine.saveLastCheck,
+  );
 
   @override
-  Future<OnPhoneAiFacts> onPhoneAiFacts() async {
-    final last = await OnnxVoiceGuardEngine.lastCheck();
-    final window = await WindowCounter.lastWindow();
-    final info = storeInfo?.call();
-    // A call's last window is newer news than the model check when it came later.
-    final useWindow = window != null && ((window['at'] as num?) ?? 0) >= ((last?['at'] as num?) ?? 0);
-    final facts = useWindow ? window : last;
-    return OnPhoneAiFacts(
-      modelId: facts?['modelId'] as String? ?? 'not checked yet',
-      executionProvider: facts?['provider'] as String? ?? 'not checked yet',
-      sha256: (useWindow && window['modelId'] != last?['modelId']) ? null : last?['sha256'] as String?,
-      msPerWindow: (last?['ms'] as num?)?.toInt(),
-      lastWindowMs: (window?['ms'] as num?)?.toInt(),
-      xlsrTooSlowMs: (last?['xlsrTooSlowMs'] as num?)?.toInt(),
-      windowsToday: await OnnxVoiceGuardEngine.windowsToday(),
-      vectorIndex: vectorIndexName?.call(),
-      cipherVersion: info?.cipherVersion,
-    );
-  }
+  Future<OnPhoneAiFacts> onPhoneAiFacts() async => mergeOnPhoneAiFacts(
+    last: await OnnxVoiceGuardEngine.lastCheck(),
+    window: await WindowCounter.lastWindow(),
+    windowsToday: await OnnxVoiceGuardEngine.windowsToday(),
+    vectorIndex: vectorIndexName?.call(),
+    cipherVersion: storeInfo?.call()?.cipherVersion,
+  );
 
   // ---------------------------------------------------------------------------
   // Draft actions the User confirms

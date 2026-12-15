@@ -41,16 +41,18 @@ void main() {
       dir.deleteSync(recursive: true);
     });
 
-    List<ModelPart> parts() => [
+    List<ModelPart> parts({bool sizes = true}) => [
       ModelPart(
         url: Uri.parse('http://127.0.0.1:${server.port}/npu/model.onnx'),
         sha256Hex: onnxHash,
         target: () async => File('${folder.path}/model.onnx'),
+        expectedBytes: sizes ? onnxBody.length : null,
       ),
       ModelPart(
         url: Uri.parse('http://127.0.0.1:${server.port}/npu/model.bin'),
         sha256Hex: binHash,
         target: () async => File('${folder.path}/model.bin'),
+        expectedBytes: sizes ? binBody.length : null,
       ),
     ];
 
@@ -120,5 +122,92 @@ void main() {
       );
       expect(File('${folder.path}/model.bin').existsSync(), isFalse);
     });
+
+    // Finding 12.
+    test('progress has one total from the start, so the bar never jumps back', () async {
+      final progress = <ModelDownloadProgress>[];
+      await ModelDownload.ensureFolder(
+        parts: parts(),
+        existing: () async => null,
+        matches: matches,
+        allowMobileData: true,
+        onUnmeteredNetwork: () async => true,
+        onProgress: progress.add,
+      );
+      final total = onnxBody.length + binBody.length;
+      expect(progress.map((p) => p.totalBytes).toSet(), {total});
+      for (var i = 1; i < progress.length; i++) {
+        expect(progress[i].fraction!, greaterThanOrEqualTo(progress[i - 1].fraction!));
+      }
+      expect(progress.first.fraction, lessThan(0.01), reason: 'model.onnx alone is not 100%');
+    });
+
+    // Finding 6.
+    test('Wi-Fi is checked again before model.bin', () async {
+      var asks = 0;
+      await expectLater(
+        ModelDownload.ensureFolder(
+          parts: parts(),
+          existing: () async => null,
+          matches: matches,
+          allowMobileData: false,
+          onUnmeteredNetwork: () async => ++asks == 1,
+        ),
+        throwsA(isA<ModelDownloadNeedsWifi>()),
+      );
+      expect(served, ['/npu/model.onnx'], reason: 'the 645 MB file never starts on mobile data');
+    });
+
+    // Finding 7.
+    test('too little free space stops before any request', () async {
+      await expectLater(
+        ModelDownload.ensureFolder(
+          parts: parts(),
+          existing: () async => null,
+          matches: matches,
+          allowMobileData: true,
+          onUnmeteredNetwork: () async => true,
+          freeBytes: () async => ModelDownload.headroomBytes,
+        ),
+        throwsA(isA<ModelDownloadNoSpace>().having((e) => e.message, 'message', contains('MB free'))),
+      );
+      expect(served, isEmpty);
+    });
+
+    test('enough free space downloads', () async {
+      final onnx = await ModelDownload.ensureFolder(
+        parts: parts(),
+        existing: () async => null,
+        matches: matches,
+        allowMobileData: true,
+        onUnmeteredNetwork: () async => true,
+        freeBytes: () async => ModelDownload.headroomBytes + onnxBody.length + binBody.length,
+      );
+      expect(onnx, isNotNull);
+    });
+
+    test('a file system error becomes a download error, not a raw exception', () async {
+      // The model folder's place is taken by a file, so the folder cannot be made.
+      dir.createSync(recursive: true);
+      File(folder.path).writeAsStringSync('in the way');
+      await expectLater(
+        ModelDownload.fetch(url: parts()[0].url, sha256Hex: onnxHash, dest: File('${folder.path}/model.onnx')),
+        throwsA(isA<ModelDownloadException>().having((e) => e.message, 'message', contains('Could not save'))),
+      );
+    });
+  });
+
+  // Finding 8.
+  test('a hash cache of the wrong JSON shape is recomputed, not thrown', () async {
+    final d = Directory.systemTemp.createTempSync('sha_cache_test');
+    try {
+      final f = File('${d.path}/model.bin')..writeAsBytesSync([1, 2, 3]);
+      File('${f.path}.sha256.json').writeAsStringSync('null');
+      expect(await ModelFiles.sha256Of(f.path), sha256.convert([1, 2, 3]).toString());
+      File('${f.path}.sha256.json').writeAsStringSync('[1, 2]');
+      expect(await ModelFiles.sha256Of(f.path), sha256.convert([1, 2, 3]).toString());
+    } finally {
+      d.deleteSync(recursive: true);
+    }
   });
 }

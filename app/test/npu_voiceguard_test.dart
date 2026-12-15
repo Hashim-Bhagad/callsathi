@@ -1,46 +1,92 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:callsathi/platform/adapters/npu_voiceguard_engine.dart';
 import 'package:callsathi/platform/adapters/voiceguard_engine.dart' show WindowCounter;
+import 'package:callsathi/platform/model_check.dart';
 import 'package:callsathi/platform/model_download.dart';
 import 'package:callsathi/platform/model_files.dart';
+import 'package:callsathi/platform/platform_api.dart' show ModelCheckResult, ModelDownloadProgress;
+import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/testing.dart';
-import 'package:callsathi_core/trust.dart' show npuXlsrModelId;
+import 'package:callsathi_core/trust.dart' show VoiceGuardRunner, VoiceScore, npuXlsrModelId;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// SharedPreferencesAsync in memory, so the tests need no platform.
+/// [fail] holds "reads" and/or "writes" to make those calls throw.
 class _Prefs implements SharedPreferencesAsync {
   final values = <String, Object>{};
+  final fail = <String>{};
+
+  void _check(String op) {
+    if (fail.contains(op)) throw PlatformException(code: 'prefs', message: 'storage error');
+  }
 
   @override
-  Future<bool?> getBool(String key) async => values[key] as bool?;
+  Future<bool?> getBool(String key) async {
+    _check('reads');
+    return values[key] as bool?;
+  }
+
   @override
-  Future<void> setBool(String key, bool value) async => values[key] = value;
+  Future<void> setBool(String key, bool value) async {
+    _check('writes');
+    values[key] = value;
+  }
+
   @override
-  Future<int?> getInt(String key) async => values[key] as int?;
+  Future<int?> getInt(String key) async {
+    _check('reads');
+    return values[key] as int?;
+  }
+
   @override
-  Future<void> setInt(String key, int value) async => values[key] = value;
+  Future<void> setInt(String key, int value) async {
+    _check('writes');
+    values[key] = value;
+  }
+
   @override
-  Future<String?> getString(String key) async => values[key] as String?;
+  Future<String?> getString(String key) async {
+    _check('reads');
+    return values[key] as String?;
+  }
+
   @override
-  Future<void> setString(String key, String value) async => values[key] = value;
+  Future<void> setString(String key, String value) async {
+    _check('writes');
+    values[key] = value;
+  }
+
   @override
   Future<void> remove(String key) async => values.remove(key);
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-/// The Kotlin host, played over the real MethodChannel.
-class _Host {
-  _Host({this.supported = true, this.loadOk = true});
+const _build = 'vivo/iqoo16/fp:17|42';
 
-  bool supported;
-  bool loadOk;
-  bool inferError = false;
-  final String socModel = 'SM8975';
+/// The Kotlin host, played over the real MethodChannel. It reports facts;
+/// the Dart side decides support.
+class _Host {
+  _Host({this.socModel = 'SM8975'});
+
+  String socModel;
+  String maker = 'QTI';
+
+  /// `ok`, or a host code: `ort`, `busy`, `missing`, `host`.
+  String loadCode = 'ok';
+  bool loadHangs = false;
+
+  /// What the next windows do: a logit, `'nan'`, `'inf'`, `'failed'`,
+  /// `'busy'` or `'hang'`. Empty: logit 2.5.
+  final script = <Object>[];
+  int ms = 60;
   final calls = <MethodCall>[];
 
   int count(String method) => calls.where((c) => c.method == method).length;
@@ -50,18 +96,33 @@ class _Host {
     switch (call.method) {
       case 'probe':
         return {
-          'supported': supported,
-          'reason': supported ? 'ok' : 'the NPU model is built for SM8975, this chip is SM8650',
+          'sdkInt': 36,
+          'socManufacturer': maker,
           'socModel': socModel,
-          'providers': supported ? ['QNN', 'CPU'] : ['CPU'],
+          'providers': ['QNN', 'CPU'],
+          'buildKey': _build,
         };
       case 'load':
-        return loadOk
-            ? {'ok': true, 'loadMs': 288}
-            : {'ok': false, 'error': 'OrtException: Failed to create context from binary. Error code: 5000'};
+        if (loadHangs) return Completer<Object?>().future;
+        if (loadCode == 'ok') return {'ok': true, 'loadMs': 288};
+        return {'ok': false, 'code': loadCode, 'error': 'OrtException: Failed to create context from binary. 5000'};
       case 'infer':
-        if (inferError) throw PlatformException(code: 'npu_failed', message: 'SSR');
-        return {'logit': 2.5, 'ms': 60};
+        final next = script.isEmpty ? 2.5 : script.removeAt(0);
+        switch (next) {
+          case 'hang':
+            return Completer<Object?>().future;
+          case 'failed':
+            throw PlatformException(code: 'npu_failed', message: 'IllegalStateException: SSR');
+          case 'busy':
+            throw PlatformException(code: 'npu_busy', message: 'the NPU is in use by the other engine');
+          case 'nan':
+            return {'logit': double.nan, 'ms': ms};
+          case 'inf':
+            return {'logit': double.infinity, 'ms': ms};
+          case final num v:
+            return {'logit': v.toDouble(), 'ms': ms};
+        }
+        return null;
       case 'unload':
         return null;
     }
@@ -69,10 +130,35 @@ class _Host {
   }
 }
 
+/// Speech-like PCM16 that passes VoiceGuard's window gates.
+Uint8List _speech(int samples, int offset) {
+  final r = math.Random(offset);
+  final out = Int16List(samples);
+  for (var i = 0; i < samples; i++) {
+    final t = (offset + i) / 16000;
+    final v =
+        0.1 *
+        (0.6 * math.sin(2 * math.pi * 180 * t) +
+            0.3 * math.sin(2 * math.pi * 540 * t) +
+            0.2 * math.sin(2 * math.pi * 1250 * t) +
+            0.1 * (r.nextDouble() - 0.5));
+    out[i] = (v * 32767).round().clamp(-32768, 32767);
+  }
+  return Uint8List.view(out.buffer);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const channel = MethodChannel(NpuChannel.name);
+  const methodChannel = MethodChannel(NpuChannel.name);
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  // Short limits, so the hang tests finish fast.
+  const channel = NpuChannel(
+    methodChannel,
+    Duration(milliseconds: 200),
+    Duration(milliseconds: 200),
+    Duration(milliseconds: 200),
+  );
+  final key = NpuSettings.keyFor(_build);
 
   late _Prefs prefs;
   late NpuSettings settings;
@@ -82,6 +168,7 @@ void main() {
   final window = Float32List(64600);
 
   setUp(() {
+    NpuChannel.hung = false;
     prefs = _Prefs();
     settings = NpuSettings(prefs: prefs);
     dir = Directory.systemTemp.createTempSync('npu_test');
@@ -90,25 +177,36 @@ void main() {
   });
 
   tearDown(() {
-    messenger.setMockMethodCallHandler(channel, null);
+    messenger.setMockMethodCallHandler(methodChannel, null);
     dir.deleteSync(recursive: true);
   });
 
   _Host host([_Host? h]) {
     final x = h ?? _Host();
-    messenger.setMockMethodCallHandler(channel, x.handle);
+    messenger.setMockMethodCallHandler(methodChannel, x.handle);
     return x;
   }
 
-  VoiceGuardChooser chooser({bool npuOnPhone = true}) => VoiceGuardChooser(
+  VoiceGuardChooser chooser({
+    bool npuOnPhone = true,
+    Future<File?> Function()? findNpu,
+    bool recordLastWindow = true,
+  }) => VoiceGuardChooser(
     createCpu: () {
       final e = FakeVoiceGuardEngine(modelId: ModelFiles.xlsrId, defaultLogit: -3);
       cpuEngines.add(e);
       return e;
     },
-    createNpu: (f, sha) => NpuVoiceGuardEngine(modelPath: f.path, sha256: sha, prefs: prefs),
+    createNpu: (f, sha) => NpuVoiceGuardEngine(
+      modelPath: f.path,
+      sha256: sha,
+      prefs: prefs,
+      channel: channel,
+      recordLastWindow: recordLastWindow,
+    ),
+    channel: channel,
     settings: settings,
-    findNpu: () async => npuOnPhone ? npuOnnx : null,
+    findNpu: findNpu ?? () async => npuOnPhone ? npuOnnx : null,
   );
 
   group('engine choice', () {
@@ -127,51 +225,38 @@ void main() {
       expect(cpuEngines, isEmpty, reason: 'the CPU model is never loaded');
       final load = h.calls.firstWhere((c) => c.method == 'load');
       expect((load.arguments as Map)['path'], npuOnnx.path, reason: 'opened from the path, so model.bin is found');
-      final sent = h.calls.firstWhere((c) => c.method == 'infer');
-      expect((sent.arguments as Map)['window'], isA<Float32List>());
+      expect((h.calls.firstWhere((c) => c.method == 'infer').arguments as Map)['window'], isA<Float32List>());
     });
 
-    test('a failed NPU load falls back to the CPU and is remembered for that model', () async {
-      final h = host(_Host(loadOk: false));
+    test('a failed NPU load falls back to the CPU and is remembered for this model and build', () async {
+      final h = host()..loadCode = 'ort';
       final e = chooser();
       await e.load();
       expect(e.onNpu, isFalse);
       expect(e.modelId, ModelFiles.xlsrId);
-      expect(e.executionProvider, 'CPU');
       expect(e.npuError, contains('5000'));
-      expect(await settings.failureFor(ModelFiles.expectedNpuBinSha256), contains('5000'));
-      expect(h.count('load'), 1);
-
-      // The next call goes straight to the CPU: no second NPU try.
+      expect(e.npuFailureRemembered, isTrue);
+      expect(await settings.failureFor(key), contains('5000'));
       await e.unload();
       final next = chooser();
       await next.load();
       expect(next.onNpu, isFalse);
       expect(next.npuWanted, isFalse);
-      expect(h.count('load'), 1);
-      expect((await NpuPlan.decide(settings: settings)).wanted, isFalse);
-    });
-
-    test('a different model hash gets a new try', () async {
-      host();
-      await settings.rememberFailure('0' * 64, 'old build failed');
-      final e = chooser();
-      await e.load();
-      expect(e.onNpu, isTrue);
+      expect(h.count('load'), 1, reason: 'no second NPU try on the same build');
     });
 
     test('an unsupported phone behaves as before: CPU, no NPU load', () async {
-      final h = host(_Host(supported: false));
+      final h = host(_Host(socModel: 'SM8650'));
       final e = chooser();
       await e.load();
       expect(e.onNpu, isFalse);
       expect(e.modelId, ModelFiles.xlsrId);
       expect(e.npuSkipReason, contains('SM8975'));
       expect(h.count('load'), 0);
-      expect(await settings.failureFor(ModelFiles.expectedNpuBinSha256), isNull);
+      expect(await settings.stored(), isNull);
     });
 
-    test('no NPU host at all (emulator build, older APK) reads as unsupported', () async {
+    test('no NPU host at all (older APK) reads as unsupported', () async {
       final e = chooser();
       await e.load();
       expect(e.onNpu, isFalse);
@@ -191,29 +276,8 @@ void main() {
       final h = host();
       final e = chooser(npuOnPhone: false);
       await e.load();
-      expect(e.onNpu, isFalse);
       expect(e.npuSkipReason, 'the NPU model is not on the phone');
       expect(h.count('load'), 0);
-    });
-
-    test('a failed NPU window hands the rest of the call to the CPU', () async {
-      final h = host();
-      final e = chooser();
-      await e.load();
-      h.inferError = true;
-      await expectLater(e.infer(window), throwsA(isA<PlatformException>()));
-      expect(e.onNpu, isFalse);
-      expect(e.modelId, ModelFiles.xlsrId);
-      expect(await e.infer(window), -3);
-      expect(h.count('unload'), 1);
-      expect(await settings.failureFor(ModelFiles.expectedNpuBinSha256), isNotNull);
-    });
-
-    test('Debug "any Snapdragon" reaches the probe', () async {
-      final h = host();
-      await settings.setAnySnapdragon(true);
-      await NpuPlan.decide(settings: settings);
-      expect((h.calls.single.arguments as Map)['anySnapdragon'], isTrue);
     });
 
     test('NPU windows are counted for the On-phone AI screen, with the last window', () async {
@@ -232,20 +296,340 @@ void main() {
     });
   });
 
+  // Finding 1: the failed window must be scored, not thrown.
+  group('mid-call fallback', () {
+    test('a failed NPU window is scored on the CPU and the CPU keeps the call', () async {
+      final h = host()..script.add('failed');
+      final e = chooser();
+      await e.load();
+      expect(await e.infer(window), -3, reason: 'the same window, scored on the CPU');
+      expect(e.onNpu, isFalse);
+      expect(e.modelId, ModelFiles.xlsrId);
+      expect(await e.infer(window), -3);
+      expect(h.count('unload'), 1);
+      expect(await settings.failureFor(key), contains('SSR'), reason: 'the code and message are kept');
+    });
+
+    test('through VoiceGuardRunner, VoiceGuard keeps scoring after the NPU fails', () async {
+      final h = host()..script.addAll([2.5, 'failed']);
+      final clock = FakeClock();
+      final VoiceGuardEngine e = chooser();
+      final runner = VoiceGuardRunner(engine: e, clock: clock);
+      final scores = <VoiceScore>[];
+      runner.scores.listen(scores.add);
+      expect(await runner.onRinging(), isTrue);
+      runner.startCall(outgoing: false);
+      runner.setSpeakerOn(true);
+      for (var i = 0; i < 100; i++) {
+        clock.advance(const Duration(milliseconds: 100));
+        runner.addPcm(_speech(1600, i * 1600));
+        await pumpEventQueue(times: 5);
+      }
+      expect(runner.available, isTrue, reason: 'the old code rethrew, and the runner gave up for the call');
+      expect(scores.length, greaterThanOrEqualTo(3));
+      expect(scores.first.modelId, ModelFiles.npuId);
+      expect(scores.skip(1).every((s) => s.modelId == ModelFiles.xlsrId), isTrue);
+      expect(h.count('infer'), 2, reason: 'nothing more is sent to the NPU');
+      await runner.dispose();
+    });
+
+    test('a window over 4 s after the warm-up moves the rest to the CPU', () async {
+      final h = host();
+      final e = chooser();
+      await e.load();
+      expect(await e.infer(window), 2.5); // warm-up
+      h.ms = 4500;
+      expect(await e.infer(window), 2.5, reason: 'the slow score still counts');
+      expect(e.onNpu, isFalse);
+      expect(await settings.failureFor(key), contains('4500 ms'));
+    });
+  });
+
+  // Finding 3.
+  group('timeouts', () {
+    test('a hung window falls to the CPU without waiting on the blocked host', () async {
+      final h = host()..script.add('hang');
+      final e = chooser();
+      await e.load();
+      expect(await e.infer(window), -3);
+      expect(e.onNpu, isFalse);
+      expect(NpuChannel.hung, isTrue);
+      expect(h.count('unload'), 0, reason: 'unload would queue behind the hung call');
+      expect(await settings.failureFor(key), contains('took over'));
+    });
+
+    test('a hung load falls to the CPU, and later loads in this process skip the NPU at once', () async {
+      final h = host()..loadHangs = true;
+      final e = chooser();
+      await e.load();
+      expect(e.onNpu, isFalse);
+      expect(e.modelId, ModelFiles.xlsrId);
+      await settings.clearFailure();
+      final next = chooser();
+      await next.load();
+      expect(next.onNpu, isFalse);
+      expect(h.count('load'), 1);
+    });
+
+    test('a probe that does not answer reads as unsupported', () async {
+      messenger.setMockMethodCallHandler(methodChannel, (c) => Completer<Object?>().future);
+      expect((await NpuPlan.decide(channel: channel, settings: settings)).wanted, isFalse);
+    });
+  });
+
+  // Finding 4.
+  group('what is remembered', () {
+    test('a busy NPU (the other engine holds it) uses the CPU and is not remembered', () async {
+      host().loadCode = 'busy';
+      final e = chooser();
+      await e.load();
+      expect(e.onNpu, isFalse);
+      expect(e.npuFailureRemembered, isFalse);
+      expect(await settings.stored(), isNull);
+    });
+
+    test('missing files and host errors are not remembered', () async {
+      for (final code in ['missing', 'host']) {
+        host().loadCode = code;
+        final e = chooser();
+        await e.load();
+        expect(e.onNpu, isFalse, reason: code);
+        expect(await settings.stored(), isNull, reason: code);
+      }
+    });
+
+    test('a busy window uses the CPU and is not remembered', () async {
+      host().script.add('busy');
+      final e = chooser();
+      await e.load();
+      expect(await e.infer(window), -3);
+      expect(await settings.stored(), isNull);
+    });
+
+    test('a storage error while counting never fails the window or blocks the NPU', () async {
+      host();
+      final e = chooser();
+      await e.load();
+      prefs.fail.add('writes');
+      for (var i = 0; i < 12; i++) {
+        expect(await e.infer(window), 2.5);
+      }
+      expect(e.onNpu, isTrue);
+      prefs.fail.remove('writes');
+      expect(await settings.stored(), isNull);
+    });
+
+    test('a new app or system build gets a new try', () async {
+      host();
+      await settings.rememberFailure(NpuSettings.keyFor('older/build|41'), 'failed on the old build');
+      final e = chooser();
+      await e.load();
+      expect(e.onNpu, isTrue);
+    });
+
+    test('a record from before the build key gets a new try', () async {
+      host();
+      prefs.values[NpuSettings.failedKey] = '{"sha256":"${ModelFiles.expectedNpuBinSha256}","error":"old","at":1}';
+      final e = chooser();
+      await e.load();
+      expect(e.onNpu, isTrue);
+    });
+
+    test('the key holds both model hashes and the build', () {
+      expect(key, contains(ModelFiles.expectedNpuBinSha256));
+      expect(key, contains(ModelFiles.expectedNpuOnnxSha256));
+      expect(key, endsWith(_build));
+    });
+  });
+
+  // Finding 5.
+  group('support rule', () {
+    Map<String, Object?> facts({String maker = 'QTI', String soc = 'SM8975', int sdk = 36}) => {
+      'sdkInt': sdk,
+      'socManufacturer': maker,
+      'socModel': soc,
+      'providers': ['QNN', 'CPU'],
+    };
+
+    test('manufacturer without case, chip by prefix', () {
+      for (final maker in ['QTI', 'qti', 'Qualcomm', ' QUALCOMM ']) {
+        expect(NpuProbe.fromFacts(facts(maker: maker)).supported, isTrue, reason: maker);
+      }
+      for (final soc in ['SM8975', 'SM8975P', 'sm8975-ab', 'SM8975-AC']) {
+        expect(NpuProbe.fromFacts(facts(soc: soc)).supported, isTrue, reason: soc);
+      }
+    });
+
+    test('other chips, makers, old Android and no QNN are not supported', () {
+      expect(NpuProbe.fromFacts(facts(soc: 'SM8650')).supported, isFalse);
+      expect(NpuProbe.fromFacts(facts(soc: 'SM8650'), anySnapdragon: true).supported, isTrue);
+      expect(NpuProbe.fromFacts(facts(maker: 'Samsung', soc: 's5e9945'), anySnapdragon: true).supported, isFalse);
+      expect(NpuProbe.fromFacts(facts(sdk: 30)).supported, isFalse);
+      expect(
+        NpuProbe.fromFacts({
+          ...facts(),
+          'providers': ['CPU'],
+        }).supported,
+        isFalse,
+      );
+    });
+
+    test('Debug "any Snapdragon" applies on the Dart side', () async {
+      host(_Host(socModel: 'SM8650'));
+      expect((await NpuPlan.decide(channel: channel, settings: settings)).wanted, isFalse);
+      await settings.setAnySnapdragon(true);
+      expect((await NpuPlan.decide(channel: channel, settings: settings)).wanted, isTrue);
+    });
+  });
+
+  // Finding 8.
+  group('a failing check never costs VoiceGuard', () {
+    test('an unreadable model folder falls to the CPU', () async {
+      host();
+      final e = chooser(findNpu: () async => throw const FileSystemException('gone', '/models'));
+      await e.load();
+      expect(e.isLoaded, isTrue);
+      expect(e.modelId, ModelFiles.xlsrId);
+      expect(await settings.stored(), isNull);
+    });
+
+    test('unreadable preferences fall to the CPU', () async {
+      host();
+      prefs.fail.add('reads');
+      final e = chooser();
+      await e.load();
+      expect(e.isLoaded, isTrue);
+      expect(e.modelId, ModelFiles.xlsrId);
+    });
+  });
+
+  // Finding 9.
+  test('a non-finite NPU score is never returned: the CPU scores that window', () async {
+    for (final bad in ['nan', 'inf']) {
+      host().script.add(bad);
+      final e = chooser();
+      await e.load();
+      final logit = await e.infer(window);
+      expect(logit, -3, reason: bad);
+      expect(logit.isFinite, isTrue);
+      expect(await settings.failureFor(key), contains('finite'));
+      await settings.clearFailure();
+    }
+  });
+
+  // Finding 11.
+  group('On-phone AI facts', () {
+    test('the model check does not write "Last window"', () async {
+      host();
+      final e = chooser(recordLastWindow: false);
+      await e.load();
+      await e.infer(window);
+      await e.unload();
+      expect(await WindowCounter.lastWindow(prefs: prefs), isNull);
+      expect(await WindowCounter.windowsToday(prefs: prefs), 1);
+    });
+
+    test("a newer call window from another model hides the check's time, hash and note", () {
+      final f = mergeOnPhoneAiFacts(
+        last: {
+          'modelId': ModelFiles.aasistId,
+          'provider': 'CPU',
+          'ms': 42,
+          'sha256': 'abc',
+          'xlsrTooSlowMs': 5210,
+          'at': 1,
+        },
+        window: {'modelId': ModelFiles.npuId, 'provider': 'QNN_HTP', 'ms': 61, 'at': 2},
+      );
+      expect(f.modelId, ModelFiles.npuId);
+      expect(f.executionProvider, 'QNN_HTP');
+      expect(f.msPerWindow, 61);
+      expect(f.sha256, isNull);
+      expect(f.xlsrTooSlowMs, isNull);
+      expect(f.lastWindowMs, 61);
+    });
+
+    test('a newer window from the same model keeps the check facts', () {
+      final f = mergeOnPhoneAiFacts(
+        last: {'modelId': ModelFiles.npuId, 'provider': 'QNN_HTP', 'ms': 63, 'sha256': 'abc', 'at': 1},
+        window: {'modelId': ModelFiles.npuId, 'provider': 'QNN_HTP', 'ms': 58, 'at': 2},
+      );
+      expect(f.msPerWindow, 63);
+      expect(f.sha256, 'abc');
+      expect(f.lastWindowMs, 58);
+    });
+  });
+
+  // Findings 1 and 6, in the model check.
+  group('model check', () {
+    final fetches = <({bool npu, bool mobile})>[];
+    Object? int8Error;
+    setUp(() {
+      fetches.clear();
+      int8Error = null;
+    });
+
+    Future<void> fetch({
+      required bool npu,
+      required bool allowMobileData,
+      void Function(ModelDownloadProgress)? onProgress,
+    }) async {
+      fetches.add((npu: npu, mobile: allowMobileData));
+      if (!npu && int8Error != null) throw int8Error!;
+    }
+
+    Future<ModelCheckResult> run({required bool mobile}) async {
+      final r = await runVoiceModelCheck(
+        plan: () => NpuPlan.decide(channel: channel, settings: settings),
+        fetch: fetch,
+        createEngine: chooser,
+        allowMobileData: mobile,
+      );
+      return r;
+    }
+
+    test('an NPU load failure fetches int8 on Wi-Fi only, even after the User allowed mobile data', () async {
+      host().loadCode = 'ort';
+      int8Error = const ModelDownloadNeedsWifi();
+      final r = await run(mobile: true);
+      expect(fetches, [(npu: true, mobile: true), (npu: false, mobile: false)]);
+      expect(r.downloadNeedsWifi, isTrue, reason: 'the User is asked again');
+      expect(r.downloadMegabytes, 356, reason: 'with the int8 size');
+      expect(r.error, isNull);
+    });
+
+    test('an NPU window failure during the check still passes, on the CPU', () async {
+      host().script.add('failed');
+      final r = await run(mobile: false);
+      expect(r.error, isNull, reason: 'the old code reported "Model check failed"');
+      expect(r.modelId, ModelFiles.xlsrId);
+      expect(fetches.last, (npu: false, mobile: false), reason: 'int8 is fetched for the CPU');
+    });
+
+    test('a check on the NPU fetches only the NPU model', () async {
+      host();
+      final r = await run(mobile: false);
+      expect(r.modelId, ModelFiles.npuId);
+      expect(r.executionProvider, 'QNN_HTP');
+      expect(fetches, [(npu: true, mobile: false)]);
+      expect(r.downloadMegabytes, 645);
+    });
+  });
+
   group('download choice', () {
     test('a supported phone downloads the NPU model instead of int8, and shows its size', () async {
       host();
-      expect((await NpuPlan.decide(settings: settings)).wanted, isTrue);
+      expect((await NpuPlan.decide(channel: channel, settings: settings)).wanted, isTrue);
       expect(ModelDownload.megabytesFor(npu: true), 645);
       expect(ModelDownload.megabytesFor(npu: false), 356);
     });
 
     test('an unsupported phone, or the switch off, downloads int8', () async {
-      host(_Host(supported: false));
-      expect((await NpuPlan.decide(settings: settings)).wanted, isFalse);
+      host(_Host(socModel: 'SM8650'));
+      expect((await NpuPlan.decide(channel: channel, settings: settings)).wanted, isFalse);
       host();
       await settings.setUseNpu(false);
-      expect((await NpuPlan.decide(settings: settings)).wanted, isFalse);
+      expect((await NpuPlan.decide(channel: channel, settings: settings)).wanted, isFalse);
     });
 
     test('the NPU model is pinned to a commit and both hashes', () {

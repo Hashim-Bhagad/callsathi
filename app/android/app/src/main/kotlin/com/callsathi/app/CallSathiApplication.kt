@@ -25,6 +25,10 @@ class CallSathiApplication : Application() {
             android.system.Os.setenv("ORT_DISABLE_TELEMETRY", "1", true)
         } catch (_: Exception) {
         }
+        // The DSP finds libQnnHtpV85Skel.so through this. Set here, once, on
+        // the main thread, before any worker thread or ORT call reads the
+        // environment (setenv is not safe against concurrent getenv).
+        VoiceGuardNpu.setDspPath(this)
         FlutterForegroundTaskPlugin.addTaskLifecycleListener(object : FlutterForegroundTaskLifecycleListener {
             private var messenger: BinaryMessenger? = null
 

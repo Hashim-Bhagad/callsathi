@@ -190,6 +190,26 @@ void main() {
     expect(find.descendant(of: mobile, matching: find.text('Use mobile data (645 MB)')), findsOneWidget);
   });
 
+  testWidgets('When the NPU model waits but int8 is on the phone, the copy names that model, not AASIST-L', (
+    tester,
+  ) async {
+    final api = _DownloadingApi(
+      const ModelCheckResult(
+        modelId: 'xlsr-aasist-indic-v0.1-int8',
+        executionProvider: 'CPU',
+        msPerWindow: 280,
+        downloadNeedsWifi: true,
+        downloadMegabytes: 645,
+      ),
+    )..finish.complete();
+    await pumpApp(tester, onboarded: false, platform: api);
+    await _toModelStep(tester);
+    await tester.tap(find.text('Run model check'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('this check used the model already on the phone'), findsOneWidget);
+    expect(find.textContaining('AASIST-L'), findsNothing);
+  });
+
   testWidgets('Model check on the NPU says so', (tester) async {
     final api = _DownloadingApi(
       const ModelCheckResult(modelId: 'xlsr-aasist-indic-v0.1-fp16-npu', executionProvider: 'QNN_HTP', msPerWindow: 64),

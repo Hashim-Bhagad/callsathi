@@ -315,6 +315,19 @@ void main() {
       expect(mixed[1]!.windows.map((w) => w.kind), [WindowKind.npu, WindowKind.int8]);
     });
 
+    test('a window with no model of its own takes the call model (older exports)', () {
+      final old = parseTrustCsv(
+        csvOf([
+          Row(1, appNpuId, 2000, 'voice', 'human', {'logit': -1.0}),
+          Row(2, xlsr, 2000, 'voice', 'human', {'logit': -1.0}),
+          Row(3, '', 2000, 'voice', 'human', {'logit': -1.0}),
+        ]),
+      );
+      expect(old[1]!.windows.single.kind, WindowKind.npu);
+      expect(old[2]!.windows.single.kind, WindowKind.int8);
+      expect(old[3]!.windows.single.modelId, isNull);
+    });
+
     test('an int8-only CSV has no NPU group', () {
       final only = calibrate(
         parseTrustCsv(csvOf([for (var id = 1; id <= 10; id++) ...rows(id, xlsr, int8Genuine)])),

@@ -8,7 +8,7 @@ library;
 
 export 'src/trust/audio.dart';
 // The threshold fit's CSV reader, so the app can test its export against it.
-export 'src/trust/calibration.dart' show CalCall, CalWindow, parseTrustCsv;
+export 'src/trust/calibration.dart' show CalCall, CalWindow, WindowKind, parseTrustCsv;
 export 'src/trust/chips.dart';
 export 'src/trust/confirm.dart';
 export 'src/trust/emergency.dart';

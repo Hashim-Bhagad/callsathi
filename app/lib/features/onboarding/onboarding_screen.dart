@@ -973,7 +973,7 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
                 if (r.downloadError != null) ...[
                   const SizedBox(height: Space.sm),
                   Text(
-                    'The voice model download failed, so this check used the smaller built-in model (AASIST-L). '
+                    'The voice model download failed, so this check used ${_usedModel(r)}. '
                     'Tap Run again to try the download again.',
                     key: const Key('modelDownloadFailed'),
                     style: Theme.of(context).textTheme.bodySmall,
@@ -983,7 +983,7 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
                   const SizedBox(height: Space.sm),
                   Text(
                     'The full voice model is ${r.downloadMegabytes} MB, so it downloads on Wi-Fi. '
-                    'Until then, this check used the smaller built-in model (AASIST-L). '
+                    'Until then, this check used ${_usedModel(r)}. '
                     'Connect to Wi-Fi and tap Run again, or use mobile data now.',
                     key: const Key('modelNeedsWifi'),
                     style: Theme.of(context).textTheme.bodySmall,
@@ -1006,6 +1006,12 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
     );
   }
 }
+
+/// The model a check ran on while the download waited or failed: AASIST-L,
+/// or (say on a phone that already had int8 while the NPU model waited) the
+/// model that was on the phone.
+String _usedModel(ModelCheckResult r) =>
+    r.modelId == 'aasist-l-indic-v0.1' ? 'the smaller built-in model (AASIST-L)' : 'the model already on the phone';
 
 /// "Downloading the voice model: 120 of 356 MB", in whole megabytes.
 String _downloadLabel(ModelDownloadProgress p) {

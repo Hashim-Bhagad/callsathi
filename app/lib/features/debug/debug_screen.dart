@@ -414,12 +414,17 @@ class _MistakesCard extends StatelessWidget {
   }
 }
 
-/// Debug: the NPU switches. Read by the Guard at each call's model load.
+/// Debug: the NPU switches and the remembered NPU failure. The Guard reads
+/// them at each model load. A model loaded in the last 30 s stays loaded
+/// until it unloads, so a change applies from the next load.
 class NpuDebugCard extends StatefulWidget {
-  const NpuDebugCard({super.key, this.settings, this.channel = const NpuChannel()});
+  const NpuDebugCard({super.key, this.settings, this.channel = const NpuChannel(), this.onChanged});
 
   final NpuSettings? settings;
   final NpuChannel channel;
+
+  /// Tells the Guard; defaults to [GuardService.settingsChanged].
+  final void Function()? onChanged;
 
   @override
   State<NpuDebugCard> createState() => _NpuDebugCardState();
@@ -430,6 +435,7 @@ class _NpuDebugCardState extends State<NpuDebugCard> {
   bool? _useNpu;
   bool? _any;
   NpuProbe? _probe;
+  NpuFailureRecord? _failure;
 
   @override
   void initState() {
@@ -442,8 +448,9 @@ class _NpuDebugCardState extends State<NpuDebugCard> {
       final settings = _settings ??= widget.settings ?? NpuSettings();
       final use = await settings.useNpu();
       final any = await settings.anySnapdragon();
+      final failure = await settings.stored();
       final probe = await widget.channel.probe(anySnapdragon: any);
-      if (mounted) setState(() => (_useNpu = use, _any = any, _probe = probe));
+      if (mounted) setState(() => (_useNpu = use, _any = any, _probe = probe, _failure = failure));
     } on Object {
       // No preferences store (tests): show the switches as unavailable.
       if (mounted) setState(() => _probe = NpuProbe.unavailable);
@@ -456,7 +463,7 @@ class _NpuDebugCardState extends State<NpuDebugCard> {
     await write(settings);
     // A new choice gets a new try, so clear a remembered failure.
     await settings.clearFailure();
-    GuardService.settingsChanged();
+    (widget.onChanged ?? GuardService.settingsChanged)();
     await _read();
   }
 
@@ -464,8 +471,12 @@ class _NpuDebugCardState extends State<NpuDebugCard> {
   Widget build(BuildContext context) {
     final probe = _probe;
     final soc = probe?.socModel ?? 'not reported';
+    final failure = _failure;
+    final t = Theme.of(context).textTheme;
+    final thisBuild = failure != null && probe != null && failure.key == NpuSettings.keyFor(probe.buildKey);
     return SectionCard(
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SwitchListTile(
             key: const Key('npuSwitch'),
@@ -488,6 +499,34 @@ class _NpuDebugCardState extends State<NpuDebugCard> {
             ),
             value: _any ?? false,
             onChanged: _any == null ? null : (v) => _set((s) => s.setAnySnapdragon(v)),
+          ),
+          if (failure != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              thisBuild
+                  ? 'The NPU failed on this phone, so VoiceGuard uses the CPU:'
+                  : 'The NPU failed on an earlier app or system build. This build will try it again:',
+              key: const Key('npuFailureTitle'),
+              style: t.bodyMedium,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              failure.error,
+              key: const Key('npuFailureError'),
+              style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton(
+              key: const Key('npuTryAgain'),
+              onPressed: () => _set((_) async {}),
+              child: const Text('Try the NPU again'),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Text(
+            'Changes apply from the next model load. The model stays loaded for 30 s after a call.',
+            key: const Key('npuAppliesNote'),
+            style: t.bodySmall,
           ),
         ],
       ),

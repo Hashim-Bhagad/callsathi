@@ -153,6 +153,10 @@ abstract final class ModelFiles {
         if (j['stamp'] == stamp && j['sha256'] is String) return j['sha256'] as String;
       } on FormatException {
         // Recompute below.
+      } on TypeError {
+        // Valid JSON of the wrong shape (null, a list): recompute below.
+      } on FileSystemException {
+        // Unreadable cache: recompute below.
       }
     }
     final hex = await Isolate.run(() async {

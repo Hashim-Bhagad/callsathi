@@ -2,12 +2,13 @@ package com.callsathi.app.voiceguard
 
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
-import ai.onnxruntime.OrtProvider
 import ai.onnxruntime.OrtSession
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.StatFs
 import android.os.SystemClock
 import android.system.Os
 import android.util.Log
@@ -33,149 +34,235 @@ import java.util.concurrent.Executors
  * - the manifest declares libcdsprpc.so with <uses-native-library>;
  * - the APK keeps native libraries extracted (jniLibs.useLegacyPackaging), so
  *   libQnnHtpV85Skel.so is a real file in nativeLibraryDir;
- * - ADSP_LIBRARY_PATH starts with nativeLibraryDir, set before the first
- *   session, so the DSP loader finds the skel there.
+ * - ADSP_LIBRARY_PATH starts with nativeLibraryDir. [setDspPath] sets it once
+ *   in Application.onCreate, on the main thread, before any other thread
+ *   or ORT call can read the environment.
  *
- * Every call answers on the main thread; every failure is an error result,
- * never a crash of the Guard or a call. Inference runs on one background
- * thread per Flutter engine.
+ * One session for the whole process: the app engine (model check) and the
+ * Guard engine (calls) share one worker thread and one session. While one
+ * engine holds the session, a load from the other answers code "busy", so
+ * the 645 MB context binary is never in memory twice.
+ *
+ * `probe` reports facts only (chip, Android version, providers, build); the
+ * Dart side decides whether the phone is supported, so that rule has tests.
+ *
+ * Every call answers on the main thread; every failure is an error result
+ * or a channel error, never a crash of the Guard or a call.
  */
-class VoiceGuardNpu private constructor(private val context: Context) {
+object VoiceGuardNpu {
+    const val CHANNEL = "callsathi/voiceguard_npu"
+    private const val TAG = "VoiceGuardNpu"
+    private const val WINDOW_SAMPLES = 64600
 
+    /**
+     * HTP clock vote. A window comes every 2 s (10 s once the voice has
+     * settled) and AI Hub measured 60 ms a window at its default vote, so
+     * the NPU idles over 95% of the time even when slower. A power saver
+     * vote lets DCVS keep clocks low and the DSP sleep between windows, for
+     * battery and heat (the hackathon tracker scores both), at some cost in
+     * latency that the 2 s stride absorbs. "burst" pins the clocks high and
+     * keeps the DSP awake: right for a benchmark, wrong for a 10-minute call.
+     * The Dart side switches to the CPU if a window takes over 4 s.
+     * [verify on device: ms per window]
+     */
+    private const val PERFORMANCE_MODE = "power_saver"
+
+    private const val VENDOR_DSP_PATHS =
+        "/odm/lib/rfsa/adsp;/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/dsp"
+
+    /** Loads and windows. One thread, so a hung DSP call blocks only this. */
     private val worker: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "VoiceGuardNpu").apply { isDaemon = true }
     }
+
+    /** Probe and free space, so they still answer while [worker] is busy. */
+    private val quick: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "VoiceGuardNpuProbe").apply { isDaemon = true }
+    }
+
     private val main = Handler(Looper.getMainLooper())
+
+    // Read and written on [worker] only.
     private var session: OrtSession? = null
     private var inputName: String? = null
+    private var owner: BinaryMessenger? = null
 
-    private fun handle(method: String, args: Map<*, *>?, result: MethodChannel.Result) {
-        when (method) {
-            "probe" -> run(result) { probe(args?.get("anySnapdragon") == true) }
-            "load" -> {
-                val path = args?.get("path") as? String
-                if (path == null) {
-                    result.success(mapOf("ok" to false, "error" to "no path"))
-                    return
-                }
-                run(result) { load(path) }
-            }
-            "infer" -> {
-                val window = args?.get("window") as? FloatArray
-                if (window == null || window.size != WINDOW_SAMPLES) {
-                    result.error("bad_window", "window must be $WINDOW_SAMPLES floats", null)
-                    return
-                }
-                runOrError(result) { infer(window) }
-            }
-            "unload" -> run(result) {
-                close()
-                null
-            }
-            else -> result.notImplemented()
-        }
-    }
-
-    /** Runs [block] on the worker; a throw becomes `{ok: false, error}`. */
-    private fun run(result: MethodChannel.Result, block: () -> Any?) {
-        submit(result) {
-            try {
-                val v = block()
-                main.post { result.success(v) }
-            } catch (t: Throwable) {
-                main.post { result.success(mapOf("ok" to false, "supported" to false, "error" to describe(t), "reason" to describe(t))) }
-            }
-        }
-    }
-
-    /** Runs [block] on the worker; a throw becomes a channel error. */
-    private fun runOrError(result: MethodChannel.Result, block: () -> Any?) {
-        submit(result) {
-            try {
-                val v = block()
-                main.post { result.success(v) }
-            } catch (t: Throwable) {
-                main.post { result.error("npu_failed", describe(t), null) }
-            }
-        }
-    }
-
-    private fun submit(result: MethodChannel.Result, task: () -> Unit) {
+    /** Call once from Application.onCreate, on the main thread. */
+    fun setDspPath(context: Context) {
         try {
-            worker.execute(task)
+            val dir = context.applicationInfo.nativeLibraryDir
+            Os.setenv("ADSP_LIBRARY_PATH", "$dir;$VENDOR_DSP_PATHS", true)
+        } catch (t: Throwable) {
+            Log.w(TAG, "could not set ADSP_LIBRARY_PATH: ${t.javaClass.simpleName}")
+        }
+    }
+
+    fun attach(context: Context, messenger: BinaryMessenger) {
+        val app = context.applicationContext
+        MethodChannel(messenger, CHANNEL).setMethodCallHandler { call, result ->
+            val args = call.arguments as? Map<*, *>
+            when (call.method) {
+                "probe" -> onThread(quick, result) { probe(app) }
+                "freeBytes" -> {
+                    val path = args?.get("path") as? String ?: app.filesDir.path
+                    onThread(quick, result) { StatFs(path).availableBytes }
+                }
+                "load" -> {
+                    val path = args?.get("path") as? String
+                    if (path == null) {
+                        result.success(mapOf("ok" to false, "code" to "missing", "error" to "no path"))
+                    } else {
+                        onThread(worker, result) { load(path, messenger) }
+                    }
+                }
+                "infer" -> {
+                    val window = args?.get("window") as? FloatArray
+                    if (window == null || window.size != WINDOW_SAMPLES) {
+                        result.error("bad_window", "window must be $WINDOW_SAMPLES floats", null)
+                    } else {
+                        onThreadOrError(result) { infer(window, messenger) }
+                    }
+                }
+                "unload" -> onThread(worker, result) {
+                    if (owner === messenger) close()
+                    null
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    fun detach(messenger: BinaryMessenger) {
+        MethodChannel(messenger, CHANNEL).setMethodCallHandler(null)
+        try {
+            worker.execute { if (owner === messenger) close() }
+        } catch (t: Throwable) {
+            Log.w(TAG, "detach: ${t.javaClass.simpleName}")
+        }
+    }
+
+    /** Runs [block] on [executor]; a throw becomes `{ok: false, code: "host", error}`. */
+    private fun onThread(executor: ExecutorService, result: MethodChannel.Result, block: () -> Any?) {
+        try {
+            executor.execute {
+                try {
+                    val v = block()
+                    main.post { result.success(v) }
+                } catch (t: Throwable) {
+                    main.post { result.success(mapOf("ok" to false, "code" to "host", "error" to describe(t))) }
+                }
+            }
         } catch (t: Throwable) {
             result.error("npu_busy", describe(t), null)
         }
     }
 
-    private fun probe(anySnapdragon: Boolean): Map<String, Any?> {
-        val maker = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MANUFACTURER else null
-        val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else null
+    /** Runs [block] on [worker]; a throw becomes channel error npu_failed. */
+    private fun onThreadOrError(result: MethodChannel.Result, block: () -> Any?) {
+        try {
+            worker.execute {
+                try {
+                    val v = block()
+                    main.post { result.success(v) }
+                } catch (e: BusyException) {
+                    main.post { result.error("npu_busy", e.message, null) }
+                } catch (t: Throwable) {
+                    main.post { result.error("npu_failed", describe(t), null) }
+                }
+            }
+        } catch (t: Throwable) {
+            result.error("npu_busy", describe(t), null)
+        }
+    }
+
+    private class BusyException(message: String) : Exception(message)
+
+    private fun probe(context: Context): Map<String, Any?> {
+        val sdk = Build.VERSION.SDK_INT
+        val maker = if (sdk >= Build.VERSION_CODES.S) Build.SOC_MANUFACTURER else null
+        val soc = if (sdk >= Build.VERSION_CODES.S) Build.SOC_MODEL else null
         val providers = try {
             OrtEnvironment.getAvailableProviders().map { it.name }
         } catch (t: Throwable) {
             emptyList()
         }
-        val reason = when {
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.S -> "Android is older than 12"
-            maker != "QTI" -> "the chip is not a Snapdragon ($maker)"
-            !anySnapdragon && soc != TARGET_SOC -> "the NPU model is built for $TARGET_SOC, this chip is $soc"
-            OrtProvider.QNN.name !in providers -> "this build has no QNN runtime"
-            else -> null
+        // minSdk is 29, so longVersionCode (API 28) is always there.
+        val version = try {
+            context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+        } catch (e: PackageManager.NameNotFoundException) {
+            0L
         }
         return mapOf(
-            "supported" to (reason == null),
-            "reason" to (reason ?: "ok"),
+            "sdkInt" to sdk,
             "socManufacturer" to maker,
             "socModel" to soc,
             "providers" to providers,
+            // A new app build or a system update gets a new try after a failure.
+            "buildKey" to "${Build.FINGERPRINT}|$version",
         )
     }
 
-    private fun load(path: String): Map<String, Any?> {
+    private fun load(path: String, messenger: BinaryMessenger): Map<String, Any?> {
+        if (session != null && owner !== messenger) {
+            return mapOf("ok" to false, "code" to "busy", "error" to "the NPU is in use by the other engine")
+        }
         close()
         val file = File(path)
-        if (!file.isFile) return mapOf("ok" to false, "error" to "model.onnx is missing")
-        if (!File(file.parentFile, "model.bin").isFile) return mapOf("ok" to false, "error" to "model.bin is missing")
-        setDspPath()
-        val start = SystemClock.elapsedRealtime()
-        val env = OrtEnvironment.getEnvironment()
-        try {
-            // ORT 1.29's Android AAR sends usage telemetry by default.
-            env.setTelemetry(false)
-        } catch (t: Throwable) {
-            Log.w(TAG, "could not turn off ORT telemetry: ${t.javaClass.simpleName}")
+        if (!file.isFile) return mapOf("ok" to false, "code" to "missing", "error" to "model.onnx is missing")
+        if (!File(file.parentFile, "model.bin").isFile) {
+            return mapOf("ok" to false, "code" to "missing", "error" to "model.bin is missing")
         }
-        val opts = OrtSession.SessionOptions()
+        val start = SystemClock.elapsedRealtime()
         try {
-            opts.addQnn(
-                mapOf(
-                    "backend_path" to "libQnnHtp.so",
-                    "htp_performance_mode" to PERFORMANCE_MODE,
-                ),
-            )
-            // A graph the NPU does not take fails here instead of running on the CPU.
-            opts.addConfigEntry("session.disable_cpu_ep_fallback", "1")
-            val s = env.createSession(path, opts)
-            session = s
-            inputName = s.inputNames.first()
-        } finally {
-            opts.close()
+            val env = OrtEnvironment.getEnvironment()
+            try {
+                // ORT 1.29's Android AAR sends usage telemetry by default.
+                env.setTelemetry(false)
+            } catch (t: Throwable) {
+                Log.w(TAG, "could not turn off ORT telemetry: ${t.javaClass.simpleName}")
+            }
+            val opts = OrtSession.SessionOptions()
+            try {
+                opts.addQnn(mapOf("backend_path" to "libQnnHtp.so", "htp_performance_mode" to PERFORMANCE_MODE))
+                // A graph the NPU does not take fails here instead of running on the CPU.
+                opts.addConfigEntry("session.disable_cpu_ep_fallback", "1")
+                val s = env.createSession(path, opts)
+                val name = try {
+                    s.inputNames.first()
+                } catch (t: Throwable) {
+                    s.close()
+                    throw t
+                }
+                session = s
+                inputName = name
+                owner = messenger
+            } finally {
+                opts.close()
+            }
+        } catch (t: Throwable) {
+            // ORT and QNN failures (and a missing QNN library): the Dart side
+            // remembers these for this model and build.
+            return mapOf("ok" to false, "code" to "ort", "error" to describe(t))
         }
         val ms = SystemClock.elapsedRealtime() - start
         Log.i(TAG, "loaded on QNN HTP ($PERFORMANCE_MODE) in $ms ms")
         return mapOf("ok" to true, "loadMs" to ms)
     }
 
-    private fun infer(window: FloatArray): Map<String, Any?> {
-        val s = session ?: throw IllegalStateException("not loaded")
+    private fun infer(window: FloatArray, messenger: BinaryMessenger): Map<String, Any?> {
+        val s = session ?: throw BusyException("not loaded")
+        if (owner !== messenger) throw BusyException("the NPU is in use by the other engine")
+        val name = inputName ?: throw IllegalStateException("no input name")
         val env = OrtEnvironment.getEnvironment()
         val start = SystemClock.elapsedRealtime()
         OnnxTensor.createTensor(env, FloatBuffer.wrap(window), longArrayOf(1, WINDOW_SAMPLES.toLong())).use { input ->
-            s.run(mapOf(inputName!! to input)).use { out ->
+            s.run(mapOf(name to input)).use { out ->
                 // The first output, whatever it is named (output_0 or spoof_logit).
                 val tensor = out.get(0) as? OnnxTensor ?: throw IllegalStateException("output is not a tensor")
-                val logit = tensor.floatBuffer.get(0)
+                val buf = tensor.floatBuffer ?: throw IllegalStateException("output is not float32")
+                if (!buf.hasRemaining()) throw IllegalStateException("output is empty")
+                val logit = buf.get(0)
+                if (!logit.isFinite()) throw IllegalStateException("output is not a finite number")
                 return mapOf("logit" to logit.toDouble(), "ms" to (SystemClock.elapsedRealtime() - start))
             }
         }
@@ -185,6 +272,7 @@ class VoiceGuardNpu private constructor(private val context: Context) {
         val s = session
         session = null
         inputName = null
+        owner = null
         try {
             s?.close()
         } catch (t: Throwable) {
@@ -192,61 +280,5 @@ class VoiceGuardNpu private constructor(private val context: Context) {
         }
     }
 
-    /**
-     * The DSP's loader searches ADSP_LIBRARY_PATH for the skel. Ours goes
-     * first, then the vendor defaults, once per process.
-     */
-    private fun setDspPath() {
-        if (dspPathSet) return
-        val dir = context.applicationInfo.nativeLibraryDir
-        Os.setenv("ADSP_LIBRARY_PATH", "$dir;$VENDOR_DSP_PATHS", true)
-        dspPathSet = true
-    }
-
     private fun describe(t: Throwable): String = "${t.javaClass.simpleName}: ${t.message ?: ""}".take(300)
-
-    companion object {
-        const val CHANNEL = "callsathi/voiceguard_npu"
-        private const val TAG = "VoiceGuardNpu"
-        private const val WINDOW_SAMPLES = 64600
-        private const val TARGET_SOC = "SM8975"
-
-        /**
-         * HTP clock vote. A window comes every 2 s (10 s once the voice has
-         * settled) and AI Hub measured 60 ms a window at its default vote,
-         * so the NPU idles over 95% of the time even when slower. A power
-         * saver vote lets DCVS keep clocks low and the DSP sleep between
-         * windows, for battery and heat (the hackathon tracker scores both),
-         * at some cost in latency that the 2 s stride absorbs. "burst" pins
-         * the clocks high and keeps the DSP awake: right for a benchmark,
-         * wrong for a 10-minute call. [verify on device: ms per window]
-         */
-        private const val PERFORMANCE_MODE = "power_saver"
-
-        private const val VENDOR_DSP_PATHS =
-            "/odm/lib/rfsa/adsp;/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/dsp"
-
-        @Volatile
-        private var dspPathSet = false
-
-        private val hosts = HashMap<BinaryMessenger, VoiceGuardNpu>()
-
-        fun attach(context: Context, messenger: BinaryMessenger) {
-            val host = VoiceGuardNpu(context.applicationContext)
-            synchronized(hosts) { hosts.put(messenger, host) }?.shutdown()
-            MethodChannel(messenger, CHANNEL).setMethodCallHandler { call, result ->
-                host.handle(call.method, call.arguments as? Map<*, *>, result)
-            }
-        }
-
-        fun detach(messenger: BinaryMessenger) {
-            MethodChannel(messenger, CHANNEL).setMethodCallHandler(null)
-            synchronized(hosts) { hosts.remove(messenger) }?.shutdown()
-        }
-    }
-
-    private fun shutdown() {
-        worker.execute { close() }
-        worker.shutdown()
-    }
 }
