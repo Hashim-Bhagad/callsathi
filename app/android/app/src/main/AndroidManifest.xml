@@ -54,6 +54,22 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         tools:replace="android:allowBackup">
 
+        <!-- VoiceGuard on the NPU: libQnnHtpV85Stub.so opens the vendor's
+             libcdsprpc.so to reach the DSP. Since Android 12 an app must
+             declare a public vendor library to load it (microsoft/onnxruntime#31353;
+             Qualcomm's ai-hub-apps samples do the same). Optional, so phones
+             without it still install. -->
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+
+        <!-- ONNX Runtime 1.29 (the QNN build) adds a ContentProvider that loads
+             libonnxruntime.so at every app start and sends usage telemetry.
+             CallSathi turns telemetry off and loads the runtime only for a
+             call or the model check. -->
+        <provider
+            android:name="ai.onnxruntime.TelemetryInitializer"
+            android:authorities="${applicationId}.onnxruntime_telemetry_initializer"
+            tools:node="remove" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

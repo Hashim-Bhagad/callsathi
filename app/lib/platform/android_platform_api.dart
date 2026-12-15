@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:add_2_calendar/add_2_calendar.dart';
 import 'package:android_intent_plus/android_intent.dart';
@@ -21,10 +19,12 @@ import 'audio_clip.dart';
 import 'adapters/contacts_source.dart';
 import 'adapters/recording_source.dart';
 import 'accessibility_channel.dart';
-import 'adapters/model_switch.dart';
+import 'adapters/npu_voiceguard_engine.dart';
 import 'adapters/voiceguard_engine.dart';
 import 'local_log.dart';
+import 'model_check.dart';
 import 'model_download.dart';
+import 'model_files.dart';
 import 'platform_api.dart';
 import 'screening_channel.dart';
 import 'audio_vault.dart';
@@ -377,89 +377,35 @@ class AndroidPlatformApi implements PlatformApi {
   Future<ModelCheckResult> runModelCheck({
     void Function(ModelDownloadProgress progress)? onDownloadProgress,
     bool allowMobileData = false,
-  }) async {
-    // A shared APK fetches XLS-R first (pinned to its Hugging Face commit
-    // and SHA-256), on Wi-Fi unless the User allowed mobile data. A failed or
-    // waiting download leaves the check on AASIST-L.
-    String? downloadError;
-    var needsWifi = false;
-    try {
-      await ModelDownload.ensureXlsr(onProgress: onDownloadProgress, allowMobileData: allowMobileData);
-    } on ModelDownloadNeedsWifi {
-      needsWifi = true;
-    } on Object catch (e) {
-      downloadError = e.toString();
-    }
-    final engine = SlowModelSwitch.onnx();
-    try {
-      await engine.load();
-      // Quiet noise (silence would be gated out on a real call; the model
-      // still runs on it). The first run warms the session; the second is
-      // timed. A timed XLS-R window over 4 s switches to AASIST-L, which is
-      // then warmed and timed too, so the result names the model that runs.
-      final rnd = Random(7);
-      final window = Float32List(OnnxVoiceGuardEngine.windowSamples);
-      for (var i = 0; i < window.length; i++) {
-        window[i] = (rnd.nextDouble() - 0.5) * 0.01;
+  }) => runVoiceModelCheck(
+    plan: NpuPlan.decide,
+    fetch: ({required npu, required allowMobileData, onProgress}) async {
+      if (npu) {
+        await ModelDownload.ensureNpu(onProgress: onProgress, allowMobileData: allowMobileData);
+      } else {
+        await ModelDownload.ensureXlsr(onProgress: onProgress, allowMobileData: allowMobileData);
       }
-      var ms = 0;
-      for (var attempt = 0; attempt < 2; attempt++) {
-        final model = engine.modelId;
-        await engine.infer(window);
-        final sw = Stopwatch()..start();
-        await engine.infer(window);
-        sw.stop();
-        ms = sw.elapsedMilliseconds;
-        if (engine.modelId == model) break;
-      }
-      final result = ModelCheckResult(
-        modelId: engine.modelId,
-        executionProvider: engine.executionProvider,
-        msPerWindow: ms,
-        sha256: engine.modelSha256,
-        downloadError: downloadError,
-        downloadNeedsWifi: needsWifi,
-        xlsrTooSlowMs: engine.xlsrTooSlowMs,
-      );
-      await OnnxVoiceGuardEngine.saveLastCheck({
-        'modelId': result.modelId,
-        'provider': result.executionProvider,
-        'ms': result.msPerWindow,
-        'sha256': result.sha256,
-        'xlsrTooSlowMs': result.xlsrTooSlowMs,
-        'at': DateTime.now().millisecondsSinceEpoch,
-      });
-      return result;
-    } on Object catch (e) {
-      return ModelCheckResult(
-        modelId: engine.modelId,
-        executionProvider: engine.executionProvider,
-        msPerWindow: 0,
-        sha256: engine.modelSha256,
-        error: e.toString(),
-        downloadError: downloadError,
-        downloadNeedsWifi: needsWifi,
-      );
-    } finally {
-      await engine.unload();
-    }
-  }
+    },
+    // Its noise windows are counted but are not a call's "Last window".
+    createEngine: () => VoiceGuardChooser.device(recordLastWindow: false),
+    allowMobileData: allowMobileData,
+    onProgress: onDownloadProgress,
+    saveFacts: OnnxVoiceGuardEngine.saveLastCheck,
+    // App-private copy only; a model pushed to external storage stays.
+    deleteNpuModel: () async {
+      final dir = await ModelFiles.npuDir();
+      if (dir.existsSync()) await dir.delete(recursive: true);
+    },
+  );
 
   @override
-  Future<OnPhoneAiFacts> onPhoneAiFacts() async {
-    final last = await OnnxVoiceGuardEngine.lastCheck();
-    final info = storeInfo?.call();
-    return OnPhoneAiFacts(
-      modelId: last?['modelId'] as String? ?? 'Not checked yet',
-      executionProvider: last?['provider'] as String? ?? 'Not checked yet',
-      sha256: last?['sha256'] as String?,
-      msPerWindow: (last?['ms'] as num?)?.toInt(),
-      xlsrTooSlowMs: (last?['xlsrTooSlowMs'] as num?)?.toInt(),
-      windowsToday: await OnnxVoiceGuardEngine.windowsToday(),
-      vectorIndex: vectorIndexName?.call(),
-      cipherVersion: info?.cipherVersion,
-    );
-  }
+  Future<OnPhoneAiFacts> onPhoneAiFacts() async => mergeOnPhoneAiFacts(
+    last: await OnnxVoiceGuardEngine.lastCheck(),
+    window: await WindowCounter.lastWindow(),
+    windowsToday: await OnnxVoiceGuardEngine.windowsToday(),
+    vectorIndex: vectorIndexName?.call(),
+    cipherVersion: storeInfo?.call()?.cipherVersion,
+  );
 
   // ---------------------------------------------------------------------------
   // Draft actions the User confirms

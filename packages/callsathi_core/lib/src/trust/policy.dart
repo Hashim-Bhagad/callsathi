@@ -45,12 +45,22 @@ class ModelThresholds {
   int get hashCode => Object.hash(tLo, tHi, offset);
 }
 
+/// VoiceGuard's NPU build: the fp32 XLS-R graph compiled to FP16 for the
+/// Snapdragon SM8975's HTP (QAIRT 2.53). It reads about 0.9 logit higher than
+/// fp32, so it has its own thresholds and is never fitted together with int8.
+const npuXlsrModelId = 'xlsr-aasist-indic-v0.1-fp16-npu';
+
 @immutable
 class TrustPolicy {
   const TrustPolicy({this.byModel = const {}, this.fallback = ModelThresholds.seed});
 
   static const metaKey = 'trust_policy';
-  static const seed = TrustPolicy();
+
+  /// Seeds until the Dec 17 re-fit. The NPU model starts like int8 (T_lo 0.5,
+  /// T_hi 0.8, c 0): on Qualcomm AI Hub's hosted SM8975 it scored 27 test
+  /// windows with all 8 AI voices at p >= 0.8 and none of 17 real people at
+  /// p >= 0.5 (highest 0.355), so the int8 seeds already separate them.
+  static const seed = TrustPolicy(byModel: {npuXlsrModelId: ModelThresholds.seed});
 
   final Map<String, ModelThresholds> byModel;
 
