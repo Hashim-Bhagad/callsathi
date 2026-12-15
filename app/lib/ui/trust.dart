@@ -413,9 +413,30 @@ class TrustBannerView extends StatelessWidget {
 /// Level, reasons and banners for one [TrustState]. Used by Call detail and
 /// by the overlay's expanded card.
 class TrustPanel extends StatelessWidget {
-  const TrustPanel(this.state, {super.key, this.maxReasons, this.prominent = false, this.speakerOff = false});
+  const TrustPanel(
+    this.state, {
+    super.key,
+    this.maxReasons,
+    this.prominent = false,
+    this.speakerOff = false,
+    this.afterCall = false,
+    this.hideCallBack = false,
+  });
   final TrustState state;
   final int? maxReasons;
+
+  /// On a call that has ended (Call detail): there is nothing to hang up, so
+  /// the call-back step reads [afterCallBack] instead.
+  final bool afterCall;
+
+  /// No call-back step at all: the User marked this result a mistake.
+  final bool hideCallBack;
+
+  /// The call-back step on an ended call.
+  static const afterCallBack = TrustBanner(
+    TrustBannerKind.callBack,
+    'If you need to check, call back on the official number, not this one.',
+  );
 
   /// During a live call with the speaker off (see [bannersFor]).
   final bool speakerOff;
@@ -425,7 +446,13 @@ class TrustPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final banners = bannersFor(state, speakerOff: speakerOff);
+    final banners = [
+      for (final b in bannersFor(state, speakerOff: speakerOff))
+        if (b.kind != TrustBannerKind.callBack)
+          b
+        else if (!hideCallBack)
+          afterCall ? afterCallBack : b,
+    ];
     // A reason that a banner already says in the same words is shown once.
     final all = [
       for (final r in state.reasons)

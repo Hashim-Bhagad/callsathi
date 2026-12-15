@@ -1,11 +1,14 @@
+import 'dart:async';
+
 import 'package:callsathi_core/callsathi_core.dart';
-import 'package:callsathi_core/memory.dart' show scamAfterCallWarning;
+import 'package:callsathi_core/memory.dart' show scamAfterCallWarning, speakerConfidenceThreshold;
 import 'package:callsathi_core/trust.dart' show ScamCategory;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/memory_repo.dart' show MemoryRepo;
 import '../../data/models.dart';
 import '../../data/providers.dart';
 import '../../platform/audio_vault.dart';
@@ -62,15 +65,25 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
         Scrollable.ensureVisible(ctx, alignment: 0.3, duration: const Duration(milliseconds: 250));
         return;
       }
-      if (tries >= 60) return;
-      if (_scroll.hasClients) {
-        final p = _scroll.position;
-        if (p.pixels < p.maxScrollExtent) _scroll.jumpTo((p.pixels + p.viewportDimension).clamp(0, p.maxScrollExtent));
-      }
+      // No turn to show (an empty transcript, or a time before the first
+      // line), or the end is reached: stop rather than jump to the bottom.
+      if (tries >= 60 || !_hasFocusTurn || !_scroll.hasClients) return;
+      final p = _scroll.position;
+      if (p.pixels >= p.maxScrollExtent) return;
+      _scroll.jumpTo((p.pixels + p.viewportDimension).clamp(0, p.maxScrollExtent));
       _revealFocus(tries + 1);
     });
     WidgetsBinding.instance.scheduleFrame();
   }
+
+  /// Whether the cited time falls on a transcript line (see [focusTurn]).
+  bool get _hasFocusTurn {
+    final d = ref.read(callDetailProvider(widget.callId));
+    return d != null && focusTurn(d.turns, widget.seekToMs) != null;
+  }
+
+  /// A "Pick the recording" or "Try again" is running: its button waits.
+  bool _busy = false;
 
   void _snack(String text, {VoidCallback? undo}) {
     final m = ScaffoldMessenger.of(context)..hideCurrentSnackBar();
@@ -86,11 +99,14 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
     final actions = ref.read(memoryActionsProvider);
     actions.run((r) => r.setPinned(c.id, pinned));
     final expires = c.audioExpiresAt;
+    final now = DateTime.now().millisecondsSinceEpoch;
     _snack(
       pinned
           ? 'Pinned. The audio is kept past 30 days.'
           : expires == null
           ? 'Unpinned.'
+          : expires <= now
+          ? 'Unpinned. The audio is past its 30 days, so it is deleted at the next cleanup.'
           : 'Unpinned. The audio is deleted on ${formatDayMonth(expires)}.',
       undo: () => actions.run((r) => r.setPinned(c.id, !pinned)),
     );
@@ -104,11 +120,14 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
       return c.pinned && r.call(c.id)?.pinned == false;
     });
     final expires = c.audioExpiresAt;
+    final now = DateTime.now().millisecondsSinceEpoch;
     _snack(
       pinned
           ? 'Clip pinned. It is kept past 30 days.'
           : expires == null
           ? 'Clip unpinned.'
+          : expires <= now
+          ? 'Clip unpinned. It is past its 30 days, so it is deleted at the next cleanup.'
           : callUnpinned
           ? 'Clip unpinned. It and the call audio are deleted on ${formatDayMonth(expires)}.'
           : 'Clip unpinned. It is deleted on ${formatDayMonth(expires)}.',
@@ -157,8 +176,9 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
         // beside the actions where "Probably: Raju, courier (dakiya)" did not.
         title: _PersonTitle(person: c.person),
         actions: [
-          // Pinning keeps audio; a missed call never has any.
-          if (c.direction != CallDirection.missed || c.pinned)
+          // Pinning keeps audio: no button on a call without any (missed,
+          // details only, audio already gone, Sample), unless it is pinned.
+          if (c.hasAudio || c.pinned)
             IconButton(
               tooltip: c.pinned ? 'Unpin' : 'Pin: keep the audio past 30 days',
               isSelected: c.pinned,
@@ -187,7 +207,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
         controller: _scroll,
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
         children: [
-          _Header(call: c, showTrust: !risky && !unheard, callBack: !scam),
+          _Header(call: c, showTrust: !risky && !unheard, callBack: !scam && !c.inProgress),
           const SizedBox(height: 16),
           // A risky call leads with why; every other call leads with what was said.
           if (risky) ...[trust, gap],
@@ -199,6 +219,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
               inProgress: c.inProgress,
               audioOff: !ref.watch(profileProvider).recordingOptIn && !c.isSample,
               noCloudKeys: !ref.watch(cloudKeysProvider) && !c.isSample,
+              busy: _busy,
               onPick: c.ingestState == IngestState.needsRecordingPick ? () => _pickRecording(c) : null,
               onTryAgain: c.ingestState == IngestState.failed && (c.hasAudio || detail.turns.isNotEmpty)
                   ? () => _tryAgain(c)
@@ -308,6 +329,8 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
               detail: detail,
               onPlay: c.hasAudio ? (ms) => _player.seekTo(ms + 1000) : null,
               onTogglePin: (clip) => _setClipPinned(c, clip, !clip.pinned),
+              onRetry: (clip) => _cutProofClip(c, clip.id, clip.tStartMs, clip.tEndMs),
+              onDelete: (clip) => _deleteProofClip(c, clip),
             ),
         ],
       ),
@@ -317,18 +340,18 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
   /// Long-press on a transcript line: play, Proof clip and copy, each a
   /// visible button, so the line's text and time are checked before acting.
   Future<void> _lineActions(CallRow c, TurnRow turn) async {
-    final who = switch (turn.speaker) {
-      'user' => 'You',
-      'other' => c.person.displayName ?? 'Other party',
-      _ => 'Speaker',
-    };
+    final detail = ref.read(callDetailProvider(c.id));
+    final who = speakerLabel(turn, c.person, detail?.turns ?? const []);
     final choice = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
+      // A long line or large text scrolls inside the sheet instead of
+      // pushing the actions off the screen.
+      isScrollControlled: true,
       builder: (ctx) {
         final t = Theme.of(ctx).textTheme;
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -383,61 +406,187 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
       return;
     }
     final actions = ref.read(memoryActionsProvider);
-    final api = ref.read(platformApiProvider);
-    final clipId = actions.run((r) => r.makeProofClip(c.id, turn));
-    _snack('Proof clip made at ${formatOffset(turn.tStartMs)}. The call is now pinned.');
-    final source = c.audioPath!;
-    final out = await api.proofClipPath(callId: c.id, clipId: clipId, sourcePath: source);
-    final cut = await api.cutProofClip(sourcePath: source, startMs: turn.tStartMs, endMs: turn.tEndMs, outPath: out);
-    if (cut == null) {
-      if (mounted) _snack("Couldn't cut the audio for this Proof clip.");
+    final int clipId;
+    try {
+      clipId = actions.run((r) => r.makeProofClip(c.id, turn));
+    } on Object {
+      _snack("Couldn't make a Proof clip. The call audio may be gone.");
       return;
     }
-    final attached = actions.run((r) => r.setProofClipFile(clipId, cut, source: source, callId: c.id));
-    if (!attached) await AudioVault.device.delete(cut);
+    await _cutProofClip(c, clipId, turn.tStartMs, turn.tEndMs, made: true);
+  }
+
+  /// Cuts the audio of Proof clip [clipId]. While it runs the clip reads
+  /// "Cutting the audio"; if it fails (or the app is closed during it) the
+  /// clip says so and offers Retry and Delete. [made] is true for a clip
+  /// just made, so the result line also says the call is now pinned.
+  Future<void> _cutProofClip(CallRow c, int clipId, int startMs, int endMs, {bool made = false}) async {
+    final source = c.audioPath;
+    if (source == null) {
+      _snack("This call's audio is gone, so the clip can't be cut. Delete it instead.");
+      return;
+    }
+    // Read before any await: this screen may be gone when the cut ends.
+    final actions = ref.read(memoryActionsProvider);
+    final repo = ref.read(memoryRepoProvider);
+    final api = ref.read(platformApiProvider);
+    repo.startCuttingProofClip(clipId);
+    actions.refresh();
+    String? cut;
+    try {
+      final out = await api.proofClipPath(callId: c.id, clipId: clipId, sourcePath: source);
+      cut = await api.cutProofClip(sourcePath: source, startMs: startMs, endMs: endMs, outPath: out);
+    } on Object {
+      cut = null;
+    } finally {
+      repo.endCuttingProofClip(clipId);
+      actions.refresh();
+    }
+    if (cut == null) {
+      if (mounted) _snack("Couldn't cut the audio for this Proof clip. Tap Retry on the clip, or delete it.");
+      return;
+    }
+    final attached = actions.run((r) => r.setProofClipFile(clipId, cut!, source: source, callId: c.id));
+    if (!attached) {
+      await AudioVault.device.delete(cut);
+      return;
+    }
+    if (mounted) {
+      _snack(made ? 'Proof clip made at ${formatOffset(startMs)}. The call is now pinned.' : 'Proof clip ready.');
+    }
+  }
+
+  /// Deletes a Proof clip and its file. Unpins the call again if this clip
+  /// was what pinned it.
+  Future<void> _deleteProofClip(CallRow c, ProofClipRow clip) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete this Proof clip?'),
+        content: Text('"${clip.quote}" at ${formatOffset(clip.tStartMs)}. The words stay in the transcript.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: Palette.red500),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final actions = ref.read(memoryActionsProvider);
+    final path = actions.run((r) => r.deleteProofClip(clip.id));
+    if (path != null) {
+      try {
+        await AudioVault.device.delete(path);
+      } on Object {
+        // The row is gone; a stray file is swept with the call's audio.
+      }
+    }
+    if (mounted) _snack('Proof clip deleted.');
   }
 
   /// "Try again" on a failed call: the summary again from the saved words,
   /// or the audio turned into text again.
   Future<void> _tryAgain(CallRow c) async {
+    if (_busy) return;
     final tryAgain = ref.read(recordingPickHooksProvider).tryAgain;
     if (tryAgain == null) {
       _snack("Trying again isn't connected in this build yet.");
       return;
     }
-    final ok = await ref.read(memoryActionsProvider).runAsync((_) => tryAgain(c.id));
-    if (mounted) _snack(ok ? 'Trying again now.' : 'There is nothing left to try again from.');
+    final actions = ref.read(memoryActionsProvider);
+    setState(() => _busy = true);
+    try {
+      final ok = await actions.runAsync((_) => tryAgain(c.id));
+      if (mounted) _snack(ok ? 'Trying again now.' : 'There is nothing left to try again from.');
+    } on Object {
+      if (mounted) _snack("Couldn't start again. Check your connection, then tap Try again.");
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   /// "Pick the recording": the core's candidates first, then any audio file.
   Future<void> _pickRecording(CallRow c) async {
+    if (_busy) return;
     final hooks = ref.read(recordingPickHooksProvider);
     final api = ref.read(platformApiProvider);
-    final candidates = await hooks.candidates?.call(c.id) ?? const <RecordingCandidate>[];
-    if (!mounted) return;
-    RecordingCandidate? chosen;
-    if (candidates.isNotEmpty) {
-      final pick = await showModalBottomSheet<Object>(
-        context: context,
-        showDragHandle: true,
-        builder: (ctx) => _RecordingPicker(candidates: candidates),
-      );
-      if (pick == null) return;
-      if (pick is RecordingCandidate) chosen = pick;
+    final actions = ref.read(memoryActionsProvider);
+    final online = ref.read(cloudKeysProvider);
+    setState(() => _busy = true);
+    try {
+      final candidates = await hooks.candidates?.call(c.id) ?? const <RecordingCandidate>[];
+      if (!mounted) return;
+      RecordingCandidate? chosen;
+      if (candidates.isNotEmpty) {
+        final pick = await showModalBottomSheet<Object>(
+          context: context,
+          showDragHandle: true,
+          builder: (ctx) => _RecordingPicker(candidates: candidates),
+        );
+        if (pick == null) return;
+        if (pick is RecordingCandidate) chosen = pick;
+      }
+      if (chosen == null) {
+        final path = await api.pickRecordingForCall(c.id);
+        if (path == null) return;
+        chosen = pickedFileCandidate(path);
+      }
+      final onPicked = hooks.onPicked;
+      if (onPicked == null) {
+        if (mounted) _snack("Picking a recording isn't connected in this build yet.");
+        return;
+      }
+      await actions.runAsync((_) => onPicked(c.id, chosen!));
+      if (mounted) {
+        _snack(
+          online
+              ? 'Recording attached. It is turned into text next, which can take a few minutes.'
+              : 'Recording attached. This build has no cloud keys, so it is not turned into text yet.',
+        );
+      }
+    } on Object {
+      if (mounted) _snack("Couldn't attach that recording. Try again, or pick another file.");
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
-    if (chosen == null) {
-      final path = await api.pickRecordingForCall(c.id);
-      if (path == null) return;
-      chosen = pickedFileCandidate(path);
-    }
-    final onPicked = hooks.onPicked;
-    if (onPicked == null) {
-      if (mounted) _snack("Picking a recording isn't connected in this build yet.");
-      return;
-    }
-    await ref.read(memoryActionsProvider).runAsync((_) => onPicked(c.id, chosen!));
-    if (mounted) _snack('Recording attached. Turning it into text now.');
   }
+}
+
+/// The transcript line nearest before [seekToMs] (a citation's time), or
+/// null when there is no line or the time comes before the first one.
+@visibleForTesting
+TurnRow? focusTurn(List<TurnRow> turns, int? seekToMs) {
+  if (seekToMs == null) return null;
+  TurnRow? focus;
+  for (final turn in turns) {
+    if (turn.tStartMs <= seekToMs + 500) focus = turn;
+  }
+  return focus;
+}
+
+/// The name on a transcript line. An "unknown" line (speakers unsure) is
+/// "Speaker 1" or "Speaker 2" by its voice, so the two stay apart. The
+/// Other party is named only by a name that may be shown, with "Probably: "
+/// on an inferred one.
+@visibleForTesting
+String speakerLabel(TurnRow turn, PersonRow person, List<TurnRow> turns) {
+  switch (turn.speaker) {
+    case 'user':
+      return 'You';
+    case 'other':
+      return person.displayName != null && person.name == person.displayName
+          ? MemoryRepo.shownName(person)
+          : 'Other party';
+  }
+  final ids = <String>{
+    for (final t in turns)
+      if (t.speakerId != null) t.speakerId!,
+  }.toList()..sort();
+  final i = turn.speakerId == null ? -1 : ids.indexOf(turn.speakerId!);
+  return i < 0 || ids.length < 2 ? 'Speaker' : 'Speaker ${i + 1}';
 }
 
 class _Header extends ConsumerWidget {
@@ -480,7 +629,10 @@ class _Header extends ConsumerWidget {
           [
             dir,
             formatWhen(call.startedAt),
-            if (call.direction != CallDirection.missed) formatDuration(call.durationS),
+            if (call.inProgress)
+              'On a call now'
+            else if (call.direction != CallDirection.missed)
+              formatDuration(call.durationS),
           ].join(' · '),
           style: mono.copyWith(fontSize: 12, color: Palette.grey500),
         ),
@@ -512,11 +664,14 @@ class _Header extends ConsumerWidget {
   }
 
   Future<void> _saveContact(BuildContext context, WidgetRef ref, PersonRow p, String e164) async {
-    final suggested = p.displayName == null
+    // Only a name that may be shown is offered: an unproven guess is not
+    // put into Contacts for the User.
+    final shown = p.displayName != null && p.name == p.displayName ? p.displayName! : null;
+    final suggested = shown == null
         ? ''
         : p.role == null
-        ? p.displayName!
-        : '${p.displayName} - ${p.role!.split(' (').first}';
+        ? shown
+        : '$shown - ${p.role!.split(' (').first}';
     final ctrl = TextEditingController(text: suggested);
     final name = await showDialog<String>(
       context: context,
@@ -532,7 +687,13 @@ class _Header extends ConsumerWidget {
                 controller: ctrl,
                 autofocus: true,
                 textCapitalization: TextCapitalization.words,
-                decoration: const InputDecoration(labelText: 'Name', helperText: 'Contacts opens with this filled in.'),
+                decoration: InputDecoration(
+                  labelText: 'Name',
+                  helperText: p.isSample
+                      ? 'This is a Sample. Contacts opens with it filled in, and nothing is saved unless you save it there.'
+                      : 'Contacts opens with this filled in.',
+                  helperMaxLines: 3,
+                ),
               ),
               const SizedBox(height: 12),
               Text(formatPhone(e164), style: CsType.of(ctx).mono),
@@ -565,11 +726,23 @@ class _Header extends ConsumerWidget {
 
   /// Contacts opens on top of the app. When the User comes back, the contact
   /// they saved (if they pressed Save) names this Person.
+  /// Gives up after 30 minutes, so a listener never outlives the visit to
+  /// Contacts if the app is not resumed (split screen, closed from Recents).
   static void _linkWhenBack(PlatformApi api, MemoryActions actions, int personId, String e164) {
     late final AppLifecycleListener listener;
+    var done = false;
+    void finish() {
+      if (done) return;
+      done = true;
+      listener.dispose();
+    }
+
+    final timer = Timer(const Duration(minutes: 30), finish);
     listener = AppLifecycleListener(
       onResume: () async {
-        listener.dispose();
+        if (done) return;
+        timer.cancel();
+        finish();
         final contact = await api.contactFor(e164);
         if (contact != null) actions.run((r) => r.linkSavedContact(personId, contact));
       },
@@ -586,8 +759,12 @@ class _StatusCard extends StatelessWidget {
     this.inProgress = false,
     this.audioOff = false,
     this.noCloudKeys = false,
+    this.busy = false,
   });
   final IngestState state;
+
+  /// The pick or the retry is running: its button waits, with a spinner.
+  final bool busy;
   final VoidCallback? onPick;
 
   /// "Try again" on a failed call, when there is a transcript or audio to
@@ -667,8 +844,8 @@ class _StatusCard extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(left: 30),
               child: OutlinedButton.icon(
-                onPressed: onPick,
-                icon: const Icon(Icons.audio_file_outlined, size: 18),
+                onPressed: busy ? null : onPick,
+                icon: busy ? const _ButtonSpinner() : const Icon(Icons.audio_file_outlined, size: 18),
                 label: const Text('Pick the recording'),
               ),
             ),
@@ -679,8 +856,8 @@ class _StatusCard extends StatelessWidget {
               padding: const EdgeInsets.only(left: 30),
               child: OutlinedButton.icon(
                 key: const Key('tryAgain'),
-                onPressed: onTryAgain,
-                icon: const Icon(Icons.refresh, size: 18),
+                onPressed: busy ? null : onTryAgain,
+                icon: busy ? const _ButtonSpinner() : const Icon(Icons.refresh, size: 18),
                 label: const Text('Try again'),
               ),
             ),
@@ -689,6 +866,14 @@ class _StatusCard extends StatelessWidget {
       ),
     );
   }
+}
+
+/// An 18 dp spinner in place of a button's icon while its action runs.
+class _ButtonSpinner extends StatelessWidget {
+  const _ButtonSpinner();
+
+  @override
+  Widget build(BuildContext context) => const BusyMark(semanticsLabel: 'Working');
 }
 
 /// Scam signs from the transcript, shown when there was no live result.
@@ -727,7 +912,9 @@ class _TrustSection extends ConsumerWidget {
         children: [
           const Eyebrow('Trust check'),
           const SizedBox(height: 10),
-          TrustPanel(c.trustState),
+          // After the call there is nothing to hang up: the call-back step
+          // says so, and goes once the User marked the result a mistake.
+          TrustPanel(c.trustState, afterCall: !c.inProgress, hideCallBack: c.trustMistake),
           if (_scamAfter(c)) ...[
             const SizedBox(height: 12),
             const InfoBanner(
@@ -745,8 +932,9 @@ class _TrustSection extends ConsumerWidget {
           if (voice.isNotEmpty) ...[
             const SizedBox(height: 10),
             Text(
-              'Voice checked in ${voice.length} windows${c.modelId == null ? '' : ' by ${c.modelId}'}. '
-              'Highest AI-voice score ${maxVoice!.toStringAsFixed(2)}.',
+              'Voice checked in ${voice.length} ${voice.length == 1 ? 'part' : 'parts'} of the call'
+              '${c.modelId == null ? '' : ' by ${c.modelId}'}. '
+              'Highest AI-voice reading ${maxVoice!.toStringAsFixed(2)} out of 1.',
               style: t.bodySmall,
             ),
           ],
@@ -759,8 +947,9 @@ class _TrustSection extends ConsumerWidget {
             for (final e in timeline) _TimelineRow(event: e, offsetMs: timelineOffsetMs(e.tMs, c)),
           ],
           // Only a result can be a false alarm or a miss (SPEC story 95);
-          // a call that was never checked has nothing to mark.
-          if (isVerdict(c.trustLevel) || c.trustMistake) ...[
+          // a call that was never checked has nothing to mark. Scam signs
+          // found after the call are a result too: the User can clear them.
+          if (isVerdict(c.trustLevel) || _scamAfter(c) || c.trustMistake) ...[
             const SizedBox(height: 8),
             Align(
               alignment: Alignment.centerLeft,
@@ -793,7 +982,7 @@ class _ScamSignRow extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(width: 48, child: Text(turn == null ? '' : formatOffset(turn.tStartMs), style: mono)),
+          _TimeCell(turn == null ? '' : formatOffset(turn.tStartMs), style: mono),
           Padding(
             padding: const EdgeInsets.only(top: 1, right: 8),
             child: Icon(reasonIcon(category), size: 16, color: Palette.red500),
@@ -849,10 +1038,10 @@ class _ScamSignRow extends StatelessWidget {
     // Worded by what the SMS send returned: never "told" when it failed.
     case 'alert':
       return switch (e.value) {
-        'sent' => (text: 'SMS sent to your emergency contact', icon: 'alert'),
-        'failed' => (text: "SMS to your emergency contact didn't send", icon: 'alert'),
+        'sent' => (text: 'SMS sent to your Emergency contact', icon: 'alert'),
+        'failed' => (text: "SMS to your Emergency contact didn't send", icon: 'alert'),
         'requested' => null,
-        _ => (text: 'SMS to your emergency contact: delivery unknown', icon: 'alert'),
+        _ => (text: 'SMS to your Emergency contact: delivery unknown', icon: 'alert'),
       };
     default:
       return null;
@@ -874,6 +1063,24 @@ int timelineOffsetMs(int eventMs, CallRow call) {
   return talkMs > 0 && into > talkMs ? talkMs : into;
 }
 
+/// A time at the start of a row ("02:14", "1:02:14"). At least 48 dp wide so
+/// rows line up, and wider when large text or an hour-long call needs it,
+/// never wrapped or cut.
+class _TimeCell extends StatelessWidget {
+  const _TimeCell(this.text, {required this.style});
+  final String text;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) => ConstrainedBox(
+    constraints: const BoxConstraints(minWidth: 48),
+    child: Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: Text(text, style: style, maxLines: 1, softWrap: false),
+    ),
+  );
+}
+
 class _TimelineRow extends StatelessWidget {
   const _TimelineRow({required this.event, required this.offsetMs});
   final TrustEventRow event;
@@ -884,7 +1091,7 @@ class _TimelineRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final mono = CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500);
-    final time = SizedBox(width: 48, child: Text(formatOffset(offsetMs), style: mono));
+    final time = _TimeCell(formatOffset(offsetMs), style: mono);
     if (event.kind == 'level') {
       TrustLevel? level;
       try {
@@ -895,7 +1102,7 @@ class _TimelineRow extends StatelessWidget {
       if (level != null) {
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Row(children: [time, TrustBadge(level, compact: true)]),
+          child: Row(children: [time, Flexible(child: TrustBadge(level, compact: true))]),
         );
       }
     }
@@ -940,14 +1147,9 @@ class _Transcript extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final mono = CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500);
-    final otherName = detail.call.person.displayName ?? 'Other party';
-    final lowConfidence = (detail.call.speakerConfidence ?? 1) < 0.8;
-    TurnRow? focus;
-    if (focusMs != null) {
-      for (final turn in detail.turns) {
-        if (turn.tStartMs <= focusMs! + 500) focus = turn;
-      }
-    }
+    // Below 0.7 the speakers are stored as unknown (SPEC, FINAL_PLAN 4.1).
+    final lowConfidence = (detail.call.speakerConfidence ?? 1) < speakerConfidenceThreshold;
+    final focus = focusTurn(detail.turns, focusMs);
     final hasEnglish = detail.passages.any((p) => p.rewriteEn != null);
 
     return SectionCard(
@@ -1004,11 +1206,7 @@ class _Transcript extends StatelessWidget {
             for (final turn in detail.turns)
               _TurnLine(
                 key: identical(turn, focus) ? focusKey : null,
-                speaker: switch (turn.speaker) {
-                  'user' => 'You',
-                  'other' => otherName,
-                  _ => 'Speaker',
-                },
+                speaker: speakerLabel(turn, detail.call.person, detail.turns),
                 isUser: turn.speaker == 'user',
                 time: formatOffset(turn.tStartMs),
                 text: turn.text,
@@ -1026,7 +1224,7 @@ class _Transcript extends StatelessWidget {
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      SizedBox(width: 48, child: Text(formatOffset(p.tStartMs), style: mono)),
+                      _TimeCell(formatOffset(p.tStartMs), style: mono),
                       Expanded(child: Text(p.rewriteEn!, style: t.bodyMedium)),
                     ],
                   ),
@@ -1146,9 +1344,19 @@ class _RecordingPicker extends StatelessWidget {
 }
 
 class _ProofClips extends ConsumerWidget {
-  const _ProofClips({required this.detail, required this.onTogglePin, this.onPlay});
+  const _ProofClips({
+    required this.detail,
+    required this.onTogglePin,
+    required this.onRetry,
+    required this.onDelete,
+    this.onPlay,
+  });
   final CallDetail detail;
   final ValueChanged<ProofClipRow> onTogglePin;
+
+  /// Cut the audio again, for a clip whose cut failed.
+  final ValueChanged<ProofClipRow> onRetry;
+  final ValueChanged<ProofClipRow> onDelete;
 
   /// Plays the call audio from a clip's start, when the call has audio.
   final ValueChanged<int>? onPlay;
@@ -1156,6 +1364,7 @@ class _ProofClips extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = Theme.of(context).textTheme;
+    final canRetry = detail.call.hasAudio;
     return SectionCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1164,50 +1373,92 @@ class _ProofClips extends ConsumerWidget {
           const SizedBox(height: 4),
           Text('A pinned clip is kept past 30 days. Making one pins the call too.', style: t.bodySmall),
           const SizedBox(height: 4),
-          for (final clip in detail.proofClips)
+          for (final clip in detail.proofClips) ...[
             ListTile(
               contentPadding: EdgeInsets.zero,
               onTap: onPlay == null ? null : () => onPlay!(clip.tStartMs),
               leading: Text(formatOffset(clip.tStartMs), style: CsType.of(context).mono),
               title: Text('"${clip.quote}"', style: t.bodyMedium),
-              subtitle: clip.filePath == null ? const Text('Cutting the audio') : null,
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    key: ValueKey('clipPin-${clip.id}'),
-                    tooltip: clip.pinned ? 'Unpin clip' : 'Pin clip',
-                    isSelected: clip.pinned,
-                    icon: const Icon(Icons.push_pin_outlined),
-                    selectedIcon: const Icon(Icons.push_pin, color: Palette.amber500),
-                    onPressed: () => onTogglePin(clip),
-                  ),
-                  IconButton(
-                    key: ValueKey('clipShare-${clip.id}'),
-                    tooltip: 'Share',
-                    icon: const Icon(Icons.ios_share),
-                    onPressed: clip.filePath == null
-                        ? null
-                        : () async {
-                            final actions = ref.read(memoryActionsProvider);
-                            try {
-                              await ref.read(platformApiProvider).shareFile(
-                                clip.filePath!,
-                                text: '"${clip.quote}" (${citationLabel(detail.call.person.name, detail.call.startedAt, clip.tStartMs)})',
-                              );
-                              actions.run((r) => r.markProofClipShared(clip.id));
-                            } on Object {
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(content: Text("Couldn't share this Proof clip.")),
-                                );
-                              }
-                            }
-                          },
-                  ),
-                ],
-              ),
+              subtitle: clip.cutting
+                  ? const Row(
+                      children: [
+                        BusyMark(size: 12),
+                        SizedBox(width: 8),
+                        Flexible(child: Text('Cutting the audio')),
+                      ],
+                    )
+                  : clip.failed
+                  ? Text(
+                      canRetry
+                          ? "The audio couldn't be cut, so this clip has no file to share."
+                          : "The audio couldn't be cut, and the call audio is gone now.",
+                      style: t.bodySmall?.copyWith(color: Palette.paper),
+                    )
+                  : null,
+              trailing: clip.failed
+                  ? null
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          key: ValueKey('clipPin-${clip.id}'),
+                          tooltip: clip.pinned ? 'Unpin clip' : 'Pin clip',
+                          isSelected: clip.pinned,
+                          icon: const Icon(Icons.push_pin_outlined),
+                          selectedIcon: const Icon(Icons.push_pin, color: Palette.amber500),
+                          onPressed: () => onTogglePin(clip),
+                        ),
+                        IconButton(
+                          key: ValueKey('clipShare-${clip.id}'),
+                          tooltip: 'Share',
+                          icon: const Icon(Icons.ios_share),
+                          onPressed: clip.filePath == null
+                              ? null
+                              : () async {
+                                  final actions = ref.read(memoryActionsProvider);
+                                  try {
+                                    await ref.read(platformApiProvider).shareFile(
+                                      clip.filePath!,
+                                      text: '"${clip.quote}" (${citationLabel(detail.call.person.name, detail.call.startedAt, clip.tStartMs)})',
+                                    );
+                                    actions.run((r) => r.markProofClipShared(clip.id));
+                                  } on Object {
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        const SnackBar(content: Text("Couldn't share this Proof clip.")),
+                                      );
+                                    }
+                                  }
+                                },
+                        ),
+                      ],
+                    ),
             ),
+            // A failed cut: say so where it happened and offer both ways out.
+            if (clip.failed)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    if (canRetry)
+                      OutlinedButton.icon(
+                        key: ValueKey('clipRetry-${clip.id}'),
+                        onPressed: () => onRetry(clip),
+                        icon: const Icon(Icons.refresh, size: 18),
+                        label: const Text('Retry'),
+                      ),
+                    TextButton.icon(
+                      key: ValueKey('clipDelete-${clip.id}'),
+                      onPressed: () => onDelete(clip),
+                      icon: const Icon(Icons.delete_outline, size: 18),
+                      label: const Text('Delete'),
+                    ),
+                  ],
+                ),
+              ),
+          ],
         ],
       ),
     );

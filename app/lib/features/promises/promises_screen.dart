@@ -15,19 +15,25 @@ import '../../data/clock.dart';
 
 enum _Side { youOwe, owedToYou }
 
-/// Days on which the User promised something to 2 or more different People
-/// (user story 84). Returns day start ms -> Person names.
-Map<int, List<String>> findClashes(List<PromiseRow> promises) {
-  final byDay = <int, Set<String>>{};
+/// Days, from today on, on which the User promised something to 2 or more
+/// different People (user story 84). Returns day start ms -> Person names.
+/// People are told apart by id, so two different Unsaved people (or two
+/// People with the same name) count as two. A day already gone is not a
+/// clash any more: what is left there is overdue, and says so on its row.
+Map<int, List<String>> findClashes(List<PromiseRow> promises, {DateTime? now}) {
+  final n = now ?? appNow();
+  final today = DateTime(n.year, n.month, n.day).millisecondsSinceEpoch;
+  final byDay = <int, Map<int, String>>{};
   for (final p in promises) {
-    if (p.owedBy != OwedBy.user || !p.isOpen || p.dueAt == null || p.isPossible) continue;
+    if (p.owedBy != OwedBy.user || !p.isOpen || p.dueAt == null || !p.isFirm) continue;
     final d = DateTime.fromMillisecondsSinceEpoch(p.dueAt!);
     final day = DateTime(d.year, d.month, d.day).millisecondsSinceEpoch;
-    (byDay[day] ??= {}).add(p.personName);
+    if (day < today) continue;
+    (byDay[day] ??= {})[p.personId] = p.personName;
   }
   return {
     for (final e in byDay.entries)
-      if (e.value.length >= 2) e.key: e.value.toList()..sort(),
+      if (e.value.length >= 2) e.key: e.value.values.toList()..sort(),
   };
 }
 
@@ -44,14 +50,19 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
   @override
   Widget build(BuildContext context) {
     final all = ref.watch(openPromisesProvider);
-    final youOwe = all.where((p) => p.owedBy == OwedBy.user && !p.isPossible).toList();
-    final owed = all.where((p) => p.owedBy == OwedBy.other && !p.isPossible).toList();
+    // One rule for every count (see PromiseRow.isFirm): the switch, the nav
+    // badge and the home-screen widget leave out Possible Promises and those
+    // waiting for the User to check who owes them. Those are listed below.
+    final youOwe = all.where((p) => p.owedBy == OwedBy.user && p.isFirm).toList();
+    final owed = all.where((p) => p.owedBy == OwedBy.other && p.isFirm).toList();
+    final check = all.where((p) => !p.isPossible && p.needsCheck).toList();
     final list = _side == _Side.youOwe ? youOwe : owed;
     final clashes = findClashes(all);
     final now = appNow().millisecondsSinceEpoch;
     final overdue = list.where((p) => p.dueAt != null && p.dueAt! < now).length;
     final next = list.where((p) => p.dueAt != null && p.dueAt! >= now).map((p) => p.dueAt!).fold<int?>(
         null, (a, b) => a == null || b < a ? b : a);
+    final cited = [...list, ...check].any((p) => p.tStartMs != null);
     final t = Theme.of(context).textTheme;
 
     return Scaffold(
@@ -90,11 +101,19 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
             ),
           ],
           const SizedBox(height: 8),
-          if (list.isEmpty)
+          if (list.isEmpty && check.isEmpty)
             EmptyState(
               icon: Icons.handshake_outlined,
               title: _side == _Side.youOwe ? 'You owe nothing right now' : 'Nobody owes you anything right now',
               body: 'Promises from your calls show up here, next due first.',
+            )
+          else if (list.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(
+                _side == _Side.youOwe ? 'You owe nothing for sure right now.' : 'Nobody owes you anything for sure right now.',
+                style: t.bodyMedium?.copyWith(color: Palette.grey500),
+              ),
             )
           else
             Card(
@@ -108,9 +127,33 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
                 ]),
               ),
             ),
-          if (list.isNotEmpty) ...[
+          // Who owes these is not known yet (the speakers were unsure on the
+          // call), so they sit apart and in neither count, on both sides.
+          if (check.isNotEmpty) ...[
+            const SizedBox(height: 20),
+            Semantics(header: true, child: Text('Check who owes (${check.length})', style: t.titleSmall)),
+            const SizedBox(height: 2),
+            Text(
+              'The speakers were unclear on these calls. Confirm the ones that are right, or swap speakers on the call.',
+              style: t.bodySmall,
+            ),
+            const SizedBox(height: 8),
+            Card(
+              key: const Key('checkWhoOwes'),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                child: Column(children: [
+                  for (final (i, p) in check.indexed) ...[
+                    if (i > 0) const Divider(),
+                    PromiseTile(key: ValueKey('promise-${p.id}'), promise: p, showPerson: true),
+                  ],
+                ]),
+              ),
+            ),
+          ],
+          if (cited) ...[
             const SizedBox(height: 10),
-            Text('Tap a chip to open the call where it was promised.', style: t.bodySmall),
+            Text('Tap a date to open the call where it was promised.', style: t.bodySmall),
           ],
         ],
       ),
