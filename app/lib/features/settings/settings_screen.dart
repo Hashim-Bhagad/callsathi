@@ -382,6 +382,13 @@ class _AskHistoryTile extends ConsumerWidget {
     } on Object {
       // Memory not open.
     }
+    // And the Sample store, when it was opened earlier (it comes back when
+    // the last real call is deleted). Never opened just for this.
+    try {
+      if (ref.read(sampleDatabaseProvider.exists)) AskHistory(ref.read(sampleDatabaseProvider)).clear();
+    } on Object {
+      // Closed.
+    }
     ref.read(askHistoryRevisionProvider.notifier).bump();
     ref.read(askControllerProvider.notifier).historyDeleted();
     if (context.mounted) _saved(context, 'Ask history cleared');

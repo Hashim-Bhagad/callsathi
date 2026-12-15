@@ -27,7 +27,7 @@ class AskHistoryRevision extends Notifier<int> {
 final askHistoryRevisionProvider = NotifierProvider<AskHistoryRevision, int>(AskHistoryRevision.new);
 
 /// How many Ask questions are saved, in every store Clear erases: the one
-/// the screens show and, while they show the Sample, the Memory file too.
+/// the screens show, the Memory file, and the Sample store once it is open.
 final askHistoryCountProvider = Provider<int>((ref) {
   ref.watch(askHistoryRevisionProvider);
   var n = 0;
@@ -44,6 +44,15 @@ final askHistoryCountProvider = Provider<int>((ref) {
     if (!identical(file, shown)) n += AskHistory(file).count();
   } on Object {
     // Memory not open.
+  }
+  // The Sample store, only when it is already open.
+  try {
+    if (ref.read(sampleDatabaseProvider.exists)) {
+      final sample = ref.read(sampleDatabaseProvider);
+      if (!identical(sample, shown)) n += AskHistory(sample).count();
+    }
+  } on Object {
+    // Closed.
   }
   return n;
 });
@@ -119,8 +128,10 @@ AskTurnAnswer? askTurnAnswerFromPeople(AskPeopleEvent e, MemoryDatabase db) {
 }
 
 /// The Passage holding each cited moment, once each, and the Persons of the
-/// cited calls. Null when a cited call is gone, or has no Passages left (a
-/// moment before the first Passage opens the first one).
+/// cited calls. Null when a cited call is gone, or the Passage that held the
+/// moment is: the latest Passage starting at or before it must still reach
+/// it. A moment before the first Passage opens the first one only when that
+/// Passage holds the quote.
 ({List<({int id, String text, int ms})> list, Set<int> people})? _passages(List<Citation> cites, MemoryDatabase db) {
   final out = <({int id, String text, int ms})>[];
   final people = <int>{};
@@ -129,17 +140,27 @@ AskTurnAnswer? askTurnAnswerFromPeople(AskPeopleEvent e, MemoryDatabase db) {
     final call = db.db.select('SELECT person_id FROM call WHERE id = ?', [c.callId]).firstOrNull;
     if (call == null) return null;
     people.add(call['person_id'] as int);
-    var rows = db.db.select(
-      'SELECT id, text_original FROM passage WHERE call_id = ? AND t_start_ms <= ? ORDER BY t_start_ms DESC, idx DESC LIMIT 1',
-      [c.callId, c.tStartMs],
-    );
-    if (rows.isEmpty) {
-      rows = db.db.select('SELECT id, text_original FROM passage WHERE call_id = ? ORDER BY t_start_ms, idx LIMIT 1', [c.callId]);
+    var row = db.db.select(
+      'SELECT id, text_original FROM passage WHERE call_id = ? AND t_start_ms <= ? AND t_end_ms >= ? '
+      'ORDER BY t_start_ms DESC, idx DESC LIMIT 1',
+      [c.callId, c.tStartMs, c.tStartMs],
+    ).firstOrNull;
+    if (row == null) {
+      final first = db.db.select(
+        'SELECT id, text_original, t_start_ms FROM passage WHERE call_id = ? ORDER BY t_start_ms, idx LIMIT 1',
+        [c.callId],
+      ).firstOrNull;
+      final quote = c.quote.trim();
+      final holds = first != null &&
+          c.tStartMs < (first['t_start_ms'] as int) &&
+          quote.isNotEmpty &&
+          (first['text_original'] as String).contains(quote);
+      // The quote on screen came from a Passage that is gone: never shown.
+      if (!holds) return null;
+      row = first;
     }
-    // The quote on screen came from a Passage that is gone: never shown.
-    if (rows.isEmpty) return null;
-    final id = rows.first['id'] as int;
-    if (seen.add(id)) out.add((id: id, text: rows.first['text_original'] as String, ms: c.tStartMs));
+    final id = row['id'] as int;
+    if (seen.add(id)) out.add((id: id, text: row['text_original'] as String, ms: c.tStartMs));
   }
   return (list: out, people: people);
 }

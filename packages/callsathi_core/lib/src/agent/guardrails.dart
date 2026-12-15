@@ -11,7 +11,7 @@ library;
 
 export '../memory/ask_history.dart' show noteEvidence, noteLabels;
 
-import '../memory/ask_history.dart' show askAnswerSentences, citedKeys, noteEvidence, noteLabels;
+import '../memory/ask_history.dart' show askAnswerSentences, citedKeys, noteEvidence;
 import '../memory/database.dart';
 import '../retrieval/call_search.dart';
 import '../retrieval/models.dart';
@@ -115,6 +115,7 @@ class GuardedAnswer {
     required this.citations,
     required this.unverifiedNumbers,
     required this.droppedCitationIds,
+    this.goneCitationIds = const [],
   });
 
   final bool hasCitation;
@@ -124,6 +125,10 @@ class GuardedAnswer {
   final List<CitationChip> citations;
   final List<String> unverifiedNumbers;
   final List<String> droppedCitationIds;
+
+  /// Of [droppedCitationIds], the ones this turn found but that are no
+  /// longer in Memory (erased or reprocessed while the agent ran).
+  final List<String> goneCitationIds;
 
   /// Plain text: citations removed, unverified numbers followed by
   /// "(unverified)".
@@ -192,14 +197,31 @@ class AnswerGuard {
   GuardedAnswer check(String raw, TurnContext ctx) {
     var cleaned = raw.replaceAll(RegExp(r'<think>[\s\S]*?</think>'), '');
     final dropped = <String>[];
+    // Every Passage and Note section the answer may cite, read once: the
+    // gone check and the chips below use the same rows.
+    final allowedP = <int>{}, allowedN = <int>{};
+    for (final m in citationPattern.allMatches(cleaned)) {
+      final id = int.parse(m.group(2)!);
+      if (m.group(1) == 'p' && ctx.passageIds.contains(id)) allowedP.add(id);
+      if (m.group(1) == 'n' && ctx.noteSectionIds.contains(id)) allowedN.add(id);
+    }
+    final passages = {for (final h in search.loadPassages(allowedP)) h.passageId: h};
+    final noteRows = noteEvidence(db, allowedN.toList());
     // A citation this turn may use whose row is gone (its Person deleted or
     // marked Private, its call reprocessed, while the agent ran) takes its
-    // whole sentence with it: the words around the chip are that row's claim.
-    final gone = _goneRefs(cleaned, ctx);
+    // whole sentence with it: the words around the chip are that row's
+    // claim. Uncited sentences go too, as on a stored answer
+    // (`AskHistory.keepLiveClaims`): they leaned on the full set of sources.
+    final gone = {
+      for (final id in allowedP)
+        if (!passages.containsKey(id)) 'p:$id',
+      for (final id in allowedN)
+        if (!noteRows.containsKey(id)) 'n:$id',
+    };
     if (gone.isNotEmpty) {
       cleaned = [
         for (final s in askAnswerSentences(cleaned))
-          if (!citedKeys(s).any(gone.contains)) s.trim(),
+          if (citedKeys(s) case final refs when refs.isNotEmpty && !refs.any(gone.contains)) s.trim(),
       ].join(' ');
       dropped.addAll(gone);
     }
@@ -222,9 +244,6 @@ class AnswerGuard {
     }
     segments.add(cleaned.substring(last));
 
-    final passages = {for (final h in search.loadPassages(citedPassages)) h.passageId: h};
-    final notes = _loadNotes(citedNotes);
-    final noteRows = noteEvidence(db, citedNotes);
     final chips = <String, CitationChip>{};
     CitationChip? chipFor((String, int) ref, String claim) {
       final key = '${ref.$1}:${ref.$2}';
@@ -235,17 +254,18 @@ class AnswerGuard {
         final h = passages[ref.$2];
         if (h != null) chip = CitationChip.fromPassage(h, atMs: _turnSaying(h.passageId, claim));
       } else {
-        final n = notes[ref.$2];
         final e = noteRows[ref.$2];
-        if (n != null) {
-          chip = CitationChip(kind: CitationKind.note, id: ref.$2, label: n, personId: e?.personId, noteEvidence: e?.text);
+        if (e != null) {
+          chip = CitationChip(kind: CitationKind.note, id: ref.$2, label: e.label, personId: e.personId, noteEvidence: e.text);
         }
       }
       if (chip != null) chips[key] = chip;
       return chip;
     }
 
-    final pools = _evidence(passages.values, citedNotes);
+    // Only what the kept text cites backs its numbers and times.
+    final citedHits = [for (final id in {...citedPassages}) ?passages[id]];
+    final pools = _evidence(citedHits, citedNotes);
     final all = _NumberPool()..addAllFrom(pools.values);
     // The claim a citation backs is the text run just before it. Chips are
     // made first so their turn times also verify a time in the answer.
@@ -254,7 +274,7 @@ class AnswerGuard {
       if (s is (String, int)) chipFor(s, claimAt(i));
     }
     final verifiedTimes = {
-      for (final h in passages.values) offsetLabel(h.tStartMs),
+      for (final h in citedHits) offsetLabel(h.tStartMs),
       for (final c in chips.values)
         if (c.tStartMs != null) offsetLabel(c.tStartMs!),
     };
@@ -317,6 +337,7 @@ class AnswerGuard {
       citations: chips.values.toList(),
       unverifiedNumbers: unverified,
       droppedCitationIds: dropped,
+      goneCitationIds: gone.toList(),
     );
   }
 
@@ -463,28 +484,6 @@ class AnswerGuard {
       final v = double.tryParse(p);
       if (v != null) yield v;
     }
-  }
-
-  Map<int, String> _loadNotes(List<int> ids) => noteLabels(db, ids);
-
-  /// The `p:ID` / `n:ID` keys [text] cites that [ctx] allows but that are no
-  /// longer in Memory.
-  Set<String> _goneRefs(String text, TurnContext ctx) {
-    final p = <int>{}, n = <int>{};
-    for (final m in citationPattern.allMatches(text)) {
-      final id = int.parse(m.group(2)!);
-      if (m.group(1) == 'p' && ctx.passageIds.contains(id)) p.add(id);
-      if (m.group(1) == 'n' && ctx.noteSectionIds.contains(id)) n.add(id);
-    }
-    if (p.isEmpty && n.isEmpty) return const {};
-    final liveP = {for (final h in search.loadPassages(p)) h.passageId};
-    final liveN = _loadNotes(n.toList()).keys.toSet();
-    return {
-      for (final id in p)
-        if (!liveP.contains(id)) 'p:$id',
-      for (final id in n)
-        if (!liveN.contains(id)) 'n:$id',
-    };
   }
 }
 

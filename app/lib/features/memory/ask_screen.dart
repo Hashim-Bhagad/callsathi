@@ -63,8 +63,11 @@ class _AskScreenState extends ConsumerState<AskScreen> {
   /// The tab stays mounted under pushed screens, so Back from one, or a link
   /// to `/memory` (even for the Person already bound), does not run
   /// [initState] again: Ask is shown again, and an idle session ends.
+  /// A screen pushed on top (Settings, a Person, a call) keeps `/memory` as
+  /// the location, so only a route list whose top is Memory itself counts.
   void _routeChanged() {
-    if (_router?.routerDelegate.currentConfiguration.uri.path != Routes.memory) return;
+    final config = _router?.routerDelegate.currentConfiguration;
+    if (config == null || config.isEmpty || config.last is ImperativeRouteMatch || config.uri.path != Routes.memory) return;
     scheduleMicrotask(() {
       if (mounted) ref.read(askControllerProvider.notifier).opened();
     });
@@ -346,19 +349,27 @@ class AskTurnView extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Align(
-            alignment: Alignment.centerRight,
-            child: Container(
-              constraints: const BoxConstraints(maxWidth: 300),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(color: Palette.ink3, borderRadius: BorderRadius.circular(Shape.radius)),
-              child: Text(turn.question, style: t.bodyLarge),
+          // A turn stopped by an erase shows no question: it may name them.
+          if (turn.question.isNotEmpty)
+            Align(
+              alignment: Alignment.centerRight,
+              child: Container(
+                constraints: const BoxConstraints(maxWidth: 300),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(color: Palette.ink3, borderRadius: BorderRadius.circular(Shape.radius)),
+                child: Text(turn.question, style: t.bodyLarge),
+              ),
             ),
-          ),
           const SizedBox(height: 10),
           if (turn.steps.isNotEmpty || !turn.done) _StepTrace(turn: turn),
           if (turn.error != null)
-            _ErrorView(text: turn.error!, onRetry: readOnly ? null : () => ref.read(askControllerProvider.notifier).retry(turn.id))
+            _ErrorView(
+              text: turn.error!,
+              // "Ask again": a stopped turn has no Retry.
+              onRetry: readOnly || turn.error == askMemoryChangedText
+                  ? null
+                  : () => ref.read(askControllerProvider.notifier).retry(turn.id),
+            )
           else if (turn.answer != null)
             _AnswerView(
               answer: turn.answer!,

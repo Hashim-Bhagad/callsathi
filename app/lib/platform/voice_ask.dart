@@ -48,6 +48,10 @@ class VoiceAsk {
   String? _path;
   bool _ttsReady = false;
 
+  /// Bumped by every [speak] and [stopSpeaking]: a [speak] still setting up
+  /// the engine when a newer call came does not start talking.
+  int _speech = 0;
+
   Stream<VoiceAskState> get states => _state.stream;
   VoiceAskState get state => _now;
 
@@ -138,6 +142,7 @@ class VoiceAsk {
   /// Reads [text] aloud in Indian English. Returns when it is done or stopped.
   Future<void> speak(String text) async {
     if (text.trim().isEmpty) return;
+    final mine = ++_speech;
     if (!_ttsReady) {
       await _tts.awaitSpeakCompletion(true);
       if (await _tts.isLanguageAvailable('en-IN') == true) {
@@ -146,6 +151,8 @@ class VoiceAsk {
       await _tts.setSpeechRate(0.5);
       _ttsReady = true;
     }
+    // Stopped (or replaced) while the engine was being set up.
+    if (mine != _speech) return;
     _set(VoiceAskState.speaking);
     try {
       await _tts.speak(text);
@@ -154,7 +161,9 @@ class VoiceAsk {
     }
   }
 
+  /// Also stops a [speak] that has not started talking yet.
   Future<void> stopSpeaking() async {
+    _speech++;
     if (_now != VoiceAskState.speaking) return;
     await _tts.stop();
     _set(VoiceAskState.idle);

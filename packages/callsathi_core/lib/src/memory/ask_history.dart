@@ -272,21 +272,16 @@ Map<int, String> noteLabels(MemoryDatabase db, List<int> ids) {
     'WHERE ns.id IN (${List.filled(ids.length, '?').join(',')})',
     ids,
   );
-  return {
-    for (final r in rows)
-      r['id'] as int: switch ([r['title'], r['heading']].whereType<String>().where((s) => s.isNotEmpty).join(' · ')) {
-        '' => 'Note',
-        final label => label,
-      },
-  };
+  return {for (final r in rows) r['id'] as int: _noteLabel(r['title'], r['heading'])};
 }
 
 /// What each Note section id names now, for fingerprints: its Note, title,
 /// heading and body, so an edit that keeps the title and heading (and an id
 /// SQLite reused) is noticed. Also the Person the Note belongs to
 /// ([personId]: the Note's own Person, else its call's), and every Person it
-/// is tied to ([people]: both, the same set `AskHistory.forgetPerson` uses).
-Map<int, ({String text, int? personId, Set<int> people})> noteEvidence(MemoryDatabase db, List<int> ids) {
+/// is tied to ([people]: both, the same set `AskHistory.forgetPerson` uses),
+/// and its chip [label] (as [noteLabels] gives it), all from one read.
+Map<int, ({String text, int? personId, Set<int> people, String label})> noteEvidence(MemoryDatabase db, List<int> ids) {
   if (ids.isEmpty) return const {};
   final rows = db.db.select(
     'SELECT ns.id, ns.note_id, ns.heading, ns.body, n.title, n.person_id AS note_person, c.person_id AS call_person '
@@ -300,9 +295,16 @@ Map<int, ({String text, int? personId, Set<int> people})> noteEvidence(MemoryDat
         text: jsonEncode([r['note_id'], r['id'], r['title'], r['heading'], r['body']]),
         personId: (r['note_person'] ?? r['call_person']) as int?,
         people: {?r['note_person'] as int?, ?r['call_person'] as int?},
+        label: _noteLabel(r['title'], r['heading']),
       ),
   };
 }
+
+String _noteLabel(Object? title, Object? heading) =>
+    switch ([title, heading].whereType<String>().where((s) => s.isNotEmpty).join(' · ')) {
+      '' => 'Note',
+      final label => label,
+    };
 
 /// Every Person the [passages] and Note sections [notes] belong to now (a
 /// Passage's call Person and its own Person; a Note's Person and its call's
@@ -345,8 +347,9 @@ final _trailingMarkers = RegExp(r'(?:[ \t]*\[\[\s*[pn]\s*:\s*\d+\s*\]\])+');
 /// Sentence ends: `.`, `!`, `?`, and the Devanagari danda and double danda.
 const _enders = '.!?\u0964\u0965';
 
-/// Closing quotes and brackets that stay with the sentence they end.
-const _closers = '"\')]}\u201D\u2019\u00BB';
+/// Closing quotes, brackets and Markdown emphasis that stay with the
+/// sentence they end ("Friday.\"", "**Friday.**").
+const _closers = '"\')]}*_\u201D\u2019\u00BB';
 
 /// Words that end with a period without ending the sentence ("Rs. 500",
 /// "Mr. Mehta", "approx. 20"). Single letters ("a.m.", "R. K. Sharma") are
@@ -358,14 +361,23 @@ const _abbreviations = {
 
 final _latin = RegExp(r'[A-Za-z]');
 final _continues = RegExp(r'^[a-z0-9]$');
+final _lower = RegExp(r'^[a-z]$');
 
 /// [marked] split into sentences, for dropping a claim whose source is gone.
 /// Markers right after a sentence's end ("Friday. [[p:1]]", "Friday.[[p:1]]")
-/// belong to it, and so do closing quotes and brackets ("Friday.\""). A
-/// period after an abbreviation ("Rs.", "Mr.", "p.m.") or one followed by a
-/// lowercase letter or a digit does not end a sentence. When unsure it does
-/// not split: a longer sentence is hidden whole when any of its sources is
-/// gone, which never shows a stale claim.
+/// belong to it, and so do closing quotes, brackets and Markdown emphasis
+/// ("Friday.\"", "**Friday.**").
+///
+/// A period does not end a sentence after an abbreviation ("Rs.", "Mr.",
+/// "p.m.") or a single letter, or before a lowercase letter or a digit
+/// ("12.5", "No. 4"). A period with a citation marker next to it ("3 p.m.
+/// [[p:1]] Price", "Friday [[p:1]]. 20 boxes") does end one, unless the
+/// next word starts in lowercase. An ellipsis before a lowercase word ("did
+/// not... agree") does not.
+///
+/// Where it does not split, two sentences stay as one: that one is kept
+/// only when every citation in it is live (see `AskHistory.keepLiveClaims`),
+/// so an uncited sentence joined to a live cited one is kept with it.
 List<String> askAnswerSentences(String marked) {
   final out = <String>[];
   void add(String s) {
@@ -394,6 +406,7 @@ List<String> askAnswerSentences(String marked) {
     while (j < n && _enders.contains(marked[j])) {
       j++;
     }
+    final run = marked.substring(i, j);
     while (j < n && _closers.contains(marked[j])) {
       j++;
     }
@@ -407,22 +420,28 @@ List<String> askAnswerSentences(String marked) {
       i = j;
       continue;
     }
-    if (ch == '.' && (i + 1 >= n || !_enders.contains(marked[i + 1]))) {
+    var k = j;
+    while (k < n && space(marked[k])) {
+      k++;
+    }
+    final next = k < n ? marked[k] : '';
+    // A citation marker right before or after the period.
+    final cited = markers != null || (i > 0 && marked[i - 1] == ']');
+    final ellipsis = run.length > 1 && run.split('').every((c) => c == '.');
+    if (ch == '.' && run.length == 1 && !cited) {
       // A single period: check the word before it and what comes next.
       var w = i;
       while (w > 0 && _latin.hasMatch(marked[w - 1])) {
         w--;
       }
       final word = marked.substring(w, i).toLowerCase();
-      var k = j;
-      while (k < n && space(marked[k])) {
-        k++;
-      }
-      final next = k < n ? marked[k] : '';
       if (word.length == 1 || _abbreviations.contains(word) || _continues.hasMatch(next)) {
         i = j;
         continue;
       }
+    } else if (ch == '.' && (run.length == 1 || ellipsis) && _lower.hasMatch(next)) {
+      i = j;
+      continue;
     }
     add(marked.substring(start, j));
     start = j;
@@ -451,7 +470,30 @@ String get _damaged {
     bad('cite_ms_json', 'object', 'integer'),
     bad('unverified_json', 'array', 'text'),
     bad('steps_json', 'array', 'object'),
+    // Each step's fields as `AskStepRecord.fromJson` reads them. CASE, so
+    // json_type never sees a value that is not an object.
+    "EXISTS (SELECT 1 FROM json_each(${_safe('steps_json')}) j WHERE CASE WHEN j.type <> 'object' THEN 1 "
+        "WHEN COALESCE(json_type(j.value, '\$.k'), 'null') NOT IN ('null', 'text') THEN 1 "
+        "WHEN COALESCE(json_type(j.value, '\$.l'), 'null') NOT IN ('null', 'text') THEN 1 "
+        "WHEN COALESCE(json_type(j.value, '\$.ms'), 'null') NOT IN ('null', 'integer', 'real') THEN 1 ELSE 0 END)",
   ].map((c) => '($c)').join(' OR ');
+}
+
+/// What [AskHistory.updateAnswer] did.
+enum AskUpdate {
+  /// The row now holds the new answer.
+  updated,
+
+  /// The row was already gone (a privacy erase took it). Never re-inserted.
+  missing,
+
+  /// The new answer's Person or evidence was erased: the row was deleted.
+  erased,
+
+  /// A cited row is gone or changed, or an erase came after the run started
+  /// ([AskHistory.eraseEpoch]): nothing was written, and the row stays as it
+  /// was.
+  refused,
 }
 
 class AskHistory {
@@ -516,17 +558,13 @@ class AskHistory {
       });
 
   /// Replaces a stored turn's answer and scope together (Retry). Both are
-  /// required, so a caller cannot reset the scope by leaving it out. Returns
-  /// false when the row is gone (a privacy erase took it: never re-inserted),
-  /// when [eraseEpoch] is no longer [startedAt] or a cited row is gone or
-  /// changed (nothing is written), or when the new answer's Person or
-  /// evidence was erased, which deletes the row.
-  bool updateAnswer(int id, AskTurnAnswer a, {required int? personId, required bool isSample, int? startedAt}) =>
+  /// required, so a caller cannot reset the scope by leaving it out. See
+  /// [AskUpdate] for what can happen instead.
+  AskUpdate updateAnswer(int id, AskTurnAnswer a, {required int? personId, required bool isSample, int? startedAt}) =>
       inTx(m, () {
         _validate(a);
         final row = m.db.select('SELECT conversation_id, question, created_at FROM ask_turn WHERE id = ?', [id]).firstOrNull;
-        if (row == null) return false;
-        if (startedAt != null && eraseEpoch() != startedAt) return false;
+        if (row == null) return AskUpdate.missing;
         final probe = AskTurnRecord(
           conversationId: row['conversation_id'] as String,
           question: row['question'] as String,
@@ -537,11 +575,12 @@ class AskHistory {
         switch (check(probe)) {
           case AskEvidence.erased:
             m.db.execute('DELETE FROM ask_turn WHERE id = ?', [id]);
-            return false;
+            return AskUpdate.erased;
           case AskEvidence.stale:
-            return false;
+            return AskUpdate.refused;
           case AskEvidence.live:
         }
+        if (startedAt != null && eraseEpoch() != startedAt) return AskUpdate.refused;
         final full = _withLivePeople(a);
         m.db.execute(
           'UPDATE ask_turn SET status = ?, error_code = ?, offline = ?, can_retry = ?, answer_text = ?, '
@@ -549,7 +588,7 @@ class AskHistory {
           'cite_ms_json = ?, unverified_json = ?, steps_json = ?, person_id = ?, is_sample = ? WHERE id = ?',
           [..._answerValues(full), personId, isSample || _citesSample(personId, full) ? 1 : 0, id],
         );
-        return m.db.updatedRows > 0;
+        return m.db.updatedRows > 0 ? AskUpdate.updated : AskUpdate.missing;
       });
 
   /// Deletes one stored turn.
@@ -635,26 +674,24 @@ class AskHistory {
 
   int count() => m.db.select('SELECT count(*) AS n FROM ask_turn').first['n'] as int;
 
-  /// Conversations, newest first. Damaged rows are left out, the way
-  /// [conversation] leaves them out (at most [maxTurns] rows are kept, so
-  /// reading them all is cheap).
-  List<AskConversationSummary> conversations({int limit = 200}) {
-    final byId = <String, List<AskTurnRecord>>{};
-    for (final t in _readable('SELECT * FROM ask_turn ORDER BY created_at, id')) {
-      byId.putIfAbsent(t.conversationId, () => []).add(t);
-    }
-    final list = [
-      for (final e in byId.entries)
-        AskConversationSummary(
-          id: e.key,
-          firstQuestion: e.value.first.question,
-          startedAt: e.value.first.createdAt,
-          lastAt: e.value.map((t) => t.createdAt).reduce(max),
-          count: e.value.length,
-        ),
-    ]..sort((a, b) => a.startedAt != b.startedAt ? b.startedAt.compareTo(a.startedAt) : b.lastAt.compareTo(a.lastAt));
-    return list.take(limit).toList();
-  }
+  /// Conversations, newest first. Damaged rows are left out in SQL (only
+  /// the summary columns are read), the way [conversation] leaves them out.
+  List<AskConversationSummary> conversations({int limit = 200}) => [
+        for (final r in m.db.select(
+          'SELECT conversation_id, count(*) AS n, min(created_at) AS started, max(created_at) AS last_at, '
+          '(SELECT question FROM ask_turn f WHERE f.conversation_id = a.conversation_id AND NOT ($_damaged) '
+          'ORDER BY created_at, id LIMIT 1) AS first '
+          'FROM ask_turn a WHERE NOT ($_damaged) GROUP BY conversation_id ORDER BY started DESC, last_at DESC LIMIT ?',
+          [limit],
+        ))
+          AskConversationSummary(
+            id: r['conversation_id'] as String,
+            firstQuestion: r['first'] as String,
+            startedAt: r['started'] as int,
+            lastAt: r['last_at'] as int,
+            count: r['n'] as int,
+          ),
+      ];
 
   /// The rows [sql] selects, read back; damaged ones skipped.
   List<AskTurnRecord> _readable(String sql, [List<Object?> args = const []]) => [
@@ -680,13 +717,17 @@ class AskHistory {
   /// The latest conversation's turns, when its last turn is no older than
   /// [idleReset] (the same rule `AskConversation` uses), else null.
   /// A damaged row never counts as the latest.
+  /// Reads one row at a time, newest first, until one can be read.
   List<AskTurnRecord>? resumable({required int nowMs, Duration idleReset = const Duration(minutes: 10)}) {
     AskTurnRecord? last;
-    for (final r in m.db.select('SELECT * FROM ask_turn ORDER BY created_at DESC, id DESC')) {
-      last = _tryRecord(r);
-      if (last != null) break;
+    for (var skip = 0; last == null; skip++) {
+      final row = m.db.select(
+        'SELECT * FROM ask_turn WHERE NOT ($_damaged) ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET ?',
+        [skip],
+      ).firstOrNull;
+      if (row == null) return null;
+      last = _tryRecord(row);
     }
-    if (last == null) return null;
     final at = last.createdAt;
     if (nowMs - at > idleReset.inMilliseconds || at > nowMs + idleReset.inMilliseconds) return null;
     return conversation(last.conversationId);
@@ -697,7 +738,10 @@ class AskHistory {
         return m.db.updatedRows;
       });
 
+  /// Deletes every stored turn, and adds one to [eraseEpoch] so a turn
+  /// still on its way is not saved after the Clear.
   int clear() => inTx(m, () {
+        _bumpEraseEpoch();
         m.db.execute('DELETE FROM ask_turn');
         return m.db.updatedRows;
       });
@@ -831,7 +875,7 @@ class AskHistory {
   static ({String text, Set<String> keys}) _keepLive(String marked, Set<String> cited, Set<String> live) {
     String clean(String s) => s
         .replaceAll(_marker, '')
-        .replaceAllMapped(RegExp(r'[ \t]+([.,;:!?\u0964])'), (mt) => mt[1]!)
+        .replaceAllMapped(RegExp(r'[ \t]+([.,;:!?\u0964\u0965])'), (mt) => mt[1]!)
         .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
         .trim();
     if (cited.every(live.contains)) return (text: clean(marked), keys: cited);

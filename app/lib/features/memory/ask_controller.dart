@@ -2,7 +2,16 @@ import 'dart:async';
 
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
 import 'package:callsathi_core/memory.dart'
-    show AskErrorCode, AskEvidence, AskHistory, AskStepRecord, AskTurnAnswer, AskTurnRecord, AskTurnStatus, ResolvedAskTurn;
+    show
+        AskErrorCode,
+        AskEvidence,
+        AskHistory,
+        AskStepRecord,
+        AskTurnAnswer,
+        AskTurnRecord,
+        AskTurnStatus,
+        AskUpdate,
+        ResolvedAskTurn;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/ask_backend.dart';
@@ -59,8 +68,10 @@ class AskTurn {
 const askMemoryErrorText = "Couldn't reach Memory. Try again.";
 
 /// The line of a turn whose question was still running when Memory erased
-/// someone (a Person deleted or marked Private, the Sample removed) or a
-/// row it read changed: its result is not shown, spoken or saved.
+/// someone (a Person deleted or marked Private, the Sample removed, Ask
+/// history cleared) or a row it read changed: its result is not shown,
+/// spoken or saved, and neither is its question (it may name the Person
+/// who was erased). It has no Retry.
 const askMemoryChangedText = 'Memory changed while I was answering. Ask again.';
 
 /// A stored turn as the Ask screen shows it, checked against Memory now
@@ -174,6 +185,9 @@ class AskController extends Notifier<List<AskTurn>> {
   /// refresh redraws it only when its live evidence changed.
   final _shown = <int, String>{};
 
+  /// Turns stopped by an erase or a change ([askMemoryChangedText]).
+  final _halted = <int>{};
+
   /// When the latest question was asked.
   int _lastAt = 0;
 
@@ -265,6 +279,7 @@ class AskController extends Notifier<List<AskTurn>> {
   /// back past the last question ends it too.
   void opened() {
     if (_followStore()) return;
+    if (_unbindGone()) return;
     if (state.isEmpty || _subs.isNotEmpty) return;
     if (_idle()) newConversation(personId: ref.read(askPersonProvider));
   }
@@ -299,17 +314,14 @@ class AskController extends Notifier<List<AskTurn>> {
   }
 
   /// The Person Ask is bound to is gone (deleted or marked Private, from
-  /// their page or from Settings): Ask is about everyone again, so later
-  /// questions are not scoped to an id that names nobody (or, once SQLite
-  /// reuses it, someone else).
-  void _unbindGone() {
-    final bound = ref.read(askPersonProvider);
-    if (bound == null) return;
-    try {
-      if (ref.read(memoryRepoProvider).person(bound) == null) ref.read(askPersonProvider.notifier).set(null);
-    } on Object {
-      // Memory closing; the next refresh checks again.
-    }
+  /// their page or from Settings), or their id now names someone else (see
+  /// [AskPerson.stillBound]): the session about them ends, as "Ask about
+  /// this Person" sessions do when their Person is erased, and Ask is about
+  /// everyone again. Returns true when it ended the session.
+  bool _unbindGone() {
+    if (ref.read(askPersonProvider) == null || ref.read(askPersonProvider.notifier).stillBound()) return false;
+    newConversation();
+    return true;
   }
 
   /// [run]'s store had an erase since it started (or cannot be read).
@@ -335,7 +347,7 @@ class AskController extends Notifier<List<AskTurn>> {
   /// stays on screen.
   void _recheck() {
     if (_followStore()) return;
-    _unbindGone();
+    if (_unbindGone()) return;
     if (state.isEmpty) return;
     try {
       final history = ref.read(askHistoryProvider);
@@ -353,37 +365,17 @@ class AskController extends Notifier<List<AskTurn>> {
           changed = true;
           continue;
         }
+        if (_halted.contains(t.id)) {
+          next.add(t);
+          continue;
+        }
         if (run != null) {
           // Running, or shown and not saved yet (a Retry too): check what it
-          // has against Memory now.
-          if (_epochMoved(run)) {
-            next.add(_interrupted(t));
-            changed = true;
-            continue;
-          }
-          final rec = run.record;
-          if (rec != null && t.done && t.error == null) {
-            final verdict = run.history.check(_probe(t, run, rec));
-            if (verdict == AskEvidence.erased) {
-              _hush(t);
-              _forget(t.id);
-              if (row != null) {
-                try {
-                  run.history.delete(row);
-                } on Object {
-                  // Gone already.
-                }
-              }
-              changed = true;
-              continue;
-            }
-            if (verdict == AskEvidence.stale) {
-              next.add(_interrupted(t));
-              changed = true;
-              continue;
-            }
-          }
-          next.add(t);
+          // has against Memory now. Erased first, so an erased turn goes
+          // with its row and question instead of only stopping.
+          final settled = _settle(t, run);
+          if (!identical(settled, t)) changed = true;
+          if (settled != null) next.add(settled);
           continue;
         }
         if (row == null || !t.done) {
@@ -396,6 +388,8 @@ class AskController extends Notifier<List<AskTurn>> {
         // any of its answer's evidence is gone: it may quote that call.
         final sig = _sig(r);
         if (sig != _shown[t.id]) {
+          // What was read aloud may no longer be backed.
+          _hush(t);
           _shown[t.id] = sig;
           next.add(askTurnOf(t.id, r, repo, drafts: r.dropped == 0 ? t.answer?.drafts ?? const [] : const []));
           changed = true;
@@ -412,15 +406,20 @@ class AskController extends Notifier<List<AskTurn>> {
     }
   }
 
-  /// Stops turn [t]'s run without saving anything, and the turn says
-  /// [askMemoryChangedText] in place of its steps and result. Its saved row
-  /// (a Retry's) is left as it was.
+  /// Stops turn [t]'s run without saving anything. The turn says
+  /// [askMemoryChangedText] in place of its question, steps and result (the
+  /// question may name the Person just erased), with no Retry: its scope is
+  /// forgotten, so it can never run against an id SQLite gave someone new.
+  /// Its saved row (a Retry's) is left as it was.
   AskTurn _interrupted(AskTurn t) {
     _subs.remove(t.id)?.cancel();
     _timers.remove(t.id)?.cancel();
     _runs.remove(t.id);
+    _scope.remove(t.id);
+    _shown.remove(t.id);
+    _halted.add(t.id);
     _hush(t);
-    return AskTurn(id: t.id, question: t.question, byVoice: t.byVoice, error: askMemoryChangedText);
+    return AskTurn(id: t.id, question: '', byVoice: t.byVoice, error: askMemoryChangedText);
   }
 
   void _interrupt(int id) {
@@ -430,9 +429,52 @@ class AskController extends Notifier<List<AskTurn>> {
     _update(id, (_) => next);
   }
 
+  /// No evidence: [_settle] then checks only the scope Person.
+  static const _nothing = AskTurnAnswer.error(AskErrorCode.memory);
+
+  /// Turn [t]'s [run] against Memory now ([rec], else what arrived). Null
+  /// when its scope Person or evidence was erased: it is taken off the
+  /// screen and its row deleted. A stopped turn ([_interrupted]) when an
+  /// erase came after the run started or its sources changed. Else [t].
+  AskTurn? _settle(AskTurn t, _Run run, {AskTurnAnswer? rec}) {
+    AskEvidence verdict;
+    try {
+      verdict = run.history.check(_probe(t, run, rec ?? run.record ?? _nothing));
+    } on Object {
+      verdict = AskEvidence.stale;
+    }
+    if (verdict == AskEvidence.erased) {
+      _discard(t, run);
+      return null;
+    }
+    if (verdict == AskEvidence.stale || _epochMoved(run)) return _interrupted(t);
+    return t;
+  }
+
+  /// Puts what [_settle] gave for turn [id] on screen.
+  void _apply(int id, AskTurn? next) {
+    if (next == null) {
+      state = [for (final t in state) if (t.id != id) t];
+      _bumpHistory();
+    } else {
+      _update(id, (t) => identical(t, next) ? t : next);
+    }
+  }
+
+  void _bumpHistory() {
+    try {
+      ref.read(askHistoryRevisionProvider.notifier).bump();
+    } on Object {
+      // Disposed.
+    }
+  }
+
   /// A hands-free turn taken off the screen stops being read aloud.
   void _hush(AskTurn t) {
-    if (!t.byVoice) return;
+    if (t.byVoice) _stopSpeaking();
+  }
+
+  void _stopSpeaking() {
     try {
       if (!ref.read(voiceAskAvailableProvider)) return;
       unawaited(ref.read(voiceAskProvider).stopSpeaking().catchError((Object _) {}));
@@ -449,15 +491,14 @@ class AskController extends Notifier<List<AskTurn>> {
     _runs.remove(id);
     _scope.remove(id);
     _shown.remove(id);
+    _halted.remove(id);
   }
 
-  /// Takes turn [id] off the screen: its Person or evidence was erased, or
-  /// its saved row was. Its row goes too, so it is never shown again.
-  void _drop(int id, _Run run) {
-    final row = _rows[id];
-    final t = state.where((x) => x.id == id).firstOrNull;
-    if (t != null) _hush(t);
-    _forget(id);
+  /// Forgets turn [t] and deletes its saved row (not the screen list).
+  void _discard(AskTurn t, _Run run) {
+    final row = _rows[t.id];
+    _hush(t);
+    _forget(t.id);
     if (row != null) {
       try {
         run.history.delete(row);
@@ -465,12 +506,18 @@ class AskController extends Notifier<List<AskTurn>> {
         // Gone already.
       }
     }
-    state = [for (final t in state) if (t.id != id) t];
-    try {
-      ref.read(askHistoryRevisionProvider.notifier).bump();
-    } on Object {
-      // Disposed.
+  }
+
+  /// Takes turn [id] off the screen: its Person or evidence was erased, or
+  /// its saved row was. Its row goes too, so it is never shown again.
+  void _drop(int id, _Run run) {
+    final t = state.where((x) => x.id == id).firstOrNull;
+    if (t != null) {
+      _discard(t, run);
+    } else {
+      _forget(id);
     }
+    _apply(id, null);
   }
 
   AskTurnRecord _probe(AskTurn t, _Run run, AskTurnAnswer rec) => AskTurnRecord(
@@ -583,16 +630,19 @@ class AskController extends Notifier<List<AskTurn>> {
       _storeChanged();
       return;
     }
-    if (_epochMoved(run)) {
-      _interrupt(id);
-      return;
-    }
     try {
       final base = t.error != null ? const AskTurnAnswer.error(AskErrorCode.memory) : run.record;
       if (base == null) return;
       final answer = base.withSteps([
         for (final s in t.steps) AskStepRecord(kind: s.kind.name, label: s.label, elapsedMs: s.elapsedMs),
       ]);
+      // Erased first (the turn and its row go), then an erase since it
+      // started or changed sources (it stops, its row stays).
+      final settled = _settle(t, run, rec: answer);
+      if (!identical(settled, t)) {
+        _apply(id, settled);
+        return;
+      }
       final sample = run.backend.isSample || run.fromSample;
       final row = _rows[id];
       final record = AskTurnRecord(
@@ -604,21 +654,40 @@ class AskController extends Notifier<List<AskTurn>> {
         isSample: sample,
         answer: answer,
       );
-      if (row != null) {
-        if (!run.history.updateAnswer(row, answer, personId: run.personId, isSample: sample, startedAt: run.epoch)) {
-          _drop(id, run);
-          return;
+      // The save and what it shows are read in one transaction, so a change
+      // in between cannot leave the screen and [_shown] out of step.
+      final m = run.store;
+      ({AskUpdate result, int? id, String? sig}) write() {
+        if (row != null) {
+          final u = run.history.updateAnswer(row, answer, personId: run.personId, isSample: sample, startedAt: run.epoch);
+          return (result: u, id: row, sig: u == AskUpdate.updated ? _sig(run.history.resolve(record)) : null);
         }
-      } else {
         final added = run.history.add(record, startedAt: run.epoch);
-        if (added == null) {
+        return (
+          result: added == null ? AskUpdate.refused : AskUpdate.updated,
+          id: added,
+          sig: added == null ? null : _sig(run.history.resolve(record)),
+        );
+      }
+
+      final saved = m.db.autocommit ? m.transaction(write) : write();
+      switch (saved.result) {
+        case AskUpdate.updated:
+          break;
+        case AskUpdate.missing || AskUpdate.erased:
+          // Its row was erased (or just deleted with it).
           _drop(id, run);
           return;
-        }
-        _rows[id] = added;
+        case AskUpdate.refused:
+          // Changed between the check above and the save: check again. A
+          // Retry's row stays as it was.
+          final again = _settle(t, run, rec: answer);
+          _apply(id, identical(again, t) ? _interrupted(t) : again);
+          return;
       }
+      _rows[id] = saved.id!;
       _runs.remove(id);
-      _shown[id] = _sig(run.history.resolve(record));
+      _shown[id] = saved.sig!;
       ref.read(askHistoryRevisionProvider.notifier).bump();
       final backend = ref.read(askBackendProvider);
       if (!identical(backend, run.backend)) _resume(backend);
@@ -634,8 +703,10 @@ class AskController extends Notifier<List<AskTurn>> {
   void ask(String question, {bool byVoice = false}) {
     final q = question.trim();
     if (q.isEmpty) return;
-    // A question in another store, or after the idle reset, starts fresh.
+    // A question in another store, or after the idle reset, or about a
+    // Person who is gone, starts fresh.
     if (_storeMoved()) _storeChanged();
+    _unbindGone();
     opened();
     final id = _next++;
     _lastAt = _now();
@@ -646,6 +717,8 @@ class AskController extends Notifier<List<AskTurn>> {
   /// Retry replaces the turn's result with a fresh run, about the same
   /// Person as the first run, even if the session was unbound since.
   void retry(int id) {
+    // A turn stopped by an erase has no Retry: its scope is forgotten.
+    if (_halted.contains(id)) return;
     final turn = state.firstWhere((t) => t.id == id);
     _subs.remove(id)?.cancel();
     _timers.remove(id)?.cancel();
@@ -667,6 +740,8 @@ class AskController extends Notifier<List<AskTurn>> {
   /// longer inform the next one. [personId] binds the new session to one
   /// Person ("Ask about this Person"); null unbinds.
   void newConversation({int? personId}) {
+    // An answer being read aloud belongs to the session that ends.
+    if (state.any((t) => t.byVoice)) _stopSpeaking();
     for (final s in _subs.values) {
       s.cancel();
     }
@@ -679,6 +754,7 @@ class AskController extends Notifier<List<AskTurn>> {
     _runs.clear();
     _scope.clear();
     _shown.clear();
+    _halted.clear();
     _lastAt = 0;
     _store = _history()?.m;
     _conversationId = AskHistory.newConversationId(_now());
@@ -718,7 +794,7 @@ class AskController extends Notifier<List<AskTurn>> {
       (e) {
         switch (e) {
           case AskStepEvent(:final step):
-            if (_current(id, run)) _update(id, (t) => t.copyWith(steps: [...t.steps, step]));
+            _step(id, run, step);
           case AskAnswerEvent(:final answer):
             _arrive(id, run, answer: answer);
           case AskPeopleEvent():
@@ -737,6 +813,22 @@ class AskController extends Notifier<List<AskTurn>> {
     );
   }
 
+  /// A step of turn [id]'s [run]: shown only while its store is on screen
+  /// and nobody was erased since it started (a step label can name them).
+  void _step(int id, _Run run, AgentStep step) {
+    if (!_current(id, run)) return;
+    if (_storeMoved()) {
+      _storeChanged();
+      return;
+    }
+    if (_epochMoved(run)) {
+      final t = state.where((x) => x.id == id).firstOrNull;
+      if (t != null) _apply(id, _settle(t, run));
+      return;
+    }
+    _update(id, (t) => t.copyWith(steps: [...t.steps, step]));
+  }
+
   /// Hands-free turns hear their answer. The speaker is read only here, so
   /// typed questions never touch the text-to-speech engine.
   void _speakIfVoice(int id, String text) {
@@ -749,16 +841,80 @@ class AskController extends Notifier<List<AskTurn>> {
 final askControllerProvider = NotifierProvider<AskController, List<AskTurn>>(AskController.new);
 
 /// The Person this Ask session is bound to ("Ask about this Person"), if any.
+///
+/// Each binding remembers the store, [AskHistory.eraseEpoch] and the
+/// Person's numbers at the time, so an id SQLite reused for someone new
+/// after an erase is never taken for the Person the User picked.
 class AskPerson extends Notifier<int?> {
   @override
   int? build() => null;
 
-  void set(int? personId) => state = personId;
+  /// The latest binding (kept after [set] with null, for [restore]).
+  ({int id, MemoryDatabase store, int epoch, String ident})? _at;
+
+  void set(int? personId) {
+    if (personId != null) _at = _capture(personId);
+    state = personId;
+  }
 
   /// Undo for "Ask about everyone": binds again only if nothing else bound
-  /// or started a new session since.
+  /// or started a new session since, in the same store, with no erase since
+  /// the binding, and while the Person is still there.
   void restore(int personId) {
-    if (state == null) state = personId;
+    if (state != null) return;
+    final at = _at;
+    if (at == null || at.id != personId) return;
+    try {
+      final h = ref.read(askHistoryProvider);
+      if (!identical(h.m, at.store) || h.eraseEpoch() != at.epoch || _ident(h.m, personId) != at.ident) return;
+    } on Object {
+      return;
+    }
+    state = personId;
+  }
+
+  /// The bound id still names the Person it was bound to: same store, still
+  /// in Memory, and (after any erase) the same numbers. True when unbound.
+  bool stillBound() {
+    final id = state;
+    if (id == null) return true;
+    try {
+      final h = ref.read(askHistoryProvider);
+      final now = _ident(h.m, id);
+      if (now == null) return false;
+      final at = _at;
+      if (at == null || at.id != id) {
+        _at = _capture(id);
+        return true;
+      }
+      if (!identical(h.m, at.store)) return false;
+      final epoch = h.eraseEpoch();
+      if (epoch == at.epoch) return true;
+      if (now != at.ident) return false;
+      _at = (id: id, store: at.store, epoch: epoch, ident: now);
+      return true;
+    } on Object {
+      // Memory closing; checked again on the next refresh.
+      return true;
+    }
+  }
+
+  ({int id, MemoryDatabase store, int epoch, String ident})? _capture(int id) {
+    try {
+      final h = ref.read(askHistoryProvider);
+      return (id: id, store: h.m, epoch: h.eraseEpoch(), ident: _ident(h.m, id) ?? '');
+    } on Object {
+      return null;
+    }
+  }
+
+  /// Who [id] is: their numbers and whether they are a Sample Person. Null
+  /// when nobody has the id.
+  static String? _ident(MemoryDatabase m, int id) {
+    final p = m.db.select('SELECT is_sample FROM person WHERE id = ?', [id]).firstOrNull;
+    if (p == null) return null;
+    final phones = [for (final r in m.db.select('SELECT e164 FROM person_phone WHERE person_id = ? ORDER BY e164', [id])) r['e164']];
+    return '${p['is_sample']}|${phones.join(',')}';
   }
 }
 
