@@ -340,7 +340,7 @@ callsathi/
 ## How We Work
 
 - **`main` stays green.** Every change goes on its own branch (`feat/...`, `fix/...`, `docs/...`, `chore/...`) and lands via a pull request. No direct pushes to `main`.
-- **CI on GitHub Actions.** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `dart analyze --fatal-infos`, `dart test`, `flutter analyze`, and `flutter test` offline, and builds the Android profile APK, on every PR and push to `main`.
+- **CI on GitHub Actions.** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `dart analyze --fatal-infos`, `dart test`, `flutter analyze`, and `flutter test` offline, and builds the Android profile APK. Each job runs only when its files change: a PR builds the APK only when the Android host, Gradle setup or dependencies change, and `main` builds it after every code change. Gradle's downloads and build cache are kept between runs.
 - **No binaries or secrets in git.** API keys (`dart_defines.json`, `.env`), keystores, large model weights, demo videos, and APKs are never committed. Videos and APKs live in [GitHub Releases](https://github.com/Hashim-Bhagad/callsathi/releases).
 
 ---
