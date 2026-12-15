@@ -1,27 +1,68 @@
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_contacts/flutter_contacts.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../phone_numbers.dart';
 
 /// [ContactsSource] over flutter_contacts (ContactsContract). Numbers are
 /// normalised to E.164; contacts without a dialable number are skipped.
+///
+/// Without Contacts access every caller reads as not saved (H7). That keeps
+/// the call protected: the Trust check, the OTP shield and the Emergency SMS
+/// still run, where a failed lookup used to switch them all off for every
+/// call. Private numbers are still matched by number before any lookup. One
+/// warning per process, without a number.
 class DeviceContactsSource implements ContactsSource {
+  DeviceContactsSource({Future<bool> Function()? permitted, this.log = const NullLog()})
+    : _permitted = permitted ?? (() => Permission.contacts.isGranted);
+
   static const _props = {ContactProperty.phone, ContactProperty.favorite, ContactProperty.identifiers};
+  static const _tag = 'Contacts';
+
+  final Future<bool> Function() _permitted;
+  final Log log;
+  bool _warned = false;
 
   @override
   Future<List<SavedContactInfo>> all() async {
-    final contacts = await FlutterContacts.getAll(properties: _props);
-    return [for (final c in contacts) ?_toInfo(c)];
+    if (!await _allowed()) return const [];
+    final contacts = await _guarded(() => FlutterContacts.getAll(properties: _props));
+    return [for (final c in contacts ?? const <Contact>[]) ?_toInfo(c)];
   }
 
   @override
   Future<SavedContactInfo?> lookupByNumber(String e164) async {
-    final matches = await FlutterContacts.getAll(properties: _props, filter: ContactFilter.phone(e164), limit: 5);
-    for (final c in matches) {
+    if (!await _allowed()) return null;
+    final matches = await _guarded(
+      () => FlutterContacts.getAll(properties: _props, filter: ContactFilter.phone(e164), limit: 5),
+    );
+    for (final c in matches ?? const <Contact>[]) {
       final info = _toInfo(c);
       if (info != null && info.numbersE164.contains(e164)) return info;
     }
     return null;
+  }
+
+  Future<bool> _allowed() async {
+    if (await _permitted()) return true;
+    if (!_warned) {
+      _warned = true;
+      log.log(_tag, LogLevel.warn, 'No Contacts access. Callers are treated as not saved.');
+    }
+    return false;
+  }
+
+  /// Access can be revoked between the check and the query: then the plugin
+  /// throws, and the caller is still treated as not saved. Other errors are
+  /// real failures and reach the brain, which fails closed.
+  Future<List<Contact>?> _guarded(Future<List<Contact>> Function() query) async {
+    try {
+      return await query();
+    } on PlatformException {
+      if (await _allowed()) rethrow;
+      return null;
+    }
   }
 
   static SavedContactInfo? _toInfo(Contact c) {

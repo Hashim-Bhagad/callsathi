@@ -10,7 +10,7 @@ library;
 
 import 'dart:async';
 
-import 'package:flutter/services.dart' show HapticFeedback;
+import 'package:flutter/services.dart' show HapticFeedback, KeyUpEvent, LogicalKeyboardKey;
 
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:material_ui/material_ui.dart';
@@ -910,69 +910,133 @@ class _OtpShieldState extends State<OtpShield> {
     if (widget.haptics) HapticFeedback.heavyImpact();
   }
 
+  bool _closing = false;
+
+  /// One dismiss per shield, from the button, Back or a hardware key.
+  void _dismiss() {
+    if (_closing) return;
+    _closing = true;
+    widget.onDismiss();
+  }
+
+  @override
+  void didUpdateWidget(OtpShield old) {
+    super.didUpdateWidget(old);
+    if (old.onDismiss != widget.onDismiss) _closing = false;
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    return Material(
-      color: Palette.ink0,
-      child: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(Space.xxl, Space.xxl, Space.xxl, Space.xxl),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
+    final size = MediaQuery.sizeOf(context);
+    // Landscape or a small window: less padding, so the warning keeps room.
+    final pad = size.height < 520 ? Space.lg : Space.xxl;
+    // H8: the warning scrolls in the space left; Dismiss is pinned below it
+    // and grows with the text, so it is reachable at 200% font and in
+    // landscape. Back dismisses it too.
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _dismiss();
+      },
+      child: Focus(
+        autofocus: true,
+        onKeyEvent: (_, event) {
+          if (event is KeyUpEvent &&
+              (event.logicalKey == LogicalKeyboardKey.goBack || event.logicalKey == LogicalKeyboardKey.escape)) {
+            _dismiss();
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: Material(
+          color: Palette.ink0,
+          child: SafeArea(
+            child: Padding(
+              padding: EdgeInsets.all(pad),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text('OTP SHIELD', style: CsType.of(context).label.copyWith(color: Palette.red500)),
-                  const Spacer(),
-                  if (widget.replay) const Tag.replay(),
-                ],
-              ),
-              const Spacer(),
-              Semantics(
-                container: true,
-                liveRegion: true,
-                child: Container(
-                  padding: const EdgeInsets.all(Space.xl),
-                  decoration: BoxDecoration(
-                    color: Palette.red500.withValues(alpha: 0.10),
-                    borderRadius: BorderRadius.circular(Shape.radius),
-                    border: Border.all(color: Palette.red500, width: 1.5),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  Row(
                     children: [
-                      const Icon(Icons.gpp_bad, color: Palette.red500, size: 48),
-                      const SizedBox(height: Space.lg),
-                      Semantics(
-                        header: true,
-                        child: Text(
-                          'Do not read this code out.',
-                          style: t.displaySmall?.copyWith(color: Palette.red500),
-                        ),
-                      ),
-                      const SizedBox(height: Space.md),
-                      Text('Banks never ask for it.', style: t.headlineSmall),
+                      Text('OTP SHIELD', style: CsType.of(context).label.copyWith(color: Palette.red500)),
+                      const Spacer(),
+                      if (widget.replay) const Tag.replay(),
                     ],
                   ),
-                ),
-              ),
-              const SizedBox(height: Space.xl),
-              Text('If they say it is urgent, hang up and call back on the official number.', style: t.bodyLarge),
-              const Spacer(flex: 2),
-              SizedBox(
-                height: 64,
-                child: OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: Palette.glassEdge),
-                    foregroundColor: Palette.paper,
-                    textStyle: t.titleMedium,
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, box) => SingleChildScrollView(
+                        key: const Key('otpShieldScroll'),
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(minHeight: box.maxHeight),
+                          // The warning sits in the upper third when there is
+                          // room (heavy news first), and scrolls when not.
+                          child: IntrinsicHeight(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                const Spacer(),
+                                const SizedBox(height: Space.md),
+                                Semantics(
+                                  container: true,
+                                  liveRegion: true,
+                                  child: Container(
+                                    padding: const EdgeInsets.all(Space.xl),
+                                    decoration: BoxDecoration(
+                                      color: Palette.red500.withValues(alpha: 0.10),
+                                      borderRadius: BorderRadius.circular(Shape.radius),
+                                      border: Border.all(color: Palette.red500, width: 1.5),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        const Icon(Icons.gpp_bad, color: Palette.red500, size: 48),
+                                        const SizedBox(height: Space.lg),
+                                        Semantics(
+                                          header: true,
+                                          child: Text(
+                                            'Do not read this code out.',
+                                            style: t.displaySmall?.copyWith(color: Palette.red500),
+                                          ),
+                                        ),
+                                        const SizedBox(height: Space.md),
+                                        Text('Banks never ask for it.', style: t.headlineSmall),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: Space.xl),
+                                Text(
+                                  'If they say it is urgent, hang up and call back on the official number.',
+                                  style: t.bodyLarge,
+                                ),
+                                const Spacer(flex: 2),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                  onPressed: widget.onDismiss,
-                  child: const Text('Dismiss'),
-                ),
+                  const SizedBox(height: Space.lg),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 64),
+                    child: OutlinedButton(
+                      key: const Key('otpShieldDismiss'),
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(color: Palette.glassEdge),
+                        foregroundColor: Palette.paper,
+                        textStyle: t.titleMedium,
+                        padding: const EdgeInsets.symmetric(horizontal: Space.lg, vertical: Space.md),
+                      ),
+                      onPressed: _dismiss,
+                      child: const Text('Dismiss'),
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),

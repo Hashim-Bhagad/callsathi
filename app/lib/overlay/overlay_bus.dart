@@ -21,6 +21,7 @@ class OverlayFrame {
     this.expanded = false,
     this.pitchMode = false,
     this.quickAnswer,
+    this.shieldId,
   });
 
   final LiveCallView? view;
@@ -37,16 +38,25 @@ class OverlayFrame {
   /// The latest Quick answer for this call, if the User asked for one.
   final QuickAnswerView? quickAnswer;
 
-  OverlayFrame copyWith({LiveCallView? view, bool? otpShield, bool? expanded, QuickAnswerView? quickAnswer}) =>
-      OverlayFrame(
-        view: view ?? this.view,
-        token: token,
-        challengeId: challengeId,
-        otpShield: otpShield ?? this.otpShield,
-        expanded: expanded ?? this.expanded,
-        pitchMode: pitchMode,
-        quickAnswer: quickAnswer ?? this.quickAnswer,
-      );
+  /// Which OTP shield is up, as the Guard numbered it.
+  final int? shieldId;
+
+  OverlayFrame copyWith({
+    LiveCallView? view,
+    bool? otpShield,
+    bool? expanded,
+    QuickAnswerView? quickAnswer,
+    int? shieldId,
+  }) => OverlayFrame(
+    view: view ?? this.view,
+    token: token,
+    challengeId: challengeId,
+    otpShield: otpShield ?? this.otpShield,
+    expanded: expanded ?? this.expanded,
+    pitchMode: pitchMode,
+    quickAnswer: quickAnswer ?? this.quickAnswer,
+    shieldId: shieldId ?? this.shieldId,
+  );
 }
 
 /// Receives frames from the Guard and lets the overlay widgets act.
@@ -140,6 +150,7 @@ class OverlayController {
               otpShield: frame.value.otpShield,
               pitchMode: msg['pitchMode'] == true,
               quickAnswer: same ? frame.value.quickAnswer : null,
+              shieldId: frame.value.shieldId,
             );
             _alertOnScam(token);
           } on Object {
@@ -147,10 +158,18 @@ class OverlayController {
           }
         }
       case OverlayMsg.otpShield:
-        frame.value = frame.value.copyWith(otpShield: true);
+        final id = msg[OverlayMsg.shieldId];
+        frame.value = frame.value.copyWith(otpShield: true, shieldId: id is int ? id : null);
         unawaited(_resize(full: true));
+        // Take key focus while the shield covers the screen, so Back
+        // reaches it and dismisses it (H8).
+        unawaited(_focus(true));
+      case OverlayMsg.callEnded:
+        // The call is over; a shield that is up stays until dismissed (H5).
+        frame.value = OverlayFrame(otpShield: frame.value.otpShield, shieldId: frame.value.shieldId);
       case OverlayMsg.dismiss:
         frame.value = const OverlayFrame();
+        unawaited(_focus(false));
       case OverlayMsg.quickAnswer:
         // Only for the call on screen; a late answer for an ended call is dropped.
         final answer = QuickAnswerView.fromJson(msg['answer']);
@@ -208,23 +227,52 @@ class OverlayController {
     return (display.size.height / display.devicePixelRatio * _maxScreenShare).floor();
   }
 
-  /// The large Dismiss button on the OTP shield.
+  /// The large Dismiss button on the OTP shield, or Back.
   Future<void> dismissOtpShield() async {
-    frame.value = frame.value.copyWith(otpShield: false);
+    final before = frame.value;
+    if (!before.otpShield) return; // a second tap or Back while it closes
+    final id = before.shieldId;
+    frame.value = before.copyWith(otpShield: false);
+    unawaited(_focus(false));
     await _resize(expanded: frame.value.expanded);
-    sendAction(OverlayActions.otpShieldDismissed);
+    // A newer shield arrived while the window resized: leave it up (M4).
+    if (frame.value.otpShield) return;
+    final delivered = sendAction(OverlayActions.otpShieldDismissed, {OverlayMsg.shieldId: ?id});
+    // No Guard to close the window (it stopped without closing it): with no
+    // call on screen, close it here, or an empty window would block taps.
+    if (!delivered && frame.value.view == null) {
+      try {
+        await FlutterOverlayWindow.closeOverlay();
+      } on Object {
+        // Already closed, or the service renderer (its service closes it).
+      }
+    }
   }
 
-  /// Overlay -> Guard. The brain decides what each action means.
-  void sendAction(String action, [Map<String, Object?> data = const {}, OverlayFrame? origin]) {
+  /// Overlay -> Guard. The brain decides what each action means. False when
+  /// no Guard is listening.
+  bool sendAction(String action, [Map<String, Object?> data = const {}, OverlayFrame? origin]) {
     final port = IsolateNameServer.lookupPortByName(guardPortName);
-    port?.send(<String, Object?>{
+    if (port == null) return false;
+    port.send(<String, Object?>{
       OverlayMsg.type: OverlayMsg.overlayAction,
       'action': action,
       'data': data,
       'token': origin?.token,
       'challengeId': origin?.challengeId,
     });
+    return true;
+  }
+
+  /// The normal overlay's window is not focusable, so Back goes to the app
+  /// below. The full-screen shield takes focus; the pill and card give it
+  /// back. The service renderer sets this itself when it goes full screen.
+  Future<void> _focus(bool on) async {
+    try {
+      await FlutterOverlayWindow.updateFlag(on ? OverlayFlag.focusPointer : OverlayFlag.defaultFlag);
+    } on Object {
+      // Window closed, or the service renderer.
+    }
   }
 
   Future<void> _resize({bool expanded = false, bool full = false, int? height}) async {

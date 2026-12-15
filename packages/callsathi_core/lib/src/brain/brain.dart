@@ -104,6 +104,7 @@ final class CallBrain {
   final _queuedCaptures=<String>{};
   bool _rescan=false;
   StreamSubscription<bool>? _network;
+  StreamSubscription<void>? _commits;
   void Function()? _cancelTick;
   int _nextDrain=0;
 
@@ -111,6 +112,19 @@ final class CallBrain {
   /// at 1 Hz when idle, where it only drains due jobs and tidies OTP-shield
   /// windows (FINAL_PLAN hours 17-22: idle CPU near zero).
   static const callTickMs=200, idleTickMs=1000;
+
+  /// The longest an idle Guard goes without reading the job queue.
+  static const idleRecheckMs=30000;
+
+  /// After the transcriber gives up, wait this long before a fresh socket.
+  static const socketRetryMs=15000;
+
+  /// PCM timing tolerance: a chunk later than this past where the stream
+  /// should be is a gap; one earlier than this is a stale duplicate.
+  static const pcmGapMs=750, pcmEarlyMs=1000;
+
+  /// After an outgoing call that heard nothing, read the call log again.
+  static const lateReconcileMs=[2000,8000];
   bool _tickIdle=false;
 
   Future<void> start({PhoneSnapshot? currentPhoneState}) async {
@@ -124,7 +138,10 @@ final class CallBrain {
       _shield.add(w);
     }
     if(active) {
-      _current=Attempt(now,false,++_generation);
+      // Start at the reading, not now: Memory may take a while to open, and a
+      // hang-up in that gap must still end this call (H1).
+      final at=currentPhoneState?.atMs;
+      _current=Attempt(at!=null && at<=now ? at : now,false,++_generation);
       _phase=BrainPhase.ambiguous;
     }
     _queuedCaptures.addAll(_store.queuedCaptures());
@@ -139,6 +156,8 @@ final class CallBrain {
       final a=_current;
       if(a!=null && _active(a)) _syncSocket(a);
     }));
+    // A write may have queued a job: look at the queue on the next tick.
+    _commits=_store.m.db.commits.listen((_){ _nextDrain=0; });
     _loop();
     await _safe(reconcileCallLog);
   }
@@ -185,9 +204,18 @@ final class CallBrain {
           if(_model.available==false) trust.setVoiceGuardAvailable(false);
           trust.tick();
         }
+        // M9: no query every second. Read the queue's next due time once,
+        // then again when it is due, after a commit, on reconnect, or after
+        // idleRecheckMs at most (a wall clock step).
         if(a==null && afterCall!=null && _elapsed>=_nextDrain) {
-          _nextDrain=_elapsed+1000;
-          if(_store.memory.jobs.due().isNotEmpty) unawaited(_safe(drainDueJobs));
+          final next=_store.memory.jobs.nextRunAt();
+          final now=_wall.nowMs();
+          if(next!=null && next<=now) {
+            _nextDrain=_elapsed+idleTickMs;
+            unawaited(_safe(drainDueJobs));
+          } else {
+            _nextDrain=_elapsed+(next==null ? idleRecheckMs : min(idleRecheckMs,next-now));
+          }
         }
       });
     });
@@ -325,7 +353,10 @@ final class CallBrain {
     try {
       final contact=await contacts.lookupByNumber(n);
       _dispatch(()=>_identified(a,contact));
-    } catch (_) {
+    } catch (e) {
+      // The adapter treats missing Contacts access as not saved (H7), so
+      // this is a real failure: fail closed, and say so (type only).
+      log.log('Guard',LogLevel.warn,'Contact lookup failed: ${e.runtimeType}');
       _dispatch((){
         if(a==_current && _phase==BrainPhase.identifying) _suppress(a);
       });
@@ -466,6 +497,7 @@ final class CallBrain {
     _current=null;
     _pending.clear();
     await _network?.cancel();
+    await _commits?.cancel();
     await Future.wait([_mic,_overlay.idle,_model.dispose(),..._closing]);
     await _states.close();
     await _views.close();

@@ -36,6 +36,10 @@ class RecordPcmSource implements PcmSource {
     echoCancel: false,
     noiseSuppress: false,
     audioInterruption: AudioInterruptionMode.none,
+    // The default pauses the recorder for good when a headset or Bluetooth
+    // device goes away, with no error, so the Trust check starved (M2).
+    // Follow the new default input instead.
+    audioRouteChange: AudioRouteChangeMode.follow,
     androidConfig: AndroidRecordConfig(
       audioSource: AndroidAudioSource.voiceRecognition,
       manageBluetooth: false,

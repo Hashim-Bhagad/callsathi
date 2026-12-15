@@ -101,7 +101,16 @@ object SmsBridge {
         parts.filterNotNull().groupBy { it.originatingAddress }.values.forEach { group ->
             val body = group.joinToString("") { it.messageBody.orEmpty() }
             if (body.isEmpty()) return@forEach
-            val event = mapOf("body" to body, "sentAt" to group.first().timestampMillis, "at" to at, "sub" to sub)
+            // The sender only tells two messages from the same second apart;
+            // Dart keys a digest with it and drops it (M3).
+            val from = group.first().originatingAddress.orEmpty()
+            val event = mapOf(
+                "body" to body,
+                "from" to from,
+                "sentAt" to group.first().timestampMillis,
+                "at" to at,
+                "sub" to sub,
+            )
             for (sink in sinks.values.toList()) {
                 try {
                     sink.success(event)

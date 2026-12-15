@@ -436,11 +436,31 @@ void main() {
     expect(bank.isOtp && bank.isFinancial && !bank.isDelivery, isTrue);
     // The id comes from the network's time stamp, so a repeat delivery is one
     // sighting; the age check uses when this phone got it.
-    expect(bank.eventId, 'rx:1:900');
+    expect(bank.eventId, startsWith('rx:1:900:'));
     expect(bank.receivedAtMs, 1000);
     expect(bank.toJson().values.whereType<String>(), isNot(contains(contains('123456'))));
     expect(signals.last.isDelivery, isTrue);
-    expect(signals.last.eventId, 'rx:-1:1002');
+    expect(signals.last.eventId, startsWith('rx:-1:1002:'));
+  });
+
+  test('M3: two different SMS in the same second get two ids; a repeat keeps its id', () {
+    Map<String, Object?> sms(String body, {String from = 'VM-HDFCBK'}) => {
+      'body': body,
+      'from': from,
+      'sentAt': 5000,
+      'at': 5100,
+      'sub': 1,
+    };
+    final bank = SmsEvents.parse(sms('HDFC Bank OTP 123456'))!;
+    final again = SmsEvents.parse(sms('HDFC Bank OTP 123456'))!;
+    final other = SmsEvents.parse(sms('Your UPI OTP is 654321', from: 'AX-PAYTMB'))!;
+    expect(again.eventId, bank.eventId, reason: 'a repeated delivery is one sighting');
+    expect(other.eventId, isNot(bank.eventId));
+    for (final s in [bank, other]) {
+      expect(s.eventId, isNot(contains('123456')));
+      expect(s.eventId, isNot(contains('654321')));
+      expect(s.eventId, isNot(contains('HDFC')));
+    }
   });
 
   group('Quick answer', () {

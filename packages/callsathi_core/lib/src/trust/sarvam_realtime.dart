@@ -137,6 +137,9 @@ class SarvamRealtimeTranscriber implements RealtimeTranscriber {
       _sub = ch.stream.listen(_onMessage, onDone: () => _onDrop(ch.closeCode), onError: (Object e) => _onDrop(null));
     } catch (e) {
       log.log(_tag, LogLevel.warn, 'connect failed: ${e.runtimeType}');
+      // Say so: until now a first connect that failed left the call looking
+      // online, and Looks real could show with no scam-talk check (H4).
+      if (!_connected.isClosed && !_stopping) _connected.add(false);
       _scheduleRetry();
     }
   }
@@ -187,14 +190,26 @@ class SarvamRealtimeTranscriber implements RealtimeTranscriber {
   }
 
   void _scheduleRetry() {
-    if (_stopping || _fatal) return;
-    if (_attempt >= backoff.length) {
-      log.log(_tag, LogLevel.warn, 'gave up after ${backoff.length} retries');
+    if (_stopping) return;
+    if (_fatal || _attempt >= backoff.length) {
+      log.log(_tag, LogLevel.warn, _fatal ? 'gave up (fatal)' : 'gave up after ${backoff.length} retries');
+      _giveUp();
       return;
     }
     final delay = backoff[_attempt++];
     _retry?.cancel();
     _retry = Timer(delay, () => unawaited(_connect()));
+  }
+
+  /// No more reconnects: [connected] ends, so the owner can drop this
+  /// transcriber and open a fresh one later (H4).
+  bool get gaveUp => _gaveUp;
+  bool _gaveUp = false;
+
+  void _giveUp() {
+    if (_gaveUp) return;
+    _gaveUp = true;
+    if (!_connected.isClosed) unawaited(_connected.close());
   }
 
   @override
@@ -235,6 +250,6 @@ class SarvamRealtimeTranscriber implements RealtimeTranscriber {
   Future<void> dispose() async {
     await stop();
     await _events.close();
-    await _connected.close();
+    if (!_connected.isClosed) await _connected.close();
   }
 }

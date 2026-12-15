@@ -40,12 +40,39 @@ extension _AfterCall on CallBrain {
           if(e.kind!=TrustEventKind.alert && e.detail?['final']!=true) BrainStore.input(e),
         if(live.trust!=null || ambiguous) TrustEventInput(kind:'level',tMs:at,value:state.level.dbValue,detail:{
           'final':true,'ambiguous':ambiguous,'shield':shield,
+          // Call audio off: reconciliation must not look for a recording (M8).
+          if(live.audioDeclined) 'audioOff':true,
           if(shield)...{'unsaved':live.unsaved,'risky':risk,'offHook':a.offHook},
         }),
       ];
       _track(_safe(()=>_finalize(a,live,at,seconds,state,events,ambiguous,answered)));
+      if(!answered && !ambiguous && !a.replay && a.offHook!=null && a.direction==CallDirection.outgoing) {
+        _lateCheck(live.ref.call,a.offHook!,at,_elapsed,live.unsaved,risk);
+      }
     }
     if(!a.replay) unawaited(_safe(reconcileCallLog));
+  }
+
+  /// An outgoing call on the earpiece hears nothing, so at hang-up it looks
+  /// unanswered. Android writes its call-log row a moment later: read it
+  /// again at 2 s and 8 s. Reconciliation then records the real talk time
+  /// and looks for the recording, and an answered call still gets the rest
+  /// of its 120 s OTP shield window (M5).
+  void _lateCheck(CallRef call,int offHook,int endedAt,int endedElapsed,bool unsaved,bool risky) {
+    for(final delay in CallBrain.lateReconcileMs) {
+      scheduler.schedule(Duration(milliseconds:delay),(){
+        if(_disposed) return;
+        unawaited(_safe(() async {
+          await reconcileCallLog();
+          if(_disposed || !(unsaved || risky)) return;
+          if(_shield.windows.any((w)=>w.call==call) || _elapsed-endedElapsed>=OtpShield.afterCallMs) return;
+          final row=_store.memory.calls.byId(call.id);
+          if(row==null || row.durationS<=0 || !_store.valid(call)) return;
+          _shield.add(ShieldWindow(call:call,startedAtMs:offHook,endedAtMs:endedAt,
+              endedElapsed:endedElapsed,unsaved:unsaved,risky:risky));
+        }));
+      });
+    }
   }
 
   /// Checking is a display state only: a call that ends in it is stored as
@@ -140,7 +167,16 @@ extension _AfterCall on CallBrain {
         if(n!=null && !_store.isPrivate(n) && !_store.erased(n,e.startedAtMs)) {
           final normal=CallLogEntry(e164:n,direction:e.direction,startedAtMs:e.startedAtMs,durationS:e.durationS);
           if(_store.memory.calls.bySourceKey(normal.sourceKey)==null) {
-            final contact=await contacts.lookupByNumber(n);
+            // A failed lookup skips this entry and keeps the watermark, so it
+            // is tried again; it no longer stops the whole catch-up (H7).
+            SavedContactInfo? contact;
+            try {
+              contact=await contacts.lookupByNumber(n);
+            } catch (e) {
+              log.log('Guard',LogLevel.warn,'Contact lookup unavailable: ${e.runtimeType}');
+              complete=false;
+              continue;
+            }
             if(_disposed || _current!=null) return;
             if(!_store.reconcile(normal,contact)) complete=false;
           }

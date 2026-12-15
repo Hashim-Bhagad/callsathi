@@ -43,6 +43,10 @@ class GuardTaskHandler extends TaskHandler {
     try {
       final snapshot = await _detector.start();
       if (_destroyed) return;
+      // A window the last Guard left open (it was killed) would sit on
+      // screen until the next call (L2).
+      await _overlay.closeOrphan();
+      if (_destroyed) return;
       final brain = _brain = await createGuardBrain(
         overlay: _overlay,
         sendToApp: FlutterForegroundTask.sendDataToMain,
@@ -82,7 +86,9 @@ class GuardTaskHandler extends TaskHandler {
             final port = data is Map ? data['port'] : null;
             _overlay.resendLast(accessibilityPort: port is SendPort ? port : null);
           case OverlayActions.otpShieldDismissed:
-            unawaited(_overlay.dismissShield());
+            final data = msg['data'];
+            final id = data is Map ? data[OverlayMsg.shieldId] : null;
+            unawaited(_overlay.dismissShield(id: id is int ? id : null));
           case OverlayActions.askAboutPerson:
             final data = msg['data'];
             final id = data is Map ? data['personId'] : null;
@@ -139,7 +145,7 @@ class GuardTaskHandler extends TaskHandler {
     } catch (_) {
       _log.log('Guard', LogLevel.warn, 'Guard shutdown failed');
     } finally {
-      await _overlay.dismiss();
+      await _overlay.dismissAll();
       FlutterForegroundTask.sendDataToMain({GuardMsg.type: GuardMsg.stopped});
     }
   }
