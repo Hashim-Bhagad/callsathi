@@ -5,7 +5,8 @@
 # sqlite3.ensureExtensionLoaded(SqliteExtension.inLibrary(..., 'sqlite3_vec_init')).
 #
 #   native/linux-x64/vec0.so      laptop tests and tool/vec_spike.dart
-#   native/android-arm64/vec0.so  copy to app/android/app/src/main/jniLibs/arm64-v8a/libsqlite_vec.so
+#   native/android-arm64/vec0.so  reference only: the app ships the 16 KB aligned build from
+#                                 tool/build_sqlite_vec_android.sh, not this prebuilt (4 KB pages)
 #
 # Usage: tool/fetch_sqlite_vec.sh   (run from packages/callsathi_core)
 set -euo pipefail

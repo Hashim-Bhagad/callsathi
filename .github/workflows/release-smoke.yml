@@ -1,0 +1,115 @@
+# Builds the release APK (arm64) on GitHub's machines. A release build is
+# the only one where R8 shrinks the Kotlin and Java code, so this is where a
+# missing keep rule for ONNX Runtime or the QNN libraries would show up. The
+# CI workflow builds a profile APK, which R8 does not touch.
+#
+# Runs when a version tag is pushed, when this file changes in a pull
+# request, and by hand: `gh workflow run release-smoke.yml --ref <branch>`.
+# The APK uses the example dart defines, so it has no API keys.
+#
+# A green run proves the release build compiles and packs the QNN libraries.
+# It does not prove the shrunk app runs: install it on the phone and run the
+# On-phone AI model check (load and one inference) before relying on it.
+name: Release build check
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - '.github/workflows/release-smoke.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: release-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: 3.50.3
+
+jobs:
+  release:
+    name: Android build (release APK)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Free disk space
+        working-directory: .
+        run: |
+          for d in /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/share/swift; do
+            sudo rm -rf "$d" &
+          done
+          wait
+          df -h /
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      # Read only: the CI workflow on main owns these caches.
+      - name: Restore Gradle downloads
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            !~/.gradle/caches/build-cache-1
+          key: gradle-deps-${{ runner.os }}-${{ hashFiles('app/android/**/*.gradle.kts', 'app/android/gradle.properties', 'app/android/gradle/wrapper/gradle-wrapper.properties', 'app/pubspec.lock') }}
+          restore-keys: gradle-deps-${{ runner.os }}-
+      - run: flutter pub get
+      - name: Build the release APK (arm64)
+        run: >-
+          flutter build apk --release --target-platform android-arm64
+          --dart-define-from-file=dart_defines.example.json
+      - name: Check the APK
+        run: |
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          ls -l "$apk"
+          sha256sum "$apk"
+          echo "Native libraries in the APK (bytes, uncompressed):"
+          unzip -l "$apk" 'lib/*' | awk '$4 ~ /^lib\// {print $1, $4}' | sort -rn
+          # The NPU path needs these. A release build without them falls back to the CPU.
+          for lib in libQnnHtp.so libQnnSystem.so libQnnHtpV85Stub.so libQnnHtpV85Skel.so libonnxruntime.so; do
+            unzip -l "$apk" "lib/arm64-v8a/$lib" > /dev/null || { echo "::error::$lib is missing from the release APK"; exit 1; }
+          done
+          # The same 16 KB page check as the profile build in ci.yml.
+          dir=$(mktemp -d)
+          unzip -q "$apk" 'lib/arm64-v8a/*.so' -d "$dir"
+          bad=0
+          for so in "$dir"/lib/arm64-v8a/*.so; do
+            if readelf -h "$so" | grep -q 'QUALCOMM DSP6'; then continue; fi
+            for align in $(readelf -lW "$so" | awk '$1 == "LOAD" {print $NF}'); do
+              if (( align < 16384 )); then
+                echo "::error::$(basename "$so") has a LOAD segment aligned to $align (needs 0x4000 or more)"
+                bad=1
+                break
+              fi
+            done
+          done
+          exit $bad
+      - name: Keep the R8 mapping and usage reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: r8-reports
+          path: app/build/app/outputs/mapping/release/
+          if-no-files-found: ignore
+          retention-days: 5
+      - name: Keep the APK for 5 days
+        uses: actions/upload-artifact@v7
+        with:
+          name: callsathi-release-apk-no-keys
+          path: app/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 5
