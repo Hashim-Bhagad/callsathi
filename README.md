@@ -158,11 +158,12 @@ Across India, shop owners, brokers, contractors, delivery coordinators, recruite
 
 | Data | Where it lives / goes | How it is protected |
 |---|---|---|
-| **Memory** (calls, transcripts, rewrites, vectors, People, Promises, Notes, Ask history) | **On the phone only.** No backend server or cloud database ([ADR-0006](docs/adr/0006-memory-stored-only-on-phone.md)). | One encrypted SQLite file (`SQLite3MultipleCiphers`); key stored in Android Keystore. |
+| **Memory** (calls, transcripts, rewrites, vectors, People, Promises, Notes, Ask history) | **On the phone only.** There is no cloud database ([ADR-0006](docs/adr/0006-memory-stored-only-on-phone.md)). | One encrypted SQLite file (`SQLite3MultipleCiphers`); key stored in Android Keystore. |
 | **Call audio & Proof clips** | **On the phone only** (except Sarvam transcription below). | Encrypted at rest in an AES-256-GCM audio vault (64 KiB authenticated records; key in Android Keystore). Auto-deleted after 30 days unless pinned. |
 | **VoiceGuard AI-voice check** | **On the phone** ([ADR-0005](docs/adr/0005-only-voiceguard-runs-on-device.md)). | Runs locally via ONNX Runtime; works offline (capped at *Be careful*). |
 | **Speech-to-text** | **Sarvam API** (`saaras:v4`, [ADR-0003](docs/adr/0003-speech-to-text-via-sarvam-api.md)). | Live audio only for Unsaved persons (or Pitch mode / explicit tap on Saved contacts); after-call audio for diarized transcription. Disclosed on first run. |
 | **Summaries, scam confirmation, Ask & embeddings** | **Fireworks AI** (text only, [ADR-0009](docs/adr/0009-language-models-via-fireworks.md)). | Zero-data-retention default for open models. CallSathi never calls Fireworks' Batch or Responses APIs. |
+| **The key proxy in public builds** | **A Cloudflare Worker** ([`tools/cloud_proxy`](tools/cloud_proxy/README.md)) passes the two kinds of request above to Sarvam and Fireworks, so the APK holds no provider keys. | It keeps no request content: it stores only a daily request count per provider, and logs only the route type, status and time taken. After-call audio goes straight to Sarvam's storage, not through the Worker. |
 | **Consent & Private people** | **Opt-in on first run** (aligned with India's DPDP Act 2023). | Private people (starred contacts pre-ticked) are skipped at `HMAC-SHA256` before any capture. Deleting a Person cascades across SQLite, FTS5, `vec0`, and Ask history. |
 
 ---
@@ -310,14 +311,14 @@ tool/fetch_sqlite_vec.sh        # optional: sqlite-vec for vector tests on deskt
 dart analyze && dart test
 
 # App (Flutter Android)
-cd app
+cd ../../app
 flutter pub get
 flutter analyze && flutter test
-cp dart_defines.example.json dart_defines.json   # add your Fireworks and Sarvam keys
+cp dart_defines.example.json dart_defines.json   # set the Worker origin and app token as below
 flutter build apk --profile --dart-define-from-file=dart_defines.json
 ```
 
-`app/dart_defines.json` holds API keys and is ignored by git. Never commit it.
+For a public APK, [set up the Cloudflare Worker](tools/cloud_proxy/README.md). In `app/dart_defines.json`, set `CLOUD_BASE_URL` to its HTTPS origin and use the same app token in both key fields. Provider keys stay in Worker secrets. For a private build on your own phone, leave `CLOUD_BASE_URL` empty and use your own Fireworks and Sarvam keys. Leave all three fields empty to turn cloud features off. `app/dart_defines.json` is ignored by git. Never commit it, and never share an APK built with provider keys.
 
 To run end to end on an x86_64 Android emulator with no API keys, follow [`tools/mock_cloud/README.md`](tools/mock_cloud/README.md) (build with `CALLSATHI_EMULATOR=1` and `--dart-define=CLOUD_BASE_URL=http://10.0.2.2:8787`).
 
@@ -327,6 +328,7 @@ To run end to end on an x86_64 Android emulator with no API keys, follow [`tools
 callsathi/
   app/                      Flutter app (Android only), screens, platform adapters, Kotlin native modules
   packages/callsathi_core/  Pure Dart core: brain, Trust check, Memory, ingestion, retrieval, Ask agent
+  tools/cloud_proxy/        Cloudflare Worker for public APKs
   tools/mock_cloud/         Local stand-in for Fireworks AI and Sarvam, for emulator demos without keys
   audit/                    Feature audit against docs/SPEC.md, FINAL_PLAN.md, and ADRs
   docs/                     Spec, plan, ADRs (0001 to 0009), architecture diagram, pitch deck, hackathon docs

@@ -1,7 +1,5 @@
-/// Build-time keys, passed with
-/// `flutter run --dart-define-from-file=dart_defines.json` (FINAL_PLAN
-/// "Separate, quota-capped API keys", ADR-0009). Copy
-/// `dart_defines.example.json` to `dart_defines.json` (git-ignored).
+/// Set both key fields to the same app token for the Worker. Never ship
+/// provider keys in a public build. See tools/cloud_proxy/README.md.
 ///
 /// With an empty key the app still runs; the cloud features that need it
 /// (Ask, digest and embeddings on Fireworks, Sarvam transcription) are off.

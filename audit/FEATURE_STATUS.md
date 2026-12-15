@@ -77,11 +77,11 @@ Some items appear in more than one source: NPU export, model download, AES-GCM a
 - **Deferred:**
   - G10, the post-call VoiceGuard pass.
   - The Gemini fallback adapter.
-  - The Cloudflare key proxy.
   - Export and backup.
   - Moving VoiceGuard to an FFI isolate, only if the plugin stalls.
   - The `sqlcipher` source fallback.
 - **Changed:**
+  - Public builds use the [Cloudflare Worker](../tools/cloud_proxy/README.md) for provider keys. Tested locally. Deployment and a phone check are pending.
   - Gemini became Fireworks (ADR-0009).
   - Float32 BLOB scans became sqlite-vec with BLOBs as the source of truth (ADR-0008).
   - The overlay is 98% opaque instead of 92%, your choice today.

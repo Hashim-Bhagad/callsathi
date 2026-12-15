@@ -1,9 +1,8 @@
 /// The cloud clients, built in one place from [ApiKeys].
 ///
-/// A test build can point every client at a local stand-in with
-/// `--dart-define=CLOUD_BASE_URL=http://10.0.2.2:8787` (the emulator's
-/// address for the laptop). Real builds leave it empty and talk to
-/// api.fireworks.ai and api.sarvam.ai.
+/// Public builds set CLOUD_BASE_URL to the HTTPS Worker origin and use the
+/// app token in both key fields. The emulator can use http://10.0.2.2:8787.
+/// An empty origin keeps the providers' default URLs.
 library;
 
 import 'package:callsathi_core/ask.dart' show SarvamTranslateClient;
@@ -14,12 +13,12 @@ import 'package:callsathi_core/trust.dart' show SarvamRealtimeTranscriber;
 import 'api_keys.dart';
 
 abstract final class CloudClients {
-  static const _base = String.fromEnvironment('CLOUD_BASE_URL');
+  static final _base = const String.fromEnvironment('CLOUD_BASE_URL').replaceFirst(RegExp(r'/+$'), '');
 
-  /// True in a test build that talks to a local stand-in.
-  static bool get usesStandIn => _base.isNotEmpty;
+  /// True for both the Worker and the local stand-in.
+  static bool get usesCustomBase => _base.isNotEmpty;
 
-  static FireworksClient fireworks() => usesStandIn
+  static FireworksClient fireworks() => usesCustomBase
       ? FireworksClient(apiKey: ApiKeys.fireworks, baseUrl: '$_base/inference/v1')
       : FireworksClient(apiKey: ApiKeys.fireworks);
 
@@ -29,15 +28,15 @@ abstract final class CloudClients {
   /// decoded on the Guard or UI isolate (FINAL_PLAN 2.4).
   static OffThreadEmbeddings embeddings(FireworksClient direct) => OffThreadEmbeddings(direct, spawn: fireworks);
 
-  static SarvamBatchClient sarvamBatch() => usesStandIn
+  static SarvamBatchClient sarvamBatch() => usesCustomBase
       ? SarvamBatchClient(apiKey: ApiKeys.sarvam, baseUrl: _base)
       : SarvamBatchClient(apiKey: ApiKeys.sarvam);
 
-  static SarvamTranslateClient sarvamTranslate() => usesStandIn
+  static SarvamTranslateClient sarvamTranslate() => usesCustomBase
       ? SarvamTranslateClient(apiKey: ApiKeys.sarvam, baseUrl: _base)
       : SarvamTranslateClient(apiKey: ApiKeys.sarvam);
 
-  static SarvamRealtimeTranscriber sarvamRealtime({required Clock clock, Log log = const NullLog()}) => usesStandIn
+  static SarvamRealtimeTranscriber sarvamRealtime({required Clock clock, Log log = const NullLog()}) => usesCustomBase
       ? SarvamRealtimeTranscriber(
           apiKey: ApiKeys.sarvam,
           clock: clock,

@@ -1,0 +1,190 @@
+import { DurableObject } from "cloudflare:workers";
+
+export interface Env {
+  APP_TOKENS: string;
+  FIREWORKS_API_KEY: string;
+  SARVAM_API_KEY: string;
+  CHAT_MODELS: string[];
+  EMBEDDING_MODELS: string[];
+  FIREWORKS_DAILY_CAP: number;
+  SARVAM_DAILY_CAP: number;
+  REST_LIMIT: RateLimit;
+  SOCKET_LIMIT: RateLimit;
+  DAILY: DurableObjectNamespace<DailyCounter>;
+}
+
+// One object per provider. The check and increment are a single SQLite statement.
+export class DailyCounter extends DurableObject {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS usage (day TEXT PRIMARY KEY, requests INTEGER NOT NULL)");
+  }
+
+  take(cap: number): boolean {
+    if (!Number.isSafeInteger(cap) || cap <= 0) return false;
+    const day = new Date().toISOString().slice(0, 10);
+    const rows = this.ctx.storage.sql.exec(
+      `INSERT INTO usage VALUES (?, 1)
+       ON CONFLICT(day) DO UPDATE SET requests = requests + 1 WHERE requests < ?
+       RETURNING requests`,
+      day, cap,
+    );
+    return rows.toArray().length === 1;
+  }
+}
+
+function routeFor(method: string, path: string) {
+  if (method === "GET") {
+    if (path === "/healthz") return "health";
+    if (path === "/speech-to-text-realtime/ws") return "realtime";
+    if (/^\/speech-to-text\/job\/v1\/[\w-]+\/status$/.test(path)) return "status";
+  }
+  if (method === "POST") {
+    if (path === "/inference/v1/chat/completions") return "chat";
+    if (path === "/inference/v1/embeddings") return "embeddings";
+    if (path === "/speech-to-text") return "voice";
+    if (path === "/speech-to-text/job/v1") return "create";
+    if (path === "/speech-to-text/job/v1/upload-files") return "upload";
+    if (path === "/speech-to-text/job/v1/download-files") return "download";
+    if (/^\/speech-to-text\/job\/v1\/[\w-]+\/start$/.test(path)) return "start";
+  }
+  return "unknown";
+}
+
+type Route = ReturnType<typeof routeFor>;
+type Provider = "fireworks" | "sarvam";
+const encoder = new TextEncoder();
+// SarvamRealtimeTranscriber.buildUri sends its credential only in a header.
+const realtimeParams = new Set([
+  "model", "mode", "language_code", "encoding", "sample_rate", "return_timestamps", "keyterms",
+]);
+
+async function authenticated(request: Request, provider: Provider, tokens: string) {
+  const token = provider === "fireworks"
+    ? request.headers.get("Authorization")?.match(/^Bearer ([^\s,]+)$/i)?.[1]
+    : request.headers.get("api-subscription-key");
+  if (!token || !tokens) return false;
+
+  // Fixed-size digests allow unequal token lengths. Always compare every entry.
+  const digest = (value: string) => crypto.subtle.digest("SHA-256", encoder.encode(value));
+  const supplied = await digest(token);
+  let matched = 0;
+  for (const value of tokens.split(",")) {
+    const expected = await digest(value.trim());
+    matched |= Number(crypto.subtle.timingSafeEqual(supplied, expected));
+  }
+  return matched !== 0;
+}
+
+// Includes multipart overhead for voice Ask. Batch recordings use signed URLs.
+const maxBodyBytes = 2 * 1024 * 1024;
+
+async function readBody(request: Request) {
+  if (Number(request.headers.get("content-length")) > maxBodyBytes) return null;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (request.body) {
+    for await (const chunk of request.body) {
+      size += chunk.byteLength;
+      if (size > maxBodyBytes) return null;
+      chunks.push(chunk);
+    }
+  }
+  return new Blob(chunks);
+}
+
+function error(status: number, message: string) {
+  return Response.json({ error: message }, { status, headers: { "Cache-Control": "no-store" } });
+}
+
+async function proxy(request: Request, env: Env, url: URL, route: Route, provider: Provider) {
+  const fireworks = provider === "fireworks";
+  const socket = route === "realtime";
+  if (!await authenticated(request, provider, env.APP_TOKENS)) return error(401, "Unauthorized");
+  if (socket && request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+    return error(400, "WebSocket required");
+  }
+
+  if (socket && [...url.searchParams.keys()].some(name => !realtimeParams.has(name))) {
+    return error(400, "Unsupported parameter");
+  }
+
+  const limiter = socket ? env.SOCKET_LIMIT : env.REST_LIMIT;
+  const key = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  if (!(await limiter.limit({ key })).success) return error(429, "Too many requests");
+
+  // Start from empty headers. Neither client credentials nor overrides such as
+  // method, host or forwarding headers may reach either provider.
+  const headers = new Headers();
+  let body: BodyInit | undefined;
+  if (request.method === "POST") {
+    const bytes = await readBody(request);
+    if (!bytes) return error(413, "Request too large");
+    if (fireworks) {
+      const models = route === "chat" ? env.CHAT_MODELS : env.EMBEDDING_MODELS;
+      try {
+        const data = JSON.parse(await bytes.text());
+        if (!models.includes(data?.model)) return error(403, "Model not allowed");
+        // Forward the exact object checked above, even with duplicate JSON keys.
+        body = JSON.stringify(data);
+      } catch {
+        return error(400, "Invalid JSON");
+      }
+      headers.set("Content-Type", "application/json");
+    } else {
+      body = bytes;
+      const type = request.headers.get("Content-Type");
+      if (type) headers.set("Content-Type", type);
+    }
+  }
+
+  const apiKey = fireworks ? env.FIREWORKS_API_KEY : env.SARVAM_API_KEY;
+  if (!apiKey) return error(503, "Service unavailable");
+  if (fireworks) headers.set("Authorization", `Bearer ${apiKey}`);
+  else headers.set("api-subscription-key", apiKey);
+  if (socket) headers.set("Upgrade", "websocket");
+
+  const cap = fireworks ? env.FIREWORKS_DAILY_CAP : env.SARVAM_DAILY_CAP;
+  if (!await env.DAILY.getByName(provider).take(cap)) return error(429, "Daily limit reached");
+
+  // Workers fetch uses an HTTPS upgrade for WSS. Leave the socket unaccepted
+  // so the runtime can pass frames directly between the client and Sarvam.
+  const origin = fireworks ? "https://api.fireworks.ai" : "https://api.sarvam.ai";
+  const target = origin + url.pathname + (socket ? url.search : "");
+  const response = await fetch(target, {
+    method: request.method, headers, body, redirect: "manual", cache: "no-store",
+  });
+  if (socket && response.webSocket) {
+    return new Response(null, { status: 101, webSocket: response.webSocket });
+  }
+  // Never pass back provider headers, redirects or diagnostic error bodies.
+  if (socket || !response.ok) {
+    return error(response.status >= 400 ? response.status : 502, "Upstream request failed");
+  }
+  return new Response(response.body, {
+    status: response.status,
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+  });
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const start = Date.now();
+    const url = new URL(request.url);
+    const route = routeFor(request.method, url.pathname);
+    const upstream = route === "health" || route === "unknown" ? "none"
+      : route === "chat" || route === "embeddings" ? "fireworks" : "sarvam";
+    let response: Response;
+    try {
+      if (upstream === "none") {
+        response = route === "health" ? new Response("ok") : error(404, "Not found");
+      } else {
+        response = await proxy(request, env, url, route, upstream);
+      }
+    } catch {
+      response = error(502, "Service unavailable");
+    }
+    console.log({ route, status: response.status, latencyMs: Date.now() - start, upstream });
+    return response;
+  },
+} satisfies ExportedHandler<Env>;
