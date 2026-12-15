@@ -150,11 +150,16 @@ class TurnRow {
     required this.tStartMs,
     required this.tEndMs,
     required this.text,
+    this.speakerId,
   });
   final int idx;
 
   /// user | other | unknown
   final String speaker;
+
+  /// The diarization label ("0", "1") when there is one. On an "unknown"
+  /// turn it still tells the two voices apart.
+  final String? speakerId;
   final int tStartMs;
   final int tEndMs;
 
@@ -239,6 +244,12 @@ class PromiseRow {
   /// The speakers were unsure on its Call, so who owes it may be the wrong
   /// way round. No Task is made until the User confirms or swaps speakers.
   bool get needsCheck => needsReview && !userConfirmed;
+
+  /// Counted in "You owe" and "Owed to you": not Possible and not waiting for
+  /// the User to check who owes it. The one rule for the Promises screen,
+  /// the nav badge and the home-screen widget (the core's widget lists leave
+  /// out the same ones), so their numbers agree.
+  bool get isFirm => !isPossible && !needsCheck;
   bool get isTask => owedBy == OwedBy.user;
   bool get isOpen => status == 'open';
 }
@@ -285,6 +296,7 @@ class NoteRow {
     required this.title,
     required this.body,
     required this.updatedAt,
+    this.isSample = false,
   });
   final int id;
   final int? personId;
@@ -292,6 +304,13 @@ class NoteRow {
   final String? title;
   final String body;
   final int updatedAt;
+
+  /// From the labelled sample, not the User's own Memory: shown with a
+  /// Sample tag and never edited or deleted.
+  final bool isSample;
+
+  NoteRow asSample() =>
+      NoteRow(id: id, personId: personId, kind: kind, title: title, body: body, updatedAt: updatedAt, isSample: true);
 }
 
 class JobRow {
@@ -321,12 +340,19 @@ class ProofClipRow {
     required this.quote,
     required this.filePath,
     this.pinned = true,
+    this.cutting = false,
   });
   final int id;
   final int tStartMs;
   final int tEndMs;
   final String quote;
   final String? filePath;
+
+  /// The audio is being cut right now. With no [filePath] and not cutting,
+  /// the cut failed (or the app was closed during it): see [failed].
+  final bool cutting;
+
+  bool get failed => filePath == null && !cutting;
 
   /// Kept past the 30-day audio limit (story 80). Made pinned; unpinned by the User.
   final bool pinned;

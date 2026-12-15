@@ -7,6 +7,8 @@
     <string name="widget_you_owe">You owe %1$d</string>
     <string name="widget_owed_to_you">Owed to you %1$d</string>
     <string name="widget_empty">No open Promises</string>
+    <string name="widget_not_loaded">Open CallSathi once to show your Promises here</string>
+    <string name="widget_opens_promises">Opens Promises</string>
     <string name="widget_title">PROMISES</string>
     <string name="widget_label_you_owe">You owe</string>
     <string name="widget_label_owed_to_you">Owed to you</string>

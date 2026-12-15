@@ -7,6 +7,7 @@ library;
 import 'dart:convert';
 
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart' show splitNoteSections;
 
 import 'clock.dart';
 
@@ -600,7 +601,7 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
       'code': 'credential_request',
     });
     event(c6, 16500, 'level', 'likely_scam');
-    event(c6, 21500, 'alert', 'sent', {'text': 'SMS sent to your emergency contact'});
+    event(c6, 21500, 'alert', 'sent', {'text': 'SMS sent to your Emergency contact'});
     event(c6, 24000, 'otp', 'shield_shown', {'text': 'OTP shield shown when a bank SMS arrived'});
     // Like the Guard: the call ends by stamping its final level.
     event(c6, 74000, 'level', 'likely_scam', {'final': true});
@@ -624,18 +625,42 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
     event(c7, 9000, 'voice', 'ai', ai.toJson());
     event(c7, 9500, 'level', 'be_careful');
 
-    // Notes.
-    x.execute("INSERT INTO note(person_id, kind, title, body, updated_at) VALUES (NULL, 'pitch', ?, ?, ?)", [
+    // Notes, with their sections in note_section and note_fts as the core's
+    // NoteRepository writes them, so sample Ask and Pitch can find them. No
+    // embedding job: the sample store has no vectors.
+    void note(int? personId, String kind, String title, String body, int updatedAt) {
+      x.execute('INSERT INTO note(person_id, kind, title, body, updated_at) VALUES (?, ?, ?, ?, ?)', [
+        personId,
+        kind,
+        title,
+        body,
+        updatedAt,
+      ]);
+      final noteId = x.lastInsertRowId;
+      final parts = splitNoteSections(body);
+      for (var i = 0; i < parts.length; i++) {
+        x.execute('INSERT INTO note_section(note_id, idx, heading, body) VALUES (?, ?, ?, ?)', [
+          noteId,
+          i,
+          parts[i].heading,
+          parts[i].body,
+        ]);
+        x.execute('INSERT INTO note_fts(rowid, heading, body) VALUES (?, ?, ?)', [
+          x.lastInsertRowId,
+          parts[i].heading ?? '',
+          parts[i].body,
+        ]);
+      }
+    }
+
+    note(
+      null,
+      'pitch',
       'Tile pitch',
       'Kajaria GVT 2x2: ₹48 per sq ft.\nSomany Duragres: ₹42 per sq ft, 10 year warranty.\nFree site visit within 5 km.',
       at(5, 9),
-    ]);
-    x.execute("INSERT INTO note(person_id, kind, title, body, updated_at) VALUES (?, 'general', ?, ?, ?)", [
-      ramesh,
-      'Discount',
-      'Ramesh gives 5% off on 50 boxes or more.',
-      at(3, 19),
-    ]);
+    );
+    note(ramesh, 'general', 'Discount', 'Ramesh gives 5% off on 50 boxes or more.', at(3, 19));
 
     // Jobs.
     x.execute(
@@ -715,10 +740,10 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
         kind: BriefKind.probably,
         personId: sunita,
         title: 'Probably: Sunita, customer',
-        subtitle: '1 call',
+        subtitle: '2 calls',
         lastCallLine: 'Yesterday: tiles promised for Friday',
         youOwe: const ['Deliver tiles on Friday'],
-        callCount: 1,
+        callCount: 2,
         lastCallAtMs: at(1, 18, 30),
       ),
     );

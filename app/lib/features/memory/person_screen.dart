@@ -142,6 +142,7 @@ class PersonScreen extends ConsumerWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (p.isSample) ...[const Tag.sample(), const SizedBox(height: 6)],
                     if (n.title != null) Text(n.title!, style: t.titleSmall),
                     Text(n.body, style: t.bodyMedium),
                   ],
@@ -154,6 +155,8 @@ class PersonScreen extends ConsumerWidget {
   }
 
   Future<void> _edit(BuildContext context, WidgetRef ref, PersonRow p) async {
+    // Read before the dialog: this page may be gone when it closes.
+    final actions = ref.read(memoryActionsProvider);
     final name = TextEditingController(text: p.displayName ?? '');
     final role = TextEditingController(text: p.role ?? '');
     final ok = await showDialog<bool>(
@@ -161,6 +164,7 @@ class PersonScreen extends ConsumerWidget {
       builder: (ctx) => DisposeWith(
         controllers: [name, role],
         child: AlertDialog(
+          scrollable: true,
           title: const Text('Edit Person'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -170,7 +174,10 @@ class PersonScreen extends ConsumerWidget {
                 autofocus: true,
                 textCapitalization: TextCapitalization.words,
                 textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(labelText: 'Name'),
+                decoration: InputDecoration(
+                  labelText: 'Name',
+                  helperText: p.displayName == null ? 'Optional. You can save a role on its own.' : null,
+                ),
               ),
               const SizedBox(height: 12),
               TextField(
@@ -184,10 +191,13 @@ class PersonScreen extends ConsumerWidget {
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            // Save once anything changed. A name can't be cleared (a Person
+            // keeps one once given), but a role alone can be set on an
+            // Unsaved person with no name.
             ListenableBuilder(
-              listenable: name,
+              listenable: Listenable.merge([name, role]),
               builder: (_, _) => TextButton(
-                onPressed: name.text.trim().isEmpty ? null : () => Navigator.pop(ctx, true),
+                onPressed: canSavePersonEdit(p, name.text, role.text) ? () => Navigator.pop(ctx, true) : null,
                 child: const Text('Save'),
               ),
             ),
@@ -195,20 +205,17 @@ class PersonScreen extends ConsumerWidget {
         ),
       ),
     );
-    if (ok == true && name.text.trim().isNotEmpty) {
-      // Only what changed: saving an untouched inferred role would lock it as the User's.
-      final newName = name.text.trim();
-      final newRole = role.text.trim();
-      ref
-          .read(memoryActionsProvider)
-          .run(
-            (r) => r.editPerson(
-              p.id,
-              name: newName == (p.displayName ?? '') ? null : newName,
-              role: newRole == (p.role ?? '') ? null : newRole,
-            ),
-          );
-    }
+    if (ok != true || !canSavePersonEdit(p, name.text, role.text)) return;
+    // Only what changed: saving an untouched inferred role would lock it as the User's.
+    final newName = name.text.trim();
+    final newRole = role.text.trim();
+    actions.run(
+          (r) => r.editPerson(
+            p.id,
+            name: newName.isEmpty || newName == (p.displayName ?? '') ? null : newName,
+            role: newRole == (p.role ?? '') ? null : newRole,
+          ),
+        );
   }
 
   Future<bool> _confirmErase(
@@ -261,10 +268,13 @@ class PersonScreen extends ConsumerWidget {
       body: 'This erases their audio, transcripts, Promises, Tasks, Notes and Proof clips from Memory. It cannot be undone.',
       action: 'Delete',
     );
-    if (!ok) return;
-    await ref.read(memoryActionsProvider).runAsync((r) => r.deletePerson(p.id));
+    if (!ok || !context.mounted) return;
+    // Read before the await: this page may be gone when the erase ends.
+    final actions = ref.read(memoryActionsProvider);
+    final endAsk = _endAskAboutLater(ref, p.id);
+    await actions.runAsync((r) => r.deletePerson(p.id));
     GuardService.privacyChanged(); // the Guard drops any live session or late result for them
-    _endAskAbout(ref, p.id);
+    endAsk();
     if (!context.mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(const SnackBar(content: Text('Deleted. Everything about them is erased from Memory.')));
@@ -344,6 +354,27 @@ void _endAskAbout(WidgetRef ref, int personId) {
   if (ref.read(askPersonProvider) == personId) ref.read(askControllerProvider.notifier).newConversation();
 }
 
+/// [_endAskAbout] with the providers read now, for after an await, when
+/// this page (and its [WidgetRef]) may already be gone.
+void Function() _endAskAboutLater(WidgetRef ref, int personId) {
+  final bound = ref.read(askPersonProvider) == personId;
+  if (!bound) return () {};
+  final ask = ref.read(askControllerProvider.notifier);
+  return ask.newConversation;
+}
+
+/// Whether the Edit Person dialog may save: something changed, and the name
+/// is not being cleared from a Person who has one.
+@visibleForTesting
+bool canSavePersonEdit(PersonRow p, String name, String role) {
+  final n = name.trim();
+  final r = role.trim();
+  final nameChanged = n.isNotEmpty && n != (p.displayName ?? '');
+  final roleChanged = r != (p.role ?? '');
+  if (n.isEmpty && (p.displayName ?? '').isNotEmpty) return false;
+  return nameChanged || roleChanged;
+}
+
 /// The Person page: its header already shows the name, so the app bar shows
 /// it only once that header has scrolled under the bar.
 class _TitleOnScroll extends StatefulWidget {
@@ -372,8 +403,12 @@ class _TitleOnScrollState extends State<_TitleOnScroll> {
       appBar: AppBar(
         title: ValueListenableBuilder<bool>(
           valueListenable: _under,
-          builder: (_, under, child) =>
-              AnimatedOpacity(opacity: under ? 1 : 0, duration: still ? Duration.zero : Motion.quick, child: child),
+          // Hidden from TalkBack too while it is hidden on screen, so the name
+          // is read once, from the page header.
+          builder: (_, under, child) => ExcludeSemantics(
+            excluding: !under,
+            child: AnimatedOpacity(opacity: under ? 1 : 0, duration: still ? Duration.zero : Motion.quick, child: child),
+          ),
           child: Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis),
         ),
         actions: widget.actions,

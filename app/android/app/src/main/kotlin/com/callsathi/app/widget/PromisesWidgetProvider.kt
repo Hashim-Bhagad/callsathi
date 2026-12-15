@@ -4,16 +4,23 @@ import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
+import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
 import com.callsathi.app.MainActivity
 import com.callsathi.app.R
 import es.antonborri.home_widget.HomeWidgetLaunchIntent
+import es.antonborri.home_widget.HomeWidgetPlugin
 import es.antonborri.home_widget.HomeWidgetProvider
 
 /**
  * "You owe 3 · Owed to you 2" plus the next 3 Promises. The data is written by
  * the Dart WidgetRefresher (home_widget) as strings; a tap opens /promises.
+ *
+ * The midnight redraw (HomeWidgetScheduledUpdateReceiver) only re-reads these
+ * strings: the counts are of open Promises and the lines carry their own
+ * dates, so nothing in them changes when the day turns. The app writes new
+ * strings after every ingest and every User action on Promises.
  */
 class PromisesWidgetProvider : HomeWidgetProvider() {
 
@@ -23,38 +30,89 @@ class PromisesWidgetProvider : HomeWidgetProvider() {
         appWidgetIds: IntArray,
         widgetData: SharedPreferences,
     ) {
+        for (id in appWidgetIds) draw(context, appWidgetManager, id, widgetData)
+    }
+
+    /** The User resized the widget: show as many lines as now fit. */
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle,
+    ) {
+        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
+        draw(context, appWidgetManager, appWidgetId, HomeWidgetPlugin.getData(context))
+    }
+
+    private fun draw(context: Context, appWidgetManager: AppWidgetManager, id: Int, widgetData: SharedPreferences) {
+        // Nothing written yet (placed before the app first opened): say so,
+        // rather than show 0 and 0 as if there were no Promises.
+        val loaded = widgetData.contains(KEY_LOADED) || widgetData.contains(KEY_YOU_OWE)
         val youOwe = widgetData.getString(KEY_YOU_OWE, null)?.toIntOrNull() ?: 0
         val owedToYou = widgetData.getString(KEY_OWED_TO_YOU, null)?.toIntOrNull() ?: 0
         val lines = (1..3).map { widgetData.getString("$KEY_NEXT_PREFIX$it", null).orEmpty() }
-        val counts = context.getString(R.string.widget_you_owe, youOwe) + " · " +
-            context.getString(R.string.widget_owed_to_you, owedToYou)
 
-        for (id in appWidgetIds) {
-            val views = RemoteViews(context.packageName, R.layout.promises_widget)
-            views.setTextViewText(R.id.widget_you_owe_count, youOwe.toString())
-            views.setTextViewText(R.id.widget_owed_count, owedToYou.toString())
-            // One spoken line for TalkBack: "You owe 3 · Owed to you 2".
-            views.setContentDescription(R.id.widget_root, counts)
-            val ids = intArrayOf(R.id.widget_line_1, R.id.widget_line_2, R.id.widget_line_3)
-            val empty = lines.all { it.isEmpty() }
-            ids.forEachIndexed { i, viewId ->
-                val text = if (empty && i == 0) context.getString(R.string.widget_empty) else lines[i]
-                views.setTextViewText(viewId, text)
-                views.setViewVisibility(viewId, if (text.isEmpty()) View.GONE else View.VISIBLE)
+        val views = RemoteViews(context.packageName, R.layout.promises_widget)
+        views.setTextViewText(R.id.widget_you_owe_count, if (loaded) youOwe.toString() else "-")
+        views.setTextViewText(R.id.widget_owed_count, if (loaded) owedToYou.toString() else "-")
+
+        val shown = linesThatFit(context, appWidgetManager, id)
+        val ids = intArrayOf(R.id.widget_line_1, R.id.widget_line_2, R.id.widget_line_3)
+        val empty = lines.all { it.isEmpty() }
+        val visible = mutableListOf<String>()
+        ids.forEachIndexed { i, viewId ->
+            val text = when {
+                !loaded -> if (i == 0) context.getString(R.string.widget_not_loaded) else ""
+                empty && i == 0 -> context.getString(R.string.widget_empty)
+                i < shown -> lines[i]
+                else -> ""
             }
-            val launch = HomeWidgetLaunchIntent.getActivity(
-                context,
-                MainActivity::class.java,
-                Uri.parse("callsathi://app/promises"),
-            )
-            views.setOnClickPendingIntent(R.id.widget_root, launch)
-            appWidgetManager.updateAppWidget(id, views)
+            views.setTextViewText(viewId, text)
+            views.setViewVisibility(viewId, if (text.isEmpty()) View.GONE else View.VISIBLE)
+            if (text.isNotEmpty()) visible.add(text)
         }
+
+        // The root is the one tap target, so TalkBack reads it as one item:
+        // it gets everything on the widget, not only the counts (a container's
+        // description hides the text inside it).
+        val counts = if (loaded) {
+            context.getString(R.string.widget_you_owe, youOwe) + ", " +
+                context.getString(R.string.widget_owed_to_you, owedToYou)
+        } else {
+            context.getString(R.string.widget_label)
+        }
+        val spoken = (listOf(counts) + visible + context.getString(R.string.widget_opens_promises))
+            .joinToString(". ")
+        views.setContentDescription(R.id.widget_root, spoken)
+
+        val launch = HomeWidgetLaunchIntent.getActivity(
+            context,
+            MainActivity::class.java,
+            Uri.parse("callsathi://app/promises"),
+        )
+        views.setOnClickPendingIntent(R.id.widget_root, launch)
+        appWidgetManager.updateAppWidget(id, views)
+    }
+
+    /**
+     * How many Promise lines fit in the widget's current height at the
+     * phone's text size: the title, counts and divider take about 116 dp at
+     * 1x text, each line about 24 dp. At least 1, at most 3.
+     */
+    private fun linesThatFit(context: Context, appWidgetManager: AppWidgetManager, id: Int): Int {
+        val minHeightDp = appWidgetManager.getAppWidgetOptions(id)
+            ?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0) ?: 0
+        if (minHeightDp <= 0) return 3
+        val scale = context.resources.configuration.fontScale.coerceAtLeast(1f)
+        val fixed = 28 + 88 * scale
+        val perLine = 24 * scale
+        return ((minHeightDp - fixed) / perLine).toInt().coerceIn(1, 3)
     }
 
     companion object {
         const val KEY_YOU_OWE = "cs_widget_you_owe"
         const val KEY_OWED_TO_YOU = "cs_widget_owed_to_you"
         const val KEY_NEXT_PREFIX = "cs_widget_next_"
+        const val KEY_LOADED = "cs_widget_loaded"
     }
 }

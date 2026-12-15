@@ -203,9 +203,9 @@ void main() {
     final id = _callId(c, SampleKeys.ramesh);
     await _openCall(tester, c, id);
     final windows = repo.callDetail(id)!.events.where((e) => e.voiceScore != null).length;
-    final line = find.textContaining('Voice checked in $windows windows');
+    final line = find.textContaining('Voice checked in $windows parts of the call');
     await dragUntilFound(tester, line, find.byType(Scrollable).first);
     expect(line, findsOneWidget);
-    expect(find.textContaining('Highest AI-voice score 0.12.'), findsOneWidget);
+    expect(find.textContaining('Highest AI-voice reading 0.12 out of 1.'), findsOneWidget);
   });
 }
