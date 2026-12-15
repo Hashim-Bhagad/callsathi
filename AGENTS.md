@@ -8,7 +8,7 @@ CallSathi is an Android call companion (Flutter) that checks whether the voice o
 4. `BRAND.md`: colours, type, motion and writing rules for anything the User sees.
 5. `docs/adr/`: decisions. ADR-0009 moved every language model to Fireworks AI (OpenAI-compatible); ADR-0008 (amendment) defines the `VectorIndex` port.
 
-Ignore `/home/hashim/AGENTS.md` (HeroUI is a React library and does not apply here).
+Ignore `~/AGENTS.md` (HeroUI is a React library and does not apply here).
 
 ## Layout
 
@@ -35,7 +35,7 @@ cd app && flutter analyze && flutter test
 - **Use standard, ready-made packages and components.** Material 3 widgets, Riverpod, go_router, and the plugins already in `app/pubspec.yaml`. Do not hand-roll what a maintained package or a stock Flutter widget already does.
 - **Search before you build a layer.** Before writing any platform layer (call screening, overlay, audio capture, SMS, contacts, recordings, widget, background service), spend a few minutes searching for a maintained package or the standard approach:
   - `curl -s "https://pub.dev/api/search?q=<words>"` then `curl -s https://pub.dev/api/packages/<name>` (check the latest version date and that it supports Dart 3.14 / Flutter 3.50);
-  - `set -a; . /home/hashim/iqoo-hackathon/.env; set +a; npx -y firecrawl-cli search "<query>" --limit 5` (and `npx -y firecrawl-cli scrape <url>` to read a README or issue);
+  - from the repo root, `set -a; . ../.env; set +a; npx -y firecrawl-cli search "<query>" --limit 5` (and `npx -y firecrawl-cli scrape <url>` to read a README or issue). The key lives in the `.env` one folder above this repo;
   - Playwright is installed (`~/.local/bin/playwright`) if a page needs a real browser.
   Record what you found and why you chose it in your report.
 - **The plan wins over generic advice.** No code generation (FINAL_PLAN uses Riverpod without codegen, so no build_runner, freezed or json_serializable). Memory uses raw `sqlite3` + SQLite3MultipleCiphers, not drift. The core uses the Dart team's `http` package.

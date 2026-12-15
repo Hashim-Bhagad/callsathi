@@ -2,7 +2,7 @@
 """Generate the CallSathi architecture diagram source (pre-build HTML) from the skill template."""
 import re, sys, pathlib
 
-TPL = pathlib.Path("/home/hashim/.claude/skills/stack-diagram/assets/template.html").read_text()
+TPL = (pathlib.Path.home() / ".claude/skills/stack-diagram/assets/template.html").read_text()
 W, H = 2070, 1480
 
 L = 120

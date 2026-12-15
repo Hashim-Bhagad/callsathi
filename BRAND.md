@@ -1,6 +1,6 @@
 # CallSathi brand guide
 
-CallSathi uses VoiceGuard's **"Signal"** theme, which is true black with a single amber accent. The source is `/home/hashim/voice-guard-hashim/frontend/src/index.css` and `frontend/design/BRIEF.md`. Use this guide for both the Flutter app and the presentation.
+CallSathi uses VoiceGuard's **"Signal"** theme, which is true black with a single amber accent. The source is `~/voice-guard-hashim/frontend/src/index.css` and `frontend/design/BRIEF.md`. Use this guide for both the Flutter app and the presentation.
 
 ## Feel
 A **precision instrument**, not a minimal app. It's dark and technical: dense where the data is real, generous with space everywhere else. VoiceGuard's references were a studio VU meter in a dark control room, an oscilloscope trace, Nothing-phone dot-matrix glyphs, and the title card of a heist film.
@@ -44,7 +44,7 @@ A **precision instrument**, not a minimal app. It's dark and technical: dense wh
 | Readouts | **Geist Pixel** (Square) | Big live numbers: the trust meter readout, liveness digits |
 | Headlines | **Geist Pixel Grid** | Display headlines only (deck titles, onboarding hero) |
 
-- The font files are in `/home/hashim/voice-guard-hashim/frontend/public/fonts/` (woff2). For Flutter, use TTF or OTF versions from the Geist release. Geist is under the SIL Open Font License.
+- The font files are in `~/voice-guard-hashim/frontend/public/fonts/` (woff2). For Flutter, use TTF or OTF versions from the Geist release. Geist is under the SIL Open Font License.
 - Turn on the stylistic sets `ss01` and `cv11`. Use tabular figures for anything numeric.
 - **Label style:** Geist Mono, 11px, 0.08em letter-spacing, uppercase, in `grey-500`. Use it for small captions like "TRUST CHECK" or "LIVE".
 

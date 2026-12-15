@@ -9,7 +9,7 @@ The brief says the 356 MB int8 file has a 2.97% EER. That isn't true. 2.97% is t
 Correction to my own plan: I attached "13.8% of genuine clips flagged at the dev threshold" to the int8 model. That figure is for the **fp32** model (`README.md:104`).
 
 **1.2 Model size. Both figures are right.**
-`xlsr-aasist-indic-v0.1-int8.onnx` is 356,479,443 bytes (`ls -la /home/hashim/voiceguard-runs/xlsr_aasist/`). That is 356 MB (GPT, me) or 340 MiB (Gemini). The fp32 file is 1.26 GB, so Gemini's "FP16 ≈ 630 MB" is consistent.
+`xlsr-aasist-indic-v0.1-int8.onnx` is 356,479,443 bytes (`ls -la ~/voiceguard-runs/xlsr_aasist/`). That is 356 MB (GPT, me) or 340 MiB (Gemini). The fp32 file is 1.26 GB, so Gemini's "FP16 ≈ 630 MB" is consistent.
 
 **1.3 Dynamic vs static int8. Gemini and I are right, and it's now confirmed.**
 Scanning the int8 file's graph header finds 213 `MatMulInteger` and 163 `DynamicQuantizeLinear` nodes, and no `DequantizeLinear`, `QLinearConv` or `QLinearMatMul`. It is dynamically quantised, with no QDQ. GPT leaves this as "[verify]".

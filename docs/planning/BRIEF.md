@@ -2,14 +2,14 @@
 
 You are one of three architects (Gemini 4 Neon, GPT-6.2 Sol, Claude Opus 5.5). Each of you writes an independent technical plan for CallSathi. Next, you will each critique the other two plans. Claude Fable 5.2 then picks the best ideas and writes the final plan. Write for a team of **two developers** who know JS/TS best and are building in **Flutter**.
 
-## Read these first (all under /home/hashim/iqoo-hackathon)
+## Read these first (all under ~/iqoo-hackathon)
 - `IDEA.md`: the product and every feature we pitch.
 - `BUILD_PLAN.md`: the feature build order, the "Decisions so far" section, risks, and prototype days.
 - `callsathi/GLOSSARY.md`: the domain language. **Use these terms exactly:** Person, Unsaved person, Saved contact, Private person, User, Other party, Promise, Task, Trust check, Trust level, Emergency contact, Proof clip, Memory, Note.
 - `callsathi/docs/adr/0001`–`0006`: design decisions already made. 0001 is superseded.
 - `callsathi/BRAND.md`: the visual language for the app (VoiceGuard's "Signal" theme).
 - `HACKATHON.md`: the rules and judging criteria. 60 of 100 Final points are for what runs on the phone. HackTracker measures battery, heat, memory, CPU/GPU, which phone features are used, and how AI agents behave.
-- VoiceGuard (our fine-tuned AI-voice model): `/home/hashim/voice-guard-hashim/README.md`, plus its backend services in `/home/hashim/voice-guard-hashim/backend/app/services/`. These include the linguistic scam lexicons (`linguistic.py`), the liveness challenge (`challenge.py`), fusion and the model contract. The model is ONNX with input `waveform float32[batch, 64600]` (4.04 s at 16 kHz) and output `spoof_logit`. Files: `/home/hashim/voiceguard-runs/xlsr_aasist/xlsr-aasist-indic-v0.1-int8.onnx` (356 MB int8, EER 2.97%) and AASIST-L (0.8 MB, weaker).
+- VoiceGuard (our fine-tuned AI-voice model): `~/voice-guard-hashim/README.md`, plus its backend services in `~/voice-guard-hashim/backend/app/services/`. These include the linguistic scam lexicons (`linguistic.py`), the liveness challenge (`challenge.py`), fusion and the model contract. The model is ONNX with input `waveform float32[batch, 64600]` (4.04 s at 16 kHz) and output `spoof_logit`. Files: `~/voiceguard-runs/xlsr_aasist/xlsr-aasist-indic-v0.1-int8.onnx` (356 MB int8, EER 2.97%) and AASIST-L (0.8 MB, weaker).
 
 ## Fixed decisions (don't relitigate; flag a risk if you see one)
 - **App:** Flutter, using plugins. The only native code is one small Kotlin module for CallScreeningService. Useful plugins: flutter_accessibility_service, flutter_overlay_window, record + flutter_foreground_task, phone_state, call_log, photo_manager, another_telephony (SMS), home_widget, flutter_onnxruntime, sqlite3 + sqlite3_vec (or objectbox).
