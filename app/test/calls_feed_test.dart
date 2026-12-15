@@ -2,6 +2,7 @@ import 'package:callsathi/app.dart';
 import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/data/sample_data.dart';
 import 'package:callsathi/features/calls/call_detail_screen.dart';
+import 'package:callsathi/features/calls/calls_screen.dart';
 import 'package:callsathi/platform/platform_api.dart';
 import 'package:callsathi/ui/trust.dart';
 import 'package:callsathi_core/callsathi_core.dart';
@@ -29,7 +30,13 @@ void main() {
 
     await tester.scrollUntilVisible(find.text('Likely scam'), 200, scrollable: list);
     expect(find.byIcon(trustIcon(TrustLevel.likelyScam)), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('REPLAY'), 200, scrollable: list);
+    // The Caller brief above the list shows the newest call, which is the
+    // replay, with its own REPLAY tag. Whether that card is still built when
+    // the replay row is depends on the clock (the triage card's height), so
+    // look for the tag inside a call row only.
+    final replayRow = find.descendant(of: find.byType(CallTile), matching: find.text('REPLAY'));
+    await dragUntilFound(tester, replayRow, list);
+    expect(replayRow, findsOneWidget);
     expect(find.text(IngestState.transcribing.label), findsOneWidget);
     await tester.scrollUntilVisible(find.text(IngestState.awaitingRecording.label), 200, scrollable: list);
     expectNoFakeWord(tester);
