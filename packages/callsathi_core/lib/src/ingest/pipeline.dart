@@ -23,6 +23,7 @@ import '../memory/repositories.dart';
 import '../memory/tx.dart';
 import '../memory/vector_index.dart';
 import '../ports/ports.dart';
+import 'call_notification.dart';
 import 'chunker.dart';
 import 'commit.dart';
 import 'digest.dart';
@@ -49,9 +50,6 @@ int enqueueRecordingSearch(
   runAtMs: endedAtMs + recordingPollOffsets.first.inMilliseconds,
   payload: {'rev': rev, 'poll': 0, 'sizes': <String, int>{}, 'temp_wav': tempWavPath, 'speaker_on_s': speakerOnSeconds},
 );
-
-/// The after-call warning for speaker-off Calls whose digest found scam signs.
-const String scamAfterCallWarning = 'This call had scam signs. If you shared a code, call your bank now.';
 
 class _ObsoleteJob implements Exception {}
 
@@ -868,26 +866,23 @@ class AfterCallPipeline {
     ];
     // A replayed call is never presented as live (SPEC story 98).
     final tag = call.isReplay ? 'REPLAY · ' : '';
+    // A backlog processed long after the calls (offline all day, then home
+    // Wi-Fi at night) posts without a sound per call.
+    final late = _clock.nowMs() - _endedAt(call) > lateRecapAfter.inMilliseconds;
     await _bestEffort(
       'recap',
       () => notifier.show(
-        NotificationSpec(
-          id: callId * 10 + 1,
+        CallNotificationSpec.recap(
+          callId: callId,
           title: '$tag${detail.person.label}: ${parts.join(', ')}',
           body: call.summary.length > 1 ? call.summary[1] : (call.summary.firstOrNull ?? ''),
-          deepLink: '/calls/$callId',
+          late: late,
         ),
       ),
     );
     if (call.speakerOnS == 0 && call.scamSignals.isNotEmpty && committer.isCurrent(callId, rev)) {
-      await notifier.show(
-        NotificationSpec(
-          id: callId * 10 + 2,
-          title: '${tag}Scam signs on a call',
-          body: scamAfterCallWarning,
-          deepLink: '/calls/$callId',
-        ),
-      );
+      // Shown on the lock screen: fixed text only, never the Person or the call.
+      await notifier.show(CallNotificationSpec.scamWarning(callId: callId, replay: call.isReplay));
     }
   }
 

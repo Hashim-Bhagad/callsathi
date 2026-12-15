@@ -40,10 +40,11 @@ void main() {
     'groupKey': LocalNotifier.callsGroupKey,
     'title': 'Ramesh: recap ready',
   };
-  Map<String, Object?> summaryNotification() => {
+  Map<String, Object?> summaryNotification({String title = '1 call ready'}) => {
     'id': LocalNotifier.callsSummaryId,
     'channelId': NotificationChannels.callsChannelId,
     'groupKey': LocalNotifier.callsGroupKey,
+    'title': title,
   };
   Iterable<Map<Object?, Object?>> shown() =>
       calls.where((c) => c.method == 'show').map((c) => c.arguments as Map<Object?, Object?>);
@@ -74,7 +75,8 @@ void main() {
   });
 
   test('the summary goes once no call is under it, and never while one is', () async {
-    // Removing a summary takes its calls with it, so one call left keeps it.
+    // Removing a summary takes its calls with it, so one call left keeps it
+    // (with the right count, see notifications_round3_test.dart).
     active = [callNotification(421), summaryNotification()];
     await LocalNotifier.syncCallsSummary();
     expect(calls.where((c) => c.method == 'cancel' || c.method == 'show'), isEmpty);
@@ -91,7 +93,8 @@ void main() {
     final cancelled = [
       for (final c in calls.where((c) => c.method == 'cancel')) (c.arguments as Map<Object?, Object?>)['id'],
     ];
-    expect(cancelled, [421, 422]);
+    // The digest may name the erased Person too (Jobs M5).
+    expect(cancelled, [421, 422, LocalNotifier.digestId]);
     // One call is still showing, so the summary stays.
     expect(calls.where((c) => c.method == 'getActiveNotifications'), hasLength(1));
     calls.clear();

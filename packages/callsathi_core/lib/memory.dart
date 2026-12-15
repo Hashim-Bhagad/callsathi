@@ -3,6 +3,7 @@
 /// deletion and retention, and the stored Ask history.
 library;
 
+export 'src/ingest/call_notification.dart';
 export 'src/ingest/chunker.dart';
 export 'src/ingest/commit.dart' show callTitle, speakerConfidenceThreshold;
 export 'src/ingest/digest.dart';
