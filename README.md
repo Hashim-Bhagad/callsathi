@@ -244,7 +244,7 @@ VoiceGuard (`xlsr-aasist-indic-v0.1`) is an XLS-R + AASIST anti-spoofing model f
 | **VoiceGuard fp32** (trained model) | Computer (held-out set) | **2.97% EER**, **0.996 ROC-AUC** | 3,733 held-out test clips |
 | **VoiceGuard int8** (shipping phone build) | Paired evaluation set | **5.42% EER**, **13 / 16** team clones | 332-clip paired set; runs on phone CPU now. Note: int8 reads lower on x86 (emulator/Colab) than on ARM phone CPU, so final thresholds must be fitted on real phone recordings. |
 | **VoiceGuard int8 (CPU baseline)** | Qualcomm AI Hub hosted Snapdragon 8 Elite Extreme Gen 6 | **274 ms** / 4 s window, **580 MB** peak | Measured on hosted chip, not on a phone yet |
-| **VoiceGuard FP16 (NPU, QNN HTP)** | Qualcomm AI Hub hosted Snapdragon 8 Elite Extreme Gen 6 | **60 ms** / 4 s window, **139 MB** peak (QAIRT 2.53 build) | **Measured, not yet in the app** (integration in progress). All 1,265 layers run on the NPU; scored 8/8 AI voices &ge; 0.8 and 0/17 real speakers &ge; 0.5 on a 27-window check; ~0.9 logit offset vs fp32 so it needs its own fitted thresholds. |
+| **VoiceGuard FP16 (NPU, QNN HTP)** | Qualcomm AI Hub hosted Snapdragon 8 Elite Extreme Gen 6 | **60 ms** / 4 s window, **139 MB** peak (QAIRT 2.53 build) | **In the app, not yet run on a phone.** On by default on the SM8975, with fallback to int8 on the CPU. All 1,265 layers run on the NPU; scored 8/8 AI voices &ge; 0.8 and 0/17 real speakers &ge; 0.5 on a 27-window check; ~0.9 logit offset vs fp32 so it needs its own fitted thresholds. |
 
 ### Speech and language models (cloud APIs)
 
@@ -264,7 +264,7 @@ VoiceGuard (`xlsr-aasist-indic-v0.1`) is an XLS-R + AASIST anti-spoofing model f
 | **App & UI** | Flutter `3.50.3`, Dart `3.14.3`, Riverpod 3 (no codegen), `go_router`, Geist / Geist Mono / Geist Pixel fonts ([`BRAND.md`](BRAND.md)) |
 | **Pure Dart core** | [`packages/callsathi_core`](packages/callsathi_core/pubspec.yaml): brain, Trust check, Memory, ingestion, hybrid retrieval, Ask agent (zero `package:flutter` imports) |
 | **Android native (Kotlin)** | `CallScreeningService`, `CallMicService` (accessibility mic exemption), `AccessibilityOverlay` (opt-in fallback), `AudioClipper` (`MediaExtractor`/`MediaMuxer`), `MicBridge` (opt-in `AudioRecord`), `SmsBridge`, `CallLogReader`, `Buzzer`, `BootReceiver`, `PromisesWidgetProvider` ([ADR-0004](docs/adr/0004-flutter.md)) |
-| **On-phone AI** | `flutter_onnxruntime` (ONNX Runtime CPU now; QNN HTP NPU integration in progress), VoiceGuard XLS-R + AASIST, AASIST-L |
+| **On-phone AI** | ONNX Runtime with the QNN execution provider (`onnxruntime-android-qnn` 1.29.0, `qnn-runtime` 2.53.0): VoiceGuard FP16 on the Hexagon NPU through a Kotlin host, int8 XLS-R + AASIST and AASIST-L on the CPU through `flutter_onnxruntime` |
 | **Encrypted Memory & audio** | `sqlite3` + `SQLite3MultipleCiphers`, FTS5 (with LIKE fallback), `sqlite-vec` (`vec0` KNN with `BlobScanIndex` fallback, [ADR-0008](docs/adr/0008-vector-search-with-sqlite-vec.md)), AES-256-GCM audio vault (`cryptography_flutter`), Android Keystore |
 | **Cloud APIs** | Sarvam Saaras v4 (realtime WS + Batch), Fireworks AI (`langchain_openai` + `openai_dart` HTTP clients only) |
 | **Testing & CI** | GitHub Actions ([`ci.yml`](.github/workflows/ci.yml)), offline deterministic test doubles, recorded Sarvam/Fireworks fixtures, accessibility & 200% font-scale tests, golden screenshots, [`tools/mock_cloud`](tools/mock_cloud/README.md) |
@@ -280,21 +280,21 @@ VoiceGuard (`xlsr-aasist-indic-v0.1`) is an XLS-R + AASIST anti-spoofing model f
 | Source | Built | Partial | Missing | Not code / Deferred / Changed | Total |
 |---|---:|---:|---:|---:|---:|
 | **SPEC: user stories** | **100** | 0 | 0 | 0 | 100 |
-| **SPEC: implementation decisions** | **103** | 4 | 0 | 5 | 112 |
+| **SPEC: implementation decisions** | **105** | 2 | 0 | 5 | 112 |
 | **SPEC: testing decisions** | **19** | 0 | 0 | 2 | 21 |
-| **FINAL_PLAN** | **147** | 1 | 0 | 23 | 171 |
+| **FINAL_PLAN** | **148** | 0 | 0 | 23 | 171 |
 | **ADRs (0001 to 0009)** | **17** | 0 | 0 | 6 | 23 |
-| **Decision log** | **53** | 1 | 0 | 23 | 77 |
+| **Decision log** | **54** | 0 | 0 | 23 | 77 |
 
-- **SPEC:** 222 of 233 built (**95%**), including all **100 / 100** user stories.
-- **Plan, ADRs, and Decision log:** 217 of 219 active items built (**99%**), 2 partial, 0 missing.
-- **Verified on GitHub CI:** `callsathi_core` passes `dart analyze` and **647 tests**; `app` passes `flutter analyze` and **308 tests** (including tap-target, contrast, 200% text-scale, and golden screenshot checks). Both profile (110 MB) and R8-shrunk release (58.7 MB) APKs build cleanly.
+- **SPEC:** 224 of 233 built (**96%**), including all **100 / 100** user stories.
+- **Plan, ADRs, and Decision log:** all **219** active items built, 0 partial, 0 missing.
+- **Verified on GitHub CI:** `callsathi_core` passes `dart analyze` and **755 tests**; `app` passes `flutter analyze` and **490 tests** (including tap-target, contrast, 200% text-scale, and golden screenshot checks). The arm64 profile APK with the NPU runtime builds on every merge (109 MB). The latest one is in the [v0.1.1 pre-release](https://github.com/Hashim-Bhagad/callsathi/releases/tag/v0.1.1), not yet run on a phone.
+- **Reviewed and fixed:** three read-only area reviews (screens, live call, after-call and Memory) found 4 Critical and 30 High problems. All of them are fixed in PRs #11 to #15, each with a test. The few items left open need a frozen file, a decision or a phone; [`audit/FEATURE_STATUS.md`](audit/FEATURE_STATUS.md) lists them.
 
 ### Still partial or waiting on a real phone
-- **VoiceGuard on the NPU (QNN HTP):** measured on Qualcomm AI Hub on the iQOO 16's chip (60 ms per window on the NPU vs 274 ms on the CPU); QNN AAR, compiled model download, and Kotlin host integration are in progress.
+- **VoiceGuard on the NPU (QNN HTP):** built into the app and on by default on the iQOO 16's chip, with fallback to the CPU. Measured on Qualcomm AI Hub at 60 ms per window on the NPU against 274 ms on the CPU. It has not run on a phone yet, and it needs its own fitted thresholds.
 - **Loudspeaker threshold calibration:** the mechanism, Debug override, CSV export, and [`fit_thresholds.dart`](packages/callsathi_core/tool/fit_thresholds.dart) are built; seed thresholds ship until real loudspeaker call recordings are collected.
 - **On-device checks still to run on a phone:** live mic capture during a real call (`record` vs Kotlin `AudioRecord`), overlay over the OEM dialer (normal vs accessibility overlay), dialer recording discovery, Keystore + audio vault + Wi-Fi model download, p50/p95 latency, idle CPU (`dumpsys batterystats`), and the Live check second stage against the real API on a device.
-- **Ask history privacy race fix:** Ask history in encrypted Memory (`_v5` migration) is built and under a branch fix for 1 critical review finding (preventing an in-flight answer from saving after a Person is marked Private).
 
 ---
 
