@@ -1,58 +1,368 @@
-# CallSathi
+<div align="center">
 
-CallSathi is an Android call companion. While you talk, it checks whether the voice on the call is a real person or an AI clone. After the call, it turns the call into Memory you can search and ask questions of: who said what, what was promised, and what you need to do.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/deck/logo/callsathi-lockup.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/deck/logo/callsathi-lockup-on-black.svg">
+  <img alt="CallSathi" src="docs/deck/logo/callsathi-lockup-on-black.svg" width="280">
+</picture>
 
-Built for the iQOO Builders Cup 2026, Productivity track.
+<h3>Knows who's real. Remembers every call.</h3>
 
-## What is in this repo
+<p>
+  An Android call companion that checks whether the voice on a call is real<br>
+  and turns every call into encrypted, searchable Memory.
+</p>
 
+<p>
+  <a href="https://github.com/Hashim-Bhagad/callsathi/actions/workflows/ci.yml"><img src="https://github.com/Hashim-Bhagad/callsathi/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/Flutter-3.50.3-FFB224?style=flat&labelColor=111111" alt="Flutter 3.50.3">
+  <img src="https://img.shields.io/badge/Dart-3.14.3-FFB224?style=flat&labelColor=111111" alt="Dart 3.14.3">
+  <img src="https://img.shields.io/badge/Android-10%2B%20(API%2029%2B)-7FD1B9?style=flat&labelColor=111111" alt="Android 10+">
+  <img src="https://img.shields.io/badge/iQOO%20Builders%20Cup%202026-Productivity-EDEDED?style=flat&labelColor=111111" alt="iQOO Builders Cup 2026 · Productivity">
+</p>
+
+<p>
+  <a href="#demo-and-screens">Demo &amp; Screens</a> &middot;
+  <a href="#features">Features</a> &middot;
+  <a href="#architecture">Architecture</a> &middot;
+  <a href="#models-and-measurements">Models</a> &middot;
+  <a href="#status">Status</a> &middot;
+  <a href="#build-and-test">Build &amp; Test</a> &middot;
+  <a href="#documentation">Docs</a>
+</p>
+
+</div>
+
+---
+
+## Why CallSathi
+
+Across India, shop owners, brokers, contractors, delivery coordinators, recruiters, and freelancers run their business on phone calls. Two daily problems collide on the same phone line:
+
+1. **Voice-clone and OTP scams.** Every Unsaved person calling could be a new customer or a scammer using an AI voice clone, an arrest threat, or a KYC expiry script. Families face the same risk with elderly parents.
+2. **Forgotten rates, dates, and Promises.** Prices, quantities, and delivery Promises are said once on a call and never written down. Numbers go unsaved, so *"the tile supplier"* or *"the dakiya"* cannot be found a week later, and disputes end in *"I never said that."*
+
+**CallSathi handles both halves in one Android app.** While you talk, a live **Trust check** scores the Other party's voice on the phone and flags scam talk with quoted reasons. After the call, every conversation becomes encrypted **Memory** on your phone: searchable by role or topic, with Promises both ways, draft Tasks, WhatsApp recaps, Proof clips, and cited answers.
+
+---
+
+## Demo and Screens
+
+> **Watch the demo:** Download `CallSathi_demo.mp4` and the individual clips from the [**`v0.1.0-demo` GitHub Release**](https://github.com/Hashim-Bhagad/callsathi/releases/tag/v0.1.0-demo).
+> *Note: the demo was recorded on an Android x86_64 emulator against the local [`tools/mock_cloud`](tools/mock_cloud/README.md) stand-in. Nothing has been verified on a real phone yet.*
+
+### During the call: live Trust check and safety
+
+<table align="center">
+  <tr>
+    <td align="center" width="25%">
+      <img src="app/test/screenshots/goldens/overlay_card_quick_answer.png" alt="Live overlay: Looks real with Pitch mode and Quick answer" width="210"><br>
+      <sub><b>Looks real + Pitch &amp; Quick answer</b><br>Live overlay on a business call</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="app/test/screenshots/goldens/overlay_card_be_careful.png" alt="Live overlay: Be careful with AI-voice meter" width="210"><br>
+      <sub><b>Be careful</b><br>AI-voice meter + plain reasons</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="app/test/screenshots/goldens/overlay_card_likely_scam.png" alt="Live overlay: Likely scam with quoted OTP request" width="210"><br>
+      <sub><b>Likely scam</b><br>Quoted scam talk + Live check</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="app/test/screenshots/goldens/otp_shield.png" alt="OTP shield full-screen warning" width="210"><br>
+      <sub><b>OTP shield</b><br>Full-screen warning on risky calls</sub>
+    </td>
+  </tr>
+</table>
+
+### Before and after the call: Memory, Promises, and Ask
+
+<table align="center">
+  <tr>
+    <td align="center" width="25%">
+      <img src="app/test/screenshots/goldens/calls_feed.png" alt="Calls feed with Caller brief and missed-call triage" width="210"><br>
+      <sub><b>Calls feed</b><br>Caller brief &amp; missed-call triage</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="app/test/screenshots/goldens/call_detail_business.png" alt="Call detail with English summary, Promises, and WhatsApp recap" width="210"><br>
+      <sub><b>Call detail</b><br>Summary, Promises &amp; WhatsApp recap</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="app/test/screenshots/goldens/ask_answer.png" alt="Ask Memory screen with cited answer and timestamp chips" width="210"><br>
+      <sub><b>Ask Memory</b><br>Cited answers with call timestamps</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="app/test/screenshots/goldens/promises.png" alt="Promises tracker showing You owe, Owed to you, and clash warning" width="210"><br>
+      <sub><b>Promises &amp; clashes</b><br>Both ways + schedule conflict alerts</sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary><b>More screens:</b> scam call timeline, Person profile, On-phone AI readout, and first-run consent</summary>
+<br>
+<table align="center">
+  <tr>
+    <td align="center" width="25%">
+      <img src="app/test/screenshots/goldens/call_detail_scam.png" alt="Scam call detail with Trust check timeline" width="210"><br>
+      <sub><b>Scam call timeline</b><br>Every reason &amp; action logged</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="app/test/screenshots/goldens/person.png" alt="Person profile for Ramesh, tile supplier" width="210"><br>
+      <sub><b>Person profile</b><br>Role, open Promises &amp; past Calls</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="app/test/screenshots/goldens/on_phone_ai.png" alt="On-phone AI screen showing model ID, latency, and SQLite cipher" width="210"><br>
+      <sub><b>On-phone AI</b><br>Model, provider, ms &amp; cipher</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="app/test/screenshots/goldens/onboarding_1.png" alt="Onboarding first-run disclosure screen" width="210"><br>
+      <sub><b>First-run consent</b><br>Plain disclosure &amp; opt-in toggle</sub>
+    </td>
+  </tr>
+</table>
+</details>
+
+---
+
+## Features
+
+### Before the call
+- **Caller brief in under 300 ms.** Kotlin `CallScreeningService` reads the incoming or outgoing number without blocking or delaying the call. Known People show their last talk in one line, open Promises both ways, and the last amount mentioned from precomputed `person.brief_json` (zero model calls at ring time).
+- **Unsaved person recognition.** Numbers you never saved still surface as *"Probably: Raju, courier (2 calls, last on Dec 3)"*.
+- **Private person gate first.** Family and friends chosen as Private people are checked by `HMAC-SHA256` before anything starts: no overlay, no mic capture, no database row, and no upload.
+- **Missed-call triage.** Missed calls are ranked by what is pending with each Person, not just by timestamp.
+
+### During the call: the Trust check
+- **VoiceGuard on the phone.** Scores contiguous 4.04 s (64,600-sample) windows of loudspeaker audio on the phone using ONNX Runtime, behind energy VAD, clipping, and 400 Hz ringback gates with k-of-n smoothing. Runs on every non-Private call, including Saved contacts, and keeps running offline.
+- **Scam-talk check.** On calls with an Unsaved person (or when you tap *"Check what they're saying"* on a Saved contact per [ADR-0007](docs/adr/0007-user-can-stream-a-saved-contact.md)), live codemix speech-to-text from Sarvam passes through a local lexicon and a second-stage Fireworks GLM 5.3 Flash check (4 s budget). Things you say yourself (*"I will never share my OTP"*) never count against the Other party.
+- **Three Trust levels on the overlay:**
+
+| Trust level | Colour | Rule |
+|---|---|---|
+| **Looks real** | Mint (`#7FD1B9`) | Voice and talk show no scam signs so far. CallSathi keeps checking. |
+| **Be careful** | Yellow (`#F5E663`) | AI voice alone (*"Many genuine businesses use AI voices"*), urgency or secrecy alone, or a Saved contact whose voice sounds AI-made. |
+| **Likely scam** | Red (`#FF4D4D`) | Strong scam talk from the Other party: an OTP/PIN/password request, an arrest threat, a remote-access app, a KYC expiry scam, urgency + secrecy + money, or an AI voice + money/credentials. |
+
+  Every Trust level is shown with its words, an icon, and quoted reasons (never colour alone). CallSathi never ends your call and always suggests hanging up and calling back on the official number on yellow and red states.
+- **Live check.** One tap shows 4 random digits and a colour word for the Other party to repeat within 30 s, returning *Passed*, *Failed*, or *Inconclusive*. Passing clears a voice-only *Be careful*; failing raises at most *Be careful*.
+- **OTP shield and Emergency contact.** When an OTP SMS arrives during a risky call (or a financial OTP arrives on a call with an Unsaved person), a full-screen warning with strong alarm-usage vibration tells you not to read it out. Delivery and parcel OTPs are ignored, and OTP codes are never stored or forwarded. If *Likely scam* holds for 5 s, CallSathi sends one SMS to your chosen Emergency contact.
+- **Detail chips and Pitch mode.** Amounts, dates, quantities, and phone numbers appear as one-tap save chips during the call. With Pitch mode on, your pitch Notes highlight the section matching the conversation, alongside one-tap **Quick answer** from Memory.
+
+### After the call: Memory, Promises, Tasks, Notes, and Ask
+- **Diarized transcript and digest.** CallSathi finds the dialer's recording (or falls back to live capture), sends it to Sarvam Batch for speaker-separated turns in Hindi, English, Marathi, Tamil, or mixed language, chunks it into 20 to 45 s Passages, and runs one Fireworks DeepSeek V4.1 Flash call for English rewrites, a 3-line summary, entities, Promises, and a ready-to-send WhatsApp recap. Original transcripts stay verbatim for quotes ([ADR-0002](docs/adr/0002-memory-indexed-in-english.md)).
+- **Promises, Tasks, and clash checks.** Tracks Promises both ways (*You owe* vs *Owed to you*), warns when Promises clash on the same day, powers a home-screen Promises widget, and turns Promises you owe into draft **Tasks** for your calendar or to-do list only when you tap confirm.
+- **Notes and Proof clips.** Write Notes directly into Memory (and mark them as Pitch Notes). From any Call that still has audio, cut a lossless 10 s **Proof clip** (`MediaExtractor` + `MediaMuxer`) with its transcript quote; creating a Proof clip pins that Call so its audio is kept past 30 days.
+- **Ask with citations.** Ask across all calls and Notes by text or voice (*"What did the tile guy quote?"*). A plain-Dart agent loop (up to 4 rounds, 8 s, 9 tools) runs hybrid search (SQLite FTS5 BM25 + `sqlite-vec` KNN fused with RRF, `k = 60`). Every answer cites `[[p:ID]]` or `[[n:ID]]` from tool results; uncited ids and numbers are rejected. Every action tool (`create_task`, `add_event`, `draft_message`) produces a preview card the User confirms.
+
+### Privacy and data boundaries
+
+| Data | Where it lives / goes | How it is protected |
+|---|---|---|
+| **Memory** (calls, transcripts, rewrites, vectors, People, Promises, Notes, Ask history) | **On the phone only.** No backend server or cloud database ([ADR-0006](docs/adr/0006-memory-stored-only-on-phone.md)). | One encrypted SQLite file (`SQLite3MultipleCiphers`); key stored in Android Keystore. |
+| **Call audio & Proof clips** | **On the phone only** (except Sarvam transcription below). | Encrypted at rest in an AES-256-GCM audio vault (64 KiB authenticated records; key in Android Keystore). Auto-deleted after 30 days unless pinned. |
+| **VoiceGuard AI-voice check** | **On the phone** ([ADR-0005](docs/adr/0005-only-voiceguard-runs-on-device.md)). | Runs locally via ONNX Runtime; works offline (capped at *Be careful*). |
+| **Speech-to-text** | **Sarvam API** (`saaras:v4`, [ADR-0003](docs/adr/0003-speech-to-text-via-sarvam-api.md)). | Live audio only for Unsaved persons (or Pitch mode / explicit tap on Saved contacts); after-call audio for diarized transcription. Disclosed on first run. |
+| **Summaries, scam confirmation, Ask & embeddings** | **Fireworks AI** (text only, [ADR-0009](docs/adr/0009-language-models-via-fireworks.md)). | Zero-data-retention default for open models. CallSathi never calls Fireworks' Batch or Responses APIs. |
+| **Consent & Private people** | **Opt-in on first run** (aligned with India's DPDP Act 2023). | Private people (starred contacts pre-ticked) are skipped at `HMAC-SHA256` before any capture. Deleting a Person cascades across SQLite, FTS5, `vec0`, and Ask history. |
+
+---
+
+## Architecture
+
+<a href="docs/architecture/callsathi-architecture.html">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/architecture/callsathi-architecture-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/architecture/callsathi-architecture.png">
+    <img alt="CallSathi system architecture diagram" src="docs/architecture/callsathi-architecture.png" width="100%">
+  </picture>
+</a>
+
+<sub>Open the interactive diagram in <a href="docs/architecture/callsathi-architecture.html"><code>docs/architecture/callsathi-architecture.html</code></a>.</sub>
+
+### One Android app, three Flutter engines
+- **Guard engine (Dart brain isolate in a microphone foreground service):** owns active call sessions, audio capture, VoiceGuard, live Trust check fusion, OTP shield, Emergency-contact alert, and the resumable post-call ingestion job queue. Keeps running with the app closed.
+- **Overlay engine:** stateless renderer (`flutter_overlay_window`, with an opt-in Kotlin `TYPE_ACCESSIBILITY_OVERLAY` fallback). Receives `TrustState` at 5 Hz or less; never opens SQLite or handles raw audio.
+- **App engine:** screens (Riverpod + `go_router`), Ask agent loop, and User edits. Shared state with the Guard engine is encrypted SQLite in WAL mode only.
+
+### How a call flows
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Other as Other party
+    participant Android as Android / Kotlin
+    participant Guard as Guard brain + VoiceGuard
+    participant Cloud as Sarvam & Fireworks AI
+    participant Mem as Encrypted Memory (SQLite + Vault)
+    participant App as App UI / Ask Agent
+
+    Other->>Android: Rings / answers call
+    Android->>Guard: CallScreeningService (number < 100 ms)
+    Guard->>Mem: Private gate (HMAC-SHA256) + brief_json lookup
+    Guard-->>App: Caller brief (< 300 ms) & pre-load VoiceGuard
+
+    rect rgba(255, 178, 36, 0.08)
+    Note over Other,Cloud: During the call (live lane, speaker on)
+    Android->>Guard: 16 kHz PCM16 stream (Accessibility mic exemption)
+    Guard->>Guard: 4.04 s windows -> VoiceGuard (ONNX on phone)
+    opt Unsaved person or Pitch mode
+        Guard->>Cloud: Stream PCM -> Sarvam realtime (saaras:v4 codemix)
+        Cloud-->>Guard: Partial & final transcript segments
+        Guard->>Cloud: 20 s text window -> Fireworks GLM 5.3 Flash confirm
+        Cloud-->>Guard: Confirmed scam signals & detail chips
+    end
+    Guard-->>App: Trust level + quoted reasons -> Overlay (<= 5 Hz)
+    end
+
+    rect rgba(127, 209, 185, 0.08)
+    Note over Android,Mem: After the call (resumable job queue)
+    Android->>Guard: Dialer M4A recording (or live WAV fallback)
+    Guard->>Mem: Seal audio in AES-256-GCM vault (30 d expiry)
+    Guard->>Cloud: Sarvam Batch (diarized turns) -> DeepSeek V4.1 Flash digest -> Qwen3 embeddings
+    Cloud-->>Guard: Passages, English rewrites, Promises, recap, 768-d vectors
+    Guard->>Mem: Single transaction (SQLite3MultipleCiphers + FTS5 + sqlite-vec)
+    end
+
+    App->>Mem: Ask question -> Hybrid search (FTS5 BM25 + sqlite-vec KNN, RRF)
+    App->>Cloud: DeepSeek V4.1 Flash tool loop (<= 4 rounds, 8 s, 9 tools)
+    Cloud-->>App: Answer with [[p:ID]] citations & draft cards
 ```
-app/                      Flutter app (Android only): screens, platform adapters, Kotlin call screening
-packages/callsathi_core/  Pure Dart core: Trust check, Memory, ingestion, retrieval, Ask agent
-tools/mock_cloud/         Local stand-in for the cloud APIs, for emulator demos without keys
-audit/                    What is built, checked against the spec and the plan
-docs/                     Spec, plan, decisions (ADRs), architecture, pitch deck, hackathon rules
-AGENTS.md                 Rules for coding agents working in this repo
-BRAND.md  GLOSSARY.md     Brand and writing rules; the exact terms the app uses
-```
 
-Start with [docs/SPEC.md](docs/SPEC.md) and [docs/planning/FINAL_PLAN.md](docs/planning/FINAL_PLAN.md). The plan wins on any conflict. [audit/FEATURE_STATUS.md](audit/FEATURE_STATUS.md) says what is built and what is still open.
+---
 
-## How it works, briefly
+## Models and Measurements
 
-- **Trust check, on the phone.** VoiceGuard, an XLS-R + AASIST model fine-tuned for Indian languages, scores 4 second windows of the other party's voice. Its output is combined with what is said (money or OTP requests) and an optional liveness challenge. The int8 model is downloaded once from [Hugging Face](https://huggingface.co/Hashim-Bhagad/voiceguard-xlsr-aasist-indic), pinned by commit and SHA-256. The small AASIST-L fallback ships in `app/assets/models`.
-- **Memory, on the phone.** Calls, people, promises and tasks are stored in an encrypted SQLite file (SQLite3MultipleCiphers), with full-text and vector search (sqlite-vec).
-- **Cloud, only for language.** Speech to text uses the Sarvam API. Language models and embeddings use Fireworks AI. See [ADR-0003](docs/adr/0003-speech-to-text-via-sarvam-api.md) and [ADR-0009](docs/adr/0009-language-models-via-fireworks.md).
+### VoiceGuard (on-phone AI-voice detector)
 
-## Build and test
+VoiceGuard (`xlsr-aasist-indic-v0.1`) is an XLS-R + AASIST anti-spoofing model fine-tuned on 5 languages: **Hindi, English, Marathi, Tamil, and Bengali** (voice-clone detection has been tested in **English and Hindi only**).
 
-You need Flutter 3.50.3 (Dart 3.14.3) and the Android SDK.
+- **Shipping model:** dynamically quantised int8 ONNX (`356,479,443 bytes`, ~356 MB), downloaded once on Wi-Fi from [Hugging Face (`Hashim-Bhagad/voiceguard-xlsr-aasist-indic`)](https://huggingface.co/Hashim-Bhagad/voiceguard-xlsr-aasist-indic), pinned to commit `ad9f1a070b0a9c75579e74c425c75f037b088594` and SHA-256 `b2bc16f41eee06a4a345bdd549d6ec85f3945695f28660447181668ba2511f65`, with ranged resume.
+- **Bundled fallback:** `aasist-l-indic-v0.1` (`0.77 MB`, 85,306 parameters) ships in [`app/assets/models/`](app/assets/models/aasist-l-indic-v0.1.json) to cover the first-run download wait or slower devices.
+
+| Build | Where measured | Result | Notes |
+|---|---|---|---|
+| **VoiceGuard fp32** (trained model) | Computer (held-out set) | **2.97% EER**, **0.996 ROC-AUC** | 3,733 held-out test clips |
+| **VoiceGuard int8** (shipping phone build) | Paired evaluation set | **5.42% EER**, **13 / 16** team clones | 332-clip paired set; runs on phone CPU now. Note: int8 reads lower on x86 (emulator/Colab) than on ARM phone CPU, so final thresholds must be fitted on real phone recordings. |
+| **VoiceGuard int8 (CPU baseline)** | Qualcomm AI Hub hosted Snapdragon 8 Elite Extreme Gen 6 | **274 ms** / 4 s window, **580 MB** peak | Measured on hosted chip, not on a phone yet |
+| **VoiceGuard FP16 (NPU, QNN HTP)** | Qualcomm AI Hub hosted Snapdragon 8 Elite Extreme Gen 6 | **69 ms** / 4 s window, **122 MB** peak | **Measured, not yet in the app** (integration in progress). All 1,265 layers run on the NPU; scored 8/8 AI voices &ge; 0.8 and 0/17 real speakers &ge; 0.5 on a 27-window check; ~0.9 logit offset vs fp32 so it needs its own fitted thresholds. |
+
+### Speech and language models (cloud APIs)
+
+| Role | Provider & Model | Notes |
+|---|---|---|
+| Live & after-call STT | **Sarvam** `saaras:v4` | Codemix realtime WebSocket + Batch with speaker diarization ([ADR-0003](docs/adr/0003-speech-to-text-via-sarvam-api.md)) |
+| Post-call digest & Ask agent | **Fireworks AI** `DeepSeek V4.1 Flash` | OpenAI-compatible chat via `langchain_openai` HTTP client only; plain-Dart agent loop & guardrails ([ADR-0009](docs/adr/0009-language-models-via-fireworks.md)) |
+| Live scam confirmation & chips | **Fireworks AI** `GLM 5.3 Flash` | Structured JSON within 4 s budget (1.9 s in recorded API check with low reasoning effort) |
+| Semantic search embeddings | **Fireworks AI** `Qwen3 Embedding 8B` | 768-d normalised vectors via `openai_dart` (task instruction on queries only) |
+
+---
+
+## Tech Stack
+
+| Layer | Technology |
+|---|---|
+| **App & UI** | Flutter `3.50.3`, Dart `3.14.3`, Riverpod 3 (no codegen), `go_router`, Geist / Geist Mono / Geist Pixel fonts ([`BRAND.md`](BRAND.md)) |
+| **Pure Dart core** | [`packages/callsathi_core`](packages/callsathi_core/pubspec.yaml): brain, Trust check, Memory, ingestion, hybrid retrieval, Ask agent (zero `package:flutter` imports) |
+| **Android native (Kotlin)** | `CallScreeningService`, `CallMicService` (accessibility mic exemption), `AccessibilityOverlay` (opt-in fallback), `AudioClipper` (`MediaExtractor`/`MediaMuxer`), `MicBridge` (opt-in `AudioRecord`), `SmsBridge`, `CallLogReader`, `Buzzer`, `BootReceiver`, `PromisesWidgetProvider` ([ADR-0004](docs/adr/0004-flutter.md)) |
+| **On-phone AI** | `flutter_onnxruntime` (ONNX Runtime CPU now; QNN HTP NPU integration in progress), VoiceGuard XLS-R + AASIST, AASIST-L |
+| **Encrypted Memory & audio** | `sqlite3` + `SQLite3MultipleCiphers`, FTS5 (with LIKE fallback), `sqlite-vec` (`vec0` KNN with `BlobScanIndex` fallback, [ADR-0008](docs/adr/0008-vector-search-with-sqlite-vec.md)), AES-256-GCM audio vault (`cryptography_flutter`), Android Keystore |
+| **Cloud APIs** | Sarvam Saaras v4 (realtime WS + Batch), Fireworks AI (`langchain_openai` + `openai_dart` HTTP clients only) |
+| **Testing & CI** | GitHub Actions ([`ci.yml`](.github/workflows/ci.yml)), offline deterministic test doubles, recorded Sarvam/Fireworks fixtures, accessibility & 200% font-scale tests, golden screenshots, [`tools/mock_cloud`](tools/mock_cloud/README.md) |
+
+---
+
+## Status
+
+> **Honest status check (Dec 15, 2026):** "Built" in the table below means coded, wired into the app, and tested off-device. **Nothing has been verified on a real phone yet.** The demo video ran on an x86_64 emulator against `tools/mock_cloud`. Full line-by-line evidence is in [`audit/FEATURE_STATUS.md`](audit/FEATURE_STATUS.md).
+
+### Audit counts
+
+| Source | Built | Partial | Missing | Not code / Deferred / Changed | Total |
+|---|---:|---:|---:|---:|---:|
+| **SPEC: user stories** | **100** | 0 | 0 | 0 | 100 |
+| **SPEC: implementation decisions** | **103** | 4 | 0 | 5 | 112 |
+| **SPEC: testing decisions** | **19** | 0 | 0 | 2 | 21 |
+| **FINAL_PLAN** | **147** | 1 | 0 | 23 | 171 |
+| **ADRs (0001 to 0009)** | **17** | 0 | 0 | 6 | 23 |
+| **Decision log** | **53** | 1 | 0 | 23 | 77 |
+
+- **SPEC:** 222 of 233 built (**95%**), including all **100 / 100** user stories.
+- **Plan, ADRs, and Decision log:** 217 of 219 active items built (**99%**), 2 partial, 0 missing.
+- **Verified off-device test run:** `callsathi_core` passes `dart analyze` and **623 tests**; `app` passes `flutter analyze` and **293 tests** (including tap-target, contrast, 200% text-scale, and golden screenshot checks). Both profile (110 MB) and R8-shrunk release (58.7 MB) APKs build cleanly.
+
+### Still partial or waiting on a real phone
+- **VoiceGuard on the NPU (QNN HTP):** measured on Qualcomm AI Hub (69 ms vs 274 ms CPU); QNN AAR, compiled model download, and Kotlin host integration are in progress.
+- **Loudspeaker threshold calibration:** the mechanism, Debug override, CSV export, and [`fit_thresholds.dart`](packages/callsathi_core/tool/fit_thresholds.dart) are built; seed thresholds ship until real loudspeaker call recordings are collected.
+- **On-device checks still to run on a phone:** live mic capture during a real call (`record` vs Kotlin `AudioRecord`), overlay over the OEM dialer (normal vs accessibility overlay), dialer recording discovery, Keystore + audio vault + Wi-Fi model download, p50/p95 latency, idle CPU (`dumpsys batterystats`), and the Live check second stage against the real API on a device.
+- **Ask history privacy race fix:** Ask history in encrypted Memory (`_v5` migration) is built and under a branch fix for 1 critical review finding (preventing an in-flight answer from saving after a Person is marked Private).
+
+---
+
+## Build and Test
+
+You need **Flutter 3.50.3** (**Dart 3.14.3**) and the **Android SDK** (`minSdk 29`, `targetSdk 36`, `compileSdk 37`).
 
 ```sh
-# Core
+# Core (pure Dart, runs offline)
 cd packages/callsathi_core
 dart pub get
-tool/fetch_sqlite_vec.sh        # optional: sqlite-vec for the vector tests on desktop
+tool/fetch_sqlite_vec.sh        # optional: sqlite-vec for vector tests on desktop
 dart analyze && dart test
 
-# App
+# App (Flutter Android)
 cd app
 flutter pub get
 flutter analyze && flutter test
-cp dart_defines.example.json dart_defines.json   # then add your Fireworks and Sarvam keys
+cp dart_defines.example.json dart_defines.json   # add your Fireworks and Sarvam keys
 flutter build apk --profile --dart-define-from-file=dart_defines.json
 ```
 
-`dart_defines.json` holds API keys and is ignored by git. Never commit it.
+`app/dart_defines.json` holds API keys and is ignored by git. Never commit it.
 
-To run on an x86_64 emulator without keys, see [tools/mock_cloud/README.md](tools/mock_cloud/README.md).
+To run end to end on an x86_64 Android emulator with no API keys, follow [`tools/mock_cloud/README.md`](tools/mock_cloud/README.md) (build with `CALLSATHI_EMULATOR=1` and `--dart-define=CLOUD_BASE_URL=http://10.0.2.2:8787`).
 
-## Working in this repo
+### Repository layout
 
-- `main` always passes CI. Every change goes on its own branch and reaches `main` through a pull request.
-- GitHub Actions runs `analyze` and the core and app tests on every pull request and on every push to `main`.
-- Demo videos, the launch video and APKs are attached to [GitHub Releases](../../releases), not committed.
+```text
+callsathi/
+  app/                      Flutter app (Android only), screens, platform adapters, Kotlin native modules
+  packages/callsathi_core/  Pure Dart core: brain, Trust check, Memory, ingestion, retrieval, Ask agent
+  tools/mock_cloud/         Local stand-in for Fireworks AI and Sarvam, for emulator demos without keys
+  audit/                    Feature audit against docs/SPEC.md, FINAL_PLAN.md, and ADRs
+  docs/                     Spec, plan, ADRs (0001 to 0009), architecture diagram, pitch deck, hackathon docs
+  .github/workflows/ci.yml  Offline CI for core and app analyze + tests
+  AGENTS.md                 Rules for coding agents working in this repo
+  BRAND.md  GLOSSARY.md     Signal theme, writing rules, and exact product terminology
+```
 
-## Credits
+---
 
-VoiceGuard builds on XLS-R (Meta) and AASIST (Jung et al.). See the model card on Hugging Face for training data and licence.
+## How We Work
+
+- **`main` stays green.** Every change goes on its own branch (`feat/...`, `fix/...`, `docs/...`, `chore/...`) and lands via a pull request. No direct pushes to `main`.
+- **CI on GitHub Actions.** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `dart analyze --fatal-infos`, `dart test`, `flutter analyze`, and `flutter test` completely offline on every PR and push to `main`.
+- **No binaries or secrets in git.** API keys (`dart_defines.json`, `.env`), keystores, large model weights, demo videos, and APKs are never committed. Videos and APKs live in [GitHub Releases](https://github.com/Hashim-Bhagad/callsathi/releases).
+
+---
+
+## Documentation
+
+| Document | Purpose |
+|---|---|
+| [`docs/SPEC.md`](docs/SPEC.md) | Full v1 build specification (100 user stories, implementation and testing decisions) |
+| [`docs/planning/FINAL_PLAN.md`](docs/planning/FINAL_PLAN.md) | Technical plan (wins on any conflict) |
+| [`docs/hackathon/IDEA.md`](docs/hackathon/IDEA.md) | Product pitch, problem research, and demo script |
+| [`audit/FEATURE_STATUS.md`](audit/FEATURE_STATUS.md) | Verified counts of what is built, partial, and awaiting a real phone |
+| [`GLOSSARY.md`](GLOSSARY.md) | Exact terms used across the UI, code, and docs |
+| [`BRAND.md`](BRAND.md) | Signal theme colours, Geist typography, motion, and writing rules |
+| [`AGENTS.md`](AGENTS.md) | Engineering rules and frozen contracts |
+| [`docs/adr/`](docs/adr/0009-language-models-via-fireworks.md) | Architecture Decision Records ([0001](docs/adr/0001-on-device-by-default.md), [0002](docs/adr/0002-memory-indexed-in-english.md), [0003](docs/adr/0003-speech-to-text-via-sarvam-api.md), [0004](docs/adr/0004-flutter.md), [0005](docs/adr/0005-only-voiceguard-runs-on-device.md), [0006](docs/adr/0006-memory-stored-only-on-phone.md), [0007](docs/adr/0007-user-can-stream-a-saved-contact.md), [0008](docs/adr/0008-vector-search-with-sqlite-vec.md), [0009](docs/adr/0009-language-models-via-fireworks.md)) |
+
+---
+
+## Credits and Licences
+
+- **VoiceGuard** was fine-tuned by team `daemon` before the hackathon from open-source checkpoints: **XLS-R** (Meta) and **AASIST** (Jung et al. / Clova AI), used as a pre-trained model with attribution.
+- **VoiceGuard weights** are licensed under **CC-BY-NC-4.0** (non-commercial). A commercial release requires retraining on commercially licensed data. See the [VoiceGuard model card on Hugging Face](https://huggingface.co/Hashim-Bhagad/voiceguard-xlsr-aasist-indic) for training data and licence details.
+- **Typography:** the Geist font family is used under the [SIL Open Font License 1.1](app/assets/fonts/OFL-Geist.txt).
+- Built by team **daemon** for the **iQOO Builders Cup 2026** (Productivity track). All CallSathi app and core code was written during the hackathon.
