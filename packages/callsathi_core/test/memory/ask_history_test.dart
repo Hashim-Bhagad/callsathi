@@ -50,7 +50,8 @@ void main() {
         raw.execute('PRAGMA user_version = ${v + 1}');
         raw.execute('COMMIT');
       }
-      raw.execute("INSERT INTO person(id, display_name, updated_at) VALUES (1, 'Raju', 0)");
+      // A name the User gave: an inferred one with no evidence is never shown.
+      raw.execute("INSERT INTO person(id, display_name, name_source, updated_at) VALUES (1, 'Raju', 'user', 0)");
       raw.execute("INSERT INTO call(id, person_id, source_key, e164, direction, started_at) VALUES (1, 1, 'k', '+919800000002', 'in', 1000)");
       raw.execute('INSERT INTO passage(id, call_id, person_id, idx, turn_from, turn_to, t_start_ms, t_end_ms, text_original) '
           "VALUES (5, 1, 1, 0, 0, 1, 0, 1000, 'dakiya aaya')");

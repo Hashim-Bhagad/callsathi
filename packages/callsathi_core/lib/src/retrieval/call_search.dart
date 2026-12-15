@@ -412,8 +412,7 @@ class CallSearch {
     final idsJson = jsonEncode(list);
     final rows = _db.select(
       'SELECT p.id, p.call_id, p.idx, p.t_start_ms, p.t_end_ms, p.text_original, p.rewrite_en, p.keywords_en, '
-      'c.person_id, c.started_at, pe.display_name, pe.name_source, pe.name_evidence, pe.contact_lookup_key, '
-      'pe.role, pe.aliases_json '
+      'c.person_id, c.started_at, ${personNameColumns('pe')}, pe.aliases_json '
       'FROM passage p JOIN call c ON c.id = p.call_id JOIN person pe ON pe.id = c.person_id '
       'WHERE p.id IN (SELECT value FROM json_each(?))',
       [idsJson],
@@ -427,7 +426,7 @@ class CallSearch {
           passageId: id,
           callId: r['call_id'] as int,
           personId: r['person_id'] as int,
-          personName: _shownName(r),
+          personName: personShownName(r),
           personRole: role,
           personAliases: _decodeList(r['aliases_json'] as String?),
           callStartedAt: r['started_at'] as int,
@@ -577,27 +576,11 @@ class CallSearch {
     return out;
   }
 
-  /// The name a source card shows, by the app's rule (`PersonRow.hasShowableName`):
-  /// a Saved contact's or the User's own name as it is; a name inferred
-  /// from what was said, with evidence, as "Probably: Raju"; an unproven
-  /// guess never (the role, or "Unsaved person", instead). [r] has the
-  /// person's `display_name`, `name_source`, `name_evidence`,
-  /// `contact_lookup_key` and `role`.
-  static String _shownName(Row r) {
-    final name = (r['display_name'] as String?)?.trim();
-    final role = r['role'] as String?;
-    if (name == null || name.isEmpty) return personDisplayName(null, role);
-    final confirmed = r['contact_lookup_key'] != null || r['name_source'] != 'inferred';
-    if (confirmed) return name;
-    if (r['name_evidence'] == null) return personDisplayName(null, role);
-    return 'Probably: $name';
-  }
-
   /// Person cards in the order of [ids] (missing ids are skipped).
   List<PersonCard> loadPeople(List<int> ids, {Map<int, double> scores = const {}}) {
     if (ids.isEmpty) return [];
     final rows = _db.select(
-      'SELECT id, display_name, name_source, name_evidence, contact_lookup_key, role, org, aliases_json, '
+      'SELECT id, ${personNameColumns()}, org, aliases_json, '
       'call_count, last_call_at, brief_json '
       'FROM person WHERE id IN (SELECT value FROM json_each(?))',
       [jsonEncode(ids)],
@@ -608,7 +591,7 @@ class CallSearch {
         if (byId[id] case final r?)
           PersonCard(
             personId: id,
-            name: _shownName(r),
+            name: personShownName(r),
             nameSource: r['name_source'] as String,
             role: r['role'] as String?,
             org: r['org'] as String?,

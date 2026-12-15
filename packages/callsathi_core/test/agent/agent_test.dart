@@ -668,6 +668,45 @@ void main() {
       expect(h.service.confirm(card).problem, 'This person is no longer in Memory.');
     });
 
+    test('AC M12: the demo\'s unproven "Sunil" never reaches the tool output or a draft card', () async {
+      final d = h.demo;
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'get_promises', 'args': {'owed_by': 'user'}},
+          {'name': 'get_call', 'args': {'call_id': d.sunilCall}},
+          {'name': 'create_task', 'args': {'promise_id': d.promiseUserOwes}},
+          {'name': 'draft_message', 'args': {'person_id': d.sunil, 'channel': 'sms', 'body_en': 'Sunil ji, I will pay 800 tomorrow.'}},
+          {'name': 'draft_message', 'args': {'person_id': d.sunil, 'channel': 'sms', 'body_en': 'I will pay 800 tomorrow.'}},
+        ])
+        ..enqueueText('Drafts ready [[p:${d.pPlumberPay}]].');
+      final a = await h.service.ask('What do I owe the plumber?').answer;
+      final results = [for (final m in h.toolMessages(1)) m['content'] as String];
+      expect(results, hasLength(5));
+      // The Person's name in each result (call text such as the Promise's
+      // own words is what was said, and stays).
+      final promises = (jsonDecode(results[0]) as Map)['promises'] as List;
+      expect([for (final p in promises) (p as Map)['person']['name']], everyElement('Plumber'));
+      expect((jsonDecode(results[1]) as Map)['person']['name'], 'Plumber');
+      expect(((jsonDecode(results[2]) as Map)['draft'] as Map)['person'], 'Plumber');
+      expect(((jsonDecode(results[4]) as Map)['draft'] as Map)['person'], 'Plumber');
+      expect((jsonDecode(results[3]) as Map)['error'], contains('not confirmed'), reason: 'a body that names him by the guess');
+      final cards = a.drafts;
+      expect(cards.whereType<TaskDraft>().single.personName, 'Plumber');
+      final msg = cards.whereType<MessageDraft>().single;
+      expect(msg.personName, 'Plumber');
+      expect(msg.body, isNot(startsWith('Sunil')));
+
+      h.mdb.db.execute("UPDATE person SET name_evidence = 'self_intro' WHERE id = ?", [d.sunil]);
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'get_call', 'args': {'call_id': d.sunilCall}},
+        ])
+        ..enqueueText('ok');
+      await h.service.ask('That call').answer;
+      final again = jsonDecode(h.toolMessages(h.llm.requests.length - 1).single['content'] as String) as Map;
+      expect(again['person']['name'], 'Probably: Sunil');
+    });
+
     test('draft_message rejects a bad channel', () async {
       h.llm
         ..enqueueToolCalls([
