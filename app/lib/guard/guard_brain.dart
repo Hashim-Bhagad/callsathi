@@ -170,18 +170,20 @@ class GuardBrain implements CaptureControl {
         await stop(token: token, audioEpoch: audioEpoch);
         return;
       }
+      // Stamp PCM and speaker edges on the monotonic scheduler clock,
+      // anchored to wall time once at OFFHOOK: a wall clock step (NITZ, NTP)
+      // must not read as a gap or drop audio (M1, L-N1).
+      final scheduler = _brain.scheduler;
+      final wallBase = _brain.audioClockBase ?? _clock.nowMs() - scheduler.elapsedMs();
+      int stamp() => wallBase + scheduler.elapsedMs();
       speaker.start((on) {
         if (_capture == id && current()) {
-          _brain.onCallEvent(CallEvent.speaker(on: on, tsMs: _clock.nowMs()));
+          _brain.onCallEvent(CallEvent.speaker(on: on, tsMs: stamp()));
         }
       });
-      // Stamp PCM on the monotonic scheduler clock, anchored to wall time
-      // once: a wall clock step (NTP) must not read as a gap or drop audio (M1).
-      final scheduler = _brain.scheduler;
-      final wallBase = _clock.nowMs() - scheduler.elapsedMs();
       _frames = stream.listen(
         (chunk) {
-          final at = wallBase + scheduler.elapsedMs();
+          final at = stamp();
           if (!current() || _capture != id || !_settings.recordingAllowed) return;
           _brain.onPcm(chunk, token: token, audioEpoch: audioEpoch, capturedAtMs: at);
         },
@@ -257,6 +259,15 @@ class GuardBrain implements CaptureControl {
   }
 
   void onSms(SmsSignal signal) => _brain.onSms(signal);
+
+  /// A window effect queued behind the brain's overlay effects (N3).
+  void overlayEffect(Future<void> Function() op) {
+    if (_disposed) {
+      unawaited(op());
+    } else {
+      _brain.overlayEffect(op);
+    }
+  }
 
   Future<void> onAppMessage(Map<String, Object?> msg) async {
     if (_disposed) return;

@@ -1,14 +1,17 @@
-// Live call path review fixes (H1, H4, H5, H7, M1, M3, M5, M8, M9). Fake
+// Live call path review fixes (H1, H4, H5, H7, M1, M3, M5, M8, M9, N2, L-N3). Fake
 // clocks, schedulers and streams only.
 import 'dart:async';
+import 'dart:io' show WebSocketException;
 import 'dart:typed_data';
 
 import 'package:callsathi_core/brain.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart';
 import 'package:callsathi_core/testing.dart';
+import 'package:callsathi_core/trust.dart' show SarvamRealtimeTranscriber;
 import 'package:sqlite3/sqlite3.dart' show SqliteTraceCallback, SqliteTraceStatement;
 import 'package:test/test.dart';
+import 'package:web_socket_channel/web_socket_channel.dart' show WebSocketChannelException;
 
 import 'script.dart';
 
@@ -64,6 +67,50 @@ class _SocketScript extends Script {
         final s = _Socket(connectOnStart: connectOnStart);
         made.add(s);
         return s;
+      },
+      llm: llm,
+      sms: gateway ?? sms,
+      overlay: overlay,
+      connectivity: network,
+      settings: const BrainSettings(userName: 'Asha', emergencyContactE164: '+919800000001'),
+      replay: sandbox,
+      afterCall: pipeline,
+    );
+    brain.trustStates.listen(states.add);
+    brain.liveViews.listen(views.add);
+    brain.endedCalls.listen(ended.add);
+    await brain.start(currentPhoneState: snapshot);
+  }
+}
+
+/// Every socket is a real Sarvam client whose handshake the server refuses.
+class _RefusedKeyScript extends Script {
+  int made = 0;
+  final log = MemoryLog();
+
+  @override
+  Future<void> start({
+    PhoneSnapshot snapshot = PhoneSnapshot.idle,
+    ContactsSource? source,
+    SmsGateway? gateway,
+  }) async {
+    brain = CallBrain(
+      memory: store,
+      scheduler: scheduler,
+      contacts: source ?? contacts,
+      callLog: callLog,
+      capture: mic,
+      files: files,
+      voiceGuard: voice,
+      realtimeFactory: () {
+        made++;
+        return SarvamRealtimeTranscriber(
+          apiKey: 'sk_secret_key',
+          clock: wall,
+          log: log,
+          connector: (uri, headers) async =>
+              throw WebSocketChannelException.from(const WebSocketException('not upgraded', 403)),
+        );
       },
       llm: llm,
       sms: gateway ?? sms,
@@ -184,6 +231,27 @@ void main() {
     });
   });
 
+  group('L-N3 a refused Sarvam key', () {
+    test('no new socket for the rest of the call, one warn line, no key', () async {
+      final h = _RefusedKeyScript();
+      addTearDown(h.close);
+      await h.init();
+      await h.active(number: second);
+      await flush();
+      expect(h.made, 1);
+      expect(h.views.last.trust.reasons.map((r) => r.code), contains('offline'));
+      await h.advance(CallBrain.socketRetryMs * 3);
+      h.speaker(false);
+      h.speaker(true);
+      await flush();
+      await h.advance(CallBrain.socketRetryMs * 3);
+      expect(h.made, 1, reason: 'a refused key is not retried');
+      final warns = h.log.lines.where((l) => l.contains('warn:')).toList();
+      expect(warns, hasLength(1));
+      expect(h.log.lines.join('\n'), isNot(contains('sk_secret_key')));
+    });
+  });
+
   group('H5 OTP shield and dismiss share one queue', () {
     test('a shield queued after a slow show waits for it', () async {
       final h = Script();
@@ -197,6 +265,22 @@ void main() {
       gate.complete();
       await flush();
       expect(h.overlay.shields, 1);
+    });
+
+    test('N3 a Dismiss from the overlay runs after the shield that is opening', () async {
+      final h = Script();
+      addTearDown(h.close);
+      await h.init();
+      final gate = h.overlay.showGate = Completer<void>();
+      await h.active(number: second);
+      h.otp('during');
+      int? shieldsWhenDismissed;
+      h.brain.overlayEffect(() async => shieldsWhenDismissed = h.overlay.shields);
+      await flush();
+      expect(shieldsWhenDismissed, isNull, reason: 'queued behind the open');
+      gate.complete();
+      await flush();
+      expect(shieldsWhenDismissed, 1, reason: 'the shield went up first');
     });
   });
 
@@ -321,9 +405,51 @@ void main() {
       final call = h.store.calls.byId(1)!;
       expect(call.durationS, 28);
       expect(h.db.db.select("SELECT 1 FROM job WHERE kind='find_recording'"), isNotEmpty);
+      expect(h.overlay.shields, 1, reason: 'the early code is shown once the window exists (N2)');
       h.otp('bank');
       await flush();
+      expect(h.overlay.shields, 2);
+    });
+
+    test('N2 a code 1 s after hang-up is shown when the row lands at 2 s', () async {
+      final h = Script();
+      addTearDown(h.close);
+      await h.init();
+      final start = h.now;
+      h.ring(number: second, direction: CallDirection.outgoing);
+      h.off();
+      await flush();
+      await h.advance(30000);
+      h.hang();
+      await flush();
+      await h.advance(1000);
+      h.otp('bank', at: h.now);
+      await flush();
+      expect(h.overlay.shields, 0, reason: 'no window yet');
+      h.logEntry(start, number: second, duration: 28, direction: CallDirection.outgoing);
+      await h.advance(1100);
       expect(h.overlay.shields, 1);
+      expect(h.db.db.select("SELECT 1 FROM trust_event WHERE kind='otp' AND value='fired'"), hasLength(1));
+      await h.advance(7000); // the 8 s read finds the window already there
+      expect(h.overlay.shields, 1, reason: 'shown once');
+    });
+
+    test('N2 a held code is not shown for a call that was never answered', () async {
+      final h = Script();
+      addTearDown(h.close);
+      await h.init();
+      final start = h.now;
+      h.ring(number: second, direction: CallDirection.outgoing);
+      h.off();
+      await flush();
+      await h.advance(30000);
+      h.hang();
+      await flush();
+      await h.advance(1000);
+      h.otp('bank', at: h.now);
+      h.logEntry(start, number: second, duration: 0, direction: CallDirection.outgoing);
+      await h.advance(9000);
+      expect(h.overlay.shields, 0);
     });
   });
 

@@ -64,23 +64,43 @@ class PrivateGate {
   /// Re-hashes the numbers of every Private Saved contact (run on app open and
   /// when contacts change), so a new number added to a Private contact is
   /// gated too. Old HMACs are kept. Returns how many new HMACs were added.
-  Future<int> resyncContacts(ContactsSource contacts) async {
+  Future<int> resyncContacts(ContactsSource contacts) async => (await resyncContactNumbers(contacts)).added;
+
+  /// [resyncContacts], and also returns the Private contacts' current
+  /// numbers (normalised, as `person_phone` stores them), so a caller can
+  /// match Memory against them in one query instead of hashing every
+  /// number in Memory. Returns at once, without reading contacts, when no
+  /// Saved contact is Private.
+  Future<PrivateContactNumbers> resyncContactNumbers(ContactsSource contacts) async {
     final keys = {for (final r in _m.db.select('SELECT lookup_key FROM private_contact')) r['lookup_key'] as String};
-    if (keys.isEmpty) return 0;
+    if (keys.isEmpty) return const PrivateContactNumbers(added: 0, numbers: {});
     final all = await contacts.all();
     return inTx(_m, () {
       // Read again: a contact made not Private while the list loaded stays so.
       final now = {for (final r in _m.db.select('SELECT lookup_key FROM private_contact')) r['lookup_key'] as String};
       keys.retainAll(now);
       var added = 0;
+      final numbers = <String>{};
       for (final c in all) {
         if (!keys.contains(c.lookupKey)) continue;
         for (final n in c.numbersE164) {
+          numbers.add(normaliseOrRaw(n));
           _m.db.execute('INSERT OR IGNORE INTO private_number(hmac) VALUES (?)', [hmacOf(n)]);
           added += _m.db.updatedRows;
         }
       }
-      return added;
+      return PrivateContactNumbers(added: added, numbers: numbers);
     });
   }
+}
+
+/// What [PrivateGate.resyncContactNumbers] found.
+class PrivateContactNumbers {
+  const PrivateContactNumbers({required this.added, required this.numbers});
+
+  /// New HMACs written to `private_number`.
+  final int added;
+
+  /// Every number the Private Saved contacts have now, normalised.
+  final Set<String> numbers;
 }

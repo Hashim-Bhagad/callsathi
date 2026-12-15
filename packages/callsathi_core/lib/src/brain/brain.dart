@@ -504,6 +504,19 @@ final class CallBrain {
     await _ended.close();
   }
 
+  /// Queues a window effect behind the overlay's own (see
+  /// [OverlayThrottle.runInOrder]), e.g. the User's Dismiss on an OTP shield.
+  void overlayEffect(Future<void> Function() op)=>_overlay.runInOrder(op);
+
+  /// Wall time minus monotonic time at the current call's OFFHOOK, or null
+  /// before it. Stamp PCM and speaker edges as `audioClockBase +
+  /// scheduler.elapsedMs()`: one monotonic clock, lined up with `offHook`, so
+  /// a wall clock step (NITZ, NTP) mid-call drops no audio (L-N1).
+  int? get audioClockBase {
+    final a=_current, off=a?.offHook, elapsed=a?.offElapsed;
+    return off==null || elapsed==null ? null : off-elapsed;
+  }
+
   void onPcm(Uint8List pcm16le,{required String token,required int audioEpoch,required int capturedAtMs}) =>
       _dispatch(()=>_pcm(pcm16le,token,audioEpoch,capturedAtMs));
   void onSms(SmsSignal signal,{bool replay=false})=>_dispatch(()=>_sms(signal,replay));
