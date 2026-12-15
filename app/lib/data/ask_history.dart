@@ -26,14 +26,24 @@ class AskHistoryRevision extends Notifier<int> {
 
 final askHistoryRevisionProvider = NotifierProvider<AskHistoryRevision, int>(AskHistoryRevision.new);
 
-/// How many Ask questions are saved.
+/// How many Ask questions are saved, in every store Clear erases: the one
+/// the screens show and, while they show the Sample, the Memory file too.
 final askHistoryCountProvider = Provider<int>((ref) {
   ref.watch(askHistoryRevisionProvider);
+  var n = 0;
+  final shown = ref.watch(askHistoryProvider);
   try {
-    return ref.watch(askHistoryProvider).count();
+    n += shown.count();
   } on Object {
-    return 0;
+    // Not open.
   }
+  try {
+    final file = ref.watch(memoryDatabaseProvider);
+    if (!identical(file, shown.m)) n += AskHistory(file).count();
+  } on Object {
+    // Memory not open.
+  }
+  return n;
 });
 
 /// Past conversations, newest first.
@@ -48,17 +58,24 @@ final askConversationsProvider = Provider<List<AskConversationSummary>>((ref) {
 
 /// The stored form of [a] when the backend gave none (the sample's canned
 /// answers): each cited moment is matched to the Passage that holds it, and
-/// the markers follow the text.
-AskTurnAnswer askTurnAnswerFromCitations(AskAnswer a, MemoryDatabase db) {
+/// the markers follow the text. Read when the answer arrives, so the
+/// Persons and Note words it was built from are captured with it. Null when
+/// a cited call or Note is no longer in [db] (deleted or marked Private
+/// while the answer was on its way): the answer must not be shown.
+AskTurnAnswer? askTurnAnswerFromCitations(AskAnswer a, MemoryDatabase db) {
   final cites = a.options.isNotEmpty ? a.options : a.citations;
   final hits = _passages(cites, db);
+  if (hits == null) return null;
   final status = a.notFound
       ? AskTurnStatus.noAnswer
       : a.offline || a.asSources
           ? AskTurnStatus.sources
           : AskTurnStatus.answered;
+  final notes = status == AskTurnStatus.answered ? [for (final n in a.notes) n.noteSectionId] : const <int>[];
+  final noteRows = noteEvidence(db, notes);
+  if (noteRows.length != notes.toSet().length) return null;
   final markers = status == AskTurnStatus.answered
-      ? [for (final h in hits) '[[p:${h.id}]]', for (final n in a.notes) '[[n:${n.noteSectionId}]]'].join()
+      ? [for (final h in hits.list) '[[p:${h.id}]]', for (final id in notes) '[[n:$id]]'].join()
       : '';
   return AskTurnAnswer(
     status: status,
@@ -66,36 +83,49 @@ AskTurnAnswer askTurnAnswerFromCitations(AskAnswer a, MemoryDatabase db) {
     offline: a.offline,
     canRetry: a.canRetry,
     answerText: markers.isEmpty ? a.text : '${a.text} $markers',
-    passageIds: [for (final h in hits) h.id],
-    noteSectionIds: status == AskTurnStatus.answered ? [for (final n in a.notes) n.noteSectionId] : const [],
+    passageIds: [for (final h in hits.list) h.id],
+    noteSectionIds: notes,
+    evidencePeople: [
+      ...{...hits.people, for (final r in noteRows.values) ?r.personId},
+    ],
     fingerprints: {
-      for (final h in hits) 'p:${h.id}': AskHistory.fingerprint(h.text),
-      if (status == AskTurnStatus.answered)
-        for (final n in a.notes) 'n:${n.noteSectionId}': AskHistory.fingerprint(n.label),
+      for (final h in hits.list) 'p:${h.id}': AskHistory.fingerprint(h.text),
+      for (final e in noteRows.entries) 'n:${e.key}': AskHistory.fingerprint(e.value.text),
     },
-    citeMs: {for (final h in hits) 'p:${h.id}': h.ms},
+    citeMs: {for (final h in hits.list) 'p:${h.id}': h.ms},
     unverified: a.unverified,
   );
 }
 
-/// The stored form of fast-path cards without a backend record.
-AskTurnAnswer askTurnAnswerFromPeople(AskPeopleEvent e, MemoryDatabase db) {
+/// The stored form of fast-path cards without a backend record. Null when
+/// a card's Person or a cited call is no longer in [db].
+AskTurnAnswer? askTurnAnswerFromPeople(AskPeopleEvent e, MemoryDatabase db) {
   final hits = _passages(e.passages, db);
+  if (hits == null) return null;
+  final people = [for (final p in e.people) p.id];
   return AskTurnAnswer(
     status: AskTurnStatus.people,
     offline: e.offline,
-    peopleIds: [for (final p in e.people) p.id],
-    passageIds: [for (final h in hits) h.id],
-    fingerprints: {for (final h in hits) 'p:${h.id}': AskHistory.fingerprint(h.text)},
-    citeMs: {for (final h in hits) 'p:${h.id}': h.ms},
+    peopleIds: people,
+    passageIds: [for (final h in hits.list) h.id],
+    evidencePeople: [
+      ...{...people, ...hits.people},
+    ],
+    fingerprints: {for (final h in hits.list) 'p:${h.id}': AskHistory.fingerprint(h.text)},
+    citeMs: {for (final h in hits.list) 'p:${h.id}': h.ms},
   );
 }
 
-/// The Passage holding each cited moment, once each.
-List<({int id, String text, int ms})> _passages(List<Citation> cites, MemoryDatabase db) {
+/// The Passage holding each cited moment, once each, and the Persons of the
+/// cited calls. Null when a cited call is gone.
+({List<({int id, String text, int ms})> list, Set<int> people})? _passages(List<Citation> cites, MemoryDatabase db) {
   final out = <({int id, String text, int ms})>[];
+  final people = <int>{};
   final seen = <int>{};
   for (final c in cites) {
+    final call = db.db.select('SELECT person_id FROM call WHERE id = ?', [c.callId]).firstOrNull;
+    if (call == null) return null;
+    people.add(call['person_id'] as int);
     final rows = db.db.select(
       'SELECT id, text_original FROM passage WHERE call_id = ? AND t_start_ms <= ? ORDER BY t_start_ms DESC, idx DESC LIMIT 1',
       [c.callId, c.tStartMs],
@@ -104,5 +134,5 @@ List<({int id, String text, int ms})> _passages(List<Citation> cites, MemoryData
     final id = rows.first['id'] as int;
     if (seen.add(id)) out.add((id: id, text: rows.first['text_original'] as String, ms: c.tStartMs));
   }
-  return out;
+  return (list: out, people: people);
 }

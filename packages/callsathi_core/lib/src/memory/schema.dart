@@ -331,25 +331,29 @@ const Migration _v4 = [
 const Migration _v5 = [
   '''
 CREATE TABLE ask_turn(
-  id                 INTEGER PRIMARY KEY,
-  conversation_id    TEXT NOT NULL,
-  question           TEXT NOT NULL,
-  by_voice           INTEGER NOT NULL DEFAULT 0,
-  person_id          INTEGER,                 -- the Person the question was scoped to ("Ask about this Person")
-  created_at         INTEGER NOT NULL,
-  status             TEXT NOT NULL CHECK(status IN ('answered','no_answer','sources','people','error')),
-  error_code         TEXT CHECK(error_code IS NULL OR error_code IN ('timeout','offline','ai_failed','memory')),
-  offline            INTEGER NOT NULL DEFAULT 0,
-  can_retry          INTEGER NOT NULL DEFAULT 0,
-  answer_text        TEXT,                    -- the guarded answer with [[p:ID]] / [[n:ID]] markers
-  passage_ids_json   TEXT NOT NULL DEFAULT '[]',
-  note_ids_json      TEXT NOT NULL DEFAULT '[]',
-  people_ids_json    TEXT NOT NULL DEFAULT '[]', -- People shown as cards (fast path)
-  fingerprints_json  TEXT NOT NULL DEFAULT '{}', -- 'p:ID' / 'n:ID' -> fingerprint
-  cite_ms_json       TEXT NOT NULL DEFAULT '{}', -- 'p:ID' -> the moment the chip opens
-  unverified_json    TEXT NOT NULL DEFAULT '[]',
-  steps_json         TEXT NOT NULL DEFAULT '[]', -- the visible step labels
-  is_sample          INTEGER NOT NULL DEFAULT 0
+  id                   INTEGER PRIMARY KEY,
+  conversation_id      TEXT NOT NULL,
+  question             TEXT NOT NULL,
+  by_voice             INTEGER NOT NULL DEFAULT 0,
+  person_id            INTEGER,                 -- the Person the question was scoped to ("Ask about this Person")
+  created_at           INTEGER NOT NULL,
+  status               TEXT NOT NULL CHECK(status IN ('answered','no_answer','sources','people','error')),
+  error_code           TEXT CHECK(error_code IS NULL OR error_code IN ('timeout','offline','ai_failed','memory')),
+  offline              INTEGER NOT NULL DEFAULT 0,
+  can_retry            INTEGER NOT NULL DEFAULT 0,
+  answer_text          TEXT,                    -- the guarded answer with [[p:ID]] / [[n:ID]] markers
+  passage_ids_json     TEXT NOT NULL DEFAULT '[]' CHECK(CASE WHEN json_valid(passage_ids_json) THEN json_type(passage_ids_json) = 'array' ELSE 0 END),
+  note_ids_json        TEXT NOT NULL DEFAULT '[]' CHECK(CASE WHEN json_valid(note_ids_json) THEN json_type(note_ids_json) = 'array' ELSE 0 END),
+  people_ids_json      TEXT NOT NULL DEFAULT '[]' CHECK(CASE WHEN json_valid(people_ids_json) THEN json_type(people_ids_json) = 'array' ELSE 0 END), -- People shown as cards (fast path)
+  -- Every Person whose calls or Notes the answer was built from, captured
+  -- with the evidence, so a privacy erase still finds the turn after the
+  -- cited rows themselves are gone.
+  evidence_people_json TEXT NOT NULL DEFAULT '[]' CHECK(CASE WHEN json_valid(evidence_people_json) THEN json_type(evidence_people_json) = 'array' ELSE 0 END),
+  fingerprints_json    TEXT NOT NULL DEFAULT '{}' CHECK(CASE WHEN json_valid(fingerprints_json) THEN json_type(fingerprints_json) = 'object' ELSE 0 END), -- 'p:ID' / 'n:ID' -> fingerprint
+  cite_ms_json         TEXT NOT NULL DEFAULT '{}' CHECK(CASE WHEN json_valid(cite_ms_json) THEN json_type(cite_ms_json) = 'object' ELSE 0 END), -- 'p:ID' -> the moment the chip opens
+  unverified_json      TEXT NOT NULL DEFAULT '[]' CHECK(CASE WHEN json_valid(unverified_json) THEN json_type(unverified_json) = 'array' ELSE 0 END),
+  steps_json           TEXT NOT NULL DEFAULT '[]' CHECK(CASE WHEN json_valid(steps_json) THEN json_type(steps_json) = 'array' ELSE 0 END), -- the visible step labels
+  is_sample            INTEGER NOT NULL DEFAULT 0
 )''',
   'CREATE INDEX ask_turn_conversation ON ask_turn(conversation_id, created_at, id)',
   'CREATE INDEX ask_turn_created ON ask_turn(created_at DESC, id DESC)',
