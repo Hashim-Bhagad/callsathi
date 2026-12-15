@@ -15,6 +15,13 @@ class _Memory implements SlowModelMemory {
   Future<void> rememberXlsrTooSlow(int ms) async => this.ms = ms;
 }
 
+class _BrokenMemory implements SlowModelMemory {
+  @override
+  Future<int?> xlsrTooSlowMs() async => throw StateError('prefs unreadable');
+  @override
+  Future<void> rememberXlsrTooSlow(int ms) async {}
+}
+
 class _Rig {
   _Rig({Duration xlsrLatency = const Duration(seconds: 5), this.fallbackLoadError}) {
     engine = SlowModelSwitch(
@@ -106,5 +113,17 @@ void main() {
     expect(r.engine.modelId, ModelFiles.xlsrId);
     expect(r.engine.isLoaded, isTrue);
     expect(r.memory.ms, isNull);
+  });
+
+  // Recheck L7.
+  test('an unreadable slow-model fact still loads XLS-R', () async {
+    final e = SlowModelSwitch(
+      create: ({required skipXlsr}) =>
+          FakeVoiceGuardEngine(modelId: skipXlsr ? ModelFiles.aasistId : ModelFiles.xlsrId),
+      memory: _BrokenMemory(),
+    );
+    await e.load();
+    expect(e.isLoaded, isTrue);
+    expect(e.modelId, ModelFiles.xlsrId);
   });
 }
