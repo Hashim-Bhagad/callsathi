@@ -15,7 +15,7 @@ void main() {
     await tester.tap(find.text('Promises'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Possible clash'), findsOneWidget);
-    expect(find.textContaining('Mehta ji, Sunita'), findsOneWidget);
+    expect(find.textContaining('Mehta ji, Probably: Sunita'), findsOneWidget);
     expect(find.text('Send ₹5,000 advance to Ramesh'), findsOneWidget);
     await tester.tap(find.textContaining('Owed to you ('));
     await tester.pumpAndSettle();

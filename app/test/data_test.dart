@@ -212,7 +212,7 @@ void main() {
 
   test('a possible clash: one day promised to two different People', () {
     final clashes = findClashes(repo.promises());
-    expect(clashes.values.single, ['Mehta ji', 'Sunita']);
+    expect(clashes.values.single, ['Mehta ji', 'Probably: Sunita']);
   });
 
   test('a User edit outranks the inferred name', () {
@@ -257,7 +257,7 @@ void main() {
   test('FTS queries are built from words only', () {
     expect(MemoryRepo.ftsQuery('What did the "tile" guy quote?*'), '"tile" OR "guy" OR "quote"');
     expect(MemoryRepo.ftsQuery('?? ""'), isNull);
-    expect(repo.searchPassages('mailman').first.personName, 'Raju');
+    expect(repo.searchPassages('mailman').first.personName, 'Probably: Raju');
     // English words find a Hindi call through the rewrite.
     expect(repo.searchPassages('tile price').first.quote, contains('Ramesh bol raha hoon'));
   });

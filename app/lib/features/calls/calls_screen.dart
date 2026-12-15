@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
 import 'package:callsathi_core/memory.dart' show TriageItem;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +10,7 @@ import '../../data/memory_repo.dart';
 import '../../data/models.dart';
 import '../../data/providers.dart';
 import '../../platform/platform_api.dart';
+import '../../platform/providers.dart' show widgetRefresherProvider;
 import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -22,27 +25,81 @@ final _filterProvider = NotifierProvider<_Filter, CallFilter>(_Filter.new);
 class _Filter extends Notifier<CallFilter> {
   @override
   CallFilter build() => CallFilter.all;
-  void set(CallFilter f) => state = f;
+  void set(CallFilter f) {
+    state = f;
+    // A new filter starts again at its newest page.
+    ref.read(_shownProvider.notifier).reset();
+  }
 }
+
+/// How many calls the feed shows: one page, plus a page more each time the
+/// User taps "Show older calls".
+final _shownProvider = NotifierProvider<_Shown, int>(_Shown.new);
+
+class _Shown extends Notifier<int> {
+  static const page = 100;
+  @override
+  int build() => page;
+  void more() => state += page;
+  void reset() => state = page;
+}
+
+/// The permissions the in-call overlay still needs, by name, in the order
+/// the User grants them. Empty when it can show.
+final overlayMissingProvider = FutureProvider<List<String>>((ref) async {
+  final s = await ref.watch(platformApiProvider).permissionStatuses();
+  bool ok(PermissionItem p) => s[p] == PermissionStatusView.granted || s[p] == PermissionStatusView.notApplicable;
+  return [
+    if (!ok(PermissionItem.callScreening)) 'Call screening',
+    if (!ok(PermissionItem.overlay)) '"Display over other apps"',
+  ];
+});
 
 /// Whether the overlay can show during calls; when it can't, the Caller
 /// brief appears in the Calls tab instead (user story 16).
-final overlayAvailableProvider = FutureProvider<bool>((ref) async {
-  final s = await ref.watch(platformApiProvider).permissionStatuses();
-  bool ok(PermissionItem p) => s[p] == PermissionStatusView.granted || s[p] == PermissionStatusView.notApplicable;
-  return ok(PermissionItem.overlay) && ok(PermissionItem.callScreening);
-});
+final overlayAvailableProvider = FutureProvider<bool>((ref) async => (await ref.watch(overlayMissingProvider.future)).isEmpty);
 
-class CallsScreen extends ConsumerWidget {
+class CallsScreen extends ConsumerStatefulWidget {
   const CallsScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<CallsScreen> createState() => _CallsScreenState();
+}
+
+class _CallsScreenState extends ConsumerState<CallsScreen> {
+  /// Once per app run: the home-screen widget gets the counts of real
+  /// Memory when the app opens, so a widget placed before anything else
+  /// refreshed it shows the real numbers, not zeros.
+  static bool _widgetFilled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _fillWidget());
+  }
+
+  void _fillWidget() {
+    if (_widgetFilled || !mounted || ref.read(usingSampleProvider)) return;
+    final WidgetRefresher widget;
+    try {
+      widget = ref.read(widgetRefresherProvider);
+    } on Object {
+      return; // Not wired (tests).
+    }
+    _widgetFilled = true;
+    unawaited(ref.read(realMemoryRepoProvider).refreshWidget(widget).catchError((Object _) {}));
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final filter = ref.watch(_filterProvider);
-    final calls = ref.watch(callsProvider(filter));
+    final shown = ref.watch(_shownProvider);
+    final repo = ref.watch(memoryRepoProvider);
+    final calls = repo.calls(filter: filter, limit: shown);
+    final total = repo.callCount(filter: filter);
     final sample = ref.watch(usingSampleProvider);
-    final overlayOk = ref.watch(overlayAvailableProvider).value ?? true;
-    final brief = overlayOk ? null : ref.watch(latestBriefProvider);
+    final missing = ref.watch(overlayMissingProvider).value ?? const <String>[];
+    final brief = missing.isEmpty ? null : ref.watch(latestBriefProvider);
 
     return Scaffold(
       appBar: AppBar(
@@ -69,10 +126,10 @@ class CallsScreen extends ConsumerWidget {
                       const SizedBox(height: 12),
                     ],
                     if (brief != null) ...[
-                      CallerBriefCard(brief: brief.$1, call: brief.$2),
+                      CallerBriefCard(brief: brief.$1, call: brief.$2, missing: missing),
                       const SizedBox(height: 12),
                     ],
-                    if (filter == CallFilter.all) ...[_FeedStatus(calls: calls), const _CallBackFirst()],
+                    if (filter == CallFilter.all) ...[const _FeedStatus(), const _CallBackFirst()],
                     SegmentedButton<CallFilter>(
                       showSelectedIcon: false,
                       segments: const [
@@ -91,7 +148,10 @@ class CallsScreen extends ConsumerWidget {
             if (calls.isEmpty)
               SliverFillRemaining(
                 hasScrollBody: false,
-                child: EmptyState(
+                // Clear of the see-through navigation bar under it.
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 96),
+                  child: EmptyState(
                   icon: Icons.call_outlined,
                   title: switch (filter) {
                     CallFilter.all => 'No calls yet',
@@ -111,17 +171,42 @@ class CallsScreen extends ConsumerWidget {
                           onPressed: () => ref.read(_filterProvider.notifier).set(CallFilter.all),
                           child: const Text('Show all calls'),
                         ),
+                  ),
                 ),
               )
-            else
+            else ...[
               SliverPadding(
-                padding: const EdgeInsets.fromLTRB(8, 0, 8, 96),
+                padding: EdgeInsets.fromLTRB(8, 0, 8, calls.length < total ? 0 : 96),
                 sliver: SliverList.separated(
                   itemCount: calls.length,
                   separatorBuilder: (_, _) => const Divider(indent: 16, endIndent: 16),
                   itemBuilder: (_, i) => CallTile(call: calls[i]),
                 ),
               ),
+              // Older calls a page at a time, so a busy phone's feed stays
+              // quick and every call can still be reached.
+              if (calls.length < total)
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
+                  sliver: SliverToBoxAdapter(
+                    child: Column(
+                      children: [
+                        Text(
+                          'Showing the newest ${calls.length} of $total calls',
+                          style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
+                        ),
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          key: const Key('showOlderCalls'),
+                          onPressed: () => ref.read(_shownProvider.notifier).more(),
+                          icon: const Icon(Icons.expand_more, size: 18),
+                          label: const Text('Show older calls'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
           ],
         ),
       ),
@@ -149,6 +234,11 @@ class CallTile extends StatelessWidget {
     };
     final name = p.label;
     final missed = call.direction == CallDirection.missed;
+    final dirLabel = switch (call.direction) {
+      CallDirection.incoming => 'Incoming call',
+      CallDirection.outgoing => 'Outgoing call',
+      CallDirection.missed => 'Missed call',
+    };
     // A missed call has no audio to process and nothing to check.
     final processing =
         !call.inProgress &&
@@ -163,11 +253,17 @@ class CallTile extends StatelessWidget {
       onTap: () => context.push(Routes.call(call.id)),
       title: Row(
         children: [
-          if (!showPerson) ...[Icon(dirIcon, size: 15, color: Palette.grey500), const SizedBox(width: 6)],
+          if (!showPerson) ...[
+            Icon(dirIcon, size: 15, color: Palette.grey500, semanticLabel: dirLabel),
+            const SizedBox(width: 6),
+          ],
           Flexible(
             child: Text(showPerson ? name : when, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.titleSmall),
           ),
-          if (call.pinned) ...[const SizedBox(width: 6), const Icon(Icons.push_pin, size: 13, color: Palette.grey500)],
+          if (call.pinned) ...[
+            const SizedBox(width: 6),
+            const Icon(Icons.push_pin, size: 13, color: Palette.grey500, semanticLabel: 'Pinned'),
+          ],
         ],
       ),
       // No subtitle at all when it would be empty, or ListTile keeps two lines' height.
@@ -193,7 +289,7 @@ class CallTile extends StatelessWidget {
                                   alignment: PlaceholderAlignment.middle,
                                   child: Padding(
                                     padding: const EdgeInsets.only(right: 4),
-                                    child: Icon(dirIcon, size: 13, color: Palette.grey500),
+                                    child: Icon(dirIcon, size: 13, color: Palette.grey500, semanticLabel: dirLabel),
                                   ),
                                 ),
                                 TextSpan(text: when),
@@ -234,9 +330,12 @@ class CallTile extends StatelessWidget {
 
 /// The precomputed Caller brief, shown in-app when the overlay is not allowed.
 class CallerBriefCard extends StatelessWidget {
-  const CallerBriefCard({super.key, required this.brief, required this.call});
+  const CallerBriefCard({super.key, required this.brief, required this.call, this.missing = const []});
   final CallerBrief brief;
   final CallRow call;
+
+  /// The permissions the overlay still needs, by name (see [overlayMissingProvider]).
+  final List<String> missing;
 
   @override
   Widget build(BuildContext context) {
@@ -246,11 +345,21 @@ class CallerBriefCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Eyebrow('Caller brief', trailing: call.isSample ? const Tag.sample() : null),
+          Eyebrow(
+            'Caller brief',
+            trailing: call.isSample || call.isReplay
+                ? Wrap(spacing: 6, children: [if (call.isReplay) const Tag.replay(), if (call.isSample) const Tag.sample()])
+                : null,
+          ),
           const SizedBox(height: 8),
           BriefBody(brief: brief, e164: call.e164),
           const SizedBox(height: 10),
-          Text('Allow "Display over other apps" to see this during the call.', style: t.bodySmall),
+          Text(
+            missing.isEmpty
+                ? 'Allow Call screening and "Display over other apps" to see this during the call.'
+                : 'Allow ${missing.join(' and ')} to see this during the call.',
+            style: t.bodySmall,
+          ),
         ],
       ),
     );
@@ -345,47 +454,56 @@ class IngestLabel extends StatelessWidget {
 /// above the filters. Each line is a real count from Memory; a line that
 /// needs the User opens the call or filter it is about.
 class _FeedStatus extends ConsumerWidget {
-  const _FeedStatus({required this.calls});
-  final List<CallRow> calls;
+  const _FeedStatus();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     String n(int count, String one, String many) => '$count ${count == 1 ? one : many}';
-    // A call still going on has no after-call state yet.
-    final calls = this.calls.where((c) => !c.inProgress).toList();
-    final pick = calls.where((c) => c.ingestState == IngestState.needsRecordingPick).toList();
-    // Waiting for the dialer's recording is not yet "turning into text".
-    final waiting = calls.where((c) => c.ingestState == IngestState.awaitingRecording).length;
-    final busy = calls
-        .where(
-          (c) => const {
-            IngestState.transcribing,
-            IngestState.digesting,
-            IngestState.needsReprocessing,
-          }.contains(c.ingestState),
-        )
-        .length;
-    final offline = calls.where((c) => c.ingestState == IngestState.queuedOffline).length;
-    final failed = calls.where((c) => c.ingestState == IngestState.failed).length;
+    // Counted over all of Memory, not only the page of the feed on screen. A
+    // call still going on has no after-call state yet and is left out.
     final weekAgo = appNow().subtract(const Duration(days: 7)).millisecondsSinceEpoch;
-    final risky = calls.where((c) => (isRisky(c.trustLevel) || c.scamSignsUnchecked) && c.startedAt >= weekAgo).length;
+    final f = ref.watch(memoryRepoProvider).feedCounts(riskySinceMs: weekAgo);
+    int of(IngestState s) => f.byState[s] ?? 0;
+    final pick = of(IngestState.needsRecordingPick);
+    // Waiting for the dialer's recording is not yet "turning into text".
+    final waiting = of(IngestState.awaitingRecording);
+    final busy = of(IngestState.transcribing) + of(IngestState.digesting);
+    // Already in words and searchable: only the summary waits for a newer model.
+    final reprocess = of(IngestState.needsReprocessing);
+    final offline = of(IngestState.queuedOffline);
+    // A failed call is not tried again on its own: the User opens it and taps
+    // Try again, so the row opens the newest one.
+    final failed = of(IngestState.failed);
 
     final rows = <Widget>[
-      if (pick.isNotEmpty)
+      if (pick > 0)
         _StatusRow(
           icon: Icons.touch_app_outlined,
           color: Palette.amber500,
-          text: '${n(pick.length, 'call needs', 'calls need')} you to pick the recording',
-          onTap: () => context.push(Routes.call(pick.first.id)),
+          text: '${n(pick, 'call needs', 'calls need')} you to pick the recording',
+          onTap: f.firstPick == null ? null : () => context.push(Routes.call(f.firstPick!)),
         ),
-      if (risky > 0)
+      if (f.risky > 0)
         _StatusRow(
           icon: Icons.shield_outlined,
-          text: '${n(risky, 'risky call', 'risky calls')} in the last 7 days',
+          text: '${n(f.risky, 'risky call', 'risky calls')} in the last 7 days',
           onTap: () => ref.read(_filterProvider.notifier).set(CallFilter.risky),
+        ),
+      if (failed > 0)
+        _StatusRow(
+          key: const Key('feedFailed'),
+          icon: Icons.error_outline,
+          text: "${n(failed, 'call', 'calls')} didn't finish. Open to try again.",
+          onTap: f.firstFailed == null ? null : () => context.push(Routes.call(f.firstFailed!)),
         ),
       if (busy > 0)
         _StatusRow(icon: Icons.hourglass_top, text: '${n(busy, 'call is', 'calls are')} still being turned into text'),
+      if (reprocess > 0)
+        _StatusRow(
+          key: const Key('feedReprocess'),
+          icon: Icons.refresh,
+          text: '${n(reprocess, 'call waits', 'calls wait')} for a newer summary. The words are saved.',
+        ),
       if (waiting > 0)
         _StatusRow(
           icon: Icons.hourglass_top,
@@ -398,11 +516,6 @@ class _FeedStatus extends ConsumerWidget {
           text: ref.watch(cloudKeysProvider)
               ? '${n(offline, 'call waits', 'calls wait')} for the network'
               : '${n(offline, 'call waits', 'calls wait')}: this build has no cloud keys',
-        ),
-      if (failed > 0)
-        _StatusRow(
-          icon: Icons.error_outline,
-          text: "${n(failed, 'call', 'calls')} didn't finish. CallSathi tries again.",
         ),
     ];
     if (rows.isEmpty) return const SizedBox.shrink();
@@ -544,7 +657,7 @@ class _TriageRow extends ConsumerWidget {
 }
 
 class _StatusRow extends StatelessWidget {
-  const _StatusRow({required this.icon, required this.text, this.color = Palette.grey500, this.onTap});
+  const _StatusRow({super.key, required this.icon, required this.text, this.color = Palette.grey500, this.onTap});
   final IconData icon;
   final String text;
   final Color color;

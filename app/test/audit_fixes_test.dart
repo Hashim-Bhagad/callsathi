@@ -152,7 +152,7 @@ void main() {
       [id],
     );
     await _open(tester, c, id);
-    final row = find.text("SMS to your emergency contact didn't send");
+    final row = find.text("SMS to your Emergency contact didn't send");
     await dragUntilFound(tester, row, find.byType(Scrollable).first);
     expect(row, findsOneWidget);
     expect(find.textContaining('told'), findsNothing);

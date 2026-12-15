@@ -143,6 +143,20 @@
                 android:resource="@xml/promises_widget_info" />
         </receiver>
 
+        <!-- home_widget's scheduler: redraws the Promises widget at midnight and
+             re-arms its alarm after a reboot, an app update, or the exact-alarm
+             permission coming back. The plugin leaves it to the app to declare;
+             without it the scheduled updates are never delivered. -->
+        <receiver
+            android:name="es.antonborri.home_widget.HomeWidgetScheduledUpdateReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Status-bar icon for the Guard notification (flutter_foreground_task NotificationIcon). -->
         <meta-data
             android:name="com.callsathi.app.GUARD_ICON"
