@@ -98,6 +98,8 @@ jobs:
           apk=build/app/outputs/flutter-apk/app-profile.apk
           ls -l "$apk"
           sha256sum "$apk"
+          echo "Native libraries in the APK (bytes, uncompressed):"
+          unzip -l "$apk" 'lib/*' | awk '$4 ~ /^lib\// {print $1, $4}' | sort -rn
       - name: Keep the APK for 5 days
         uses: actions/upload-artifact@v7
         with:
