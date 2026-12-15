@@ -12,6 +12,7 @@ import com.callsathi.app.a11y.AccessibilityBridge
 import com.callsathi.app.audio.AudioClipper
 import com.callsathi.app.calllog.CallLogReader
 import com.callsathi.app.screening.ScreeningBridge
+import com.callsathi.app.voiceguard.VoiceGuardNpu
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -73,6 +74,8 @@ class MainActivity : FlutterActivity() {
         AudioClipper.attach(messenger)
         CallLogReader.attach(this, messenger)
         AccessibilityBridge.attach(this, messenger)
+        // The model check and the Debug screen run in this engine.
+        VoiceGuardNpu.attach(this, messenger)
         MethodChannel(messenger, ScreeningBridge.METHODS_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
                 "isRoleHeld" -> result.success(isScreeningRoleHeld())
@@ -132,6 +135,7 @@ class MainActivity : FlutterActivity() {
         ScreeningBridge.detach(flutterEngine.dartExecutor.binaryMessenger)
         CallLogReader.detach(flutterEngine.dartExecutor.binaryMessenger)
         AccessibilityBridge.detach(flutterEngine.dartExecutor.binaryMessenger)
+        VoiceGuardNpu.detach(flutterEngine.dartExecutor.binaryMessenger)
         super.cleanUpFlutterEngine(flutterEngine)
     }
 

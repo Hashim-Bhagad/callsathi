@@ -5,7 +5,7 @@ import 'package:callsathi/data/sample_data.dart';
 import 'package:callsathi/features/promises/promises_screen.dart';
 import 'package:callsathi/ui/pixel_voice_bars.dart';
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
-import 'package:callsathi_core/trust.dart' show parseTrustCsv;
+import 'package:callsathi_core/trust.dart' show WindowKind, parseTrustCsv;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -128,6 +128,31 @@ void main() {
       (-2.5, 2000, true, 612),
       (1.25, 4000, false, 540),
     ]);
+  });
+
+  test('the exported CSV keeps each voice window\'s model, so NPU windows fit on their own', () {
+    final id = callId(SampleKeys.scam);
+    db.db.execute('DELETE FROM trust_event');
+    // A call that started on the NPU and fell to int8: call.model_id is the last window's.
+    db.db.execute("UPDATE call SET is_sample = 0, model_id = 'xlsr-aasist-indic-v0.1-int8' WHERE id = ?", [id]);
+    final events = [
+      (2000, '{"logit":-1.0,"model":"xlsr-aasist-indic-v0.1-fp16-npu","t":1,"latency_ms":61,"p":0.27}'),
+      (4000, '{"logit":-0.5,"model":"xlsr-aasist-indic-v0.1-fp16-npu","t":2,"latency_ms":59,"p":0.38}'),
+      (6000, '{"logit":-2.0,"model":"xlsr-aasist-indic-v0.1-int8","t":3,"latency_ms":280,"p":0.12}'),
+    ];
+    for (final (t, detail) in events) {
+      db.db.execute(
+        "INSERT INTO trust_event(call_id, t_ms, kind, value, detail_json) SELECT id, started_at + ?, 'voice', 'human', ? FROM call WHERE id = ?",
+        [t, detail, id],
+      );
+    }
+    final c = parseTrustCsv(repo.calibrationCsv()!)[id]!;
+    expect(c.windows.map((w) => w.modelId), [
+      'xlsr-aasist-indic-v0.1-fp16-npu',
+      'xlsr-aasist-indic-v0.1-fp16-npu',
+      'xlsr-aasist-indic-v0.1-int8',
+    ]);
+    expect(c.windows.map((w) => w.kind), [WindowKind.npu, WindowKind.npu, WindowKind.int8]);
   });
 
   test('low-confidence Promises are Possible Promises', () {
