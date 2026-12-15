@@ -31,15 +31,17 @@ final askHistoryRevisionProvider = NotifierProvider<AskHistoryRevision, int>(Ask
 final askHistoryCountProvider = Provider<int>((ref) {
   ref.watch(askHistoryRevisionProvider);
   var n = 0;
-  final shown = ref.watch(askHistoryProvider);
+  MemoryDatabase? shown;
   try {
-    n += shown.count();
+    final history = ref.watch(askHistoryProvider);
+    shown = history.m;
+    n += history.count();
   } on Object {
     // Not open.
   }
   try {
     final file = ref.watch(memoryDatabaseProvider);
-    if (!identical(file, shown.m)) n += AskHistory(file).count();
+    if (!identical(file, shown)) n += AskHistory(file).count();
   } on Object {
     // Memory not open.
   }
@@ -71,9 +73,9 @@ AskTurnAnswer? askTurnAnswerFromCitations(AskAnswer a, MemoryDatabase db) {
       : a.offline || a.asSources
           ? AskTurnStatus.sources
           : AskTurnStatus.answered;
-  final notes = status == AskTurnStatus.answered ? [for (final n in a.notes) n.noteSectionId] : const <int>[];
+  final notes = status == AskTurnStatus.answered ? [...{for (final n in a.notes) n.noteSectionId}] : const <int>[];
   final noteRows = noteEvidence(db, notes);
-  if (noteRows.length != notes.toSet().length) return null;
+  if (noteRows.length != notes.length) return null;
   final markers = status == AskTurnStatus.answered
       ? [for (final h in hits.list) '[[p:${h.id}]]', for (final id in notes) '[[n:$id]]'].join()
       : '';
@@ -86,7 +88,7 @@ AskTurnAnswer? askTurnAnswerFromCitations(AskAnswer a, MemoryDatabase db) {
     passageIds: [for (final h in hits.list) h.id],
     noteSectionIds: notes,
     evidencePeople: [
-      ...{...hits.people, for (final r in noteRows.values) ?r.personId},
+      ...{...hits.people, for (final r in noteRows.values) ...r.people},
     ],
     fingerprints: {
       for (final h in hits.list) 'p:${h.id}': AskHistory.fingerprint(h.text),
@@ -117,7 +119,8 @@ AskTurnAnswer? askTurnAnswerFromPeople(AskPeopleEvent e, MemoryDatabase db) {
 }
 
 /// The Passage holding each cited moment, once each, and the Persons of the
-/// cited calls. Null when a cited call is gone.
+/// cited calls. Null when a cited call is gone, or has no Passages left (a
+/// moment before the first Passage opens the first one).
 ({List<({int id, String text, int ms})> list, Set<int> people})? _passages(List<Citation> cites, MemoryDatabase db) {
   final out = <({int id, String text, int ms})>[];
   final people = <int>{};
@@ -126,11 +129,15 @@ AskTurnAnswer? askTurnAnswerFromPeople(AskPeopleEvent e, MemoryDatabase db) {
     final call = db.db.select('SELECT person_id FROM call WHERE id = ?', [c.callId]).firstOrNull;
     if (call == null) return null;
     people.add(call['person_id'] as int);
-    final rows = db.db.select(
+    var rows = db.db.select(
       'SELECT id, text_original FROM passage WHERE call_id = ? AND t_start_ms <= ? ORDER BY t_start_ms DESC, idx DESC LIMIT 1',
       [c.callId, c.tStartMs],
     );
-    if (rows.isEmpty) continue;
+    if (rows.isEmpty) {
+      rows = db.db.select('SELECT id, text_original FROM passage WHERE call_id = ? ORDER BY t_start_ms, idx LIMIT 1', [c.callId]);
+    }
+    // The quote on screen came from a Passage that is gone: never shown.
+    if (rows.isEmpty) return null;
     final id = rows.first['id'] as int;
     if (seen.add(id)) out.add((id: id, text: rows.first['text_original'] as String, ms: c.tStartMs));
   }

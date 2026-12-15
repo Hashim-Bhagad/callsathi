@@ -69,11 +69,24 @@ class AskConversation {
 
   List<AskExchange> get exchanges => List.unmodifiable(_exchanges);
 
-  void clear() => _exchanges.clear();
+  /// Set by [unbind]: follow-ups are about everyone until a bound question
+  /// is recorded.
+  var _unbound = false;
+
+  void clear() {
+    _exchanges.clear();
+    _unbound = false;
+  }
+
+  /// The User now asks about everyone ("Ask about everyone"): a follow-up
+  /// no longer stays on the Person of an earlier exchange ([personId] is
+  /// null) until a question about a Person is recorded again.
+  void unbind() => _unbound = true;
 
   /// Replaces the exchanges with [exchanges] (oldest first), e.g. rebuilt
   /// from stored turns after a restart. Keeps the newest `maxExchanges * 2`.
   void restore(Iterable<AskExchange> exchanges) {
+    _unbound = false;
     _exchanges
       ..clear()
       ..addAll(exchanges);
@@ -93,6 +106,7 @@ class AskConversation {
   /// The Person the session is about: the latest exchange that was bound to
   /// one ("Ask about this Person"), so a follow-up stays on them.
   int? get personId {
+    if (_unbound) return null;
     for (final e in _exchanges.reversed) {
       if (e.personId != null) return e.personId;
     }
@@ -163,6 +177,7 @@ class AskConversation {
   void record(String question, AskAnswer answer, {required int atMs, int? personId}) {
     if (answer.outcome != AskOutcome.answered && answer.outcome != AskOutcome.notFound) return;
     final m = markedAnswer(answer);
+    if (personId != null) _unbound = false;
     _exchanges.add(AskExchange(
       question: question,
       answerForModel: m.text,

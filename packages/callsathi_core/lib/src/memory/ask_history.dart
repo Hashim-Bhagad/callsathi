@@ -14,6 +14,10 @@
 ///   transaction), so an answer that arrives after an erase is never kept.
 /// - Removing the Sample Memory removes turns that cited Sample rows
 ///   ([AskHistory.forgetSample]).
+/// - Every such erase adds one to [AskHistory.eraseEpoch]. A question that
+///   started before the latest erase is never shown or saved, even when its
+///   evidence looks live (an id SQLite reused for a new row), and a turn
+///   whose cited rows are gone or changed is never saved.
 /// - Evidence is stored as ids plus a fingerprint. On display
 ///   ([AskHistory.resolve]) every cited row is loaded again; a missing row,
 ///   an id that now names different words (reused after a delete or a
@@ -279,21 +283,39 @@ Map<int, String> noteLabels(MemoryDatabase db, List<int> ids) {
 
 /// What each Note section id names now, for fingerprints: its Note, title,
 /// heading and body, so an edit that keeps the title and heading (and an id
-/// SQLite reused) is noticed. Also the Person the Note belongs to.
-Map<int, ({String text, int? personId})> noteEvidence(MemoryDatabase db, List<int> ids) {
+/// SQLite reused) is noticed. Also the Person the Note belongs to
+/// ([personId]: the Note's own Person, else its call's), and every Person it
+/// is tied to ([people]: both, the same set `AskHistory.forgetPerson` uses).
+Map<int, ({String text, int? personId, Set<int> people})> noteEvidence(MemoryDatabase db, List<int> ids) {
   if (ids.isEmpty) return const {};
   final rows = db.db.select(
-    'SELECT ns.id, ns.note_id, ns.heading, ns.body, n.title, COALESCE(n.person_id, c.person_id) AS person '
+    'SELECT ns.id, ns.note_id, ns.heading, ns.body, n.title, n.person_id AS note_person, c.person_id AS call_person '
     'FROM note_section ns JOIN note n ON n.id = ns.note_id LEFT JOIN call c ON c.id = n.call_id '
-    'WHERE ns.id IN (${List.filled(ids.length, '?').join(',')})',
-    ids,
+    'WHERE ns.id IN (SELECT value FROM json_each(?))',
+    [jsonEncode(ids.toSet().toList())],
   );
   return {
     for (final r in rows)
       r['id'] as int: (
         text: jsonEncode([r['note_id'], r['id'], r['title'], r['heading'], r['body']]),
-        personId: r['person'] as int?,
+        personId: (r['note_person'] ?? r['call_person']) as int?,
+        people: {?r['note_person'] as int?, ?r['call_person'] as int?},
       ),
+  };
+}
+
+/// Every Person the [passages] and Note sections [notes] belong to now (a
+/// Passage's call Person and its own Person; a Note's Person and its call's
+/// Person), the same rule `AskHistory.forgetPerson` uses to find a turn.
+Set<int> evidenceOwners(MemoryDatabase db, Iterable<int> passages, Iterable<int> notes) {
+  final p = passages.toSet().toList();
+  return {
+    if (p.isNotEmpty)
+      for (final r in db.db.select(
+          'SELECT c.person_id AS cp, p.person_id AS pp FROM passage p JOIN call c ON c.id = p.call_id '
+          'WHERE p.id IN (SELECT value FROM json_each(?))',
+          [jsonEncode(p)])) ...[?r['cp'] as int?, ?r['pp'] as int?],
+    for (final e in noteEvidence(db, notes.toList()).values) ...e.people,
   };
 }
 
@@ -314,24 +336,121 @@ enum AskEvidence {
 final _marker = RegExp(r'\[\[\s*([pn])\s*:\s*(\d+)\s*\]\]');
 final _key = RegExp(r'^[pn]:\d+$');
 
+/// The `p:ID` / `n:ID` keys [s] cites, in order.
+List<String> citedKeys(String s) => [for (final mt in _marker.allMatches(s)) '${mt[1]}:${int.parse(mt[2]!)}'];
+
+/// Markers (and the spaces before them) that follow a sentence's end.
+final _trailingMarkers = RegExp(r'(?:[ \t]*\[\[\s*[pn]\s*:\s*\d+\s*\]\])+');
+
+/// Sentence ends: `.`, `!`, `?`, and the Devanagari danda and double danda.
+const _enders = '.!?\u0964\u0965';
+
+/// Closing quotes and brackets that stay with the sentence they end.
+const _closers = '"\')]}\u201D\u2019\u00BB';
+
+/// Words that end with a period without ending the sentence ("Rs. 500",
+/// "Mr. Mehta", "approx. 20"). Single letters ("a.m.", "R. K. Sharma") are
+/// handled on their own.
+const _abbreviations = {
+  'rs', 'mr', 'mrs', 'ms', 'dr', 'st', 'sr', 'jr', 'no', 'nos', 'vs', 'etc', 'prof', 'approx', 'dept', //
+  'govt', 'ltd', 'pvt', 'co', 'inc', 'sh', 'smt', 'shri', 'am', 'pm', 'qty', 'pcs', 'kg', 'ft', 'sq',
+};
+
+final _latin = RegExp(r'[A-Za-z]');
+final _continues = RegExp(r'^[a-z0-9]$');
+
+/// [marked] split into sentences, for dropping a claim whose source is gone.
+/// Markers right after a sentence's end ("Friday. [[p:1]]", "Friday.[[p:1]]")
+/// belong to it, and so do closing quotes and brackets ("Friday.\""). A
+/// period after an abbreviation ("Rs.", "Mr.", "p.m.") or one followed by a
+/// lowercase letter or a digit does not end a sentence. When unsure it does
+/// not split: a longer sentence is hidden whole when any of its sources is
+/// gone, which never shows a stale claim.
+List<String> askAnswerSentences(String marked) {
+  final out = <String>[];
+  void add(String s) {
+    if (s.trim().isNotEmpty) out.add(s);
+  }
+
+  bool space(String c) => c == ' ' || c == '\t';
+  var start = 0;
+  var i = 0;
+  final n = marked.length;
+  while (i < n) {
+    final ch = marked[i];
+    if (ch == '\n' || ch == '\r') {
+      add(marked.substring(start, i));
+      while (i < n && (marked[i] == '\n' || marked[i] == '\r')) {
+        i++;
+      }
+      start = i;
+      continue;
+    }
+    if (!_enders.contains(ch)) {
+      i++;
+      continue;
+    }
+    var j = i + 1;
+    while (j < n && _enders.contains(marked[j])) {
+      j++;
+    }
+    while (j < n && _closers.contains(marked[j])) {
+      j++;
+    }
+    final markers = _trailingMarkers.matchAsPrefix(marked, j);
+    if (markers != null) j = markers.end;
+    while (j < n && _closers.contains(marked[j])) {
+      j++;
+    }
+    // "12.5", "Friday.Price": not a sentence end.
+    if (j < n && !space(marked[j]) && marked[j] != '\n' && marked[j] != '\r') {
+      i = j;
+      continue;
+    }
+    if (ch == '.' && (i + 1 >= n || !_enders.contains(marked[i + 1]))) {
+      // A single period: check the word before it and what comes next.
+      var w = i;
+      while (w > 0 && _latin.hasMatch(marked[w - 1])) {
+        w--;
+      }
+      final word = marked.substring(w, i).toLowerCase();
+      var k = j;
+      while (k < n && space(marked[k])) {
+        k++;
+      }
+      final next = k < n ? marked[k] : '';
+      if (word.length == 1 || _abbreviations.contains(word) || _continues.hasMatch(next)) {
+        i = j;
+        continue;
+      }
+    }
+    add(marked.substring(start, j));
+    start = j;
+    i = j;
+  }
+  add(marked.substring(start));
+  return out;
+}
+
 /// A JSON column read safely: `'[]'` (or `'{}'`) when it is not valid JSON of
 /// the right type, so `json_each` never throws on a damaged row.
 String _safe(String col, {String type = 'array'}) =>
     "(CASE WHEN json_valid($col) AND json_type($col) = '$type' THEN $col ELSE '${type == 'array' ? '[]' : '{}'}' END)";
 
-/// SQL true for a row whose JSON is damaged: not the right shape, or an id
-/// that is not an integer.
+/// SQL true for a row whose JSON is damaged: not the right shape, or an
+/// element of the wrong type (an id that is not an integer, a fingerprint
+/// or an unverified number that is not text, a moment that is not an
+/// integer, a step that is not an object).
 String get _damaged {
-  String badArray(String col) =>
-      "NOT (CASE WHEN json_valid($col) THEN json_type($col) = 'array' ELSE 0 END) "
-      "OR EXISTS (SELECT 1 FROM json_each(${_safe(col)}) j WHERE j.type <> 'integer')";
-  String badObject(String col) => "NOT (CASE WHEN json_valid($col) THEN json_type($col) = 'object' ELSE 0 END)";
+  String bad(String col, String type, String element) =>
+      "NOT (CASE WHEN json_valid($col) THEN json_type($col) = '$type' ELSE 0 END) "
+      "OR EXISTS (SELECT 1 FROM json_each(${_safe(col, type: type)}) j WHERE j.type <> '$element')";
   return [
-    for (final c in ['passage_ids_json', 'note_ids_json', 'people_ids_json', 'evidence_people_json']) badArray(c),
-    badObject('fingerprints_json'),
-    badObject('cite_ms_json'),
-    "NOT (CASE WHEN json_valid(unverified_json) THEN json_type(unverified_json) = 'array' ELSE 0 END)",
-    "NOT (CASE WHEN json_valid(steps_json) THEN json_type(steps_json) = 'array' ELSE 0 END)",
+    for (final c in ['passage_ids_json', 'note_ids_json', 'people_ids_json', 'evidence_people_json']) bad(c, 'array', 'integer'),
+    bad('fingerprints_json', 'object', 'text'),
+    bad('cite_ms_json', 'object', 'integer'),
+    bad('unverified_json', 'array', 'text'),
+    bad('steps_json', 'array', 'object'),
   ].map((c) => '($c)').join(' OR ');
 }
 
@@ -353,12 +472,29 @@ class AskHistory {
   /// Passage's `text_original` or the Note section's label.
   static String fingerprint(String text) => sha256.convert(utf8.encode(text)).toString().substring(0, 32);
 
+  /// `meta` key of the erase count ([eraseEpoch]).
+  static const eraseEpochKey = 'ask_erase_epoch';
+
+  /// How many privacy erases this Memory has had: every Person deleted or
+  /// marked Private, and every Sample removal, adds one ([forgetPerson],
+  /// [forgetSample], in the erase transaction). A question that started at
+  /// an older count may have read rows that are gone now, so its result is
+  /// never shown or saved (pass the count it started at to [add] /
+  /// [updateAnswer]). Ids can be reused after a delete, so this is the only
+  /// check that cannot be fooled by a new row with an old id.
+  int eraseEpoch() => int.tryParse(m.getMeta(eraseEpochKey) ?? '') ?? 0;
+
+  void _bumpEraseEpoch() => m.setMeta(eraseEpochKey, '${eraseEpoch() + 1}');
+
   /// Stores a finished turn and keeps the newest [maxTurns]. Returns its id,
-  /// or null when [check] says its Person or evidence was erased (checked in
-  /// the same transaction, so a delete cannot slip in between).
-  int? add(AskTurnRecord r) => inTx(m, () {
+  /// or null when [check] says its evidence is not [AskEvidence.live] (a
+  /// Person erased, a cited row gone or changed), or when [eraseEpoch] is no
+  /// longer [startedAt] (checked in the same transaction, so a delete cannot
+  /// slip in between).
+  int? add(AskTurnRecord r, {int? startedAt}) => inTx(m, () {
         _validate(r.answer);
-        if (check(r) == AskEvidence.erased) return null;
+        if (startedAt != null && eraseEpoch() != startedAt) return null;
+        if (check(r) != AskEvidence.live) return null;
         final a = _withLivePeople(r.answer);
         m.db.execute(
           'INSERT INTO ask_turn(conversation_id, question, by_voice, person_id, created_at, status, error_code, offline, '
@@ -379,14 +515,18 @@ class AskHistory {
         return id;
       });
 
-  /// Replaces a stored turn's answer and scope together (Retry). Returns
+  /// Replaces a stored turn's answer and scope together (Retry). Both are
+  /// required, so a caller cannot reset the scope by leaving it out. Returns
   /// false when the row is gone (a privacy erase took it: never re-inserted),
-  /// or when the new answer's Person or evidence was erased, which deletes
-  /// the row.
-  bool updateAnswer(int id, AskTurnAnswer a, {int? personId, bool isSample = false}) => inTx(m, () {
+  /// when [eraseEpoch] is no longer [startedAt] or a cited row is gone or
+  /// changed (nothing is written), or when the new answer's Person or
+  /// evidence was erased, which deletes the row.
+  bool updateAnswer(int id, AskTurnAnswer a, {required int? personId, required bool isSample, int? startedAt}) =>
+      inTx(m, () {
         _validate(a);
         final row = m.db.select('SELECT conversation_id, question, created_at FROM ask_turn WHERE id = ?', [id]).firstOrNull;
         if (row == null) return false;
+        if (startedAt != null && eraseEpoch() != startedAt) return false;
         final probe = AskTurnRecord(
           conversationId: row['conversation_id'] as String,
           question: row['question'] as String,
@@ -394,9 +534,13 @@ class AskHistory {
           personId: personId,
           answer: a,
         );
-        if (check(probe) == AskEvidence.erased) {
-          m.db.execute('DELETE FROM ask_turn WHERE id = ?', [id]);
-          return false;
+        switch (check(probe)) {
+          case AskEvidence.erased:
+            m.db.execute('DELETE FROM ask_turn WHERE id = ?', [id]);
+            return false;
+          case AskEvidence.stale:
+            return false;
+          case AskEvidence.live:
         }
         final full = _withLivePeople(a);
         m.db.execute(
@@ -425,8 +569,9 @@ class AskHistory {
   /// [a] with the Persons its cited rows belong to now added to its
   /// evidence, so a later erase finds it even when the capture missed one.
   AskTurnAnswer _withLivePeople(AskTurnAnswer a) {
-    final people = {...a.evidencePeople, ..._ownersOf(a.passageIds, a.noteSectionIds)};
-    if (people.length == a.evidencePeople.length) return a;
+    final people = {...a.evidencePeople, ...evidenceOwners(m, a.passageIds, a.noteSectionIds)};
+    // Unchanged only when nothing was added and nothing repeats.
+    if (people.length == a.evidencePeople.length && a.evidencePeople.toSet().containsAll(people)) return a;
     return AskTurnAnswer(
       status: a.status,
       errorCode: a.errorCode,
@@ -443,15 +588,6 @@ class AskHistory {
       steps: a.steps,
     );
   }
-
-  Set<int> _ownersOf(List<int> passages, List<int> notes) => {
-        if (passages.isNotEmpty)
-          for (final r in m.db.select(
-              'SELECT c.person_id FROM passage p JOIN call c ON c.id = p.call_id WHERE p.id IN (SELECT value FROM json_each(?))',
-              [jsonEncode(passages)]))
-            r['person_id'] as int,
-        for (final e in noteEvidence(m, notes).values) ?e.personId,
-      };
 
   /// The turn is about the Sample: its scope, a card or its evidence is a
   /// Sample Person.
@@ -499,30 +635,37 @@ class AskHistory {
 
   int count() => m.db.select('SELECT count(*) AS n FROM ask_turn').first['n'] as int;
 
-  /// Conversations, newest first.
-  List<AskConversationSummary> conversations({int limit = 200}) => [
-        for (final r in m.db.select(
-          'SELECT conversation_id, count(*) AS n, min(created_at) AS started, max(created_at) AS last_at, '
-          '(SELECT question FROM ask_turn f WHERE f.conversation_id = a.conversation_id ORDER BY created_at, id LIMIT 1) AS first '
-          'FROM ask_turn a GROUP BY conversation_id ORDER BY started DESC, last_at DESC LIMIT ?',
-          [limit],
-        ))
-          AskConversationSummary(
-            id: r['conversation_id'] as String,
-            firstQuestion: r['first'] as String,
-            startedAt: r['started'] as int,
-            lastAt: r['last_at'] as int,
-            count: r['n'] as int,
-          ),
+  /// Conversations, newest first. Damaged rows are left out, the way
+  /// [conversation] leaves them out (at most [maxTurns] rows are kept, so
+  /// reading them all is cheap).
+  List<AskConversationSummary> conversations({int limit = 200}) {
+    final byId = <String, List<AskTurnRecord>>{};
+    for (final t in _readable('SELECT * FROM ask_turn ORDER BY created_at, id')) {
+      byId.putIfAbsent(t.conversationId, () => []).add(t);
+    }
+    final list = [
+      for (final e in byId.entries)
+        AskConversationSummary(
+          id: e.key,
+          firstQuestion: e.value.first.question,
+          startedAt: e.value.first.createdAt,
+          lastAt: e.value.map((t) => t.createdAt).reduce(max),
+          count: e.value.length,
+        ),
+    ]..sort((a, b) => a.startedAt != b.startedAt ? b.startedAt.compareTo(a.startedAt) : b.lastAt.compareTo(a.lastAt));
+    return list.take(limit).toList();
+  }
+
+  /// The rows [sql] selects, read back; damaged ones skipped.
+  List<AskTurnRecord> _readable(String sql, [List<Object?> args = const []]) => [
+        for (final r in m.db.select(sql, args)) ?_tryRecord(r),
       ];
 
   /// One conversation's turns, oldest first.
   /// A damaged row (JSON of the wrong shape, an id that is not an integer)
   /// is skipped.
-  List<AskTurnRecord> conversation(String id) => [
-        for (final r in m.db.select('SELECT * FROM ask_turn WHERE conversation_id = ? ORDER BY created_at, id', [id]))
-          ?_tryRecord(r),
-      ];
+  List<AskTurnRecord> conversation(String id) =>
+      _readable('SELECT * FROM ask_turn WHERE conversation_id = ? ORDER BY created_at, id', [id]);
 
   /// The ids of [ids] still stored.
   Set<int> existing(Iterable<int> ids) {
@@ -536,12 +679,17 @@ class AskHistory {
 
   /// The latest conversation's turns, when its last turn is no older than
   /// [idleReset] (the same rule `AskConversation` uses), else null.
+  /// A damaged row never counts as the latest.
   List<AskTurnRecord>? resumable({required int nowMs, Duration idleReset = const Duration(minutes: 10)}) {
-    final last = m.db.select('SELECT conversation_id, created_at FROM ask_turn ORDER BY created_at DESC, id DESC LIMIT 1');
-    if (last.isEmpty) return null;
-    final at = last.first['created_at'] as int;
+    AskTurnRecord? last;
+    for (final r in m.db.select('SELECT * FROM ask_turn ORDER BY created_at DESC, id DESC')) {
+      last = _tryRecord(r);
+      if (last != null) break;
+    }
+    if (last == null) return null;
+    final at = last.createdAt;
     if (nowMs - at > idleReset.inMilliseconds || at > nowMs + idleReset.inMilliseconds) return null;
-    return conversation(last.first['conversation_id'] as String);
+    return conversation(last.conversationId);
   }
 
   int deleteConversation(String id) => inTx(m, () {
@@ -559,7 +707,11 @@ class AskHistory {
   /// ([AskTurnAnswer.evidencePeople]), and every damaged row (it cannot be
   /// read, so it cannot be shown to be about someone else). Call before
   /// their rows are deleted (the same transaction).
+  ///
+  /// Also adds one to [eraseEpoch], even when no turn is deleted, so an
+  /// answer still on its way is never shown or saved.
   int forgetPerson(int personId) => inTx(m, () {
+        _bumpEraseEpoch();
         m.db.execute(
           'DELETE FROM ask_turn WHERE $_damaged',
         );
@@ -579,8 +731,10 @@ class AskHistory {
       });
 
   /// Deletes every turn asked of the Sample or citing Sample rows, and every
-  /// damaged row. Call before the Sample rows are deleted.
+  /// damaged row. Call before the Sample rows are deleted. Adds one to
+  /// [eraseEpoch].
   int forgetSample() => inTx(m, () {
+        _bumpEraseEpoch();
         m.db.execute('DELETE FROM ask_turn WHERE $_damaged');
         final n = m.db.updatedRows;
         m.db.execute(
@@ -634,19 +788,28 @@ class AskHistory {
   ResolvedAskTurn resolve(AskTurnRecord r) {
     final a = r.answer;
     final live = liveKeys(r);
-    final total = a.passageIds.length + a.noteSectionIds.length;
-    final passages = _livePassages([for (final id in a.passageIds) if (live.contains('p:$id')) id], a.citeMs);
-    final labels = noteLabels(m, [for (final id in a.noteSectionIds) if (live.contains('n:$id')) id]);
+    final keys = _keysOf(a).toSet();
+    final total = keys.length;
+    var text = a.answerText ?? '';
+    // The chips shown: every live one, or, when a claim was dropped, only
+    // those its kept sentences cite (a chip under goneText, or under a
+    // sentence that is gone, would still point at that claim's call).
+    var shown = live;
+    if (a.status == AskTurnStatus.answered && total > 0) {
+      final kept = _keepLive(text, keys, live);
+      text = kept.text.isEmpty ? ResolvedAskTurn.goneText : kept.text;
+      shown = kept.keys;
+    }
+    final passages = _livePassages([
+      for (final id in {...a.passageIds})
+        if (shown.contains('p:$id')) id,
+    ], a.citeMs);
+    final labels = noteLabels(m, [for (final id in {...a.noteSectionIds}) if (shown.contains('n:$id')) id]);
     final notes = [
-      for (final id in a.noteSectionIds)
+      for (final id in {...a.noteSectionIds})
         if (labels[id] != null) (id: id, label: labels[id]!),
     ];
-    final people = _livePeople(a.peopleIds);
-    var text = a.answerText ?? '';
-    if (a.status == AskTurnStatus.answered && total > 0) {
-      final kept = keepLiveClaims(text, _keysOf(a).toSet(), live);
-      text = kept.isEmpty ? ResolvedAskTurn.goneText : kept;
-    }
+    final people = _livePeople(a.peopleIds.toSet().toList());
     return ResolvedAskTurn(
       record: r,
       text: text,
@@ -654,7 +817,7 @@ class AskHistory {
       notes: notes,
       people: people,
       unverified: [for (final u in a.unverified) if (text.contains(u)) u],
-      dropped: total - live.length + (a.peopleIds.length - people.length),
+      dropped: total - live.length + (a.peopleIds.toSet().length - people.length),
     );
   }
 
@@ -662,36 +825,27 @@ class AskHistory {
   /// text. Otherwise only the sentences that cite at least one source and
   /// whose every citation is live; uncited sentences go, and so does a
   /// sentence that leans on one dropped source among several.
-  static String keepLiveClaims(String marked, Set<String> cited, Set<String> live) {
+  static String keepLiveClaims(String marked, Set<String> cited, Set<String> live) => _keepLive(marked, cited, live).text;
+
+  /// [keepLiveClaims], and the keys the kept text still cites.
+  static ({String text, Set<String> keys}) _keepLive(String marked, Set<String> cited, Set<String> live) {
     String clean(String s) => s
         .replaceAll(_marker, '')
-        .replaceAllMapped(RegExp(r'[ \t]+([.,;:!?])'), (mt) => mt[1]!)
+        .replaceAllMapped(RegExp(r'[ \t]+([.,;:!?\u0964])'), (mt) => mt[1]!)
         .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
         .trim();
-    if (cited.every(live.contains)) return clean(marked);
-    return [
-      for (final s in _sentences(marked))
-        if (_marker.allMatches(s).map((mt) => '${mt[1]}:${mt[2]}').toList() case final refs
-            when refs.isNotEmpty && refs.every(live.contains))
-          clean(s),
-    ].where((s) => s.isNotEmpty).join(' ');
-  }
-
-  /// [marked] split into sentences. Markers right after a sentence's end
-  /// ("Friday. [[p:1]]") belong to it.
-  static List<String> _sentences(String marked) {
-    final out = <String>[];
-    final lead = RegExp(r'^(\s*\[\[\s*[pn]\s*:\s*\d+\s*\]\])+');
-    for (final raw in marked.split(RegExp(r'(?<=[.!?])\s+|\n+'))) {
-      var s = raw;
-      final m = lead.firstMatch(s);
-      if (m != null && out.isNotEmpty) {
-        out[out.length - 1] = '${out.last} ${m[0]!.trim()}';
-        s = s.substring(m.end);
-      }
-      if (s.trim().isNotEmpty) out.add(s);
+    if (cited.every(live.contains)) return (text: clean(marked), keys: cited);
+    final kept = <String>[];
+    final keys = <String>{};
+    for (final s in askAnswerSentences(marked)) {
+      final refs = citedKeys(s);
+      if (refs.isEmpty || !refs.every(live.contains)) continue;
+      final c = clean(s);
+      if (c.isEmpty) continue;
+      kept.add(c);
+      keys.addAll(refs);
     }
-    return out;
+    return (text: kept.join(' '), keys: keys);
   }
 
   List<LiveAskPassage> _livePassages(List<int> ids, Map<String, int> citeMs) {
@@ -763,11 +917,15 @@ class AskHistory {
         noteSectionIds: ints('note_ids_json'),
         peopleIds: ints('people_ids_json'),
         evidencePeople: ints('evidence_people_json'),
-        fingerprints: (jsonDecode(r['fingerprints_json'] as String) as Map).cast<String, String>(),
+        // Read eagerly with type checks (a lazy cast would throw later,
+        // outside this read, on a damaged value).
+        fingerprints: {
+          for (final e in (jsonDecode(r['fingerprints_json'] as String) as Map).entries) e.key as String: e.value as String,
+        },
         citeMs: {
           for (final e in (jsonDecode(r['cite_ms_json'] as String) as Map).entries) e.key as String: e.value as int,
         },
-        unverified: (jsonDecode(r['unverified_json'] as String) as List).cast<String>(),
+        unverified: [for (final v in jsonDecode(r['unverified_json'] as String) as List) v as String],
         steps: [
           for (final s in jsonDecode(r['steps_json'] as String) as List) AskStepRecord.fromJson((s as Map).cast<String, dynamic>()),
         ],
