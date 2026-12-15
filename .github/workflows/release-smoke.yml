@@ -7,6 +7,18 @@
 # request, and by hand: `gh workflow run release-smoke.yml --ref <branch>`.
 # The APK uses the example dart defines, so it has no API keys.
 #
+# To build the public APK, run it by hand with a version:
+#   gh workflow run release-smoke.yml -f version=0.1.2 -f build_number=3
+# That build is signed with CallSathi's own key and talks to the Cloudflare
+# Worker (tools/cloud_proxy). It ends as a draft release for a person to
+# check and publish. It needs four repository secrets:
+#   CLOUD_BASE_URL       the Worker's HTTPS origin
+#   APP_TOKEN            the Worker's app token, never a provider key
+#   KEYSTORE_BASE64      the signing keystore, alias "callsathi"
+#   KEYSTORE_PASSWORD
+# The workflow never sees the Fireworks and Sarvam keys, so they cannot end
+# up in the APK.
+#
 # A green run proves the release build compiles and packs the QNN libraries.
 # It does not prove the shrunk app runs: install it on the phone and run the
 # On-phone AI model check (load and one inference) before relying on it.
@@ -19,6 +31,15 @@ on:
     paths:
       - '.github/workflows/release-smoke.yml'
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version of the public APK, such as 0.1.2. Empty: only check the build.'
+        type: string
+        default: ''
+      build_number:
+        description: 'Android versionCode. Must go up with every public APK.'
+        type: string
+        default: ''
 
 concurrency:
   group: release-smoke-${{ github.ref }}
@@ -70,9 +91,43 @@ jobs:
           restore-keys: gradle-deps-${{ runner.os }}-
       - run: flutter pub get
       - name: Build the release APK (arm64)
+        if: inputs.version == ''
         run: >-
           flutter build apk --release --target-platform android-arm64
           --dart-define-from-file=dart_defines.example.json
+      - name: Build the signed public APK (arm64)
+        if: inputs.version != ''
+        env:
+          VERSION: ${{ inputs.version }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          CLOUD_BASE_URL: ${{ secrets.CLOUD_BASE_URL }}
+          APP_TOKEN: ${{ secrets.APP_TOKEN }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          CALLSATHI_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version must look like 0.1.2"; exit 1; }
+          [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "::error::build_number must be a whole number"; exit 1; }
+          [[ "$CLOUD_BASE_URL" == https://* ]] || { echo "::error::CLOUD_BASE_URL must be an HTTPS origin"; exit 1; }
+          for name in APP_TOKEN KEYSTORE_BASE64 CALLSATHI_KEYSTORE_PASSWORD; do
+            [[ -n "${!name}" ]] || { echo "::error::The secret for $name is not set"; exit 1; }
+          done
+          umask 077
+          export CALLSATHI_KEYSTORE="$RUNNER_TEMP/release.keystore"
+          base64 -d <<< "$KEYSTORE_BASE64" > "$CALLSATHI_KEYSTORE"
+          # The Worker takes the same app token for both providers.
+          jq -n '{CLOUD_BASE_URL: env.CLOUD_BASE_URL, FIREWORKS_API_KEY: env.APP_TOKEN, SARVAM_API_KEY: env.APP_TOKEN,
+            APP_VERSION: (env.VERSION + "+" + env.BUILD_NUMBER)}' > "$RUNNER_TEMP/defines.json"
+          flutter build apk --release --target-platform android-arm64 \
+            --build-name "$VERSION" --build-number "$BUILD_NUMBER" \
+            --dart-define-from-file="$RUNNER_TEMP/defines.json"
+          rm -f "$CALLSATHI_KEYSTORE" "$RUNNER_TEMP/defines.json"
+          signer=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          certs=$("$signer" verify --print-certs build/app/outputs/flutter-apk/app-release.apk)
+          echo "$certs"
+          if grep -q 'CN=Android Debug' <<< "$certs"; then
+            echo "::error::The APK is signed with the debug key"
+            exit 1
+          fi
       - name: Check the APK
         run: |
           apk=build/app/outputs/flutter-apk/app-release.apk
@@ -110,6 +165,29 @@ jobs:
       - name: Keep the APK for 5 days
         uses: actions/upload-artifact@v7
         with:
-          name: callsathi-release-apk-no-keys
+          name: ${{ inputs.version == '' && 'callsathi-release-apk-no-keys' || 'callsathi-public-apk' }}
           path: app/build/app/outputs/flutter-apk/app-release.apk
           retention-days: 5
+
+  draft:
+    name: Draft release
+    needs: release
+    if: inputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: callsathi-public-apk
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          apk="callsathi-v$VERSION-arm64.apk"
+          mv app-release.apk "$apk"
+          sum=$(sha256sum "$apk" | cut -d' ' -f1)
+          gh release create "v$VERSION" "$apk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease \
+            --title "CallSathi $VERSION" --notes "SHA-256 of \`$apk\`: \`$sum\`"

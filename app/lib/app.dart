@@ -9,7 +9,7 @@ import 'platform/platform_api.dart';
 import 'router/router.dart';
 import 'theme/theme.dart';
 
-const appVersion = '1.0.0+1';
+const appVersion = String.fromEnvironment('APP_VERSION', defaultValue: '1.0.0+1');
 
 class CallSathiApp extends ConsumerStatefulWidget {
   const CallSathiApp({super.key});
