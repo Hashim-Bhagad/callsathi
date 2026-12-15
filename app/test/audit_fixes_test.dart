@@ -21,7 +21,10 @@ class _RetryBackend implements AskBackend {
   final bool people;
   int runs = 0;
 
-  static const _hit = Citation(callId: 1, personName: 'Ramesh', callStartedAtMs: 0, tStartMs: 4000, quote: 'Friday tak');
+  /// A cited moment. Saved Ask turns keep a citation only while its Passage
+  /// still covers the moment and holds the quote, so tests point this at a
+  /// real Sample Passage with [_sampleHit].
+  Citation hit = const Citation(callId: 1, personName: 'Ramesh', callStartedAtMs: 0, tStartMs: 4000, quote: 'Friday tak');
 
   @override
   bool get isSample => false;
@@ -34,11 +37,11 @@ class _RetryBackend implements AskBackend {
     runs++;
     if (people) {
       // The fast path with no network: keyword cards only.
-      yield const AskPeopleEvent([], passages: [_hit], offline: true);
+      yield AskPeopleEvent(const [], passages: [hit], offline: true);
     } else if (runs == 1) {
-      yield const AskAnswerEvent(AskAnswer(
+      yield AskAnswerEvent(AskAnswer(
         text: 'That took too long. These calls matched your words.',
-        citations: [_hit],
+        citations: [hit],
         canRetry: true,
         asSources: true,
       ));
@@ -62,6 +65,20 @@ Future<void> _ask(WidgetTester tester, String q) async {
   await tester.pump();
   await tester.tap(find.byKey(const Key('askSend')));
   await tester.pumpAndSettle();
+}
+
+/// The Sample Passage where Ramesh says "Friday tak", as a citation.
+Citation _sampleHit(ProviderContainer c) {
+  final r = c.read(memoryRepoProvider).memory.db.select(
+    "SELECT call_id, t_start_ms FROM passage WHERE text_original LIKE '%Friday tak%' ORDER BY call_id, t_start_ms LIMIT 1",
+  ).single;
+  return Citation(
+    callId: r['call_id'] as int,
+    personName: 'Ramesh',
+    callStartedAtMs: 0,
+    tStartMs: r['t_start_ms'] as int,
+    quote: 'Friday tak',
+  );
 }
 
 ProviderContainer _container(WidgetTester tester) => ProviderScope.containerOf(tester.element(find.byType(Scaffold).first));
@@ -196,6 +213,7 @@ void main() {
   testWidgets('a timed-out answer shows its source calls with their words, and Retry runs it again', (tester) async {
     final backend = _RetryBackend();
     await pumpApp(tester, overrides: [askBackendProvider.overrideWithValue(backend)]);
+    backend.hit = _sampleHit(_container(tester));
     await _ask(tester, 'Ramesh kab deliver karega?');
     expect(find.text('"Friday tak"'), findsOneWidget);
     final retry = find.widgetWithText(OutlinedButton, 'Retry');
@@ -208,7 +226,9 @@ void main() {
   });
 
   testWidgets('keyword cards without the network say "Offline results"', (tester) async {
-    await pumpApp(tester, overrides: [askBackendProvider.overrideWithValue(_RetryBackend(people: true))]);
+    final backend = _RetryBackend(people: true);
+    await pumpApp(tester, overrides: [askBackendProvider.overrideWithValue(backend)]);
+    backend.hit = _sampleHit(_container(tester));
     await _ask(tester, 'Ramesh');
     expect(find.text('OFFLINE RESULTS'), findsOneWidget);
   });

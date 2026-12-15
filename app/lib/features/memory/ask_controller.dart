@@ -181,6 +181,34 @@ class AskController extends Notifier<List<AskTurn>> {
   /// The Person each turn was asked about. Retry keeps it.
   final _scope = <int, int?>{};
 
+  /// Who each turn's scope Person was when it was asked ([AskPerson.identOf]),
+  /// so a Retry never runs against an id SQLite gave someone new.
+  final _scopeIdent = <int, String?>{};
+
+  /// Turn [id]'s scope Person is still the one it was asked about.
+  bool _scopeLive(int id) {
+    final p = _scope[id];
+    if (p == null) return true;
+    final history = _history();
+    if (history == null) return false;
+    try {
+      final now = AskPerson.identOf(history.m, p);
+      final then = _scopeIdent[id];
+      return now != null && (then == null || AskPerson.sameIdent(then, now));
+    } on Object {
+      return false;
+    }
+  }
+
+  void _setScope(int id, int? personId, MemoryDatabase? store) {
+    _scope[id] = personId;
+    try {
+      _scopeIdent[id] = personId == null || store == null ? null : AskPerson.identOf(store, personId);
+    } on Object {
+      _scopeIdent[id] = null;
+    }
+  }
+
   /// What each saved turn showed when it was last drawn ([_sig]), so a
   /// refresh redraws it only when its live evidence changed.
   final _shown = <int, String>{};
@@ -236,8 +264,14 @@ class AskController extends Notifier<List<AskTurn>> {
       _lastAt = turns.last.createdAt;
       final person = turns.last.personId;
       if (person != null && repo.person(person) != null) {
+        final convo = _conversationId;
+        final epoch = history.eraseEpoch();
         Future.microtask(() {
-          if (ref.mounted && ref.read(askPersonProvider) == null) ref.read(askPersonProvider.notifier).set(person);
+          if (!ref.mounted || ref.read(askPersonProvider) != null || convo != _conversationId) return;
+          // Only while the same session, store and Memory are on screen.
+          final now = _history();
+          if (now == null || !identical(now.m, _store) || now.eraseEpoch() != epoch) return;
+          ref.read(askPersonProvider.notifier).set(person);
         });
       }
       final out = [
@@ -245,7 +279,7 @@ class AskController extends Notifier<List<AskTurn>> {
           () {
             final id = _next++;
             _rows[id] = t.id!;
-            _scope[id] = t.personId;
+            _setScope(id, t.personId, history.m);
             final r = history.resolve(t);
             _shown[id] = _sig(r);
             return askTurnOf(id, r, repo);
@@ -305,6 +339,7 @@ class AskController extends Notifier<List<AskTurn>> {
   bool _followStore() {
     if (!_storeMoved()) return false;
     if (state.isNotEmpty || _runs.isNotEmpty) {
+      _discardErasedRuns();
       _storeChanged();
     } else {
       _store = _history()?.m;
@@ -320,8 +355,24 @@ class AskController extends Notifier<List<AskTurn>> {
   /// everyone again. Returns true when it ended the session.
   bool _unbindGone() {
     if (ref.read(askPersonProvider) == null || ref.read(askPersonProvider.notifier).stillBound()) return false;
+    _discardErasedRuns();
     newConversation();
     return true;
+  }
+
+  /// Before a session ends for an erase: a run whose result names someone
+  /// erased takes its saved row (a Retry's) with it.
+  void _discardErasedRuns() {
+    for (final t in [...state]) {
+      final run = _runs[t.id];
+      final rec = run?.record;
+      if (run == null || rec == null) continue;
+      try {
+        if (run.history.check(_probe(t, run, rec)) == AskEvidence.erased) _discard(t, run);
+      } on Object {
+        // Memory closing.
+      }
+    }
   }
 
   /// [run]'s store had an erase since it started (or cannot be read).
@@ -356,6 +407,7 @@ class AskController extends Notifier<List<AskTurn>> {
       var changed = false;
       final next = <AskTurn>[];
       for (final t in state) {
+       try {
         final row = _rows[t.id];
         final run = _runs[t.id];
         if (row != null && stored[row] == null) {
@@ -396,6 +448,11 @@ class AskController extends Notifier<List<AskTurn>> {
         } else {
           next.add(t);
         }
+       } on Object {
+        // This turn could not be read now: it stays, and the turns already
+        // dropped above stay dropped (their rows and runs are gone).
+        next.add(t);
+       }
       }
       if (changed) {
         state = next;
@@ -416,6 +473,7 @@ class AskController extends Notifier<List<AskTurn>> {
     _timers.remove(t.id)?.cancel();
     _runs.remove(t.id);
     _scope.remove(t.id);
+    _scopeIdent.remove(t.id);
     _shown.remove(t.id);
     _halted.add(t.id);
     _hush(t);
@@ -490,6 +548,7 @@ class AskController extends Notifier<List<AskTurn>> {
     _rows.remove(id);
     _runs.remove(id);
     _scope.remove(id);
+    _scopeIdent.remove(id);
     _shown.remove(id);
     _halted.remove(id);
   }
@@ -631,7 +690,17 @@ class AskController extends Notifier<List<AskTurn>> {
       return;
     }
     try {
-      final base = t.error != null ? const AskTurnAnswer.error(AskErrorCode.memory) : run.record;
+      // A turn that failed after a result arrived: that result's evidence
+      // still decides whether the turn (and a Retry's row) may stay.
+      final shown = run.record;
+      if (t.error != null && shown != null) {
+        final first = _settle(t, run, rec: shown);
+        if (!identical(first, t)) {
+          _apply(id, first);
+          return;
+        }
+      }
+      final base = t.error != null ? const AskTurnAnswer.error(AskErrorCode.memory) : shown;
       if (base == null) return;
       final answer = base.withSteps([
         for (final s in t.steps) AskStepRecord(kind: s.kind.name, label: s.label, elapsedMs: s.elapsedMs),
@@ -719,16 +788,43 @@ class AskController extends Notifier<List<AskTurn>> {
   void retry(int id) {
     // A turn stopped by an erase has no Retry: its scope is forgotten.
     if (_halted.contains(id)) return;
-    final turn = state.firstWhere((t) => t.id == id);
-    _subs.remove(id)?.cancel();
-    _timers.remove(id)?.cancel();
-    if (_storeMoved()) {
-      _storeChanged();
+    final turn = state.where((t) => t.id == id).firstOrNull;
+    if (turn == null) return;
+    if (_followStore()) return;
+    if (_unbindGone()) return;
+    // What the turn has now is checked first: an erase since its run started
+    // stops it (no Retry), an erased result takes it off the screen.
+    final run = _runs[id];
+    if (run != null) {
+      final settled = _settle(turn, run);
+      if (!identical(settled, turn)) {
+        _apply(id, settled);
+        return;
+      }
+    }
+    final row = _rows[id];
+    final history = _history();
+    try {
+      if (row != null && history != null && !history.existing([row]).contains(row)) {
+        // An erase took its saved row.
+        _hush(turn);
+        _forget(id);
+        _apply(id, null);
+        return;
+      }
+    } on Object {
+      // Checked again when the result arrives.
+    }
+    if (!_scopeLive(id)) {
+      // Its Person is gone or the id now names someone else.
+      _interrupt(id);
       return;
     }
+    _subs.remove(id)?.cancel();
+    _timers.remove(id)?.cancel();
     // A session past its idle reset is over: Retry does not keep it alive.
     if (_subs.isEmpty && _idle()) {
-      newConversation(personId: ref.read(askPersonProvider));
+      newConversation(personId: ref.read(askPersonProvider.notifier).stillBound() ? ref.read(askPersonProvider) : null);
       return;
     }
     _lastAt = _now();
@@ -753,6 +849,7 @@ class AskController extends Notifier<List<AskTurn>> {
     _rows.clear();
     _runs.clear();
     _scope.clear();
+    _scopeIdent.clear();
     _shown.clear();
     _halted.clear();
     _lastAt = 0;
@@ -767,6 +864,7 @@ class AskController extends Notifier<List<AskTurn>> {
   /// the screen shows it, start fresh, so a follow-up cannot lean on it.
   void historyDeleted([String? conversationId]) {
     if (conversationId != null && conversationId != _conversationId) return;
+    if (_unbindGone()) return;
     newConversation(personId: ref.read(askPersonProvider));
   }
 
@@ -781,7 +879,7 @@ class AskController extends Notifier<List<AskTurn>> {
     }
     _store ??= run.store;
     _runs[id] = run;
-    _scope[id] = personId;
+    _setScope(id, personId, run.store);
     final backend = run.backend;
     _timers[id] = Timer(ref.read(askTimeoutProvider), () async {
       final current = state.where((t) => t.id == id).firstOrNull;
@@ -849,11 +947,16 @@ class AskPerson extends Notifier<int?> {
   @override
   int? build() => null;
 
-  /// The latest binding (kept after [set] with null, for [restore]).
+  /// The latest binding. Kept after `set(null, keepUndo: true)` ("Ask about
+  /// everyone"), for [restore]; any other change forgets it.
   ({int id, MemoryDatabase store, int epoch, String ident})? _at;
 
-  void set(int? personId) {
-    if (personId != null) _at = _capture(personId);
+  void set(int? personId, {bool keepUndo = false}) {
+    if (personId != null) {
+      _at = _capture(personId);
+    } else if (!keepUndo) {
+      _at = null;
+    }
     state = personId;
   }
 
@@ -866,7 +969,9 @@ class AskPerson extends Notifier<int?> {
     if (at == null || at.id != personId) return;
     try {
       final h = ref.read(askHistoryProvider);
-      if (!identical(h.m, at.store) || h.eraseEpoch() != at.epoch || _ident(h.m, personId) != at.ident) return;
+      if (!identical(h.m, at.store) || h.eraseEpoch() != at.epoch) return;
+      final now = identOf(h.m, personId);
+      if (now == null || !sameIdent(at.ident, now)) return;
     } on Object {
       return;
     }
@@ -874,23 +979,22 @@ class AskPerson extends Notifier<int?> {
   }
 
   /// The bound id still names the Person it was bound to: same store, still
-  /// in Memory, and (after any erase) the same numbers. True when unbound.
+  /// in Memory, and (after any erase) the same Person by their numbers. True
+  /// when unbound; false when the binding could not be recorded.
   bool stillBound() {
     final id = state;
     if (id == null) return true;
     try {
       final h = ref.read(askHistoryProvider);
-      final now = _ident(h.m, id);
-      if (now == null) return false;
-      final at = _at;
-      if (at == null || at.id != id) {
-        _at = _capture(id);
-        return true;
-      }
-      if (!identical(h.m, at.store)) return false;
+      // The count first: an erase after this read is seen next time, and
+      // an older count is never paired with a newer Person.
       final epoch = h.eraseEpoch();
+      final at = _at;
+      if (at == null || at.id != id || at.ident.isEmpty || !identical(h.m, at.store)) return false;
+      final now = identOf(h.m, id);
+      if (now == null) return false;
       if (epoch == at.epoch) return true;
-      if (now != at.ident) return false;
+      if (!sameIdent(at.ident, now)) return false;
       _at = (id: id, store: at.store, epoch: epoch, ident: now);
       return true;
     } on Object {
@@ -902,19 +1006,29 @@ class AskPerson extends Notifier<int?> {
   ({int id, MemoryDatabase store, int epoch, String ident})? _capture(int id) {
     try {
       final h = ref.read(askHistoryProvider);
-      return (id: id, store: h.m, epoch: h.eraseEpoch(), ident: _ident(h.m, id) ?? '');
+      final epoch = h.eraseEpoch();
+      return (id: id, store: h.m, epoch: epoch, ident: identOf(h.m, id) ?? '');
     } on Object {
       return null;
     }
   }
 
-  /// Who [id] is: their numbers and whether they are a Sample Person. Null
+  /// Who [id] is: whether they are a Sample Person, and their numbers. Null
   /// when nobody has the id.
-  static String? _ident(MemoryDatabase m, int id) {
+  static String? identOf(MemoryDatabase m, int id) {
     final p = m.db.select('SELECT is_sample FROM person WHERE id = ?', [id]).firstOrNull;
     if (p == null) return null;
     final phones = [for (final r in m.db.select('SELECT e164 FROM person_phone WHERE person_id = ? ORDER BY e164', [id])) r['e164']];
     return '${p['is_sample']}|${phones.join(',')}';
+  }
+
+  /// [now] is the Person [then] named: same kind, and every number they had
+  /// (a number added since is fine; one gone, or none to compare, is not).
+  static bool sameIdent(String then, String now) {
+    if (then == now) return true;
+    final a = then.split('|'), b = now.split('|');
+    if (a.length != 2 || b.length != 2 || a[0] != b[0] || a[1].isEmpty) return false;
+    return b[1].split(',').toSet().containsAll(a[1].split(','));
   }
 }
 

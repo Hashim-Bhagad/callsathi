@@ -13,6 +13,7 @@ export '../memory/ask_history.dart' show noteEvidence, noteLabels;
 
 import '../memory/ask_history.dart' show askAnswerSentences, citedKeys, noteEvidence;
 import '../memory/database.dart';
+import '../memory/tx.dart' show readSnapshot;
 import '../retrieval/call_search.dart';
 import '../retrieval/models.dart';
 import '../retrieval/models.dart' as labels show offsetLabel;
@@ -194,7 +195,11 @@ class AnswerGuard {
   final MemoryDatabase db;
   final CallSearch search;
 
-  GuardedAnswer check(String raw, TurnContext ctx) {
+  /// Every read runs in one snapshot ([readSnapshot]), so the gone check
+  /// and the chips see the same rows.
+  GuardedAnswer check(String raw, TurnContext ctx) => readSnapshot(db, () => _check(raw, ctx));
+
+  GuardedAnswer _check(String raw, TurnContext ctx) {
     var cleaned = raw.replaceAll(RegExp(r'<think>[\s\S]*?</think>'), '');
     final dropped = <String>[];
     // Every Passage and Note section the answer may cite, read once: the
@@ -219,9 +224,12 @@ class AnswerGuard {
         if (!noteRows.containsKey(id)) 'n:$id',
     };
     if (gone.isNotEmpty) {
+      // Kept only when every citation is one this turn found and is still
+      // in Memory: a made-up citation backs nothing.
+      final live = {for (final id in passages.keys) 'p:$id', for (final id in noteRows.keys) 'n:$id'};
       cleaned = [
         for (final s in askAnswerSentences(cleaned))
-          if (citedKeys(s) case final refs when refs.isNotEmpty && !refs.any(gone.contains)) s.trim(),
+          if (citedKeys(s) case final refs when refs.isNotEmpty && refs.every(live.contains)) s.trim(),
       ].join(' ');
       dropped.addAll(gone);
     }

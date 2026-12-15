@@ -221,7 +221,8 @@ class MemoryRepo {
   /// the next threshold fit reads (FINAL_PLAN 6.5). No names or numbers:
   /// the Call is its row id, times are ms from the Call's start, and from
   /// each detail only the numbers and yes/no flags are kept (scores, window
-  /// counts, weights), never text such as a matched phrase or a reason.
+  /// counts, weights), plus a voice window's model id, never text such as a
+  /// matched phrase or a reason.
   /// Returns null when there are no rows.
   String? calibrationCsv() {
     final rows = memory.db.select('''
@@ -245,13 +246,16 @@ class MemoryRepo {
         r['t_ms'],
         r['kind'],
         r['value'] ?? '',
-        jsonEncode(_numbersOnly(r['detail_json'] as String?)),
+        jsonEncode(_numbersOnly(r['detail_json'] as String?, keepModel: r['kind'] == 'voice')),
       ].map(_csvField).join(','));
     }
     return out.toString();
   }
 
-  static Map<String, Object> _numbersOnly(String? detailJson) {
+  /// [keepModel]: a voice window also keeps its `model` id (a model name,
+  /// never call content), so the fit tool can tell NPU windows from int8
+  /// ones, even within one call that fell from the NPU to the CPU.
+  static Map<String, Object> _numbersOnly(String? detailJson, {bool keepModel = false}) {
     if (detailJson == null) return const {};
     final Object? d;
     try {
@@ -262,7 +266,8 @@ class MemoryRepo {
     if (d is! Map) return const {};
     return {
       for (final e in d.entries)
-        if (e.value is num || e.value is bool) '${e.key}': e.value as Object,
+        if (e.value is num || e.value is bool || (keepModel && e.key == 'model' && e.value is String))
+          '${e.key}': e.value as Object,
     };
   }
 

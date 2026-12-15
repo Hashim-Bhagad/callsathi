@@ -72,8 +72,9 @@ class SlowModelSwitch implements VoiceGuardEngine {
        _inner = create(skipXlsr: false);
 
   /// The Guard and the model check: ONNX engines, facts saved for the screen.
-  factory SlowModelSwitch.onnx({Log log = const NullLog()}) => SlowModelSwitch(
-    create: ({required skipXlsr}) => OnnxVoiceGuardEngine(log: log, skipXlsr: skipXlsr),
+  factory SlowModelSwitch.onnx({Log log = const NullLog(), bool recordLastWindow = true}) => SlowModelSwitch(
+    create: ({required skipXlsr}) =>
+        OnnxVoiceGuardEngine(log: log, skipXlsr: skipXlsr, recordLastWindow: recordLastWindow),
     memory: PrefsSlowModelMemory(),
     log: log,
     saveFacts: OnnxVoiceGuardEngine.saveLastCheck,
@@ -120,7 +121,13 @@ class SlowModelSwitch implements VoiceGuardEngine {
   Future<void> load() async {
     if (_inner.isLoaded) return;
     if (!_skipXlsr) {
-      final ms = await memory.xlsrTooSlowMs();
+      int? ms;
+      try {
+        ms = await memory.xlsrTooSlowMs();
+      } on Object catch (e) {
+        // An unreadable fact must not cost the call its VoiceGuard: try XLS-R.
+        log.log(_tag, LogLevel.warn, 'could not read the slow XLS-R fact: ${e.runtimeType}');
+      }
       if (ms != null) {
         _skipXlsr = true;
         _slowMs = ms;

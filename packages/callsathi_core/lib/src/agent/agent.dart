@@ -323,7 +323,7 @@ class _Turn {
     final cited = g.citations.where((c) => c.kind == CitationKind.passage).map((c) => c.id).toList();
     final sources = [
       ...a.search.loadPassages(cited)..sort((x, y) => cited.indexOf(x.passageId).compareTo(cited.indexOf(y.passageId))),
-      ...ctx.hits.where((h) => !cited.contains(h.passageId)),
+      ..._liveHits(ctx.hits.where((h) => !cited.contains(h.passageId))),
     ].take(5).toList();
     emit(AgentStepKind.answer,
         'Answer ready: ${g.citations.length} ${g.citations.length == 1 ? 'source' : 'sources'}'
@@ -346,8 +346,12 @@ class _Turn {
   /// still in Memory: a draft built from a row erased while the agent ran
   /// (its Person deleted or marked Private, its call reprocessed) is not
   /// offered.
+  ///
+  /// After any erase while the turn ran, no draft is offered: an id the
+  /// agent saw may now name a new row. A message also needs its Person to
+  /// still have the number it was drafted to.
   List<DraftCard> _liveDrafts() {
-    if (ctx.drafts.isEmpty) return const [];
+    if (ctx.drafts.isEmpty || !_noEraseSince) return const [];
     final db = a.guard.db.db;
     bool has(String table, int id) => db.select('SELECT 1 FROM $table WHERE id = ?', [id]).isNotEmpty;
     try {
@@ -356,13 +360,31 @@ class _Turn {
           if (switch (d) {
             TaskDraft() => has('promise', d.promiseId),
             EventDraft() => has('task', d.taskId),
-            MessageDraft() => has('person', d.personId) &&
+            MessageDraft() => db.select('SELECT 1 FROM person_phone WHERE person_id = ? AND e164 = ?',
+                    [d.personId, d.e164AtDraft]).isNotEmpty &&
                 db.select('SELECT count(*) AS n FROM passage WHERE id IN (SELECT value FROM json_each(?))',
                         [jsonEncode(d.passageIds.toSet().toList())]).first['n'] ==
                     d.passageIds.toSet().length,
           })
             d,
       ];
+    } on Object {
+      return const [];
+    }
+  }
+
+  /// [hits] whose Passage is still in Memory (a source card found earlier in
+  /// the turn may belong to someone erased since).
+  List<PassageHit> _liveHits(Iterable<PassageHit> hits) {
+    final list = hits.toList();
+    if (list.isEmpty) return const [];
+    try {
+      final live = {
+        for (final r in a.guard.db.db.select('SELECT id FROM passage WHERE id IN (SELECT value FROM json_each(?))',
+            [jsonEncode([for (final h in list) h.passageId])]))
+          r['id'] as int,
+      };
+      return [for (final h in list) if (live.contains(h.passageId)) h];
     } on Object {
       return const [];
     }
@@ -386,7 +408,7 @@ class _Turn {
   /// question itself.
   Future<AskAnswer> _sourcesAnswer(AskOutcome outcome, String text,
       {int limit = 5, bool offline = false, bool retry = false}) async {
-    var hits = ctx.hits.take(limit).toList();
+    var hits = _liveHits(ctx.hits).take(limit).toList();
     if (hits.isEmpty) {
       final res = await a.search.search(SearchRequest(
         query: question,
