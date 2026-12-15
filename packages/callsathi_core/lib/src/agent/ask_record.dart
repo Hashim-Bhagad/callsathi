@@ -12,11 +12,15 @@ import 'conversation.dart';
 /// caller ([AskTurnAnswer.withSteps]), which sees every visible step.
 ///
 /// [AskTurnAnswer.evidencePeople] is every Person a cited chip or a
-/// retrieved Passage belongs to, taken from the evidence itself (not read
-/// again), so an erase that lands before the save is still noticed.
+/// retrieved Passage belongs to, and every Person any tool returned during
+/// the turn ([AskAnswer.evidencePeople]: a contact, a Promise, a call, a
+/// Note), taken from the evidence itself (not read again), so an erase that
+/// lands before the save is still noticed, even for a Person the answer
+/// names without citing.
 AskTurnAnswer askTurnAnswerOf(AskAnswer a) {
   final people = [
     ...{
+      ...a.evidencePeople,
       for (final c in a.citations) ?c.personId,
       for (final h in a.sources) h.personId,
     },
@@ -57,13 +61,17 @@ AskTurnAnswer askTurnAnswerOf(AskAnswer a) {
 }
 
 /// The fast path's Person cards and moments, ready for `AskHistory.add`.
-AskTurnAnswer askTurnAnswerOfPeople(List<int> personIds, List<PassageHit> passages, {bool offline = false}) =>
+/// [alsoFrom] adds Persons the search returned but the screen does not show
+/// (a card left out because its Person is already gone), so the check
+/// still sees them.
+AskTurnAnswer askTurnAnswerOfPeople(List<int> personIds, List<PassageHit> passages,
+        {bool offline = false, Iterable<int> alsoFrom = const []}) =>
     AskTurnAnswer(
       status: AskTurnStatus.people,
       offline: offline,
       peopleIds: personIds,
       evidencePeople: [
-        ...{...personIds, for (final h in passages) h.personId},
+        ...{...personIds, ...alsoFrom, for (final h in passages) h.personId},
       ],
       passageIds: [for (final h in passages) h.passageId],
       fingerprints: _prints(passages),
@@ -90,6 +98,8 @@ AskConversation restoreAskConversation(AskHistory history, List<AskTurnRecord> t
     final n = answered ? a.noteSectionIds.toSet() : <int>{};
     final now = history.liveText(passages: p, notes: n);
     final keys = [for (final id in p) 'p:$id', for (final id in n) 'n:$id'];
+    // A row deleted between the check and this read: leave the turn out.
+    if (keys.any((k) => now[k] == null)) continue;
     exchanges.add(AskExchange(
       question: t.question,
       answerForModel: a.answerText ?? '',

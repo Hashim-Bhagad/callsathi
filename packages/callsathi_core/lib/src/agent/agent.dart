@@ -13,6 +13,7 @@ import 'dart:convert';
 
 import '../dto/dtos.dart';
 import '../llm/fireworks.dart';
+import '../memory/ask_history.dart' show evidenceOwners;
 import '../ports/ports.dart';
 import '../retrieval/call_search.dart';
 import '../retrieval/models.dart';
@@ -64,6 +65,7 @@ class AskAnswer {
     this.offline = false,
     this.canRetry = false,
     this.steps = const [],
+    this.evidencePeople = const [],
   });
 
   final AskOutcome outcome;
@@ -84,6 +86,12 @@ class AskAnswer {
   final bool offline;
   final bool canRetry;
   final List<AgentStep> steps;
+
+  /// Every Person any tool returned during the turn (search hits, contacts,
+  /// Promises, calls, clips, Notes, drafts), cited or not, so a saved turn
+  /// is found when one of them is erased even if the answer names them
+  /// without a citation ([TurnContext.personIds]).
+  final List<int> evidencePeople;
 
   String? get offlineLabel => offline ? SearchResult.offlineLabel : null;
 
@@ -157,6 +165,12 @@ class _Turn {
       final carried = conversation!.carriedIds(a.clock.nowMs());
       ctx.passageIds.addAll(carried.passages);
       ctx.noteSectionIds.addAll(carried.notes);
+      // The earlier answers' Persons are evidence of this one too.
+      try {
+        ctx.personIds.addAll(evidenceOwners(a.guard.db, carried.passages, carried.notes));
+      } on Object {
+        // Memory closing: the save-time checks still catch an erase.
+      }
     }
   }
 
@@ -306,8 +320,14 @@ class _Turn {
       drafts: List.of(ctx.drafts),
       sources: sources,
       offline: ctx.offline,
+      evidencePeople: _people(),
     );
   }
+
+  /// Every Person this turn's tools returned, plus its source cards'.
+  List<int> _people([Iterable<PassageHit> hits = const []]) => [
+        ...{...ctx.personIds, for (final h in hits) h.personId},
+      ];
 
   Future<void> _showFallback() async {
     if (_finished) return;
@@ -341,6 +361,7 @@ class _Turn {
       sources: hits,
       offline: offline || ctx.offline,
       canRetry: retry,
+      evidencePeople: _people(hits),
     );
   }
 
@@ -355,6 +376,7 @@ class _Turn {
         offline: x.offline,
         canRetry: x.canRetry,
         steps: List.unmodifiable(trace),
+        evidencePeople: x.evidencePeople,
       );
 
   String? _personContext() {

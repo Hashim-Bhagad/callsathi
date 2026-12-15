@@ -369,7 +369,13 @@ class _AskHistoryTile extends ConsumerWidget {
       ),
     );
     if (ok != true) return;
-    ref.read(askHistoryProvider).clear();
+    // Each store on its own, so one that cannot be read does not keep the
+    // other's questions.
+    try {
+      ref.read(askHistoryProvider).clear();
+    } on Object {
+      // Not open.
+    }
     // The Memory file too, when the screens show the Sample store.
     try {
       AskHistory(ref.read(memoryDatabaseProvider)).clear();
