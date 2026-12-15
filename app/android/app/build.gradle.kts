@@ -26,6 +26,12 @@ val qnnRuntime = "com.qualcomm.qti:qnn-runtime:2.53.0"
 // run proves otherwise: CALLSATHI_QNN_PREPARE=0 drops it for that test.
 val keepQnnPrepare = System.getenv("CALLSATHI_QNN_PREPARE") != "0"
 
+// The public APK is signed with CallSathi's own key. The release workflow
+// passes the keystore's path and password; every other build uses the debug
+// key. Android refuses an update signed with another key, so losing this one
+// means Users must uninstall, which erases their Memory.
+val releaseKeystore: String? = System.getenv("CALLSATHI_KEYSTORE")?.takeIf { it.isNotEmpty() }
+
 if (!emulatorBuild) {
     configurations.all {
         resolutionStrategy {
@@ -94,10 +100,20 @@ android {
         }
     }
 
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("CALLSATHI_KEYSTORE_PASSWORD")
+                keyAlias = "callsathi"
+                keyPassword = System.getenv("CALLSATHI_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // Signed with the debug keys until the Final build has its own key.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
         }
     }
 }
