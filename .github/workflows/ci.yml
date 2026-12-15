@@ -6,7 +6,7 @@
 # - Core: the core package.
 # - App: the app or the core package.
 # - Android APK, on a pull request: only when the Android host, the Gradle
-#   setup or a dependency changes. Dart changes are already checked by
+#   setup, a vendored plugin (third_party/) or a dependency changes. Dart changes are already checked by
 #   analyze and the tests.
 # - Android APK, on main: after any app or core change, so main always has
 #   an APK to download.
@@ -61,8 +61,10 @@ jobs:
             app:
               - 'app/**'
               - 'packages/callsathi_core/**'
+              - 'third_party/**'
             android:
               - 'app/android/**'
+              - 'third_party/**'
               - 'app/pubspec.yaml'
               - 'app/pubspec.lock'
               - 'app/dart_defines.example.json'
