@@ -123,6 +123,32 @@ class RecordingCheckResult {
   final String? error;
 }
 
+/// The picked folder is on a volume CallSathi cannot read directly (a memory
+/// card), so nothing was saved.
+class RecordingFolderUnreadable implements Exception {
+  const RecordingFolderUnreadable();
+}
+
+/// What the screens say when [RecordingFolderUnreadable] is thrown.
+const unreadableFolderText =
+    "CallSathi can't read folders on a memory card yet. Pick a folder on the phone's own storage.";
+
+/// A short name for a picked recordings folder, from its SAF tree URI:
+/// `.../tree/primary%3ARecordings%2FCall` -> `Recordings/Call`.
+String recordingFolderLabel(String uri) {
+  final u = Uri.tryParse(uri);
+  if (u == null) return uri;
+  final segs = u.pathSegments;
+  final i = segs.indexOf('tree');
+  if (i >= 0 && i + 1 < segs.length) {
+    final docId = segs[i + 1];
+    final colon = docId.indexOf(':');
+    final rel = colon < 0 ? docId : docId.substring(colon + 1);
+    return rel.isEmpty ? 'Phone storage' : rel;
+  }
+  return segs.isEmpty ? uri : segs.join('/');
+}
+
 abstract interface class PlatformApi {
   // --- Permissions checklist (live status) ---
   Future<Map<PermissionItem, PermissionStatusView>> permissionStatuses();
@@ -156,6 +182,11 @@ abstract interface class PlatformApi {
   Future<void> stopProtection();
   Stream<bool> get protectionRunning;
 
+  /// What the User last chose: true after protection started, false after
+  /// they turned it off, null before either. The app does not start it again
+  /// by itself once the User turned it off.
+  Future<bool?> protectionWanted();
+
   // --- Contacts (Private people picker) ---
   Future<List<SavedContactInfo>> savedContacts();
 
@@ -166,8 +197,13 @@ abstract interface class PlatformApi {
   // --- Recordings ---
   Future<RecordingCheckResult> findNewestRecording();
 
-  /// One-time SAF folder pick for dialer recordings.
+  /// One-time SAF folder pick for dialer recordings. Null if the User backed
+  /// out. Throws [RecordingFolderUnreadable] for a folder CallSathi cannot
+  /// read (a memory card); the earlier choice is kept then.
   Future<String?> pickRecordingsFolder();
+
+  /// Forgets the picked folder: recordings are found automatically again.
+  Future<void> clearRecordingsFolder();
 
   // --- On-phone AI ---
   /// Runs one VoiceGuard window on silence/noise and reports provider and ms.
@@ -325,11 +361,27 @@ class FakePlatformApi implements PlatformApi {
   @override
   Future<void> openDialerRecordingSettings() async {}
 
-  @override
-  Future<bool> startProtection() async => running = true;
+  /// The User's last on or off choice ([protectionWanted]).
+  bool? wanted;
+
+  /// False plays a phone where protection cannot start (no Microphone).
+  bool canStart = true;
 
   @override
-  Future<void> stopProtection() async => running = false;
+  Future<bool> startProtection() async {
+    if (!canStart) return false;
+    wanted = true;
+    return running = true;
+  }
+
+  @override
+  Future<void> stopProtection() async {
+    wanted = false;
+    running = false;
+  }
+
+  @override
+  Future<bool?> protectionWanted() async => wanted;
 
   @override
   Stream<bool> get protectionRunning => Stream.value(running);
@@ -344,8 +396,17 @@ class FakePlatformApi implements PlatformApi {
   Future<RecordingCheckResult> findNewestRecording() async =>
       const RecordingCheckResult(newestFileName: 'Call recording Raju_241203.m4a');
 
+  /// What [pickRecordingsFolder] returns; null plays a folder on a memory card.
+  String? pickedFolder = 'content://sample/Recordings/Call';
+
   @override
-  Future<String?> pickRecordingsFolder() async => 'content://sample/Recordings/Call';
+  Future<String?> pickRecordingsFolder() async => pickedFolder ?? (throw const RecordingFolderUnreadable());
+
+  /// Times [clearRecordingsFolder] was called.
+  int folderClears = 0;
+
+  @override
+  Future<void> clearRecordingsFolder() async => folderClears++;
 
   @override
   Future<ModelCheckResult> runModelCheck({

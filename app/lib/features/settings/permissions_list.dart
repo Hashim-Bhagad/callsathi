@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../platform/platform_api.dart';
+import '../calls/calls_screen.dart' show overlayMissingProvider;
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/trust.dart' show InfoBanner;
@@ -18,6 +19,14 @@ class PermissionsList extends ConsumerStatefulWidget {
 
 class _PermissionsListState extends ConsumerState<PermissionsList> with WidgetsBindingObserver {
   Map<PermissionItem, PermissionStatusView> _statuses = const {};
+
+  /// The phone did not answer; the rows show a Try again instead of a bar
+  /// that never stops.
+  bool _failed = false;
+
+  /// One system request at a time: Android refuses a second while the first
+  /// dialog is up.
+  bool _requesting = false;
 
   @override
   void initState() {
@@ -38,11 +47,34 @@ class _PermissionsListState extends ConsumerState<PermissionsList> with WidgetsB
   }
 
   Future<void> _load() async {
-    final s = await ref.read(platformApiProvider).permissionStatuses();
-    if (mounted) setState(() => _statuses = s);
+    if (!mounted) return;
+    final api = ref.read(platformApiProvider);
+    try {
+      final s = await api.permissionStatuses();
+      if (!mounted) return;
+      setState(() => (_statuses = s, _failed = false));
+      // The Calls tab shows the Caller brief when the overlay can't.
+      // overlayAvailableProvider follows it.
+      ref.invalidate(overlayMissingProvider);
+    } on Object {
+      if (mounted) setState(() => _failed = true);
+    }
   }
 
   Future<void> _request(PermissionItem item) async {
+    if (_requesting) return;
+    _requesting = true;
+    try {
+      await _ask(item);
+    } on Object {
+      // The status read below says what happened.
+    } finally {
+      _requesting = false;
+    }
+    await _load();
+  }
+
+  Future<void> _ask(PermissionItem item) async {
     final api = ref.read(platformApiProvider);
     final status = await api.request(item);
     // No API reads auto-start back on vivo and iQOO, so the User says it is on.
@@ -67,7 +99,6 @@ class _PermissionsListState extends ConsumerState<PermissionsList> with WidgetsB
       );
       if (on == true) await api.confirmAutoStart();
     }
-    await _load();
   }
 
   /// Grouped by what each permission is for, in the order of user story 4.
@@ -102,9 +133,16 @@ class _PermissionsListState extends ConsumerState<PermissionsList> with WidgetsB
     ].where((g) => g.$2.isNotEmpty).toList();
     final loaded = _statuses.isNotEmpty;
     final done = items.where((p) => _done(_statuses[p])).length;
+    // A sideloaded APK on Android 13+ gets no SMS dialog at all: Android
+    // reports it like a permanent refusal. Either way the fix starts on the
+    // app's settings page, so the guide is highlighted for both.
+    bool blocked(PermissionItem p) =>
+        items.contains(p) &&
+        (_statuses[p] == PermissionStatusView.restricted || _statuses[p] == PermissionStatusView.permanentlyDenied);
     final restricted =
         _statuses[PermissionItem.accessibility] == PermissionStatusView.restricted ||
-        _statuses[PermissionItem.sms] == PermissionStatusView.restricted;
+        blocked(PermissionItem.sms) ||
+        blocked(PermissionItem.smsSend);
     // The OTP shield reads incoming SMS; without it the shield cannot run.
     final shieldOff =
         loaded && items.contains(PermissionItem.sms) && _statuses[PermissionItem.sms] != PermissionStatusView.granted;
@@ -118,7 +156,9 @@ class _PermissionsListState extends ConsumerState<PermissionsList> with WidgetsB
             children: [
               Expanded(
                 child: Text(
-                  !loaded
+                  _failed && !loaded
+                      ? "Couldn't check what is allowed"
+                      : !loaded
                       ? 'Checking what is allowed'
                       : done == items.length
                       ? 'All ${items.length} allowed'
@@ -134,10 +174,17 @@ class _PermissionsListState extends ConsumerState<PermissionsList> with WidgetsB
         // The words above already say it; TalkBack read the bar as a bare "80".
         ExcludeSemantics(
           child: LinearProgressIndicator(
-            value: loaded ? done / items.length : null,
+            value: loaded ? done / items.length : (_failed ? 0 : null),
             borderRadius: BorderRadius.circular(1),
           ),
         ),
+        if (_failed && !loaded) ...[
+          const SizedBox(height: Space.sm),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(key: const Key('permissionsRetry'), onPressed: _load, child: const Text('Try again')),
+          ),
+        ],
         if (shieldOff) ...[
           const SizedBox(height: Space.lg),
           const InfoBanner(
@@ -197,6 +244,8 @@ class _PermissionTile extends StatelessWidget {
       PermissionStatusView.denied || PermissionStatusView.unknown => (Icons.chevron_right, 'Allow', Palette.amber500),
     };
     final done = status == PermissionStatusView.granted || status == PermissionStatusView.notApplicable;
+    // Auto-start is only the User's word: they can always reopen its page.
+    final tappable = !done || (item == PermissionItem.autoStart && status == PermissionStatusView.granted);
     final why = status == PermissionStatusView.restricted
         ? '${item.why}. Allow restricted settings first, below.'
         : item.why;
@@ -204,7 +253,7 @@ class _PermissionTile extends StatelessWidget {
       key: ValueKey('perm-${item.name}'),
       title: Text(item.title),
       subtitle: Text(why),
-      onTap: done ? null : onTap,
+      onTap: tappable ? onTap : null,
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [

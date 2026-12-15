@@ -159,8 +159,8 @@ OnPhoneAiFacts mergeOnPhoneAiFacts({
   final facts = useWindow ? window : last;
   final sameModel = !useWindow || window['modelId'] == last?['modelId'];
   return OnPhoneAiFacts(
-    modelId: facts?['modelId'] as String? ?? 'not checked yet',
-    executionProvider: facts?['provider'] as String? ?? 'not checked yet',
+    modelId: facts?['modelId'] as String? ?? 'Not checked yet',
+    executionProvider: facts?['provider'] as String? ?? 'Not checked yet',
     sha256: sameModel ? (last?['sha256'] as String?) : null,
     msPerWindow: ((sameModel ? (last?['ms']) : window['ms']) as num?)?.toInt(),
     lastWindowMs: (window?['ms'] as num?)?.toInt(),

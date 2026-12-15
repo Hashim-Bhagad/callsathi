@@ -40,6 +40,26 @@ class SettingsScreen extends ConsumerWidget {
     final pinned = calls.where((c) => c.pinned).length;
     final api = ref.read(platformApiProvider);
     final t = Theme.of(context).textTheme;
+    final lockedAudio = ref.watch(lockedAudioFilesProvider).value ?? const <String>[];
+    // Unsaved people marked Private leave only number HMACs: no name to list.
+    final privateNumbers = ref.watch(privateNumberCountProvider);
+    final privateCount = profile.privateKeys.length;
+    final privateSubtitle = privateCount == 0
+        ? (privateNumbers > 0
+              ? 'Only Unsaved people you marked Private. Their calls never enter Memory.'
+              : 'None chosen. Calls with people you add never enter Memory.')
+        : '$privateCount Saved ${privateCount == 1 ? 'contact' : 'contacts'}'
+              '${privateNumbers > 0 ? ', plus any Unsaved people you marked Private' : ''}. '
+              'Their calls never enter Memory.';
+    final aboutYou = profile.name.isEmpty && profile.business.isEmpty
+        ? 'Add your name, business and product names, so summaries get them right'
+        : [
+            if (profile.name.isNotEmpty) profile.name,
+            if (profile.business.isNotEmpty) profile.business,
+            profile.language,
+            if (profile.terms.isNotEmpty)
+              '${profile.terms.length} business ${profile.terms.length == 1 ? 'term' : 'terms'}',
+          ].join(' · ');
 
     Widget section(String title, List<Widget> tiles) => Padding(
       padding: const EdgeInsets.only(bottom: 20),
@@ -63,39 +83,32 @@ class SettingsScreen extends ConsumerWidget {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
         children: [
-          section('Call protection', [
-            SwitchListTile(
-              key: const Key('protectionSwitch'),
-              value: running,
-              secondary: Icon(
-                running ? Icons.shield : Icons.shield_outlined,
-                color: running ? Palette.paper : Palette.grey500,
-              ),
-              title: const Text('Call protection'),
-              subtitle: Text(running ? 'On. Trust checks run on calls.' : 'Off. Calls are not checked.'),
-              onChanged: (v) async {
-                var ok = true;
-                try {
-                  if (v) {
-                    ok = await api.startProtection();
-                  } else {
-                    await api.stopProtection();
-                  }
-                } on Object {
-                  ok = false;
-                }
-                ref.invalidate(protectionRunningProvider);
-                if (!ok && context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                        "Call protection didn't start. Allow the Microphone in Permissions, then try again.",
-                      ),
+          // Who the summaries are about: name, business, language, terms (SPEC story 2).
+          Padding(
+            padding: const EdgeInsets.only(bottom: 20),
+            child: Card(
+              child: ListTile(
+                key: const Key('aboutYouTile'),
+                leading: const Icon(Icons.person_outline),
+                title: const Text('About you'),
+                subtitle: Text(aboutYou),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _sheet(
+                  context,
+                  Builder(
+                    builder: (ctx) => AboutYouEditor(
+                      onSaved: () {
+                        Navigator.pop(ctx);
+                        if (context.mounted) _saved(context, 'About you saved');
+                      },
                     ),
-                  );
-                }
-              },
+                  ),
+                ),
+              ),
             ),
+          ),
+          section('Call protection', [
+            _ProtectionTile(running: running, recordingOptIn: profile.recordingOptIn),
             ListTile(
               leading: const Icon(Icons.checklist),
               title: const Text('Permissions'),
@@ -117,23 +130,24 @@ class SettingsScreen extends ConsumerWidget {
             ListTile(
               leading: const Icon(Icons.shield_outlined),
               title: const Text('Private people'),
-              subtitle: Text(
-                profile.privateKeys.isEmpty
-                    ? 'None chosen. Calls with people you add never enter Memory.'
-                    : '${profile.privateKeys.length} ${profile.privateKeys.length == 1 ? 'person' : 'people'}. Their calls never enter Memory.',
-              ),
+              subtitle: Text(privateSubtitle),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => _sheet(
                 context,
                 PrivatePeoplePicker(
-                  builder: (ctx, list, save) => _SheetBody(
+                  builder: (ctx, list, save, canSave) => _SheetBody(
                     title: 'Private people',
+                    // Off until the contacts are listed: saving an unseen
+                    // list would clear the Private people already chosen.
                     action: TextButton(
-                      onPressed: () async {
-                        if (!await save()) return;
-                        if (ctx.mounted) Navigator.pop(ctx);
-                        if (context.mounted) _saved(context, 'Private people saved');
-                      },
+                      key: const Key('privateSave'),
+                      onPressed: canSave
+                          ? () async {
+                              if (!await save()) return;
+                              if (ctx.mounted) Navigator.pop(ctx);
+                              if (context.mounted) _saved(context, 'Private people saved');
+                            }
+                          : null,
                       child: const Text('Save'),
                     ),
                     child: list,
@@ -173,16 +187,31 @@ class SettingsScreen extends ConsumerWidget {
                           : null,
                       child: const Text('Save'),
                     ),
-                    footer: profile.emergencyName == null
-                        ? null
-                        : TextButton(
-                            onPressed: () async {
-                              await ref.read(profileProvider.notifier).setEmergencyContact(null, null);
-                              if (ctx.mounted) Navigator.pop(ctx);
-                            },
-                            child: const Text('Remove Emergency contact'),
+                    // Above the list, so it is not buried under every contact.
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (profile.emergencyName != null) ...[
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              key: const Key('removeEmergencyContact'),
+                              style: TextButton.styleFrom(foregroundColor: Palette.red500),
+                              onPressed: () async {
+                                final notifier = ref.read(profileProvider.notifier);
+                                await notifier.setEmergencyContact(null, null);
+                                if (ctx.mounted) Navigator.pop(ctx);
+                                if (context.mounted) _saved(context, 'Emergency contact removed');
+                              },
+                              icon: const Icon(Icons.remove_circle_outline, size: 18),
+                              label: const Text('Remove Emergency contact'),
+                            ),
                           ),
-                    child: list,
+                          const SizedBox(height: Space.sm),
+                        ],
+                        list,
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -198,13 +227,42 @@ class SettingsScreen extends ConsumerWidget {
               onChanged: (v) => ref.read(profileProvider.notifier).setRecordingOptIn(v),
             ),
             ListTile(
+              key: const Key('recordingFolderTile'),
               leading: const Icon(Icons.folder_open_outlined),
               title: const Text('Recording folder'),
-              subtitle: Text(profile.recordingFolder == null ? 'Found automatically' : 'Folder chosen'),
-              trailing: const Icon(Icons.chevron_right),
+              subtitle: Text(
+                profile.recordingFolder == null
+                    ? 'Found automatically'
+                    : recordingFolderLabel(profile.recordingFolder!),
+              ),
+              trailing: profile.recordingFolder == null
+                  ? const Icon(Icons.chevron_right)
+                  : TextButton(
+                      key: const Key('resetRecordingFolder'),
+                      onPressed: () async {
+                        final notifier = ref.read(profileProvider.notifier);
+                        await api.clearRecordingsFolder();
+                        await notifier.setRecordingFolder(null);
+                        if (context.mounted) _saved(context, 'Recordings are found automatically again');
+                      },
+                      child: Semantics(
+                        label: 'Reset recording folder',
+                        excludeSemantics: true,
+                        child: const Text('Reset'),
+                      ),
+                    ),
               onTap: () async {
-                final uri = await api.pickRecordingsFolder();
-                if (uri != null) await ref.read(profileProvider.notifier).setRecordingFolder(uri);
+                final notifier = ref.read(profileProvider.notifier);
+                final String? uri;
+                try {
+                  uri = await api.pickRecordingsFolder();
+                } on RecordingFolderUnreadable {
+                  if (context.mounted) _saved(context, unreadableFolderText);
+                  return;
+                } on Object {
+                  return;
+                }
+                if (uri != null) await notifier.setRecordingFolder(uri);
               },
             ),
           ]),
@@ -214,7 +272,7 @@ class SettingsScreen extends ConsumerWidget {
               value: profile.pitchMode,
               title: const Text('Pitch mode'),
               subtitle: const Text(
-                'Shows the part of your pitch Notes that fits what the caller says. The call goes to Sarvam for live text while it lasts.',
+                'Shows the part of your pitch Notes that fits what they say. Call audio goes to Sarvam for live text while the call lasts.',
               ),
               onChanged: (v) => ref.read(profileProvider.notifier).setPitchMode(v),
             ),
@@ -236,7 +294,7 @@ class SettingsScreen extends ConsumerWidget {
             ),
             ListTile(
               leading: const Icon(Icons.storage_outlined),
-              title: Text('${calls.length} calls in Memory'),
+              title: Text('${calls.length} ${calls.length == 1 ? 'call' : 'calls'} in Memory'),
               subtitle: Text(
                 '$withAudio with audio · $pinned pinned',
                 style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
@@ -259,7 +317,8 @@ class SettingsScreen extends ConsumerWidget {
               },
             ),
             const _AskHistoryTile(),
-            const _LockedAudioTile(),
+            // Only when there is something locked, so no divider is left hanging.
+            if (lockedAudio.isNotEmpty) const _LockedAudioTile(),
           ]),
           section('On-phone AI', [
             ListTile(
@@ -280,6 +339,79 @@ class SettingsScreen extends ConsumerWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// The Call protection switch. The choice is kept by the Guard (`guard.wanted`):
+/// turned off, the app does not turn it back on when it opens again.
+class _ProtectionTile extends ConsumerStatefulWidget {
+  const _ProtectionTile({required this.running, required this.recordingOptIn});
+  final bool running;
+  final bool recordingOptIn;
+
+  @override
+  ConsumerState<_ProtectionTile> createState() => _ProtectionTileState();
+}
+
+class _ProtectionTileState extends ConsumerState<_ProtectionTile> {
+  /// While the service starts or stops; the switch takes no second tap.
+  bool _busy = false;
+
+  Future<void> _set(bool on) async {
+    final api = ref.read(platformApiProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _busy = true);
+    var ok = true;
+    try {
+      if (on) {
+        ok = await api.startProtection();
+      } else {
+        await api.stopProtection();
+      }
+    } on Object {
+      ok = false;
+    }
+    if (!mounted) return;
+    setState(() => _busy = false);
+    ref.invalidate(protectionRunningProvider);
+    // Turning it on needs no note: the switch and its line say it.
+    if (on && ok) return;
+    messenger.showSnackBar(
+      SnackBar(
+        key: const Key('protectionSnack'),
+        duration: const Duration(seconds: 4),
+        content: Text(switch ((on, ok)) {
+          (true, true) => '',
+          (true, false) => "Call protection didn't start. Allow the Microphone in Permissions, then try again.",
+          (false, true) => 'Call protection is off. It stays off until you turn it on here.',
+          (false, false) => "Couldn't turn off call protection. Try again.",
+        }),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final running = widget.running;
+    return SwitchListTile(
+      key: const Key('protectionSwitch'),
+      value: running,
+      secondary: _busy
+          ? const SizedBox.square(
+              dimension: 24,
+              child: Padding(padding: EdgeInsets.all(3), child: CircularProgressIndicator(strokeWidth: 2)),
+            )
+          : Icon(running ? Icons.shield : Icons.shield_outlined, color: running ? Palette.paper : Palette.grey500),
+      title: const Text('Call protection'),
+      subtitle: Text(
+        !running
+            ? 'Off. Calls are not checked.'
+            : widget.recordingOptIn
+            ? 'On. Trust checks run on calls.'
+            : 'On, but call audio is off, so voices are not checked. Turn on Use call audio below.',
+      ),
+      onChanged: _busy ? null : _set,
     );
   }
 }
@@ -323,10 +455,11 @@ class _LockedAudioTile extends ConsumerWidget {
         ],
       ),
     );
-    if (ok != true) return;
+    if (ok != true || !context.mounted) return;
     final removed = await ref.read(lockedAudioProvider)?.deleteAll() ?? 0;
+    if (!context.mounted) return;
     ref.invalidate(lockedAudioFilesProvider);
-    if (context.mounted) _saved(context, removed == 1 ? 'Deleted 1 locked recording' : 'Deleted $removed locked recordings');
+    _saved(context, removed == 1 ? 'Deleted 1 locked recording' : 'Deleted $removed locked recordings');
   }
 }
 
@@ -368,7 +501,7 @@ class _AskHistoryTile extends ConsumerWidget {
         ],
       ),
     );
-    if (ok != true) return;
+    if (ok != true || !context.mounted) return;
     // Each store on its own, so one that cannot be read does not keep the
     // other's questions.
     try {
@@ -398,13 +531,12 @@ class _AskHistoryTile extends ConsumerWidget {
 void _saved(BuildContext context, String text) =>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 3)));
 
-/// Title row, a scrolling body and an optional footer, for bottom sheets.
+/// Title row and a scrolling body, for bottom sheets.
 class _SheetBody extends StatelessWidget {
-  const _SheetBody({required this.title, required this.child, this.action, this.footer});
+  const _SheetBody({required this.title, required this.child, this.action});
   final String title;
   final Widget child;
   final Widget? action;
-  final Widget? footer;
 
   @override
   Widget build(BuildContext context) {
@@ -421,7 +553,6 @@ class _SheetBody extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         child,
-        ?footer,
       ],
     );
   }

@@ -327,7 +327,7 @@ void main() {
     final contact = SavedContactInfo(lookupKey: 'lk-test', displayName: 'Someone', numbersE164: [e164]);
     final profile = c.read(profileProvider.notifier);
     expect(profile.newlyPrivatePeople(['lk-test'], contacts: [contact]), [personId]);
-    expect(await profile.setPrivateKeys(['lk-test'], contacts: [contact]), 1);
+    expect(await profile.setPrivateKeys(['lk-test'], contacts: [contact]), [personId]);
     expect(calls(), 0);
     expect(real.db.select('SELECT 1 FROM person WHERE id = ?', [personId]), isEmpty);
     // Saving the same list again erases nothing more.
