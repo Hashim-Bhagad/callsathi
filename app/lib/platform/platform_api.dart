@@ -13,6 +13,10 @@ import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart' show SkipPickResult;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../guard/guard_protocol.dart' show ReplayOutcome;
+
+export '../guard/guard_protocol.dart' show ReplayOutcome, replayReplyWait;
+
 /// One row of the onboarding / settings permissions checklist (user story 4).
 enum PermissionItem {
   phone('Phone and call log', 'See who is calling and fill gaps in Memory'),
@@ -222,7 +226,9 @@ abstract interface class PlatformApi {
   Future<bool> openWhatsApp({required String e164, required String text});
   Future<bool> openSms({required String e164, required String text});
   Future<bool> dial(String e164);
-  Future<void> shareFile(String path, {String? text});
+
+  /// A [proofClip] gets a neutral file name before the receiver sees it.
+  Future<void> shareFile(String path, {String? text, bool proofClip = false});
 
   /// Opens the folder where the dialer keeps its own recordings (deletion notice).
   Future<void> openDialerRecordingsFolder();
@@ -257,8 +263,9 @@ abstract interface class PlatformApi {
   /// Debug: picks a WAV and asks the Guard to replay it as a call.
   Future<String?> pickReplayWav();
 
-  /// Sends `{type: replay, path}` to the Guard. False if the Guard is not running.
-  Future<bool> replayCall(String wavPath);
+  /// Checks the WAV, sends `{type: replay, path, replayId}` to the Guard and
+  /// waits for its `replayResult`.
+  Future<ReplayOutcome> replayCall(String wavPath);
 
   /// One event each time the Guard wrote to Memory (`memoryChanged`). The
   /// app re-reads its providers on each event.
@@ -472,10 +479,15 @@ class FakePlatformApi implements PlatformApi {
   }
 
   /// Paths passed to [shareFile], oldest first.
-  final List<String> sharedFiles = [];
+  List<String> get sharedFiles => [for (final share in shares) share.path];
+
+  /// Every [shareFile] call, oldest first.
+  final List<({String path, String? text, bool proofClip})> shares = [];
 
   @override
-  Future<void> shareFile(String path, {String? text}) async => sharedFiles.add(path);
+  Future<void> shareFile(String path, {String? text, bool proofClip = false}) async {
+    shares.add((path: path, text: text, proofClip: proofClip));
+  }
 
   /// Times [openDialerRecordingsFolder] was called.
   int dialerFolderOpens = 0;
@@ -530,10 +542,13 @@ class FakePlatformApi implements PlatformApi {
 
   final List<String> replays = [];
 
+  /// What [replayCall] answers.
+  ReplayOutcome replayOutcome = ReplayOutcome.started;
+
   @override
-  Future<bool> replayCall(String wavPath) async {
+  Future<ReplayOutcome> replayCall(String wavPath) async {
     replays.add(wavPath);
-    return true;
+    return replayOutcome;
   }
 
   /// Tests add to this to simulate the Guard writing to Memory.

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:callsathi/guard/guard_brain.dart';
 import 'package:callsathi/guard/guard_protocol.dart';
@@ -139,6 +140,31 @@ class _Rig {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('Feat L6: only a matching replay reply counts and a timeout drops the listener', () async {
+    final replies = StreamController<Map<String, Object?>>.broadcast(sync: true);
+    final result = requestReplay('/demo.wav', messages: replies.stream, send: (message) {
+      expect(message[GuardMsg.replayPath], '/demo.wav');
+      expect(message[GuardMsg.replayId], isNotNull);
+      replies.add({
+        GuardMsg.type: GuardMsg.replayResult,
+        GuardMsg.replayId: 'earlier',
+        GuardMsg.replayOutcome: 'started',
+      });
+      replies.add({
+        GuardMsg.type: GuardMsg.replayResult,
+        GuardMsg.replayId: message[GuardMsg.replayId],
+        GuardMsg.replayOutcome: 'busy',
+      });
+    });
+    expect(await result, ReplayOutcome.busy);
+    expect(replies.hasListener, isFalse);
+
+    final missing = requestReplay('/lost.wav', messages: replies.stream, send: (_) {}, timeout: Duration.zero);
+    expect(await missing, ReplayOutcome.noReply);
+    expect(replies.hasListener, isFalse);
+    await replies.close();
+  });
+
   late _Rig h;
   group('Guard wiring', () {
     setUp(() async {
@@ -376,6 +402,48 @@ void main() {
       expect(h.mic.streams, isEmpty);
       expect(h.sms.sent, isEmpty);
       expect(h.db.db.select('SELECT id FROM call'), isEmpty);
+    });
+
+    test('Feat L6: every replay request gets a reply that says what the Guard did', () async {
+      final dir = await Directory.systemTemp.createTemp('guard-replay-reply');
+      addTearDown(() => dir.delete(recursive: true));
+      Map<String, Object?> replyTo(String id) =>
+          h.messages.lastWhere((m) => m[GuardMsg.type] == GuardMsg.replayResult && m[GuardMsg.replayId] == id);
+      Future<String> replay(String path, String id) async {
+        await h.guard.onAppMessage({GuardMsg.type: GuardMsg.replay, GuardMsg.replayPath: path, GuardMsg.replayId: id});
+        await h.flush();
+        return replyTo(id)[GuardMsg.replayOutcome]! as String;
+      }
+
+      // 44.1 kHz stereo: the brain cannot play it.
+      final stereo = File('${dir.path}/stereo.wav');
+      final header = IoCaptureFiles.wavHeader(6400);
+      ByteData.sublistView(header)
+        ..setUint16(22, 2, Endian.little)
+        ..setUint32(24, 44100, Endian.little);
+      await stereo.writeAsBytes([...header, ...Uint8List(6400)]);
+      expect(await replay(stereo.path, 'a'), ReplayOutcome.badFormat.name);
+      expect(h.overlay.shows, isEmpty);
+
+      expect(await replay('${dir.path}/gone.wav', 'b'), ReplayOutcome.unreadable.name);
+
+      final wav = File('${dir.path}/sample.wav');
+      await wav.writeAsBytes([...IoCaptureFiles.wavHeader(6400), ...Uint8List(6400)]);
+      expect(await replay(wav.path, 'c'), ReplayOutcome.started.name);
+      expect(h.overlay.shows.single.replay, isTrue);
+      // A second replay while the first plays is dropped, and says so.
+      expect(await replay(wav.path, 'd'), ReplayOutcome.busy.name);
+      expect(h.messages.where((m) => m[GuardMsg.type] == GuardMsg.replayResult), hasLength(4));
+    });
+
+    test('Feat L6: a replay during a real call replies busy', () async {
+      h.ring();
+      h.off();
+      await h.flush();
+      await h.guard.onAppMessage({GuardMsg.type: GuardMsg.replay, GuardMsg.replayPath: '/x.wav', GuardMsg.replayId: 'e'});
+      final reply = h.messages.lastWhere((m) => m[GuardMsg.type] == GuardMsg.replayResult);
+      expect(reply[GuardMsg.replayId], 'e');
+      expect(reply[GuardMsg.replayOutcome], ReplayOutcome.busy.name);
     });
   });
 

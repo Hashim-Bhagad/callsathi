@@ -138,14 +138,32 @@ TrustPolicy _policy(MemoryDatabase db) {
   var policy = TrustPolicy.seed;
   try {
     policy = TrustPolicy.decode(db.getMeta(TrustPolicy.metaKey));
-    for (final entry in MemoryRepo(db).policyOverrides().entries) {
-      final thresholds = ModelThresholds.fromJson((entry.value as Map).cast<String, Object?>());
-      policy = policy.withModel(entry.key, thresholds);
-    }
   } on FormatException {
-    // Keep the last valid policy when a Debug override is out of range.
+    // A bad stored policy: the seeds, and the Debug overrides still apply.
   } on TypeError {
-    // Ignore malformed Debug settings.
+    // The same.
+  }
+  final Map<String, Object?> overrides;
+  try {
+    overrides = MemoryRepo(db).policyOverrides();
+  } on FormatException {
+    return policy;
+  } on TypeError {
+    return policy;
+  }
+  // Ignore a malformed or out-of-range pair without dropping later models.
+  for (final entry in overrides.entries) {
+    if (entry.value case {'t_lo': num lo, 't_hi': num hi} when lo.isFinite && hi.isFinite) {
+      try {
+        policy = policy.withModel(entry.key, ModelThresholds.fromJson({
+          't_lo': lo,
+          't_hi': hi,
+          'c': policy.forModel(entry.key).offset,
+        }));
+      } on FormatException {
+        // An old override at 0 or 1: keep this model's fitted policy.
+      }
+    }
   }
   return policy;
 }

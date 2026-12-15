@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:add_2_calendar/add_2_calendar.dart';
 import 'package:android_intent_plus/android_intent.dart';
 import 'package:app_settings/app_settings.dart';
+import 'package:callsathi_core/brain.dart' show replayPcm;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:file_picker/file_picker.dart';
@@ -440,7 +442,7 @@ class AndroidPlatformApi implements PlatformApi {
   Future<bool> dial(String e164) => _launch(Uri(scheme: 'tel', path: e164));
 
   @override
-  Future<void> shareFile(String path, {String? text}) async {
+  Future<void> shareFile(String path, {String? text, bool proofClip = false}) async {
     final vault = AudioVault.device;
     await vault.withPlaintext(path, (plain) async {
       try {
@@ -448,7 +450,7 @@ class AndroidPlatformApi implements PlatformApi {
       } finally {
         await vault.expireShare(plain);
       }
-    });
+    }, forClipShare: proofClip);
   }
 
   Future<bool> _launch(Uri uri) async {
@@ -515,10 +517,25 @@ class AndroidPlatformApi implements PlatformApi {
   }
 
   @override
-  Future<bool> replayCall(String wavPath) async {
-    final sent = await GuardService.replay(wavPath);
-    if (!sent) await AudioVault.device.releaseImport(wavPath);
-    return sent;
+  Future<ReplayOutcome> replayCall(String wavPath) async {
+    ReplayOutcome? outcome;
+    try {
+      // Use the brain's parser before sending, even if protection is off.
+      replayPcm(await File(wavPath).readAsBytes());
+      outcome = await GuardService.replay(wavPath);
+      return outcome;
+    } on FormatException {
+      return ReplayOutcome.badFormat;
+    } on FileSystemException {
+      return ReplayOutcome.unreadable;
+    } on PlatformException {
+      return ReplayOutcome.failed;
+    } finally {
+      // A dropped message has no Guard to clean up the picker copy.
+      if (outcome == null || outcome == ReplayOutcome.notRunning || outcome == ReplayOutcome.noReply) {
+        await AudioVault.device.releaseImport(wavPath);
+      }
+    }
   }
 
   @override

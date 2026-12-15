@@ -8,5 +8,5 @@ export 'src/brain/session.dart' show BrainPhase;
 export 'src/brain/capture_files.dart' show IoCaptureFiles;
 export 'src/ingest/live_draft.dart' show LiveDraftSummarizer;
 export 'src/brain/ports.dart';
-export 'src/brain/replay.dart' show ReplaySandbox, ReplaySmsGateway;
+export 'src/brain/replay.dart' show ReplaySandbox, ReplaySmsGateway, replayPcm;
 export 'src/trust/otp_shield.dart' show SmsSignal;

@@ -1468,9 +1468,12 @@ class _ProofClips extends ConsumerWidget {
                               : () async {
                                   final actions = ref.read(memoryActionsProvider);
                                   try {
+                                    final name = MemoryRepo.shownName(detail.call.person);
+                                    final label = citationLabel(name, detail.call.startedAt, clip.tStartMs);
                                     await ref.read(platformApiProvider).shareFile(
                                       clip.filePath!,
-                                      text: '"${clip.quote}" (${citationLabel(detail.call.person.name, detail.call.startedAt, clip.tStartMs)})',
+                                      text: '"${clip.quote}" ($label)',
+                                      proofClip: true,
                                     );
                                     actions.run((r) => r.markProofClipShared(clip.id));
                                   } on Object {

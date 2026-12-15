@@ -290,14 +290,14 @@ class GuardBrain implements CaptureControl {
           final path = msg[GuardMsg.replayPath];
           if (path is! String || path.isEmpty) return;
           try {
-            if (_brain.phase != BrainPhase.idle) return;
-            final revision = _phoneRevision;
-            await _reload();
-            if (_disposed || revision != _phoneRevision) return;
-            final wav = await File(path).readAsBytes();
-            if (_disposed || revision != _phoneRevision || _brain.phase != BrainPhase.idle) return;
-            // Fictional NANP 555 number. ReplaySandbox owns its own DB and SMS.
-            _brain.replayWav(wav, e164: '+12025550100');
+            final outcome = await _startReplay(path);
+            if (!_disposed) {
+              sendToApp({
+                GuardMsg.type: GuardMsg.replayResult,
+                GuardMsg.replayId: msg[GuardMsg.replayId],
+                GuardMsg.replayOutcome: outcome.name,
+              });
+            }
           } finally {
             await AudioVault.device.releaseImport(path);
           }
@@ -306,6 +306,28 @@ class GuardBrain implements CaptureControl {
       }
     } catch (_) {
       log.log('Guard', LogLevel.warn, 'Guard request unavailable');
+    }
+  }
+
+  Future<ReplayOutcome> _startReplay(String path) async {
+    final revision = _phoneRevision;
+    bool busy() => _disposed || revision != _phoneRevision || _brain.phase != BrainPhase.idle;
+    if (busy()) return ReplayOutcome.busy;
+    try {
+      await _reload();
+      if (busy()) return ReplayOutcome.busy;
+      final wav = await File(path).readAsBytes();
+      if (busy()) return ReplayOutcome.busy;
+      // Fictional NANP 555 number. ReplaySandbox owns its own DB and SMS.
+      _brain.replayWav(wav, e164: '+12025550100');
+      return _brain.token == null ? ReplayOutcome.failed : ReplayOutcome.started;
+    } on FileSystemException {
+      return ReplayOutcome.unreadable;
+    } on FormatException {
+      return ReplayOutcome.badFormat;
+    } on Object catch (e) {
+      log.log('Guard', LogLevel.warn, 'Replay failed: ${e.runtimeType}');
+      return ReplayOutcome.failed;
     }
   }
 

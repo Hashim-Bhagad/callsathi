@@ -357,6 +357,33 @@ void main() {
     expect(cache.listSync(), isEmpty);
   });
 
+  test('Feat L5: a shared clip uses a neutral name and erase removes both copies across engines', () async {
+    final path = await save(bytes(12), name: 'proof_12_7_1734000000000000.m4a');
+    final other = AudioVault(key: () async => bytes(32), directory: () async => audio, cache: () async => cache);
+    await vault.withPlaintext(path, (plain) async {
+      final file = File(plain);
+      final name = file.uri.pathSegments.last;
+      expect(name, matches(r'^CallSathi clip [A-Za-z0-9_-]{12}\.m4a$'));
+      expect(await file.readAsBytes(), bytes(12));
+      final folder = await Directory('${cache.path}/share_plus').create();
+      final copy = await file.copy('${folder.path}/$name');
+      await other.delete(path);
+      expect(await copy.exists(), isFalse);
+      expect(await file.exists(), isFalse);
+    }, forClipShare: true);
+  });
+
+  test('Feat L5: sharing a legacy clip leaves its original untouched and cleans up on failure', () async {
+    final legacy = await File('${audio.path}/proof_12_7.wav').writeAsBytes(bytes(10));
+    await expectLater(vault.withPlaintext<void>(legacy.path, (plain) async {
+      expect(File(plain).uri.pathSegments.last, matches(r'^CallSathi clip [A-Za-z0-9_-]{12}\.wav$'));
+      expect(await File(plain).readAsBytes(), bytes(10));
+      throw StateError('Share failed');
+    }, forClipShare: true), throwsStateError);
+    expect(await legacy.readAsBytes(), bytes(10));
+    expect(cache.listSync(), isEmpty);
+  });
+
   test('erase removes call, clip, pending capture and share copy, never dialer files', () async {
     final db = MemoryDatabase.inMemory();
     addTearDown(db.close);
