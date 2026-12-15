@@ -28,6 +28,7 @@ class AskExchange {
     required this.atMs,
     this.personId,
     this.fingerprints = const {},
+    this.evidencePeople = const {},
   });
 
   final String question;
@@ -46,6 +47,10 @@ class AskExchange {
   /// delete or a reprocess; a changed or missing fingerprint means the id
   /// may now name different evidence, so the exchange is dropped.
   final Map<String, String> fingerprints;
+
+  /// Every Person the answer was built from ([AskAnswer.evidencePeople]),
+  /// cited or not. The exchange is dropped when any of them is gone.
+  final Set<int> evidencePeople;
 }
 
 /// What an id points to now: `p:ID` / `n:ID` -> fingerprint, for the ids
@@ -85,12 +90,14 @@ class AskConversation {
 
   /// Replaces the exchanges with [exchanges] (oldest first), e.g. rebuilt
   /// from stored turns after a restart. Keeps the newest `maxExchanges * 2`.
+  /// The session stays unbound when its last question was about everyone
+  /// after an earlier one about a Person.
   void restore(Iterable<AskExchange> exchanges) {
-    _unbound = false;
     _exchanges
       ..clear()
       ..addAll(exchanges);
     if (_exchanges.length > maxExchanges * 2) _exchanges.removeRange(0, _exchanges.length - maxExchanges * 2);
+    _unbound = _exchanges.isNotEmpty && _exchanges.last.personId == null && _exchanges.any((e) => e.personId != null);
   }
 
   /// Drops everything when the last exchange is older than [idleReset].
@@ -134,21 +141,26 @@ class AskConversation {
 
   /// Passage and Note section ids the earlier answers cited (and the guard
   /// therefore accepts again in a follow-up).
-  ({Set<int> passages, Set<int> notes}) carriedIds(int nowMs) {
+  /// Also the Persons those answers were about or built from ([people]),
+  /// so a follow-up's result is found when one of them is erased.
+  ({Set<int> passages, Set<int> notes, Set<int> people}) carriedIds(int nowMs) {
     expireAt(nowMs);
-    final p = <int>{}, n = <int>{};
+    final p = <int>{}, n = <int>{}, people = <int>{};
     for (final e in _exchanges.reversed.take(maxExchanges)) {
       p.addAll(e.passageIds);
       n.addAll(e.noteSectionIds);
+      people.addAll(e.evidencePeople);
+      if (e.personId != null) people.add(e.personId!);
     }
-    return (passages: p, notes: n);
+    return (passages: p, notes: n, people: people);
   }
 
   /// Drops every exchange that cites a Passage or Note section that no longer
   /// exists or whose id now names different evidence (ids can be reused
-  /// after a delete or reprocess), or that was about a Person who no longer
-  /// exists. A Person deleted or marked Private loses their rows, so nothing
-  /// they said goes back to the model in a later follow-up.
+  /// after a delete or reprocess), or that was about or built from a Person
+  /// who no longer exists ([AskExchange.evidencePeople]). A Person deleted or
+  /// marked Private loses their rows, so nothing they said goes back to the
+  /// model in a later follow-up.
   void prune({required LiveFingerprints live, required Set<int> Function(Set<int> ids) livePeople}) {
     if (_exchanges.isEmpty) return;
     final p = <int>{}, n = <int>{}, people = <int>{};
@@ -156,6 +168,7 @@ class AskConversation {
       p.addAll(e.passageIds);
       n.addAll(e.noteSectionIds);
       if (e.personId != null) people.add(e.personId!);
+      people.addAll(e.evidencePeople);
     }
     final now = p.isEmpty && n.isEmpty ? const <String, String>{} : live(passages: p, notes: n);
     final lpe = people.isEmpty ? const <int>{} : livePeople(people);
@@ -165,7 +178,8 @@ class AskConversation {
         if (current == null) return true;
         if (e.fingerprints[key] != current) return true;
       }
-      return e.personId != null && !lpe.contains(e.personId);
+      if (e.personId != null && !lpe.contains(e.personId)) return true;
+      return !lpe.containsAll(e.evidencePeople);
     }
 
     _exchanges.removeWhere(stale);
@@ -186,6 +200,7 @@ class AskConversation {
       atMs: atMs,
       personId: personId,
       fingerprints: m.fingerprints,
+      evidencePeople: answer.evidencePeople.toSet(),
     ));
     if (_exchanges.length > maxExchanges * 2) _exchanges.removeRange(0, _exchanges.length - maxExchanges * 2);
   }

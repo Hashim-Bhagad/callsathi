@@ -143,7 +143,7 @@ void main() {
       final row = m.db.select('SELECT status, error_code, answer_text FROM ask_turn').single;
       expect([row['status'], row['error_code'], row['answer_text']], ['error', 'memory', null]);
       expect(h.updateAnswer(id!, const AskTurnAnswer(status: AskTurnStatus.noAnswer, answerText: 'x'), personId: null, isSample: false),
-          isTrue);
+          AskUpdate.updated);
       expect(h.conversation('c').single.answer.status, AskTurnStatus.noAnswer);
       expect(h.count(), 1);
     });
@@ -375,7 +375,7 @@ void main() {
       history.delete(id);
       expect(
           history.updateAnswer(id, const AskTurnAnswer(status: AskTurnStatus.noAnswer, answerText: 'y'), personId: null, isSample: false),
-          isFalse);
+          AskUpdate.missing);
       expect(history.count(), 0);
     });
 
@@ -488,12 +488,12 @@ void main() {
       final id = history.add(answered("I couldn't find that.", const [], personId: d.ramesh))!;
       expect(
           history.updateAnswer(id, const AskTurnAnswer(status: AskTurnStatus.noAnswer, answerText: 'y'), personId: null, isSample: false),
-          isTrue);
+          AskUpdate.updated);
       expect(history.conversation('c').single.personId, isNull);
       expect(
           history.updateAnswer(id, const AskTurnAnswer(status: AskTurnStatus.noAnswer, answerText: 'z'),
               personId: d.dakiya, isSample: false),
-          isTrue);
+          AskUpdate.updated);
       expect(history.conversation('c').single.personId, d.dakiya);
     });
 
@@ -645,7 +645,7 @@ void main() {
       expect(history.add(t, startedAt: before), isNull);
       final id = history.add(t, startedAt: history.eraseEpoch())!;
       expect(
-          history.updateAnswer(id, t.answer, personId: null, isSample: false, startedAt: before), isFalse);
+          history.updateAnswer(id, t.answer, personId: null, isSample: false, startedAt: before), AskUpdate.refused);
       expect(history.count(), 1, reason: 'the saved row is left as it was');
       h.mdb.db.execute('UPDATE person SET is_sample = 1 WHERE id = ?', [d.dakiya]);
       clearSampleMemory(MemoryStore(h.mdb, gate: PrivateGate.withKey(h.mdb, Uint8List(32))));
@@ -661,7 +661,7 @@ void main() {
       h.mdb.db.execute("INSERT INTO person(id, display_name, updated_at) VALUES (?, 'Asha', 0)", [d.ramesh]);
       expect(history.check(t), AskEvidence.stale);
       expect(history.add(t), isNull);
-      expect(history.updateAnswer(row, t.answer, personId: null, isSample: false), isFalse);
+      expect(history.updateAnswer(row, t.answer, personId: null, isSample: false), AskUpdate.refused);
       final kept = history.conversation('c').single;
       expect(kept.answer.passageIds, [d.pDakiya], reason: 'nothing was written');
       // A card-only answer has no row to go stale: the epoch catches it.
@@ -766,6 +766,223 @@ void main() {
       expect(r.evidencePeople.toSet(), {1, 2});
     });
   });
+
+  // Third review: each test fails without its fix.
+  group('third review fixes', () {
+    late Harness h;
+    late AskHistory history;
+    setUp(() {
+      h = Harness();
+      history = AskHistory(h.mdb);
+    });
+    tearDown(() => h.close());
+
+    PersonLifecycle lifecycle() => PersonLifecycle(
+          store: MemoryStore(h.mdb, gate: PrivateGate.withKey(h.mdb, Uint8List(32))),
+          files: FakeAudioFiles(),
+          vectors: h.index,
+        );
+
+    String textOf(int passageId) =>
+        h.mdb.db.select('SELECT text_original FROM passage WHERE id = ?', [passageId]).single['text_original'] as String;
+
+    /// Round 1 runs [tools]; before round 2 answers [reply], [during] runs.
+    Future<AskAnswer> askWhile(String q, List<Map<String, dynamic>> tools, String reply, Future<void> Function() during,
+        {AskConversation? conversation}) {
+      h.llm.enqueueToolCalls(tools);
+      h.llm.responder = (_) async {
+        await during();
+        return parseChatResponse(FakeLlmClient.textResponse(reply));
+      };
+      return h.service.ask(q, conversation: conversation).answer;
+    }
+
+    test('finding 3: when a cited row is gone, uncited sentences go too', () async {
+      final d = h.demo;
+      final a = await askWhile(
+        'What is owed?',
+        [
+          {'name': 'get_promises', 'args': {'status': 'any'}},
+        ],
+        'Ramesh will deliver 20 boxes [[p:${d.pTileDelivery}]]. Ramesh also offered free loading. '
+            'You owe Sunil 800 rupees [[p:${d.pPlumberPay}]].',
+        () async => lifecycle().markPrivate(d.ramesh),
+      );
+      expect(a.text, isNot(contains('loading')));
+      expect(a.text, isNot(contains('Ramesh')));
+      expect(a.text, contains('Sunil'));
+    });
+
+    test('finding 3: a draft built from a row erased while the agent ran is not offered', () async {
+      final d = h.demo;
+      final a = await askWhile(
+        'Draft messages',
+        [
+          {'name': 'get_promises', 'args': {'status': 'any'}},
+          {'name': 'draft_message', 'args': {'person_id': d.ramesh, 'channel': 'sms', 'body_en': 'Send the tiles', 'passage_ids': [d.pTileDelivery]}},
+          {'name': 'create_task', 'args': {'promise_id': d.promiseUserOwes}},
+        ],
+        'You owe Sunil 800 rupees [[p:${d.pPlumberPay}]].',
+        () async => lifecycle().deletePerson(d.ramesh),
+      );
+      expect(a.outcome, AskOutcome.answered);
+      expect(a.drafts.whereType<MessageDraft>(), isEmpty, reason: 'Ramesh is gone');
+      expect(a.drafts.whereType<TaskDraft>().single.promiseId, d.promiseUserOwes, reason: 'Sunil is still here');
+    });
+
+    test('finding 3: a turn that ran across an erase is not kept as follow-up context', () async {
+      final d = h.demo;
+      final convo = AskConversation();
+      await askWhile(
+        'What is owed?',
+        [
+          {'name': 'get_promises', 'args': {'status': 'any'}},
+        ],
+        'You owe Sunil 800 rupees [[p:${d.pPlumberPay}]].',
+        () async => lifecycle().deletePerson(d.ramesh),
+        conversation: convo,
+      );
+      expect(convo.exchanges, isEmpty);
+    });
+
+    test('finding 3: an exchange built from a Person who is gone is pruned, and carries its Persons', () async {
+      final d = h.demo;
+      final convo = AskConversation()
+        ..record('Ramesh?', AskAnswer(outcome: AskOutcome.notFound, text: 'x', evidencePeople: [d.ramesh]), atMs: h.clock.nowMs());
+      expect(convo.exchanges.single.evidencePeople, {d.ramesh});
+      expect(convo.carriedIds(h.clock.nowMs()).people, {d.ramesh});
+      await lifecycle().deletePerson(d.ramesh);
+      h.llm.enqueueText("I couldn't find that.");
+      await h.service.ask('and the rate?', conversation: convo).answer;
+      expect(convo.exchanges.where((e) => e.question == 'Ramesh?'), isEmpty);
+    });
+
+    test('finding 3: a stored turn restores with its evidence Persons', () {
+      final d = h.demo;
+      final t = AskTurnRecord(
+        conversationId: 'c',
+        question: 'q',
+        createdAt: h.clock.nowMs(),
+        answer: AskTurnAnswer(status: AskTurnStatus.noAnswer, answerText: 'x', evidencePeople: [d.sunil]),
+      );
+      expect(restoreAskConversation(history, [t]).exchanges.single.evidencePeople, {d.sunil});
+    });
+
+    test('finding 5: updateAnswer says why it did not write, and an erase wins over a moved epoch', () {
+      final d = h.demo;
+      AskTurnAnswer cites(int p, {List<int> people = const []}) => AskTurnAnswer(
+            status: AskTurnStatus.answered,
+            answerText: 'x [[p:$p]].',
+            passageIds: [p],
+            evidencePeople: people,
+            fingerprints: {'p:$p': AskHistory.fingerprint(textOf(p))},
+          );
+      final id = history.add(AskTurnRecord(conversationId: 'c', question: 'q', createdAt: 1, answer: cites(d.pDakiya)))!;
+      final before = history.eraseEpoch();
+      h.mdb.db.execute('UPDATE passage SET text_original = ? WHERE id = ?', ['Kal milte hain.', d.pPlumber]);
+      final stale = AskTurnAnswer(
+          status: AskTurnStatus.answered,
+          answerText: 'y [[p:${d.pPlumber}]].',
+          passageIds: [d.pPlumber],
+          fingerprints: {'p:${d.pPlumber}': AskHistory.fingerprint('Sunil: Pipe leak theek kar diya, 800 rupaye.')});
+      expect(history.updateAnswer(id, stale, personId: null, isSample: false), AskUpdate.refused);
+      expect(history.count(), 1, reason: 'a refused update keeps the row');
+      history.forgetPerson(999999); // An erase of nobody still counts.
+      expect(history.updateAnswer(id, cites(d.pDakiya), personId: null, isSample: false, startedAt: before), AskUpdate.refused);
+      h.mdb.db.execute('DELETE FROM person WHERE id = ?', [d.sunil]);
+      expect(history.updateAnswer(id, cites(d.pDakiya, people: [d.sunil]), personId: null, isSample: false, startedAt: before),
+          AskUpdate.erased);
+      expect(history.count(), 0);
+      expect(history.updateAnswer(id, cites(d.pDakiya), personId: null, isSample: false), AskUpdate.missing);
+    });
+
+    test('finding 7: markers after abbreviations, digits after markers, emphasis and ellipses', () {
+      String keep(String s, Set<String> live) => AskHistory.keepLiveClaims(s, citedKeys(s).toSet(), live);
+      expect(keep('Call is at 3 p.m. [[p:1]] Delivery is Friday. Other [[p:2]].', {'p:1'}), 'Call is at 3 p.m.');
+      expect(keep('Call is at 3 p.m. [[p:1]] Price is ₹12,000 [[p:2]].', {'p:2'}), 'Price is ₹12,000.');
+      expect(keep('He cannot come before 3 p.m. [[p:1]] on Friday [[p:2]].', {'p:2'}), '',
+          reason: 'a lowercase word continues the sentence');
+      expect(keep('Total is 10 kg. [[p:1]] Price is fixed [[p:2]].', {'p:2'}), 'Price is fixed.');
+      expect(keep('Delivery is Friday [[p:1]]. 20 boxes are included [[p:2]].', {'p:2'}), '20 boxes are included.');
+      expect(keep('**Friday.** [[p:1]] Next is Monday [[p:2]].', {'p:2'}), 'Next is Monday.');
+      expect(keep('He did not... actually agree [[p:1]]. Other [[p:2]].', {'p:1'}), 'He did not... actually agree.');
+      expect(keep('कीमत तय है [[p:1]] ॥ अगला [[p:2]]॥', {'p:1'}), 'कीमत तय है॥');
+    });
+
+    test('finding 8: History lists and resumes with damaged rows left out in SQL', () {
+      history.add(const AskTurnRecord(
+          conversationId: 'ok', question: 'first', createdAt: 100, answer: AskTurnAnswer(status: AskTurnStatus.noAnswer)));
+      h.mdb.db.execute('PRAGMA ignore_check_constraints = ON');
+      h.mdb.db.execute("INSERT INTO ask_turn(conversation_id, question, created_at, status, steps_json) "
+          "VALUES ('ok', 'damaged first', 50, 'no_answer', '[{\"k\": 123}]')");
+      for (var i = 0; i < 3; i++) {
+        h.mdb.db.execute("INSERT INTO ask_turn(conversation_id, question, created_at, status, unverified_json) "
+            "VALUES ('bad', 'newest', ?, 'no_answer', '[1]')", [200 + i]);
+      }
+      h.mdb.db.execute('PRAGMA ignore_check_constraints = OFF');
+      final list = history.conversations();
+      expect(list.map((c) => (c.id, c.firstQuestion, c.count)), [('ok', 'first', 1)]);
+      expect(history.resumable(nowMs: 300)?.map((t) => t.question), ['first']);
+    });
+
+    test('finding 11: Clear counts as an erase', () {
+      final before = history.eraseEpoch();
+      history.clear();
+      expect(history.eraseEpoch(), before + 1);
+      expect(
+          history.add(const AskTurnRecord(
+                  conversationId: 'c', question: 'q', createdAt: 1, answer: AskTurnAnswer(status: AskTurnStatus.noAnswer)),
+              startedAt: before),
+          isNull);
+    });
+
+    test('finding 12: a row changed between the check and the read leaves only that turn out', () {
+      final d = h.demo;
+      final t = AskTurnRecord(
+        conversationId: 'c',
+        question: 'q',
+        createdAt: h.clock.nowMs(),
+        answer: AskTurnAnswer(
+          status: AskTurnStatus.answered,
+          answerText: 'x [[p:${d.pDakiya}]].',
+          passageIds: [d.pDakiya],
+          fingerprints: {'p:${d.pDakiya}': AskHistory.fingerprint(textOf(d.pDakiya))},
+        ),
+      );
+      expect(restoreAskConversation(_EditedHistory(h.mdb), [t]).exchanges, isEmpty);
+      expect(restoreAskConversation(history, [t]).exchanges, hasLength(1));
+    });
+
+    test('finding 12: a restored session that ended about everyone stays unbound', () {
+      const a = AskAnswer(outcome: AskOutcome.notFound, text: 'x');
+      final c = AskConversation()
+        ..restore([
+          const AskExchange(question: 'q1', answerForModel: 'x', passageIds: {}, noteSectionIds: {}, atMs: 1, personId: 5),
+          const AskExchange(question: 'q2', answerForModel: 'x', passageIds: {}, noteSectionIds: {}, atMs: 2),
+        ]);
+      expect(c.personId, isNull);
+      c.record('q3', a, atMs: 3, personId: 7);
+      expect(c.personId, 7);
+    });
+
+    test('finding 13: a step with a field of the wrong type is damage, erased with any erase', () async {
+      h.mdb.db.execute('PRAGMA ignore_check_constraints = ON');
+      for (final steps in ['[{"k": 123}]', '[{"l": []}]', '[{"ms": "x"}]']) {
+        h.mdb.db.execute("INSERT INTO ask_turn(conversation_id, question, created_at, status, steps_json) "
+            "VALUES ('bad', 'q', 1, 'no_answer', ?)", [steps]);
+      }
+      h.mdb.db.execute('PRAGMA ignore_check_constraints = OFF');
+      history.add(const AskTurnRecord(
+          conversationId: 'ok',
+          question: 'q',
+          createdAt: 2,
+          answer: AskTurnAnswer(
+              status: AskTurnStatus.noAnswer, steps: [AskStepRecord(kind: 'planning', label: 'Reading', elapsedMs: 3)])));
+      await lifecycle().deletePerson(h.demo.sunil);
+      expect(history.count(), 1);
+      expect(history.conversation('ok').single.answer.steps.single.label, 'Reading');
+    });
+  });
 }
 
 /// Memory changes between [check] and [liveText]: the row is gone by the
@@ -776,4 +993,13 @@ class _RacyHistory extends AskHistory {
   AskEvidence check(AskTurnRecord r) => AskEvidence.live;
   @override
   Map<String, String> liveText({Iterable<int> passages = const [], Iterable<int> notes = const []}) => const {};
+}
+
+/// Memory changes between [check] and [liveText]: the row says other words
+/// by the second read.
+class _EditedHistory extends AskHistory {
+  _EditedHistory(super.m);
+  @override
+  Map<String, String> liveText({Iterable<int> passages = const [], Iterable<int> notes = const []}) =>
+      {for (final id in passages) 'p:$id': 'Kal milte hain.'};
 }

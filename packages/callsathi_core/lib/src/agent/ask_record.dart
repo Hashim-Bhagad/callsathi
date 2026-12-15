@@ -98,8 +98,9 @@ AskConversation restoreAskConversation(AskHistory history, List<AskTurnRecord> t
     final n = answered ? a.noteSectionIds.toSet() : <int>{};
     final now = history.liveText(passages: p, notes: n);
     final keys = [for (final id in p) 'p:$id', for (final id in n) 'n:$id'];
-    // A row deleted between the check and this read: leave the turn out.
-    if (keys.any((k) => now[k] == null)) continue;
+    // A row deleted or changed between the check and this read: leave the
+    // turn out.
+    if (keys.any((k) => now[k] == null || AskHistory.fingerprint(now[k]!) != a.fingerprints[k])) continue;
     exchanges.add(AskExchange(
       question: t.question,
       answerForModel: a.answerText ?? '',
@@ -107,6 +108,7 @@ AskConversation restoreAskConversation(AskHistory history, List<AskTurnRecord> t
       noteSectionIds: n,
       atMs: t.createdAt,
       personId: t.personId,
+      evidencePeople: a.evidencePeople.toSet(),
       // The live words, so a later prune compares like with like.
       fingerprints: {for (final k in keys) k: now[k]!},
     ));

@@ -13,7 +13,7 @@ import 'dart:convert';
 
 import '../dto/dtos.dart';
 import '../llm/fireworks.dart';
-import '../memory/ask_history.dart' show evidenceOwners;
+import '../memory/ask_history.dart' show AskHistory, evidenceOwners;
 import '../ports/ports.dart';
 import '../retrieval/call_search.dart';
 import '../retrieval/models.dart';
@@ -160,12 +160,14 @@ class _HardLimit implements Exception {}
 class _Turn {
   _Turn(this.a, this.question, this.personId, this.steps, this.answers, this.done,
       {this.conversation, this.followUp = false})
-      : ctx = TurnContext(question: question, personId: personId) {
+      : ctx = TurnContext(question: question, personId: personId),
+        _epoch = _eraseEpoch(a) {
     if (followUp) {
       final carried = conversation!.carriedIds(a.clock.nowMs());
       ctx.passageIds.addAll(carried.passages);
       ctx.noteSectionIds.addAll(carried.notes);
       // The earlier answers' Persons are evidence of this one too.
+      ctx.personIds.addAll(carried.people);
       try {
         ctx.personIds.addAll(evidenceOwners(a.guard.db, carried.passages, carried.notes));
       } on Object {
@@ -173,6 +175,21 @@ class _Turn {
       }
     }
   }
+
+  /// [AskHistory.eraseEpoch] when the turn started (null: unreadable).
+  final int? _epoch;
+
+  static int? _eraseEpoch(AskAgent a) {
+    try {
+      return AskHistory(a.guard.db).eraseEpoch();
+    } on Object {
+      return null;
+    }
+  }
+
+  /// No Person was deleted or marked Private (and no Sample removed) while
+  /// the turn ran.
+  bool get _noEraseSince => _epoch != null && _eraseEpoch(a) == _epoch;
 
   /// The session this turn is recorded in (null: a one-off question).
   final AskConversation? conversation;
@@ -234,7 +251,8 @@ class _Turn {
     timer.cancel();
     final withSteps = _withSteps(result);
     // Recorded before the answer is delivered, so the next question sees it.
-    conversation?.record(question, withSteps, atMs: a.clock.nowMs(), personId: personId);
+    // Not when someone was erased while it ran: it may have read their rows.
+    if (_noEraseSince) conversation?.record(question, withSteps, atMs: a.clock.nowMs(), personId: personId);
     answers.add(withSteps);
     // close() futures only complete once someone listens; never wait on them.
     unawaited(answers.close());
@@ -317,11 +335,37 @@ class _Turn {
       parts: g.parts,
       citations: g.citations,
       unverifiedNumbers: g.unverifiedNumbers,
-      drafts: List.of(ctx.drafts),
+      drafts: _liveDrafts(),
       sources: sources,
       offline: ctx.offline,
       evidencePeople: _people(),
     );
+  }
+
+  /// This turn's drafts whose Promise, Task, Person and Passages are all
+  /// still in Memory: a draft built from a row erased while the agent ran
+  /// (its Person deleted or marked Private, its call reprocessed) is not
+  /// offered.
+  List<DraftCard> _liveDrafts() {
+    if (ctx.drafts.isEmpty) return const [];
+    final db = a.guard.db.db;
+    bool has(String table, int id) => db.select('SELECT 1 FROM $table WHERE id = ?', [id]).isNotEmpty;
+    try {
+      return [
+        for (final d in ctx.drafts)
+          if (switch (d) {
+            TaskDraft() => has('promise', d.promiseId),
+            EventDraft() => has('task', d.taskId),
+            MessageDraft() => has('person', d.personId) &&
+                db.select('SELECT count(*) AS n FROM passage WHERE id IN (SELECT value FROM json_each(?))',
+                        [jsonEncode(d.passageIds.toSet().toList())]).first['n'] ==
+                    d.passageIds.toSet().length,
+          })
+            d,
+      ];
+    } on Object {
+      return const [];
+    }
   }
 
   /// Every Person this turn's tools returned, plus its source cards'.
@@ -357,7 +401,7 @@ class _Turn {
       outcome: outcome,
       text: text,
       parts: [TextPart(text)],
-      drafts: List.of(ctx.drafts),
+      drafts: _liveDrafts(),
       sources: hits,
       offline: offline || ctx.offline,
       canRetry: retry,
