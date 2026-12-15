@@ -281,12 +281,14 @@ void main() {
       expect(h.stt.polled, ['stt-1', 'stt-1', 'stt-1']);
       expect(h.call(id).ingestState, IngestState.indexed);
 
-      // A new stt_submit for the same Call (e.g. a re-pick) polls the stored job.
+      // A re-pick is new audio: the stored job (the old file's) is cleared
+      // and a new one made, never the old file's transcript polled again.
       h.stt.turns = standardTurns;
       h.llm.enqueueJson(standardDigest());
-      await h.pipeline.pickRecording(id, h.recordings.files.single);
+      expect(await h.pipeline.pickRecording(id, h.recordings.files.single), isTrue);
       await h.runUntilIdle();
-      expect(h.stt.created, ['stt-1']);
+      expect(h.stt.created, ['stt-1', 'stt-2']);
+      expect(h.call(id).sttJobId, 'stt-2');
     });
 
     test('offline: local steps run, remote steps wait as "Queued offline"', () async {
@@ -381,6 +383,9 @@ void main() {
       });
       final pipeline = _pipeline(h, stt: stt);
       h.clock.advance(const Duration(seconds: 5));
+      await pipeline.drain();
+      // A late poll waits minRecordingPollGap before the size check repeats.
+      h.clock.advance(minRecordingPollGap);
       await pipeline.drain();
       expect(stt.started, isEmpty);
       expect(h.store.jobs.owns(replacement), isTrue);

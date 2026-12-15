@@ -35,7 +35,8 @@ Future<List<Override>> platformOverrides() async {
   // race to create them.
   final hadAudioKey = await secrets.hasAudioKey();
   await secrets.ensureKeys();
-  final locked = LockedAudio(await SharedPreferences.getInstance(), AudioVault.device);
+  MemoryDatabase? db;
+  final locked = LockedAudio(await SharedPreferences.getInstance(), AudioVault.device, memory: () => db);
   if (!hadAudioKey) {
     // Sealed files with no key: the phone lost it, and they can never be
     // opened again. The new key keeps new recordings working; Settings
@@ -60,12 +61,16 @@ Future<List<Override>> platformOverrides() async {
   // (e.g. cipher missing or incompatible FTS5 file), the screens keep the
   // in-memory default and the labelled sample rather than storing anything
   // unencrypted.
-  MemoryDatabase? db;
   try {
-    db = await openMemoryDatabase(secrets);
-    if (!db.info.fts5) {
+    final open = db = await openMemoryDatabase(secrets);
+    if (!open.info.fts5) {
       log.log('Bootstrap', LogLevel.warn, 'SQLite FTS5 unavailable; using LIKE search fallback');
     }
+    // Sealed files no row names (a process killed between writing a copy
+    // and committing it). Locked files wait for the User in Settings.
+    final known = {...knownAudioPaths(open), ...await locked.pending()};
+    final removed = await AudioVault.device.sweepOrphans(known);
+    if (removed > 0) log.log('Bootstrap', LogLevel.info, 'removed $removed unused recordings');
   } on Object catch (e) {
     log.log('Bootstrap', LogLevel.error, 'Memory did not open: ${e.runtimeType}');
   }

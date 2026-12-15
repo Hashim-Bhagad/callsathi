@@ -187,6 +187,9 @@ DateTime? resolveDuePhrase(String? phrase, int callStartMs) {
   final base = istDate(callStartMs);
   DateTime plus(int days) => DateTime.utc(base.year, base.month, base.day + days);
   bool has(String w) => p.contains(' $w ');
+  // "aaj nahi, Friday": a negated phrase is not read here; the caller falls
+  // back to the date the model resolved.
+  if (has('nahi') || has('nahin') || has('नहीं') || has('not') || has('mat')) return null;
 
   if (has('day after tomorrow') || has('parso') || has('parson') || has('parsoon') || has('परसों')) return plus(2);
   if (has('tomorrow') || has('kal') || has('कल') || has('udya') || has('naalai') || has('nalai')) return plus(1);
@@ -201,9 +204,13 @@ DateTime? resolveDuePhrase(String? phrase, int callStartMs) {
   if (dayOfMonth != null) {
     final n = int.parse(dayOfMonth[1]!);
     if (n >= 1 && n <= 31) {
-      var d = DateTime.utc(base.year, base.month, n);
-      if (n < base.day || d.month != base.month) d = DateTime.utc(base.year, base.month + 1, n);
-      return d;
+      // This month when it is still ahead, else the next month that has
+      // that day ("30 tarikh" on 31 Jan is 30 March, never 2 March).
+      var month = n < base.day ? base.month + 1 : base.month;
+      for (var tries = 0; tries < 12; tries++, month++) {
+        final d = DateTime.utc(base.year, month, n);
+        if (d.day == n) return d;
+      }
     }
   }
 

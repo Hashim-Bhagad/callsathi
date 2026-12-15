@@ -201,7 +201,9 @@ class CallSearch {
       LogLevel.debug,
       'search: fts ${ftsIds.length}, vec ${vecHits.length}, returned ${hits.length}${q.vector == null ? ' (offline)' : ''}',
     );
-    return SearchResult(hits: hits, offline: q.vector == null && !r.keywordOnly, offlineReason: q.error);
+    // A blank query was never sent anywhere: it is not "offline".
+    final blank = r.query.trim().isEmpty;
+    return SearchResult(hits: hits, offline: q.vector == null && !r.keywordOnly && !blank, offlineReason: blank ? null : q.error);
   }
 
   /// Candidate Passage ids from the SQL filters, or null for "all".
@@ -651,12 +653,33 @@ class CallSearch {
       withVectors: false,
     );
 
+    // Everything below runs after an await: a Person may have been deleted
+    // or marked Private meanwhile, so every row is read again, never taken
+    // from the keyword snapshot above.
+    ({Map<int, PassageHit> byId, List<int> people}) reload(List<int> ids) {
+      final byId = <int, PassageHit>{};
+      if (ids.isNotEmpty) {
+        for (final p in _loadPassageRows(ids.toSet().toList())) {
+          byId[p.passageId] = p;
+        }
+      }
+      final seen = <int>{};
+      final people = <int>[
+        for (final id in ids)
+          if (byId[id]?.personId case final pid? when seen.add(pid)) pid,
+      ];
+      return (byId: byId, people: people);
+    }
+
     Future<FastSearchResult> merge() async {
       final q = await _embedQuery(query);
       if (q.vector == null) {
+        final now = reload(passageIds);
+        final kept = _fusePreloaded(passageIds, const [], now.byId, roleTerms: roleTerms, k: passages);
+        _attachNeighbours(kept);
         return FastSearchResult(
-          people: immediate.people,
-          passages: immediate.passages,
+          people: loadPeople(mergePeople([personIds, now.people])),
+          passages: kept,
           offline: true,
           withVectors: false,
         );
@@ -664,16 +687,8 @@ class CallSearch {
       final vp = (await index.knn(VectorKind.passage, q.vector!, listDepth)).where((h) => h.score > minVectorScore);
       final vPeople = (await index.knn(VectorKind.person, q.vector!, 10)).where((h) => h.score > minVectorScore);
       final vpIds = [for (final h in vp) h.id];
-      final missing = [
-        for (final id in vpIds)
-          if (!loadedById.containsKey(id)) id,
-      ];
-      if (missing.isNotEmpty) {
-        for (final p in _loadPassageRows(missing)) {
-          loadedById[p.passageId] = p;
-        }
-      }
-      final fused = _fusePreloaded(passageIds, vpIds, loadedById, roleTerms: roleTerms, k: passages);
+      final now = reload([...passageIds, ...vpIds]);
+      final fused = _fusePreloaded(passageIds, vpIds, now.byId, roleTerms: roleTerms, k: passages);
       _attachNeighbours(fused);
       final fusedPeople = <int>[];
       final seenFp = <int>{};
@@ -808,7 +823,7 @@ class CallSearch {
         return c != 0 ? c : a.compareTo(b);
       });
     final top = ids.take(k).toList();
-    if (top.isEmpty) return (hits: <NoteHit>[], offline: q.vector == null);
+    if (top.isEmpty) return (hits: <NoteHit>[], offline: q.vector == null && query.trim().isNotEmpty);
     final rows = _db.select(
       'SELECT ns.id, ns.note_id, ns.heading, ns.body, n.person_id, n.title FROM note_section ns '
       'JOIN note n ON n.id = ns.note_id WHERE ns.id IN (SELECT value FROM json_each(?))',
@@ -829,7 +844,7 @@ class CallSearch {
               score: s[id]!,
             ),
       ],
-      offline: q.vector == null,
+      offline: q.vector == null && query.trim().isNotEmpty,
     );
   }
 }

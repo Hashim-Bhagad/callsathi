@@ -1,10 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:callsathi_core/brain.dart';
-import 'package:callsathi_core/callsathi_core.dart' show Log, LogLevel;
+import 'package:callsathi_core/callsathi_core.dart' show Log, LogLevel, MemoryDatabase;
 import 'package:callsathi_core/memory.dart' show AudioFiles;
 import 'package:cryptography/cryptography.dart';
 import 'package:path_provider/path_provider.dart';
@@ -26,7 +27,9 @@ class AudioIntegrityException implements Exception {
 class AudioVault implements AudioFiles {
   AudioVault({required this.key, this.directory = audioDir, this.cache = getTemporaryDirectory});
 
-  static final device = AudioVault(key: KeystoreSecretStore().audioKey);
+  /// Each engine (UI, Guard, WorkManager isolate) gets its own and sweeps
+  /// dead scratch as soon as it first touches the vault.
+  static final device = AudioVault(key: KeystoreSecretStore().audioKey)..startSweep();
   final Future<Uint8List> Function() key;
   final Future<Directory> Function() directory;
   final Future<Directory> Function() cache;
@@ -57,6 +60,18 @@ class AudioVault implements AudioFiles {
     }
     return '$pid';
   }
+
+  /// This engine (Dart isolate) within the process: engines share
+  /// [processTag], so a sweep tells a dead engine's scratch from a live one's
+  /// by this tag and the scratch heartbeat ([scratchAlive]).
+  static final String engineTag = _hex(4);
+
+  /// A scratch directory whose heartbeat is older than this, from another
+  /// engine of this process, belongs to an engine that died (the isolate was
+  /// killed without unwinding `finally`).
+  static const scratchAlive = Duration(minutes: 10);
+  static const _heartbeat = Duration(minutes: 1);
+  static const _aliveFile = '.alive';
 
   static String _hex(int bytes) =>
       [for (var i = 0; i < bytes; i++) _random.nextInt(256).toRadixString(16).padLeft(2, '0')].join();
@@ -147,6 +162,7 @@ class AudioVault implements AudioFiles {
     final name = file.uri.pathSegments.last;
     final input = await file.open();
     Directory? scratch;
+    Timer? beat;
     try {
       String? plain;
       try {
@@ -159,6 +175,7 @@ class AudioVault implements AudioFiles {
             throw const AudioIntegrityException();
           }
           scratch = await _scratch();
+          beat = _beat(scratch);
           final out = File('${scratch.path}/$name');
           final output = await out.open(mode: FileMode.write);
           try {
@@ -173,8 +190,25 @@ class AudioVault implements AudioFiles {
       }
       return await use(plain ?? path);
     } finally {
+      beat?.cancel();
       if (scratch != null) await _remove(scratch);
     }
+  }
+
+  /// Keeps [dir]'s heartbeat fresh while it is in use, so other engines'
+  /// sweeps leave it alone.
+  Timer _beat(Directory dir) {
+    final alive = File('${dir.path}/$_aliveFile');
+    void touch() {
+      try {
+        alive.writeAsStringSync('', flush: false);
+      } on Object {
+        // Gone: an erase removed it.
+      }
+    }
+
+    touch();
+    return Timer.periodic(_heartbeat, (_) => touch());
   }
 
   Future<void> _decrypt(Uint8List header, RandomAccessFile input, RandomAccessFile output) async {
@@ -206,8 +240,11 @@ class AudioVault implements AudioFiles {
 
   Future<Directory> _scratch() async {
     await _sweepOnce();
-    return (await cache()).createTemp('cs_audio_${processTag}_');
+    return (await cache()).createTemp('cs_audio_${processTag}_${engineTag}_');
   }
+
+  /// Starts this engine's sweep of dead scratch (see [_sweepOnce]).
+  void startSweep() => unawaited(_sweepOnce());
 
   Future<void>? _swept;
 
@@ -220,9 +257,17 @@ class AudioVault implements AudioFiles {
 
   Future<void> _sweepScratch() async {
     try {
+      final stale = DateTime.now().subtract(scratchAlive);
       await for (final entry in (await cache()).list(followLinks: false)) {
         final name = entry.path.split('/').last;
-        if (name.startsWith('cs_audio_') && !name.startsWith('cs_audio_${processTag}_')) await _remove(entry);
+        if (!name.startsWith('cs_audio_') || name.startsWith('cs_audio_${processTag}_${engineTag}_')) continue;
+        if (!name.startsWith('cs_audio_${processTag}_')) {
+          // A process that has exited.
+          await _remove(entry);
+        } else if (entry is Directory && (await _lastBeat(entry)).isBefore(stale)) {
+          // Another engine of this process that died mid-use.
+          await _remove(entry);
+        }
       }
       final root = await directory();
       if (!await root.exists()) return;
@@ -238,12 +283,20 @@ class AudioVault implements AudioFiles {
     }
   }
 
+  Future<DateTime> _lastBeat(Directory dir) async {
+    final beat = await File('${dir.path}/$_aliveFile').stat();
+    if (beat.type != FileSystemEntityType.notFound) return beat.modified;
+    return (await dir.stat()).modified;
+  }
+
   /// Temporary output for codecs which require a filesystem path.
   Future<T> withScratch<T>(Future<T> Function(Directory) use) async {
     final dir = await _scratch();
+    final beat = _beat(dir);
     try {
       return await use(dir);
     } finally {
+      beat.cancel();
       await _remove(dir);
     }
   }
@@ -259,9 +312,42 @@ class AudioVault implements AudioFiles {
     final parent = await file.parent.resolveSymbolicLinks();
     if (parent != root && parent != '$root/capture') return;
     await file.delete();
+    final name = file.uri.pathSegments.last;
+    final cacheDir = await cache();
     // Erase also removes the plaintext share copy (it keeps the vault
-    // file's name) instead of waiting for its 5-minute timer.
-    await _remove(File('${(await cache()).path}/share_plus/${file.uri.pathSegments.last}'));
+    // file's name) instead of waiting for its 5-minute timer, and any
+    // decrypted copy still open (a player on a screen underneath, any
+    // engine): it keeps the name too.
+    await _remove(File('${cacheDir.path}/share_plus/$name'));
+    try {
+      await for (final entry in cacheDir.list(followLinks: false)) {
+        if (entry is Directory && entry.path.split('/').last.startsWith('cs_audio_')) {
+          await _remove(File('${entry.path}/$name'));
+        }
+      }
+    } on FileSystemException {
+      // No cache folder.
+    }
+  }
+
+  /// Sealed files no Memory row or queued job names, older than [grace]
+  /// (a copy still being committed is younger): left by a process killed
+  /// between writing the file and committing its row. [known] is every path
+  /// Memory still uses (see `knownAudioPaths`). Returns how many went.
+  Future<int> sweepOrphans(Set<String> known, {Duration grace = const Duration(hours: 1)}) async {
+    var n = 0;
+    final cutoff = DateTime.now().subtract(grace);
+    for (final path in await sealedFiles()) {
+      if (known.contains(path)) continue;
+      try {
+        if ((await File(path).stat()).modified.isAfter(cutoff)) continue;
+        await File(path).delete();
+        n++;
+      } on FileSystemException {
+        // Gone already.
+      }
+    }
+    return n;
   }
 
   /// File picker and photo_manager sometimes return a cache copy and
@@ -274,7 +360,8 @@ class AudioVault implements AudioFiles {
     if (!await file.exists()) return;
     final root = await (await cache()).resolveSymbolicLinks();
     final parent = await file.parent.resolveSymbolicLinks();
-    if (parent.startsWith('$root/file_picker/') ||
+    if (parent == '$root/file_picker' ||
+        parent.startsWith('$root/file_picker/') ||
         (parent == root && (base.startsWith('pm_') || base.startsWith('cs_pick_')))) {
       await _remove(file);
     }
@@ -453,4 +540,25 @@ class _Capture implements CaptureSink {
     await _pending;
     await writer.discard();
   }
+}
+
+/// Every audio path Memory still uses: Call audio, Proof clips, and the
+/// paths queued jobs hold (a live capture waiting for its recording search,
+/// files waiting for cleanup).
+Set<String> knownAudioPaths(MemoryDatabase m) {
+  final out = <String>{
+    for (final r in m.db.select('SELECT audio_path FROM call WHERE audio_path IS NOT NULL')) r['audio_path'] as String,
+    for (final r in m.db.select('SELECT file_path FROM proof_clip WHERE file_path IS NOT NULL')) r['file_path'] as String,
+  };
+  for (final r in m.db.select("SELECT payload_json FROM job WHERE state IN ('queued','running') AND payload_json IS NOT NULL")) {
+    try {
+      final p = jsonDecode(r['payload_json'] as String);
+      if (p is! Map) continue;
+      if (p['temp_wav'] case final String t) out.add(t);
+      if (p['paths'] case final List l) out.addAll(l.whereType<String>());
+    } on FormatException {
+      // Not ours.
+    }
+  }
+  return out;
 }

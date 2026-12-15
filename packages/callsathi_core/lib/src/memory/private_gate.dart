@@ -69,6 +69,9 @@ class PrivateGate {
     if (keys.isEmpty) return 0;
     final all = await contacts.all();
     return inTx(_m, () {
+      // Read again: a contact made not Private while the list loaded stays so.
+      final now = {for (final r in _m.db.select('SELECT lookup_key FROM private_contact')) r['lookup_key'] as String};
+      keys.retainAll(now);
       var added = 0;
       for (final c in all) {
         if (!keys.contains(c.lookupKey)) continue;

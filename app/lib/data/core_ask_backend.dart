@@ -143,15 +143,30 @@ class CoreAskBackend implements AskBackend, ResumableAskBackend {
     final run = service.ask(q, personId: personId, conversation: _conversation);
     final events = StreamController<AskEvent>();
     final stepsDone = Completer<void>();
-    run.steps.listen((s) => events.add(AskStepEvent(s)), onDone: stepsDone.complete, onError: (Object _) {});
+    // A step that arrives after the answer closed the stream is dropped:
+    // the listener is stopped first, and every add checks.
+    final steps = run.steps.listen(
+      (s) {
+        if (!events.isClosed) events.add(AskStepEvent(s));
+      },
+      onDone: () {
+        if (!stepsDone.isCompleted) stepsDone.complete();
+      },
+      onError: (Object _) {},
+    );
     unawaited(run.answer.then(
       (a) async {
         // Let the last steps arrive before the answer.
         await stepsDone.future.timeout(const Duration(milliseconds: 200), onTimeout: () {});
-        events.add(AskAnswerEvent(mapAnswer(a)));
+        if (!events.isClosed) events.add(AskAnswerEvent(mapAnswer(a)));
       },
-      onError: (Object e, StackTrace st) => events.addError(e, st),
-    ).whenComplete(events.close));
+      onError: (Object e, StackTrace st) {
+        if (!events.isClosed) events.addError(e, st);
+      },
+    ).whenComplete(() async {
+      await steps.cancel();
+      await events.close();
+    }));
     yield* events.stream;
   }
 
