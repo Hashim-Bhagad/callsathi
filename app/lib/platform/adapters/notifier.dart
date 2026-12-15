@@ -72,6 +72,23 @@ class LocalNotifier implements Notifier {
     await syncCallsSummary();
   }
 
+  /// Takes the notifications of erased Calls (a Person deleted or made
+  /// Private) off the screen, then fixes the summary. Best effort: a
+  /// notification the User already dismissed is not an error.
+  static Future<void> cancelCalls(Iterable<int> callIds) async {
+    if (callIds.isEmpty) return;
+    try {
+      await LocalNotifications.init();
+      for (final id in callIds) {
+        await LocalNotifications.plugin.cancel(id: id * 10 + 1);
+        await LocalNotifications.plugin.cancel(id: id * 10 + 2);
+      }
+    } on Object {
+      // The plugin is not there (tests) or failed; the summary sync still runs.
+    }
+    await syncCallsSummary();
+  }
+
   /// Posts, updates or removes the calls summary to match the call
   /// notifications still showing. Also run on app open: a summary left with
   /// no calls under it goes. Android removes a group's calls along with its

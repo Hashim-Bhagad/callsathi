@@ -592,12 +592,14 @@ void main() {
       SavedContactInfo(lookupKey: 'lk:asha', displayName: 'Asha', numbersE164: const ['+919800000066', raju]),
       rameshContact,
     ]);
-    expect(await h.lifecycle.resyncPrivateContacts(contacts), 1);
+    final r = await h.lifecycle.resyncPrivateContacts(contacts);
+    expect(r.erasedPersonIds, [person]);
+    expect(r.erasedCallIds, [id]);
     expect(h.store.people.byId(person), isNull);
     expect(h.count('call'), 0);
     expect(h.gate.isPrivate(raju), isTrue);
     // A later call from that number is refused at the gate.
     expect(await h.hangUp(e164: raju), isNull);
-    expect(await h.lifecycle.resyncPrivateContacts(contacts), 0, reason: 'nothing left to erase');
+    expect((await h.lifecycle.resyncPrivateContacts(contacts)).erasedPersonIds, isEmpty, reason: 'nothing left to erase');
   });
 }
