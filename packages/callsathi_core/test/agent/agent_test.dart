@@ -214,7 +214,9 @@ void main() {
       expect((promises.single as Map)['amount_rupees'], 800);
       expect(a.outcome, AskOutcome.answered);
       expect(a.unverifiedNumbers, isEmpty, reason: '800 from the Promise, 9 from its due date');
-      expect(a.citations.single.label, startsWith('Sunil · 8 Dec · '));
+      // The demo's "Sunil" is a guess with no evidence (AC M12): the card
+      // shows the role, never the guess as fact.
+      expect(a.citations.single.label, startsWith('Plumber · 8 Dec · '));
     });
 
     test('search_notes results can be cited as [[n:ID]]', () async {

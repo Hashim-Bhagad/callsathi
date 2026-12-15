@@ -7,6 +7,7 @@ import 'package:callsathi/features/promises/promise_tile.dart' show PromiseTile;
 import 'package:callsathi/platform/platform_api.dart';
 import 'package:callsathi/router/router.dart';
 import 'package:callsathi_core/ask.dart' show ConfirmCheck;
+import 'package:callsathi_core/memory.dart' show SkipPickResult;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -83,7 +84,12 @@ void main() {
       tester,
       overrides: [
         recordingPickHooksProvider.overrideWithValue(
-          RecordingPickHooks(onSkip: (id) async => skipped.add(id)),
+          RecordingPickHooks(
+            onSkip: (id) async {
+              skipped.add(id);
+              return SkipPickResult.detailsOnly;
+            },
+          ),
         ),
       ],
     );

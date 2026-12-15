@@ -26,7 +26,10 @@ typedef FireworksFactory = FireworksClient Function();
 
 /// An [EmbeddingApi] that runs batches of [minTexts] or more in
 /// `Isolate.run`. Results, errors and their `retryable` flag come back
-/// unchanged.
+/// unchanged. Every result is checked: one vector per text, each with
+/// [dimensions] values. A vector of another length (a model or setting
+/// changed on the server) would be stored and then fail every search, so it
+/// throws a non-retryable [ApiError] instead.
 class OffThreadEmbeddings implements EmbeddingApi {
   OffThreadEmbeddings(this.direct, {required this.spawn, this.minTexts = 8});
 
@@ -46,9 +49,23 @@ class OffThreadEmbeddings implements EmbeddingApi {
   int get dimensions => direct.dimensions;
 
   @override
-  Future<List<Float32List>> embed(List<String> texts, {Duration? timeout}) {
-    if (texts.length < minTexts) return direct.embed(texts, timeout: timeout);
-    return Isolate.run(_EmbedJob(spawn, List.of(texts), timeout).run, debugName: 'callsathi_embed');
+  Future<List<Float32List>> embed(List<String> texts, {Duration? timeout}) async {
+    final vectors = texts.length < minTexts
+        ? await direct.embed(texts, timeout: timeout)
+        : await Isolate.run(_EmbedJob(spawn, List.of(texts), timeout).run, debugName: 'callsathi_embed');
+    _checkEmbeddings(vectors, count: texts.length, dimensions: dimensions);
+    return vectors;
+  }
+}
+
+/// Throws a non-retryable [ApiError] unless [vectors] holds [count] vectors
+/// of [dimensions] values each.
+void _checkEmbeddings(List<Float32List> vectors, {required int count, required int dimensions}) {
+  if (vectors.length != count) {
+    throw ApiError(200, 'embedding count ${vectors.length} != $count');
+  }
+  for (final v in vectors) {
+    if (v.length != dimensions) throw ApiError(200, 'embedding size ${v.length} != $dimensions');
   }
 }
 

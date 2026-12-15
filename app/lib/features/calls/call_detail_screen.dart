@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:callsathi_core/callsathi_core.dart';
-import 'package:callsathi_core/memory.dart' show scamAfterCallWarning, speakerConfidenceThreshold;
+import 'package:callsathi_core/memory.dart' show SkipPickResult, scamAfterCallWarning, speakerConfidenceThreshold;
 import 'package:callsathi_core/trust.dart' show ScamCategory;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -512,16 +512,26 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
   }
 
   /// "No recording": the Call keeps its own capture if it has one, else
-  /// only its details. Nothing is attached.
+  /// only its details. Nothing is attached. The message says what the core
+  /// did.
   Future<void> _skipPick(CallRow c) async {
     if (_busy) return;
     final onSkip = ref.read(recordingPickHooksProvider).onSkip;
     final actions = ref.read(memoryActionsProvider);
+    final online = ref.read(cloudKeysProvider);
     if (onSkip == null) return;
     setState(() => _busy = true);
     try {
-      await actions.runAsync((_) => onSkip(c.id));
-      if (mounted) _snack('No recording attached. The call details are kept.');
+      final result = await actions.runAsync((_) => onSkip(c.id));
+      if (mounted) {
+        _snack(switch (result) {
+          SkipPickResult.usingLiveCapture => online
+              ? "Using CallSathi's own recording of this call. It is turned into text next."
+              : "Using CallSathi's own recording of this call. This build has no cloud keys, so it is not turned into text yet.",
+          SkipPickResult.detailsOnly => 'No recording attached. The call details are kept.',
+          SkipPickResult.unchanged => 'This call is no longer waiting for a recording.',
+        });
+      }
     } on Object {
       if (mounted) _snack("Couldn't save that. Try again.");
     } finally {
@@ -560,7 +570,11 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
         if (mounted) _snack("Picking a recording isn't connected in this build yet.");
         return;
       }
-      await actions.runAsync((_) => onPicked(c.id, chosen!));
+      final attached = await actions.runAsync((_) => onPicked(c.id, chosen!));
+      if (!attached) {
+        if (mounted) _snack("That recording wasn't attached. It may be another call's. Pick another file.");
+        return;
+      }
       if (mounted) {
         _snack(
           online

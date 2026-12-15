@@ -55,6 +55,18 @@ const String scamAfterCallWarning = 'This call had scam signs. If you shared a c
 
 class _ObsoleteJob implements Exception {}
 
+/// What "No recording" ([AfterCallPipeline.skipPick]) did.
+enum SkipPickResult {
+  /// The Call's own live capture is turned into text.
+  usingLiveCapture,
+
+  /// No audio: the Call keeps its details only.
+  detailsOnly,
+
+  /// The Call was not waiting for a pick (already handled, or gone).
+  unchanged,
+}
+
 class AfterCallPipeline {
   AfterCallPipeline({
     required this.store,
@@ -242,35 +254,51 @@ class AfterCallPipeline {
   /// and not named after a Private person's number.
   List<RecordingCandidate> _usable(int callId, List<RecordingCandidate> candidates) => [
     for (final c in candidates)
-      if (!_claimedElsewhere(callId, c.uri) && !filenamePhones(c.displayName).any(store.gate.isPrivate)) c,
+      if (!_claimedElsewhere(callId, c.uri) && !filenamePhoneGuesses(c.displayName).any(store.gate.isPrivate)) c,
   ];
 
   /// The User picked the recording. Returns false when the Call is gone,
   /// changed meanwhile (another pick won), or the file belongs to another
-  /// Call.
-  Future<bool> pickRecording(int callId, RecordingCandidate candidate) async {
+  /// Call. With [waitForQueue] false it returns once the pick is saved and
+  /// the queue runs on in the background (a screen should not wait for
+  /// every queued job).
+  Future<bool> pickRecording(int callId, RecordingCandidate candidate, {bool waitForQueue = true}) async {
     final call = store.calls.byId(callId);
     if (call == null) return false;
     final ok = await _attach(call, call.ingestRev, candidate, tempWav: null);
-    await drain();
+    await _drainAfterChoice(waitForQueue);
     return ok;
   }
 
   /// The User declined to pick: use the live capture if there is one, else
   /// keep the Call as metadata only. Only for a Call that is waiting for a
-  /// pick, so a second tap queues nothing more.
-  Future<void> skipPick(int callId) async {
-    store.tx(() {
+  /// pick, so a second tap queues nothing more. Returns what was done.
+  /// [waitForQueue] as in [pickRecording].
+  Future<SkipPickResult> skipPick(int callId, {bool waitForQueue = true}) async {
+    final result = store.tx(() {
       final call = store.calls.byId(callId);
-      if (call == null || call.ingestState != IngestState.needsRecordingPick || _jobs.hasActive(callId)) return;
+      if (call == null || call.ingestState != IngestState.needsRecordingPick || _jobs.hasActive(callId)) {
+        return SkipPickResult.unchanged;
+      }
       if (call.audioSource == AudioSource.liveCapture && call.hasAudio) {
         _jobs.enqueue(JobKind.sttSubmit, callId: callId, payload: {'rev': call.ingestRev});
         store.calls.setIngestState(callId, IngestState.transcribing);
-      } else {
-        store.calls.setIngestState(callId, IngestState.metadataOnly);
+        return SkipPickResult.usingLiveCapture;
       }
+      store.calls.setIngestState(callId, IngestState.metadataOnly);
+      return SkipPickResult.detailsOnly;
     });
-    await drain();
+    await _drainAfterChoice(waitForQueue);
+    return result;
+  }
+
+  Future<void> _drainAfterChoice(bool wait) async {
+    if (wait) {
+      await drain();
+    } else {
+      // The choice is saved; a failing job is retried by the queue.
+      unawaited(drain().then((_) {}, onError: (Object e) => log.log(_tag, LogLevel.warn, 'drain after a pick failed: ${e.runtimeType}')));
+    }
   }
 
   /// Rebuilds a Call from its stored turns (speech-to-text never runs twice).
@@ -551,7 +579,7 @@ class AfterCallPipeline {
   Future<bool> _attach(CallRow call, int rev, RecordingCandidate c, {required String? tempWav, JobClaim? job}) async {
     if (job != null && _current(job) == null) return false;
     if (_claimedElsewhere(call.id, c.uri)) {
-      if (job != null) _needsPick(job, call, rev, tempWav);
+      if (job != null) store.tx(() => _toPick(job, call, rev, tempWav));
       return false;
     }
     final dot = c.displayName.lastIndexOf('.');
@@ -562,6 +590,13 @@ class AfterCallPipeline {
     final copyId = job?.token ?? _m.db.select('SELECT hex(randomblob(16)) AS token').first['token'];
     final path = await recordings.copyToPrivate(c.uri, fileName: 'call_${call.id}_$copyId$ext');
     final ok = store.tx(() {
+      // Another engine attached the same file during the copy: the search
+      // ends in "Pick the recording", never in a completed job that left
+      // the Call waiting.
+      if (job != null && _claimedElsewhere(call.id, c.uri)) {
+        _toPick(job, call, rev, tempWav);
+        return false;
+      }
       if (!_finish(job, call.id, rev)) return false;
       // Read again: another pick or engine may have changed it meanwhile.
       final now = store.calls.byId(call.id);
@@ -584,13 +619,19 @@ class AfterCallPipeline {
   }
 
   /// The search found a file another Call already has: the User picks.
-  void _needsPick(JobClaim job, CallRow call, int rev, String? tempWav) => store.tx(() {
+  /// As in the search's own "Pick the recording" result, a live capture of
+  /// a speaker call is kept as the Call's audio, so "No recording" can
+  /// still turn it into text. Runs inside a transaction.
+  void _toPick(JobClaim job, CallRow call, int rev, String? tempWav) {
     if (!_finish(job, call.id, rev)) return;
-    store.calls.setIngestState(call.id, IngestState.needsRecordingPick);
-    if (tempWav != null) {
+    final speakerOnS = (job.payload['speaker_on_s'] as int?) ?? 0;
+    if (tempWav != null && speakerOnS > 0) {
+      _setAudio(call, tempWav, AudioSource.liveCapture);
+    } else if (tempWav != null) {
       _jobs.enqueue(JobKind.cleanup, payload: {'paths': [tempWav]});
     }
-  });
+    store.calls.setIngestState(call.id, IngestState.needsRecordingPick);
+  }
 
   // -------------------------------------------------------------------------
   // Speech-to-text

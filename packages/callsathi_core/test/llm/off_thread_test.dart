@@ -108,17 +108,19 @@ void main() {
     late String base;
     var status = 200;
     var requests = 0;
+    var size = 0; // 0: the size asked for
 
     setUp(() async {
       status = 200;
       requests = 0;
+      size = 0;
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       base = 'http://127.0.0.1:${server.port}/v1';
       server.listen((req) async {
         requests++;
         final body = jsonDecode(await utf8.decodeStream(req)) as Map;
         final input = (body['input'] as List).cast<String>();
-        final dims = body['dimensions'] as int;
+        final dims = size > 0 ? size : body['dimensions'] as int;
         req.response.statusCode = status;
         req.response.headers.contentType = ContentType.json;
         req.response.write(
@@ -189,6 +191,16 @@ void main() {
         throwsA(isA<ApiError>().having((e) => e.retryable, 'retryable', isFalse)),
       );
       expect(direct.calls, 0);
+      direct.inner.close();
+    });
+
+    test('M8: vectors of another size throw a non-retryable ApiError, on both paths', () async {
+      final direct = _Counting(FireworksClient(apiKey: 'k', baseUrl: base));
+      final api = OffThreadEmbeddings(direct, spawn: _Spawn(base).call);
+      size = 1024;
+      final wrongSize = isA<ApiError>().having((e) => e.retryable, 'retryable', isFalse).having((e) => e.message, 'message', contains('1024'));
+      await expectLater(api.embed(texts(3)), throwsA(wrongSize), reason: 'the direct client');
+      await expectLater(api.embed(texts(10)), throwsA(wrongSize), reason: 'the worker');
       direct.inner.close();
     });
   });
