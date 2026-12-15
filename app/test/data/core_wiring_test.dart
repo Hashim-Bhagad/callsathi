@@ -410,7 +410,7 @@ void main() {
 
       final candidates = await hooks.candidates!(call.id);
       expect(candidates.map((f) => f.uri), [file.uri]);
-      await hooks.onPicked!(call.id, candidates.single);
+      expect(await hooks.onPicked!(call.id, candidates.single), isTrue);
 
       final row = real.db.select('SELECT audio_path, ingest_state FROM call WHERE id = ?', [call.id]).first;
       // Every copy has a name of its own, so two picks never share a file.

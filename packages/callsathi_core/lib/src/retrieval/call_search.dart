@@ -412,7 +412,7 @@ class CallSearch {
     final idsJson = jsonEncode(list);
     final rows = _db.select(
       'SELECT p.id, p.call_id, p.idx, p.t_start_ms, p.t_end_ms, p.text_original, p.rewrite_en, p.keywords_en, '
-      'c.person_id, c.started_at, pe.display_name, pe.role, pe.aliases_json '
+      'c.person_id, c.started_at, ${personNameColumns('pe')}, pe.aliases_json '
       'FROM passage p JOIN call c ON c.id = p.call_id JOIN person pe ON pe.id = c.person_id '
       'WHERE p.id IN (SELECT value FROM json_each(?))',
       [idsJson],
@@ -426,7 +426,7 @@ class CallSearch {
           passageId: id,
           callId: r['call_id'] as int,
           personId: r['person_id'] as int,
-          personName: personDisplayName(r['display_name'] as String?, role),
+          personName: personShownName(r),
           personRole: role,
           personAliases: _decodeList(r['aliases_json'] as String?),
           callStartedAt: r['started_at'] as int,
@@ -580,7 +580,8 @@ class CallSearch {
   List<PersonCard> loadPeople(List<int> ids, {Map<int, double> scores = const {}}) {
     if (ids.isEmpty) return [];
     final rows = _db.select(
-      'SELECT id, display_name, name_source, role, org, aliases_json, call_count, last_call_at, brief_json '
+      'SELECT id, ${personNameColumns()}, org, aliases_json, '
+      'call_count, last_call_at, brief_json '
       'FROM person WHERE id IN (SELECT value FROM json_each(?))',
       [jsonEncode(ids)],
     );
@@ -590,7 +591,7 @@ class CallSearch {
         if (byId[id] case final r?)
           PersonCard(
             personId: id,
-            name: personDisplayName(r['display_name'] as String?, r['role'] as String?),
+            name: personShownName(r),
             nameSource: r['name_source'] as String,
             role: r['role'] as String?,
             org: r['org'] as String?,

@@ -230,8 +230,10 @@ class PersonRefresher {
     }
 
     final promises = _m.db.select(
+      // Firm Promises only (the widget's and Memory's rule): a high score
+      // that still waits for review is not shown as a fact at ring time.
       "SELECT owed_by, what, due_at FROM promise WHERE person_id = ? AND status = 'open' "
-      'AND (confidence >= ? OR user_confirmed = 1) ORDER BY due_at IS NULL, due_at, id',
+      'AND (user_confirmed = 1 OR (confidence >= ? AND needs_review = 0)) ORDER BY due_at IS NULL, due_at, id',
       [p.id, firmPromiseConfidence],
     );
     String line(Map<String, Object?> r) =>

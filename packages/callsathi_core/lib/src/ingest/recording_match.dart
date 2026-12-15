@@ -62,24 +62,105 @@ bool durationMatches(RecordingCandidate c, int callDurationS) {
 }
 
 final _digitRun = RegExp(r'\+?\d(?:[\d \-]*\d)?');
+final _digitPart = RegExp(r'\+?\d+');
 
 /// The phone numbers (E.164) a recording's file name holds: a run of 7 or
 /// more digits that reads as a number ("+919812345678", "09812345678",
 /// "9812345678"). Dates and times ("20261215", "100116") are not numbers.
+/// A run joined by spaces or dashes can hold a number and a date
+/// ("9812345678-20261215100116", "+91 98123 45678 2026-12-15 10-01-16"):
+/// when the whole run is not a number, its parts are read from the left,
+/// taking the longest group of parts that is one.
 List<String> filenamePhones(String displayName) => [
-      for (final m in _digitRun.allMatches(displayName)) ?_phoneOf(m[0]!),
+      for (final m in _digitRun.allMatches(displayName)) ..._phonesIn(m[0]!),
     ];
+
+Iterable<String> _phonesIn(String run) sync* {
+  final whole = _phoneOf(run);
+  if (whole != null) {
+    yield whole;
+    return;
+  }
+  final parts = [for (final m in _digitPart.allMatches(run)) m[0]!];
+  var i = 0;
+  while (i < parts.length) {
+    String? found;
+    var end = i;
+    var joined = '';
+    for (var j = i; j < parts.length; j++) {
+      joined += parts[j];
+      if (joined.replaceAll('+', '').length > 15) break;
+      final phone = _phoneOf(joined);
+      if (phone != null) {
+        found = phone;
+        end = j;
+      }
+    }
+    if (found != null) {
+      yield found;
+      i = end + 1;
+    } else {
+      i++;
+    }
+  }
+}
 
 String? _phoneOf(String run) {
   final digits = run.replaceAll(RegExp(r'\D'), '');
   if (digits.length < 7) return null;
-  if (run.startsWith('+')) return normaliseE164(run);
+  if (run.startsWith('+')) {
+    // An Indian number is +91 and ten digits; more is a date run on.
+    if (digits.startsWith('91') && digits.length != 12) return null;
+    return normaliseE164(run);
+  }
   if (digits.startsWith('00') && digits.length > 10) return normaliseE164(digits);
   final mobile = RegExp(r'^[6-9]');
   if (digits.length == 12 && digits.startsWith('91') && mobile.hasMatch(digits.substring(2))) return '+$digits';
   if (digits.length == 11 && digits.startsWith('0')) return '+91${digits.substring(1)}';
   if (digits.length == 10 && mobile.hasMatch(digits)) return '+91$digits';
   return null;
+}
+
+/// Every Indian mobile number [displayName] could hold, for the Private
+/// check: [filenamePhones], plus each 10 digits in a row that start with 6
+/// to 9, read across any separator. Wider than [filenamePhones] on purpose:
+/// a wrong guess only costs a hash lookup, a missed Private number would
+/// attach a Private person's recording.
+Set<String> filenamePhoneGuesses(String displayName) {
+  final digits = displayName.replaceAll(RegExp(r'\D'), '');
+  return {
+    ...filenamePhones(displayName),
+    for (var i = 0; i + 10 <= digits.length; i++)
+      if (RegExp(r'^[6-9]').hasMatch(digits.substring(i))) '+91${digits.substring(i, i + 10)}',
+  };
+}
+
+/// Words a dialer puts in a recording's name that do not name anyone.
+const _plainWords = {
+  'call', 'calls', 'recording', 'recordings', 'record', 'records', 'recorded', 'recorder', 'rec',
+  'callrecording', 'callrecord', 'callrec', 'voice', 'voicecall', 'audio', 'sound', 'incoming',
+  'outgoing', 'in', 'out', 'inc', 'missed', 'conversation', 'phone', 'mobile', 'tel', 'sim',
+  'unknown', 'number', 'file', 'new', 'track', 'am', 'pm', 'ist', 'gmt', 'utc', //
+  'jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
+  'january', 'february', 'march', 'april', 'june', 'july', 'august', 'september', 'october',
+  'november', 'december', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun',
+};
+
+final _word = RegExp(r'[\p{L}\p{M}]+', unicode: true);
+
+List<String> _wordsOf(String text) => [for (final m in _word.allMatches(text.toLowerCase())) m[0]!];
+
+/// The words in [displayName] (without its extension) that could be a
+/// contact's name: not a dialer word, at least 2 letters, and not a word
+/// of [personName].
+List<String> filenameNameWords(String displayName, {String? personName}) {
+  final dot = displayName.lastIndexOf('.');
+  final stem = dot > 0 ? displayName.substring(0, dot) : displayName;
+  final own = personName == null ? const <String>{} : _wordsOf(personName).toSet();
+  return [
+    for (final w in _wordsOf(stem))
+      if (w.runes.length >= 2 && !_plainWords.contains(w) && !own.contains(w)) w,
+  ];
 }
 
 /// [displayName] names a phone number, and none of them is [e164].
@@ -123,6 +204,12 @@ RecordingDecision decideRecording({
     // A lone file whose name holds another number is someone else's call:
     // the User decides, it is never attached on its own.
     if (filenameNamesSomeoneElse(best.displayName, e164)) return PickRecording(fits);
+    // A lone file named for someone ("Call recording Mom_201215_100116")
+    // who is not this Call's Person may be another call's, for example a
+    // Private person's, whose name the gate does not keep: the User decides.
+    if (!hinted(best) && filenameNameWords(best.displayName, personName: personName).isNotEmpty) {
+      return PickRecording(fits);
+    }
   } else {
     final withHint = fits.where(hinted).toList();
     if (withHint.length != 1) return PickRecording(withHint.isEmpty ? fits : withHint);

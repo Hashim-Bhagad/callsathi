@@ -226,7 +226,38 @@ String offsetLabel(int ms) {
   return h > 0 ? '$h:${two(m)}:${two(s)}' : '${two(m)}:${two(s)}';
 }
 
-/// The name shown for a Person row.
+/// The columns [personShownName] reads, for a `person` table aliased [alias]
+/// ("pe.display_name, pe.name_source, ..."); no alias for the table itself.
+String personNameColumns([String? alias]) {
+  final p = alias == null ? '' : '$alias.';
+  return '${p}display_name, ${p}name_source, ${p}name_evidence, ${p}contact_lookup_key, ${p}role';
+}
+
+/// The name shown for a Person, by the app's rule (`PersonRow.hasShowableName`):
+/// a Saved contact's or the User's own name as it is; a name inferred from
+/// what was said, with evidence, as "Probably: Raju"; an unproven guess
+/// never (the role, or "Unsaved person", instead). [r] has the columns of
+/// [personNameColumns].
+String personShownName(Map<String, Object?> r) {
+  final name = (r['display_name'] as String?)?.trim();
+  final role = r['role'] as String?;
+  if (name == null || name.isEmpty) return personDisplayName(null, role);
+  if (r['contact_lookup_key'] != null || r['name_source'] != 'inferred') return name;
+  if (r['name_evidence'] == null) return personDisplayName(null, role);
+  return 'Probably: $name';
+}
+
+/// An inferred name with no evidence, which must not be shown or used: the
+/// raw `display_name` of [r] (columns of [personNameColumns]), else null.
+String? personUnprovenName(Map<String, Object?> r) {
+  final name = (r['display_name'] as String?)?.trim();
+  if (name == null || name.isEmpty) return null;
+  final unproven = r['contact_lookup_key'] == null && r['name_source'] == 'inferred' && r['name_evidence'] == null;
+  return unproven ? name : null;
+}
+
+/// The name shown for a Person row, from its raw name and role only. For
+/// anything shown to the User or the model, use [personShownName].
 String personDisplayName(String? displayName, String? role) {
   if (displayName != null && displayName.trim().isNotEmpty) return displayName.trim();
   if (role != null && role.trim().isNotEmpty) {

@@ -10,6 +10,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart' show SkipPickResult;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 /// One row of the onboarding / settings permissions checklist (user story 4).
@@ -284,11 +285,14 @@ class RecordingPickHooks {
   final Future<List<RecordingCandidate>> Function(int callId)? candidates;
 
   /// The User chose [chosen] (a candidate, or `file:<path>` from the picker).
-  final Future<void> Function(int callId, RecordingCandidate chosen)? onPicked;
+  /// False when the core refused it (the file is another Call's, or another
+  /// pick won). Returns once the pick is saved, not after the queue ran.
+  final Future<bool> Function(int callId, RecordingCandidate chosen)? onPicked;
 
   /// The User has no recording to pick: the Call keeps its own live capture
   /// if it has one, else only its details (`AfterCallPipeline.skipPick`).
-  final Future<void> Function(int callId)? onSkip;
+  /// Returns what the core did, once it is saved.
+  final Future<SkipPickResult> Function(int callId)? onSkip;
 
   /// "Try again" on a failed Call. False when there is nothing to try again
   /// from (no transcript and no audio).

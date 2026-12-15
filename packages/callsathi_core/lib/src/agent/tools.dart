@@ -295,7 +295,7 @@ class AskTools {
     }
     final rows = db.db.select(
       'SELECT pr.id, pr.call_id, pr.person_id, pr.passage_id, pr.turn_idx, pr.owed_by, pr.what, pr.amount_paise, '
-      'pr.due_at, pr.due_phrase, pr.status, pr.confidence, pr.needs_review, pe.display_name, pe.role, t.id AS task_id '
+      'pr.due_at, pr.due_phrase, pr.status, pr.confidence, pr.needs_review, ${personNameColumns('pe')}, t.id AS task_id '
       'FROM promise pr JOIN person pe ON pe.id = pr.person_id LEFT JOIN task t ON t.promise_id = pr.id '
       '${conds.isEmpty ? '' : 'WHERE ${conds.join(' AND ')}'} '
       'ORDER BY pr.due_at IS NULL, pr.due_at, pr.id LIMIT 30',
@@ -313,7 +313,7 @@ class AskTools {
           'status': r['status'],
           if ((r['confidence'] as num) < 0.6) 'possible': true,
           if (r['needs_review'] == 1) 'needs_review': true,
-          'person': {'id': r['person_id'], 'name': personDisplayName(r['display_name'] as String?, r['role'] as String?)},
+          'person': {'id': r['person_id'], 'name': personShownName(r)},
           'call_id': r['call_id'],
           if (r['passage_id'] != null) 'passage_id': r['passage_id'],
           if (r['turn_idx'] != null) 'turn_idx': r['turn_idx'],
@@ -330,7 +330,7 @@ class AskTools {
   ToolOutcome _getCall(Map<String, dynamic> a, TurnContext ctx, String start) {
     final callId = _int(a, 'call_id', required: true)!;
     final c = db.db.select(
-      'SELECT c.id, c.person_id, c.started_at, c.direction, c.duration_s, c.summary_en, c.summary_is_draft, pe.display_name, pe.role '
+      'SELECT c.id, c.person_id, c.started_at, c.direction, c.duration_s, c.summary_en, c.summary_is_draft, ${personNameColumns('pe')} '
       'FROM call c JOIN person pe ON pe.id = c.person_id WHERE c.id = ?',
       [callId],
     ).firstOrNull;
@@ -352,7 +352,7 @@ class AskTools {
     return ToolOutcome(
       {
         'call_id': callId,
-        'person': {'id': c['person_id'], 'name': personDisplayName(c['display_name'] as String?, c['role'] as String?)},
+        'person': {'id': c['person_id'], 'name': personShownName(c)},
         'date': isoDate(c['started_at'] as int),
         'direction': c['direction'],
         'duration_s': c['duration_s'],
@@ -421,7 +421,7 @@ class AskTools {
   ToolOutcome _createTask(Map<String, dynamic> a, TurnContext ctx, String start) {
     final id = _int(a, 'promise_id', required: true)!;
     final p = db.db.select(
-      'SELECT pr.owed_by, pr.status, pr.what, pr.due_at, pr.passage_id, pr.person_id, pe.display_name, pe.role, t.id AS task_id '
+      'SELECT pr.owed_by, pr.status, pr.what, pr.due_at, pr.passage_id, pr.person_id, ${personNameColumns('pe')}, t.id AS task_id '
       'FROM promise pr JOIN person pe ON pe.id = pr.person_id LEFT JOIN task t ON t.promise_id = pr.id WHERE pr.id = ?',
       [id],
     ).firstOrNull;
@@ -443,7 +443,7 @@ class AskTools {
       title: title,
       dueAt: _date(a, 'due_at') ?? p['due_at'] as int?,
       existingTaskId: p['task_id'] as int?,
-      personName: personDisplayName(p['display_name'] as String?, p['role'] as String?),
+      personName: personShownName(p),
     );
     ctx.drafts.add(card);
     return ToolOutcome({'draft': card.toToolJson(), 'note': 'Draft only. The User confirms it.'},
@@ -477,8 +477,16 @@ class AskTools {
     final body = _str(a, 'body_en', required: true)!.trim();
     if (body.isEmpty) throw ToolArgumentError('body_en is empty');
     if (body.length > DraftConfirmer.maxMessageLength) throw ToolArgumentError('body_en is too long');
-    final p = db.db.select('SELECT display_name, role FROM person WHERE id = ?', [personId]).firstOrNull;
+    final p = db.db.select('SELECT ${personNameColumns()} FROM person WHERE id = ?', [personId]).firstOrNull;
     if (p == null) return ToolOutcome.error('no Person with id $personId', label: '$start: not found');
+    // A guessed name with no evidence may be wrong: the message never
+    // greets or names the Person by it (AC M12).
+    final unproven = personUnprovenName(p);
+    if (unproven != null &&
+        RegExp('(^|[^\\p{L}])${RegExp.escape(unproven.toLowerCase())}(\$|[^\\p{L}])', unicode: true)
+            .hasMatch(body.toLowerCase())) {
+      throw ToolArgumentError('body_en uses a name that is not confirmed. Write it without a name.');
+    }
     ctx.personIds.add(personId);
     final phone = db.db.select('SELECT e164 FROM person_phone WHERE person_id = ? ORDER BY e164 LIMIT 1', [personId])
         .firstOrNull?['e164'] as String?;
@@ -499,7 +507,7 @@ class AskTools {
     final passageIds = [for (final id in requested) if (owned.contains(id) && ctx.passageIds.contains(id)) id];
     final card = MessageDraft(
       personId: personId,
-      personName: personDisplayName(p['display_name'] as String?, p['role'] as String?),
+      personName: personShownName(p),
       channel: channel,
       body: body,
       passageIds: passageIds,

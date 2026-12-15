@@ -32,7 +32,7 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 
-import '../retrieval/models.dart' show personDisplayName;
+import '../retrieval/models.dart' show personNameColumns, personShownName;
 import 'database.dart';
 import 'tx.dart';
 
@@ -933,7 +933,7 @@ class AskHistory {
     final rows = {
       for (final r in m.db.select(
         'SELECT p.id, p.call_id, p.t_start_ms, p.t_end_ms, p.text_original, c.person_id, c.started_at, c.is_sample, '
-        'pe.display_name, pe.role FROM passage p JOIN call c ON c.id = p.call_id JOIN person pe ON pe.id = c.person_id '
+        '${personNameColumns('pe')} FROM passage p JOIN call c ON c.id = p.call_id JOIN person pe ON pe.id = c.person_id '
         'WHERE p.id IN (SELECT value FROM json_each(?))',
         [jsonEncode(ids)],
       ))
@@ -946,7 +946,8 @@ class AskHistory {
             passageId: id,
             callId: r['call_id'] as int,
             personId: r['person_id'] as int,
-            personName: personDisplayName(r['display_name'] as String?, r['role'] as String?),
+            // The app's name rule: an unproven guess is never shown (AC M12).
+            personName: personShownName(r),
             callStartedAt: r['started_at'] as int,
             tStartMs: _within(citeMs['p:$id'], r['t_start_ms'] as int, r['t_end_ms'] as int),
             textOriginal: r['text_original'] as String,
