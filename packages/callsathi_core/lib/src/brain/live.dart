@@ -126,14 +126,19 @@ extension _Live on CallBrain {
     if(!a.speaker) return;
     live.trust!.addPcm(pcm);
     if(live.connected && connectivity.isOnline) {
+      final before=live.sentBytes;
       try {
         live.socket!.addPcm(pcm);
         live.streamed=true;
+        live.sentBytes+=pcm.length;
       } catch (_) {
         _disconnect(live);
         live.trust!.setOnline(false);
         _present(a);
       }
+      // Once a second, and at the first chunk: the overlay must not say
+      // "none" while audio goes out.
+      if(live.sentBytes>before && (before==0 || live.sentBytes~/32000!=before~/32000)) _present(a);
     }
   }
 
@@ -283,7 +288,10 @@ extension _Live on CallBrain {
     final live=a.live!;
     final section=live.highlight?.section;
     final trust=live.trust?.state??TrustState.initial;
-    final view=LiveCallView(trust:trust,brief:live.brief,
+    final windowMs=live.runner?.available==true ? live.runner!.lastLatencyMs : null;
+    final view=LiveCallView(trust:trust,
+        stats:LiveStats(windowMs:windowMs,provider:windowMs==null ? null : _model.engine.executionProvider,
+            audioSentMs:a.replay ? null : live.sentBytes~/32),brief:live.brief,
         liveness:live.trust?.liveness,replay:a.replay,speakerOn:a.speaker,
         streaming:live.connected,otherPartyName:live.contact?.displayName,
         pitchSectionId:section?.id,pitchHeading:section?.heading??section?.title,

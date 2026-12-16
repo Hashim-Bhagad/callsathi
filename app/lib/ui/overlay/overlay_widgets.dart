@@ -19,7 +19,7 @@ import '../../overlay/overlay_protocol.dart' show QuickAnswerState, QuickAnswerV
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../common.dart';
-import '../format.dart' show chipLabel, quoteShort, quoteWords;
+import '../format.dart' show audioSentWords, chipLabel, quoteShort, quoteWords, voiceCheckWords;
 import '../pixel_voice_bars.dart';
 import '../trust.dart';
 
@@ -330,6 +330,7 @@ class _OverlayCardState extends State<OverlayCard> {
     final verdict = isVerdict(s.level);
     final c = TrustColors.of(context).forLevel(s.level);
     final quote = _quoteOf(view);
+    final check = voiceCheckWords(view.stats), sent = audioSentWords(view.stats);
     final canStreamSaved =
         widget.onCheckWhatTheySay != null && view.otherPartyName != null && !view.streaming && !view.replay;
     final voiceDoubt = s.reasons.any((r) => _voiceDoubt.contains(r.code));
@@ -521,7 +522,22 @@ class _OverlayCardState extends State<OverlayCard> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('AI-VOICE METER', style: label),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Flexible(child: Text('AI-VOICE METER', style: label)),
+                      if (check != null) ...[
+                        const SizedBox(width: Space.sm),
+                        Flexible(
+                          child: Semantics(
+                            label: 'Last voice check on this phone: $check',
+                            excludeSemantics: true,
+                            child: Tag(check, key: const Key('voiceCheckBadge'), color: Palette.paper, icon: Icons.memory, caps: false),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                   const SizedBox(height: Space.sm),
                   PixelVoiceBars(
                     levels: s.meter,
@@ -534,6 +550,7 @@ class _OverlayCardState extends State<OverlayCard> {
                     live: s.level != TrustLevel.notChecked,
                     semanticLabel: verdict ? 'Voice meter, ${s.level.label}' : 'Voice meter',
                   ),
+                  if (sent != null) ...[const SizedBox(height: Space.sm), Text(sent, style: t.bodySmall)],
                 ],
               ),
             ),

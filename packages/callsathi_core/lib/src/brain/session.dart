@@ -50,6 +50,8 @@ class LiveSession {
   int persisted=0;
   bool optedIn=false;
   bool streamed=false;
+  /// PCM bytes handed to the open speech-to-text stream.
+  int sentBytes=0;
   bool heardSpeech=false;
   bool connected=false;
   int streamEpoch=0;
