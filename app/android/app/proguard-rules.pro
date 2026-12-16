@@ -6,3 +6,8 @@
 # APK crashes when the model session is created. Source: ONNX Runtime "Build
 # for Android" docs and microsoft/onnxruntime#14379.
 -keep class ai.onnxruntime.** { *; }
+
+# Call audio: Shizuku and app_process load these by name in a shell process.
+-keep class com.callsathi.app.callaudio.CallAudioService { public <init>(android.content.Context); }
+-keep class com.callsathi.app.callaudio.CallAudioMain { public static void main(java.lang.String[]); }
+-keep class com.callsathi.app.callaudio.ICallAudio* { *; }

@@ -3,6 +3,7 @@ import 'package:callsathi/features/memory/notes_screen.dart';
 import 'package:callsathi/features/memory/people_screen.dart';
 import 'package:callsathi/features/settings/on_phone_ai_screen.dart';
 import 'package:callsathi/features/settings/settings_screen.dart';
+import 'package:callsathi/guard/call_audio.dart';
 import 'package:callsathi/guard/mic_capture.dart' show MicInput;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -89,6 +90,16 @@ void main() {
     await prefs.reload();
     expect(prefs.getBool(MicInput.prefKey), isFalse);
     expect(find.textContaining('Next call: record plugin'), findsOneWidget);
+    // Only with call audio on.
+    final swap = find.byKey(const Key('callAudioSwapSwitch'));
+    expect(swap, findsNothing);
+    await prefs.setBool(CallAudio.prefKey, true);
+    await tester.tap(mic);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Next call: call audio if ready, else Android AudioRecord'), findsOneWidget);
+    await tester.tap(swap);
+    await tester.pumpAndSettle();
+    expect(prefs.getBool(CallAudio.swapPrefKey), isTrue);
     // The labelled sample's job queue shows while Memory is empty.
     await tester.scrollUntilVisible(find.text('match_recording'), 200, scrollable: find.byType(Scrollable).first);
     expect(find.text('match_recording'), findsOneWidget);

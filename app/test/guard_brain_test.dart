@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:callsathi/guard/call_audio.dart';
 import 'package:callsathi/guard/guard_brain.dart';
 import 'package:callsathi/guard/guard_protocol.dart';
 import 'package:callsathi/guard/mic_capture.dart';
@@ -49,10 +50,13 @@ class _Speaker implements SpeakerWatch {
   @override
   Duration get interval => const Duration(seconds: 1);
   void Function(bool)? route;
+
+  /// The first reading.
+  bool on = true;
   @override
   void start(void Function(bool) onChange) {
     route = onChange;
-    onChange(true);
+    onChange(on);
   }
 
   @override
@@ -468,6 +472,115 @@ void main() {
     await rig.flush();
     expect(rig.messages.last, {GuardMsg.type: GuardMsg.micStatus, 'source': null});
     expect(rig.mic.stops, 1);
+  });
+
+  group('call audio', () {
+    const methods = MethodChannel('callsathi/call_audio');
+    const events = EventChannel('callsathi/call_pcm');
+    late _Rig rig;
+    late GuardPcmSource source;
+    late MockStreamHandlerEventSink sink;
+    late Map<String, String> status;
+    var closes = 0;
+
+    // 50 ms: the Other party at 1000 on the left, the User at 500 on the right.
+    final both = Uint8List.sublistView(Int16List.fromList([for (var i = 0; i < 800; i++) ...[1000, 500]]));
+
+    setUp(() async {
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      status = {'state': 'ready', 'via': 'shizuku'};
+      closes = 0;
+      messenger.setMockMethodCallHandler(methods, (_) async => status);
+      messenger.setMockStreamHandler(
+        events,
+        MockStreamHandler.inline(onListen: (_, s) => sink = s, onCancel: (_) => closes++),
+      );
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(methods, null);
+        messenger.setMockStreamHandler(events, null);
+      });
+      SharedPreferences.setMockInitialValues({CallAudio.prefKey: true});
+      rig = _Rig();
+      source = GuardPcmSource(await SharedPreferences.getInstance(), plugin: rig.mic);
+      // The real speaker is off all along.
+      rig.speaker.on = false;
+      await rig.start(source: source);
+      addTearDown(rig.close);
+    });
+
+    Future<void> call() async {
+      rig.ring();
+      await pumpEventQueue();
+      rig.off();
+      await pumpEventQueue();
+    }
+
+    Iterable<LiveCallView> views() => [...rig.overlay.shows, ...rig.overlay.updates];
+
+    test('counts as speaker on from the first view, without watching the speaker', () async {
+      await call();
+      expect(rig.mic.streams, isEmpty);
+      expect(rig.speaker.route, isNull);
+      await rig.flush(300);
+      expect(views().last.speakerOn, isTrue);
+      expect(views().expand((v) => v.trust.reasons).map((r) => r.code), isNot(contains('speaker_off')));
+      expect(views().map((v) => v.trust.banner), isNot(contains(TrustBanner.turnOnSpeaker)));
+
+      sink.success(both);
+      await pumpEventQueue();
+      expect(rig.files.paths.values.single, 1600);
+      expect(rig.sockets.single.audioBytes, 1600);
+
+      rig.messages.clear();
+      await rig.guard.onAppMessage({GuardMsg.type: GuardMsg.micStatus});
+      expect(rig.messages.single['source'], 'Call audio (Shizuku)');
+      rig.idle();
+      await pumpEventQueue();
+      expect(rig.messages.last['source'], isNull);
+      expect(closes, 1);
+      expect(source.usesCallAudio, isFalse);
+    });
+
+    test('after a failure the mic takes over and the real speaker counts again', () async {
+      await call();
+      sink.error(code: 'ended');
+      await pumpEventQueue();
+      expect(rig.mic.streams, hasLength(1));
+      expect(rig.speaker.route, isNotNull);
+      await rig.flush(300);
+      expect(views().last.speakerOn, isFalse);
+      expect(rig.messages.last['source'], MicInput.plugin.label);
+
+      rig.speaker.route!(true);
+      await rig.flush(300);
+      rig.mic.streams.single.add(Uint8List(3200));
+      await pumpEventQueue();
+      expect(rig.sockets.last.audioBytes, 3200);
+      rig.idle();
+      await pumpEventQueue();
+      expect(rig.mic.stops, 1);
+      expect(rig.speaker.route, isNull);
+    });
+
+    test('not ready: the mic and the real speaker, as without it', () async {
+      status = {'state': 'notRunning', 'via': 'shizuku'};
+      await call();
+      expect(rig.mic.streams, hasLength(1));
+      expect(rig.speaker.route, isNotNull);
+      await rig.flush(300);
+      expect(views().last.speakerOn, isFalse);
+    });
+
+    test('a helper lost between the ring and the answer does not leave the speaker on', () async {
+      rig.ring();
+      await pumpEventQueue();
+      status = {'state': 'notRunning', 'via': 'shizuku'};
+      rig.off();
+      await pumpEventQueue();
+      expect(rig.mic.streams, hasLength(1));
+      await rig.flush(300);
+      expect(views().last.speakerOn, isFalse);
+    });
   });
 
   test('a busy phone snapshot blocks capture until aggregate IDLE', () async {

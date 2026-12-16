@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:callsathi_core/ask.dart' show AgentBudget, AskOutcome, AskService;
 import 'package:callsathi_core/brain.dart';
@@ -9,6 +8,7 @@ import 'package:callsathi_core/memory.dart' show AfterCallPipeline, PersonLifecy
 
 import '../overlay/overlay_protocol.dart';
 import '../platform/audio_vault.dart';
+import 'call_audio.dart';
 import 'guard_protocol.dart';
 import 'mic_capture.dart';
 import 'speaker_watch.dart';
@@ -103,7 +103,8 @@ class GuardBrain implements CaptureControl {
   late final CallBrain _brain;
   late final StreamSubscription<void> _commits;
   GuardSettings _settings;
-  StreamSubscription<Uint8List>? _frames;
+  StreamSubscription<PcmFrame>? _frames;
+  bool _outgoing = false;
   (String, int)? _capture;
   bool _disposed = false;
   Future<void> _settingsRead = Future.value();
@@ -145,8 +146,25 @@ class GuardBrain implements CaptureControl {
   void onCallEvent(CallEvent event) {
     if (_disposed) return;
     _phoneRevision++;
+    switch (event.kind) {
+      case CallEventKind.detected:
+        _outgoing = event.direction == CallDirection.outgoing;
+        if (pcm case GuardPcmSource source) unawaited(source.checkCallAudio());
+      case CallEventKind.offHook:
+        // Call audio hears both voices, so the live view must not open on
+        // "Turn on the speaker". [start] corrects this if the mic is used.
+        if (pcm case GuardPcmSource(callAudioReady: true) when _settings.recordingAllowed) {
+          _brain.onCallEvent(CallEvent.speaker(on: true, tsMs: event.tsMs));
+        }
+      default:
+    }
     _brain.onCallEvent(event);
   }
+
+  /// How long call audio may give only zeros from its start before the mic
+  /// takes over. Before an outgoing call is answered there may be nothing to
+  /// hear, and Android does not tell apps when it is.
+  Duration get _silenceLimit => Duration(seconds: _outgoing ? 60 : 6);
 
   @override
   Future<void> start({required String token, required int audioEpoch}) async {
@@ -164,7 +182,19 @@ class GuardBrain implements CaptureControl {
     try {
       // Do not publish the capture until the recorder finishes opening.
       // A revocation during start must stop it *after* it actually opens.
-      final stream = await pcm.start();
+      late final void Function() watchSpeaker;
+      final source = pcm;
+      final stream = source is GuardPcmSource
+          ? await source.startCall(
+              silence: _silenceLimit,
+              onMic: () {
+                if (_capture != id || !current()) return;
+                log.log('Guard', LogLevel.warn, 'Call audio failed, using the mic');
+                watchSpeaker();
+                _reportMic();
+              },
+            )
+          : (await source.start()).map<PcmFrame>((bytes) => (mix: bytes, caller: null));
       _capture = id;
       if (!current() || !_settings.recordingAllowed) {
         await stop(token: token, audioEpoch: audioEpoch);
@@ -176,16 +206,23 @@ class GuardBrain implements CaptureControl {
       final scheduler = _brain.scheduler;
       final wallBase = _brain.audioClockBase ?? _clock.nowMs() - scheduler.elapsedMs();
       int stamp() => wallBase + scheduler.elapsedMs();
-      speaker.start((on) {
+      void setSpeaker(bool on) {
         if (_capture == id && current()) {
           _brain.onCallEvent(CallEvent.speaker(on: on, tsMs: stamp()));
         }
-      });
+      }
+
+      watchSpeaker = () => speaker.start(setSpeaker);
+      if (source is GuardPcmSource && source.usesCallAudio) {
+        setSpeaker(true);
+      } else {
+        watchSpeaker();
+      }
       _frames = stream.listen(
-        (chunk) {
+        (frame) {
           final at = stamp();
           if (!current() || _capture != id || !_settings.recordingAllowed) return;
-          _brain.onPcm(chunk, token: token, audioEpoch: audioEpoch, capturedAtMs: at);
+          _brain.onPcm(frame.mix, caller: frame.caller, token: token, audioEpoch: audioEpoch, capturedAtMs: at);
         },
         onError: (Object _) {
           log.log('Guard', LogLevel.warn, 'Microphone stream failed');
@@ -215,7 +252,7 @@ class GuardBrain implements CaptureControl {
   void _reportMic() {
     if (pcm case GuardPcmSource source) {
       try {
-        sendToApp({GuardMsg.type: GuardMsg.micStatus, 'source': _frames == null ? null : source.active?.label});
+        sendToApp({GuardMsg.type: GuardMsg.micStatus, 'source': _frames == null ? null : source.activeLabel});
       } catch (_) {
         // Closing Debug or the app must never interrupt capture or release.
       }

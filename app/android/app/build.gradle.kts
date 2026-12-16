@@ -58,6 +58,9 @@ android {
         isCoreLibraryDesugaringEnabled = true
     }
 
+    // callaudio/ICallAudio.aidl: the app's line to the shell process.
+    buildFeatures { aidl = true }
+
     defaultConfig {
         applicationId = "com.callsathi.app"
         // 29: RoleManager (ROLE_CALL_SCREENING) and Call.Details.getCallDirection().
@@ -126,6 +129,9 @@ kotlin {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+    // Call audio with the speaker off (callaudio/CallAudioShizuku.kt). MIT.
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     // The Kotlin NPU host (voiceguard/VoiceGuardNpu.kt) uses the ORT Java API.
     if (emulatorBuild) {
         implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")

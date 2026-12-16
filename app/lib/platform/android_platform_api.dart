@@ -15,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../guard/background_jobs.dart';
+import '../guard/call_audio.dart';
 import '../guard/guard_protocol.dart';
 import '../guard/guard_service.dart';
 import 'audio_clip.dart';
@@ -194,6 +195,12 @@ class AndroidPlatformApi implements PlatformApi {
   Future<void> openRestrictedSettingsGuide() =>
       // This app's App info page; "Allow restricted settings" is in its ⋮ menu (Android 13+).
       AppSettings.openAppSettings(type: AppSettingsType.settings);
+
+  @override
+  Future<CallAudioState> callAudioState() async => (await CallAudio.status()).state;
+
+  @override
+  Future<void> requestCallAudio() => CallAudio.requestAccess();
 
   /// vivo / iQOO auto-start pages [verify on device: OriginOS moves these].
   Future<void> _openAutoStartSettings() async {
