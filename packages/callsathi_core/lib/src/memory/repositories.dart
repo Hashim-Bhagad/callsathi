@@ -484,6 +484,16 @@ class CallRepository {
 // Promises and Tasks
 // ---------------------------------------------------------------------------
 
+/// The number the home-screen widget's call button dials, and the name to
+/// show on it: null when the name is unknown or only inferred.
+typedef WidgetCallBack = ({String e164, String? name});
+
+/// A widget that also has a call button. The button changes with the next
+/// [WidgetRefresher.refresh], which redraws the widget.
+abstract interface class CallBackWidget implements WidgetRefresher {
+  Future<void> setCallBack(WidgetCallBack? callBack);
+}
+
 class PromiseRepository {
   PromiseRepository._(this._s);
   final MemoryStore _s;
@@ -559,15 +569,37 @@ class PromiseRepository {
   /// never shown).
   static String widgetPersonName(PersonRow p) {
     if (!p.hasShowableName) return 'Unsaved person';
-    final confirmed = p.isSavedContact || p.nameSource != 'inferred';
-    return confirmed ? p.displayName! : 'Probably: ${p.displayName!}';
+    return _isConfirmedName(p) ? p.displayName! : 'Probably: ${p.displayName!}';
   }
 
-  /// Refreshes the home-screen widget: "You owe 3 · Owed to you 2" and the next three.
-  Future<void> refreshWidget(WidgetRefresher widget) {
+  static bool _isConfirmedName(PersonRow p) => p.isSavedContact || p.nameSource != 'inferred';
+
+  /// Who the widget's call button rings: the person in its top line, on the
+  /// number of the Call that Promise comes from. Null without a number, and
+  /// for a number with any Call marked Be careful or Likely scam, or with scam
+  /// signs found afterwards, unless the User said that was a mistake.
+  WidgetCallBack? widgetCallBack() => _widgetCallBack(_widgetPromises());
+
+  WidgetCallBack? _widgetCallBack(List<PromiseRow> rows) {
+    if (rows.isEmpty) return null;
+    final e164 = _s.calls.byId(rows.first.callId)?.e164 ?? '';
+    if (!RegExp(r'^\+?\d{3,15}$').hasMatch(e164)) return null;
+    for (final r in _m.db.select('SELECT * FROM call WHERE e164 = ? AND trust_mistake = 0', [e164])) {
+      final call = CallRow.fromRow(r);
+      if (call.trustLevel.rank >= TrustLevel.beCareful.rank || call.scamSignals.isNotEmpty) return null;
+    }
+    final person = _s.people.byId(rows.first.personId);
+    final named = person != null && person.hasShowableName && _isConfirmedName(person);
+    return (e164: e164, name: named ? person.displayName : null);
+  }
+
+  /// Refreshes the home-screen widget: "You owe 3 · Owed to you 2", the next
+  /// three, and the call button on widgets that have one.
+  Future<void> refreshWidget(WidgetRefresher widget) async {
     final rows = _widgetPromises();
     final mine = rows.where((p) => p.owedBy == OwedBy.user).length;
-    return widget.refresh(youOwe: mine, owedToYou: rows.length - mine, nextThree: _widgetLines(rows));
+    if (widget case final CallBackWidget w) await w.setCallBack(_widgetCallBack(rows));
+    await widget.refresh(youOwe: mine, owedToYou: rows.length - mine, nextThree: _widgetLines(rows));
   }
 
   /// The widget and the daily digest only show firm Promises with a known

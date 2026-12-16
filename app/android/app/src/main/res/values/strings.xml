@@ -12,4 +12,7 @@
     <string name="widget_title">PROMISES</string>
     <string name="widget_label_you_owe">You owe</string>
     <string name="widget_label_owed_to_you">Owed to you</string>
+    <string name="widget_call">Call %1$s</string>
+    <string name="widget_call_back">Call back</string>
+    <string name="widget_call_opens_dialer">%1$s. Opens the phone app with the number filled in</string>
 </resources>
