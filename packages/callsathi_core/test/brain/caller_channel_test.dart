@@ -2,6 +2,7 @@
 // party. Memory and the live text keep the whole call.
 import 'dart:typed_data';
 
+import 'package:callsathi_core/memory.dart';
 import 'package:test/test.dart';
 import 'script.dart';
 
@@ -37,5 +38,29 @@ void main() {
     await h.active();
     await feed(speechPcm,null);
     expect(h.voice.windows,isNotEmpty);
+  });
+
+  test('who spoke when is kept with the recording, at its own times',() async {
+    await h.active();
+    final ms=speechPcm.length~/32;
+    await feed(speechPcm,Uint8List(speechPcm.length)); // the User
+    await feed(speechPcm,null); // the mic: nobody can tell
+    await feed(speechPcm,speechPcm); // the Other party
+    h.hang();
+    await flush();
+    final id=h.ended.single.callId;
+    expect(CallSides.decode(h.store.m.getMeta(callSidesKey(id))!).spans,[
+      (startMs:0,endMs:4*ms,user:true),
+      (startMs:8*ms,endMs:12*ms,user:false),
+    ]);
+  });
+
+  test('the mic alone keeps nothing',() async {
+    await h.active();
+    await feed(speechPcm,null);
+    await h.advance(10000);
+    h.hang();
+    await flush();
+    expect(h.store.m.getMeta(callSidesKey(h.ended.single.callId)),isNull);
   });
 }

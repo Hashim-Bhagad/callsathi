@@ -14,6 +14,7 @@ import '../memory/people.dart';
 import '../memory/repositories.dart';
 import '../memory/tasks.dart';
 import '../memory/values.dart';
+import 'call_sides.dart';
 import 'chunker.dart';
 import 'digest.dart';
 import 'stt.dart';
@@ -31,13 +32,17 @@ class IngestCommitter {
       store.m.db.select('SELECT 1 FROM call WHERE id = ? AND ingest_rev = ?', [callId, rev]).isNotEmpty;
 
   /// Stores speech-to-text turns unchanged (speakers unknown until the digest).
-  bool storeTurns(int callId, int rev, List<SttTurn> turns) => store.tx(() {
+  /// With [sides], who spoke when in the same audio, each turn gets its
+  /// speaker here, and no digest changes it.
+  bool storeTurns(int callId, int rev, List<SttTurn> turns, {CallSides? sides}) => store.tx(() {
     if (!isCurrent(callId, rev)) return false;
     final db = store.m.db;
     db.execute('DELETE FROM turn WHERE call_id = ?', [callId]);
     // New turns have new speaker ids: a "Swap speakers" on the old ones no
     // longer applies.
     db.execute('DELETE FROM meta WHERE key = ?', [userSpeakersKey(callId)]);
+    final named = sides?.name(turns);
+    if (named != null) turns = named;
     if (turns.isNotEmpty) {
       final stmt = db.prepare(
         'INSERT INTO turn(call_id, idx, speaker_id, speaker, t_start_ms, t_end_ms, text_original) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -50,8 +55,19 @@ class IngestCommitter {
         stmt.close();
       }
     }
+    if (named != null && named.isNotEmpty) {
+      store.m.setMeta(userSpeakersKey(callId), CallSides.userId);
+      _labelTurns(callId, CallSides.userId);
+    }
     return true;
   });
+
+  /// Labels every turn from the User's speaker id, or as unknown without one.
+  void _labelTurns(int callId, String? userSpeakerId) => store.m.db.execute(
+    "UPDATE turn SET speaker = CASE WHEN ?1 IS NULL THEN 'unknown' WHEN speaker_id = ?1 THEN 'user' ELSE 'other' END "
+    'WHERE call_id = ?2',
+    [userSpeakerId, callId],
+  );
 
   /// Writes the digest. Returns false (writing nothing) when the Call is gone
   /// or its rev changed.
@@ -72,14 +88,7 @@ class IngestCommitter {
     final known = out.speakerConfidence >= speakerConfidenceThreshold && out.userSpeakerId != 'unknown';
 
     // Turns: speaker labels only (text stays as spoken).
-    if (!known) {
-      db.execute("UPDATE turn SET speaker = 'unknown' WHERE call_id = ?", [callId]);
-    } else {
-      db.execute("UPDATE turn SET speaker = CASE WHEN speaker_id = ? THEN 'user' ELSE 'other' END WHERE call_id = ?", [
-        out.userSpeakerId,
-        callId,
-      ]);
-    }
+    _labelTurns(callId, known ? out.userSpeakerId : null);
 
     final writtenPassages = _writePassages(callId, call.personId, chunks, byIdx, {
       for (final p in out.passages) p.id: p,
@@ -187,7 +196,8 @@ class IngestCommitter {
     final call = store.calls.byId(callId);
     if (call == null) return false;
     final byIdx = {for (final t in store.calls.turns(callId)) t.idx: t};
-    db.execute("UPDATE turn SET speaker = 'unknown' WHERE call_id = ?", [callId]);
+    final user = store.m.getMeta(userSpeakersKey(callId));
+    _labelTurns(callId, user);
     final writtenPassages = _writePassages(callId, call.personId, chunks, byIdx, const {});
     // What an earlier digest found no longer stands: only the transcript
     // does. The User's confirmed Promises and saved details stay, and so
@@ -196,10 +206,10 @@ class IngestCommitter {
     db.execute('DELETE FROM entity WHERE call_id = ? AND user_saved = 0', [callId]);
     db.execute("DELETE FROM promise WHERE call_id = ? AND user_confirmed = 0 AND status = 'open'", [callId]);
     db.execute(
-      'UPDATE call SET ingest_state = ?, proc_version = ?, user_speaker_id = NULL, speaker_confidence = NULL, '
+      'UPDATE call SET ingest_state = ?, proc_version = ?, user_speaker_id = ?, speaker_confidence = ?, '
       'summary_en = CASE WHEN summary_is_draft = 1 THEN summary_en ELSE NULL END, recap_draft = NULL, '
       'scam_signals_json = NULL WHERE id = ?',
-      [IngestState.needsReprocessing.wire, failedDigestVersion, callId],
+      [IngestState.needsReprocessing.wire, failedDigestVersion, user, user == null ? null : 1.0, callId],
     );
     store.refresher.refresh(call.personId);
     _writeSearchText(call, writtenPassages);
@@ -255,13 +265,14 @@ class IngestCommitter {
     return out;
   }
 
-  /// "Swap speakers" is the User's word on who is who: a later digest of the
-  /// same turns keeps it, and Promises the model put on the wrong side are
-  /// turned round, so a reprocess neither undoes nor duplicates the swap.
+  /// Who the User is was heard, or is the User's word ("Swap speakers"): a
+  /// digest of the same turns keeps it, and Promises the model put on the
+  /// wrong side are turned round, so a reprocess neither undoes nor
+  /// duplicates the swap.
   DigestOutput _keepUserSpeakers(int callId, DigestOutput out) {
     final chosen = store.m.getMeta(userSpeakersKey(callId));
-    if (chosen == null || chosen == out.userSpeakerId) return out;
-    final flip = out.userSpeakerId != 'unknown';
+    if (chosen == null) return out;
+    final flip = out.userSpeakerId != 'unknown' && out.userSpeakerId != chosen;
     return DigestOutput(
       userSpeakerId: chosen,
       speakerConfidence: 1.0,

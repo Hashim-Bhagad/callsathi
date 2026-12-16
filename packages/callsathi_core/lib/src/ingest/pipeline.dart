@@ -24,6 +24,7 @@ import '../memory/tx.dart';
 import '../memory/vector_index.dart';
 import '../ports/ports.dart';
 import 'call_notification.dart';
+import 'call_sides.dart';
 import 'chunker.dart';
 import 'commit.dart';
 import 'digest.dart';
@@ -724,6 +725,15 @@ class AfterCallPipeline {
     });
   }
 
+  /// Who spoke when in the Call's audio. Only its own capture has that: a
+  /// dialer recording starts at another moment.
+  CallSides? _takeSides(CallRow call) {
+    final json = _m.getMeta(callSidesKey(call.id));
+    if (json == null) return null;
+    _m.db.execute('DELETE FROM meta WHERE key = ?', [callSidesKey(call.id)]);
+    return call.audioSource == AudioSource.liveCapture ? CallSides.decode(json) : null;
+  }
+
   Future<void> _sttPoll(JobClaim job) async {
     final call = store.tx(() {
       final call = _current(job);
@@ -749,7 +759,7 @@ class AfterCallPipeline {
             store.calls.setIngestState(call.id, IngestState.metadataOnly);
             return;
           }
-          if (!committer.storeTurns(call.id, rev, turns)) return;
+          if (!committer.storeTurns(call.id, rev, turns, sides: _takeSides(call))) return;
           _jobs.enqueue(JobKind.digest, callId: call.id, payload: {'rev': rev});
           store.calls.setIngestState(call.id, IngestState.digesting);
         });
@@ -814,6 +824,7 @@ class AfterCallPipeline {
       personName: person.hasShowableName ? person.displayName : null,
       personRole: person.role,
       isSavedContact: person.isSavedContact,
+      userSpeakerId: _m.getMeta(userSpeakersKey(call.id)),
     );
     final result = await digestRunner.run(
       input,

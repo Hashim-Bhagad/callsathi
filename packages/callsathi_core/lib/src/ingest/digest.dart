@@ -34,6 +34,7 @@ class DigestInput {
     this.personName,
     this.personRole,
     this.isSavedContact = false,
+    this.userSpeakerId,
   });
   final int callStartMs;
   final CallDirection direction;
@@ -44,6 +45,9 @@ class DigestInput {
   final String? personName;
   final String? personRole;
   final bool isSavedContact;
+
+  /// The User's speaker id when it is known already, so the model need not guess.
+  final String? userSpeakerId;
 
   List<String> get speakerIds {
     final ids = <String>{for (final t in turns) if (t.speakerId != null) t.speakerId!}.toList()..sort();
@@ -137,8 +141,8 @@ class DigestOutput {
 const scamCategories = ['credential_request', 'remote_access', 'digital_arrest', 'fake_kyc'];
 
 /// The exact output contract as a strict JSON schema. `user_speaker_id` is
-/// limited to this Call's speaker ids plus "unknown".
-Map<String, dynamic> digestJsonSchema(List<String> speakerIds) {
+/// limited to this Call's speaker ids plus "unknown", or to [userSpeakerId].
+Map<String, dynamic> digestJsonSchema(List<String> speakerIds, {String? userSpeakerId}) {
   Map<String, dynamic> nullable(String type) => {
         'type': [type, 'null']
       };
@@ -151,7 +155,7 @@ Map<String, dynamic> digestJsonSchema(List<String> speakerIds) {
   return obj({
     'user_speaker_id': {
       'type': 'string',
-      'enum': {...speakerIds, 'unknown'}.toList(),
+      'enum': userSpeakerId == null ? {...speakerIds, 'unknown'}.toList() : [userSpeakerId],
     },
     'speaker_confidence': {'type': 'number', 'minimum': 0, 'maximum': 1},
     'summary_en': {
@@ -234,7 +238,10 @@ List<Map<String, dynamic>> buildDigestMessages(DigestInput input) {
     'One phone call between $user and $who. Call date: ${formatPromptDate(input.callStartMs)}. '
         'Direction: ${input.direction == CallDirection.outgoing ? 'out' : 'in'}. '
         'Input: speaker-labelled turns in mixed Hindi, Marathi, Tamil and English, grouped into Passages.',
-    'Decide which speaker id is the User. If unsure, answer unknown, and give speaker_confidence from 0 to 1.',
+    if (input.userSpeakerId case final id?)
+      'Speaker id "$id" is the User and every other id is the Other party. Answer that id with speaker_confidence 1.'
+    else
+      'Decide which speaker id is the User. If unsure, answer unknown, and give speaker_confidence from 0 to 1.',
     'For each Passage write a short, faithful English rewrite. Keep every name, number, unit and date exactly '
         '(write numbers in digits). Never add facts. Return every Passage id exactly once.',
     'keywords_en: 3 to 8 search words: romanised key words from the original plus English synonyms for roles and items '
@@ -530,7 +537,7 @@ class DigestRunner {
   /// [ApiError] and [ApiTimeout] propagate (the job queue retries them).
   Future<DigestResult> run(DigestInput input, {void Function()? beforeRequest}) async {
     final messages = buildDigestMessages(input);
-    final schema = digestJsonSchema(input.speakerIds);
+    final schema = digestJsonSchema(input.speakerIds, userSpeakerId: input.userSpeakerId);
     List<String>? lastErrors;
     for (var attempt = 0; attempt < 2; attempt++) {
       // Validation can request a second response after ownership changed.
