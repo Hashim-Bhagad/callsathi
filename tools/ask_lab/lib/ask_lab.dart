@@ -70,6 +70,8 @@ class AskLab {
       llm: llm,
       clock: FakeClock(labNowMs),
       model: _model,
+      // These calls are made up, so the Genkit page may show their text.
+      traceText: true,
     );
     final sw = Stopwatch()..start();
     final a = await service.ask(question, personId: personId).answer;
