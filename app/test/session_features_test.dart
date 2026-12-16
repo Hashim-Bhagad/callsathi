@@ -62,8 +62,9 @@ void main() {
     await tester.tap(find.text('Ramesh, tile supplier'));
     await tester.pumpAndSettle();
     expect(find.text('Ask about Ramesh'), findsOneWidget);
-    // The last amount says what it is, like the Promise lines.
-    expect(find.text('Last amount: ₹12,000 yesterday'), findsOneWidget);
+    // The last amount says what it is, like the Promise lines. Before 13:15 the Sample calls move back a day and the
+    // line gives the date instead of "yesterday"; round3_start_people_debug_test checks both wordings.
+    expect(find.textContaining(RegExp(r'^Last amount: ₹12,000 (yesterday|on \d{1,2} [A-Z][a-z]+)$')), findsOneWidget);
     expect(tester.widget<AnimatedOpacity>(title).opacity, 0);
     await tester.drag(find.byType(ListView).first, const Offset(0, -300));
     await tester.pumpAndSettle();
