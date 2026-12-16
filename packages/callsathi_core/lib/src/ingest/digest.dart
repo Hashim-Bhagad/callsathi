@@ -270,7 +270,12 @@ List<Map<String, dynamic>> buildDigestMessages(DigestInput input) {
         'over, asking someone first, trying, or letting the other side know later with no day given. confidence below '
         '0.6 if it is not clearly a commitment. Give each Promise once, even when it is repeated or confirmed later.',
     'other_party: name and role only if stated or clearly implied, with the turn that shows it. summary_en: exactly '
-        'three lines: who, what, next. recap_draft: one line starting "As discussed:".',
+        'three lines: who, what, next.',
+    'recap_draft: for a deal, put "As discussed:" on line 1, then one line per detail actually said, in order when '
+        'present: Item, Rate, Quantity, Total, Delivery, Payment, then any other firm commitment as a plain line '
+        '(at most 7 lines total). Leave out anything not said. No guesses, no calculated sums, no thanks or greetings; '
+        'answers that only put something off are not commitments. When nothing like a deal was said, keep the '
+        'one-line form "As discussed: ...". When speakers are unknown, name neither side.',
     'scam_signals: only OTP, PIN or password requests (credential_request), remote-access requests, arrest threats '
         '(digital_arrest) or fake KYC, made by the Other party. Otherwise an empty list.',
   ].join('\n');
@@ -300,7 +305,7 @@ final _asciiNumber = RegExp(r'\d+(?:\.\d+)?');
 /// The numbers in [s]: commas dropped, Devanagari digits read as ASCII, and
 /// a zero decimal part ("12,000.00") the same as none.
 Set<String> _numbers(String s) => {
-      for (final m in _asciiNumber.allMatches(_asciiDigits(s).replaceAllMapped(RegExp(r'(\d),(?=\d)'), (m) => m[1]!)))
+      for (final m in _asciiNumber.allMatches(asciiDigits(s).replaceAllMapped(RegExp(r'(\d),(?=\d)'), (m) => m[1]!)))
         m[0]!.replaceFirst(RegExp(r'\.0+$'), ''),
     };
 
@@ -354,11 +359,169 @@ bool promiseEvidenceHolds({
   return amountPaise == null || saidAmountsPaise.contains(amountPaise) || _digitsAsPaise(window).contains(amountPaise);
 }
 
-/// Devanagari digits (०-९) as ASCII.
-String _asciiDigits(String s) => s.replaceAllMapped(RegExp('[\u0966-\u096F]'), (m) => '${m[0]!.codeUnitAt(0) - 0x0966}');
-
 String _evidenceNorm(String s) =>
     s.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}\p{M}]+', unicode: true), ' ').trim();
+
+const int _maxRecapLines = 7;
+
+final _bareRecapHeader = RegExp(r'^as discussed:?\s*$', caseSensitive: false);
+final _recapPrefix = RegExp(r'^as discussed:', caseSensitive: false);
+final _negationWord = RegExp(r'(?:^|\s)(?:nahi|nahin|नहीं|not|mat)(?=\s|$)');
+final _clauseSplit = RegExp(r'[,.;!?।]+|\b(?:aur|and)\b', caseSensitive: false);
+
+const Map<String, int> _months = {
+  'jan': 1, 'january': 1, 'feb': 2, 'february': 2, 'mar': 3, 'march': 3, 'apr': 4, 'april': 4, 'may': 5,
+  'jun': 6, 'june': 6, 'jul': 7, 'july': 7, 'aug': 8, 'august': 8, 'sep': 9, 'sept': 9, 'september': 9,
+  'oct': 10, 'october': 10, 'nov': 11, 'november': 11, 'dec': 12, 'december': 12,
+};
+
+const _monthPat = r'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|'
+    r'sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';
+final _isoDateRe = RegExp(r'\b(\d{4})-(\d{1,2})-(\d{1,2})\b');
+final _monthDayRe = RegExp('\\b($_monthPat)\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?\\b', caseSensitive: false);
+final _dayMonthRe = RegExp('\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+($_monthPat)\\.?(?:,?\\s+(\\d{4}))?\\b', caseSensitive: false);
+final _slashDateRe = RegExp(r'(?<![\d/₹-])(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?(?![\d/-])');
+final _clockTimeRe = RegExp(r'\b(\d{1,2}):(\d{2})(?:\s*(a\.?m\.?|p\.?m\.?))?\b', caseSensitive: false);
+
+DateTime? _validDate(int y, int m, int d) {
+  if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+  final dt = DateTime.utc(y, m, d);
+  return dt.year == y && dt.month == m && dt.day == d ? dt : null;
+}
+
+DateTime? _resolveExplicitDate(int? y, int m, int d, DateTime callDay) {
+  if (y != null) return _validDate(y, m, d);
+  final thisYear = _validDate(callDay.year, m, d);
+  if (thisYear != null && !thisYear.isBefore(callDay)) return thisYear;
+  return _validDate(callDay.year + 1, m, d) ?? thisYear;
+}
+
+String _maskResolvedDatesAndTimes(String line, Set<DateTime> dates, Set<int> times) {
+  var s = asciiDigits(line);
+  if (dates.isNotEmpty) {
+    bool has(int? y, int m, int d) => dates.any((dt) => dt.month == m && dt.day == d && (y == null || dt.year == y));
+    s = s.replaceAllMapped(_isoDateRe, (m) => has(int.parse(m[1]!), int.parse(m[2]!), int.parse(m[3]!)) ? ' ' : m[0]!);
+    s = s.replaceAllMapped(_monthDayRe, (m) {
+      final y = m[3] == null ? null : int.parse(m[3]!);
+      return has(y, _months[m[1]!.toLowerCase()]!, int.parse(m[2]!)) ? ' ' : m[0]!;
+    });
+    s = s.replaceAllMapped(_dayMonthRe, (m) {
+      final y = m[3] == null ? null : int.parse(m[3]!);
+      return has(y, _months[m[2]!.toLowerCase()]!, int.parse(m[1]!)) ? ' ' : m[0]!;
+    });
+    s = s.replaceAllMapped(_slashDateRe, (m) {
+      final rawY = m[3];
+      final y = rawY == null ? null : (rawY.length == 2 ? 2000 + int.parse(rawY) : int.parse(rawY));
+      return has(y, int.parse(m[2]!), int.parse(m[1]!)) ? ' ' : m[0]!;
+    });
+  }
+  if (times.isNotEmpty) {
+    s = s.replaceAllMapped(_clockTimeRe, (m) {
+      final h = int.parse(m[1]!), min = int.parse(m[2]!);
+      if (min > 59 || h > 23) return m[0]!;
+      final mer = m[3];
+      if (mer != null) {
+        if (h < 1 || h > 12) return m[0]!;
+        final pm = mer.toLowerCase().startsWith('p');
+        final hh = pm ? (h == 12 ? 12 : h + 12) : (h == 12 ? 0 : h);
+        return times.contains(hh * 60 + min) ? ' ' : m[0]!;
+      }
+      final ok = times.contains(h * 60 + min) || (h >= 1 && h <= 11 && times.contains((h + 12) * 60 + min));
+      return ok ? ' ' : m[0]!;
+    });
+  }
+  return s;
+}
+
+/// Drops any recap line whose number was neither said in the call nor part of
+/// a date or time the call resolves to. A dropped line never fails the digest;
+/// with no detail line left there is no recap.
+String? _validateRecap(
+  String? raw,
+  DigestInput input,
+  Map<int, String> turnText,
+  List<DigestEntity> entities,
+  List<DigestPromise> promises,
+) {
+  if (raw == null) return null;
+  final lines = [
+    for (final line in raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n'))
+      if (line.trim().isNotEmpty) line.trim(),
+  ];
+  if (lines.isEmpty) return null;
+
+  final saidNumbers = <String>{};
+  final resolvedDates = <DateTime>{};
+  final resolvedTimes = <int>{};
+  final callDay = istDate(input.callStartMs);
+
+  void addPhrase(String phrase) {
+    final d = resolveDuePhrase(phrase, input.callStartMs);
+    if (d != null) resolvedDates.add(d);
+    final tm = dueTimeOfDayMinutes(phrase);
+    if (tm != null) resolvedTimes.add(tm);
+    final ascii = asciiDigits(phrase);
+    for (final m in _monthDayRe.allMatches(ascii)) {
+      final dt = _resolveExplicitDate(
+        m[3] == null ? null : int.parse(m[3]!),
+        _months[m[1]!.toLowerCase()]!,
+        int.parse(m[2]!),
+        callDay,
+      );
+      if (dt != null) resolvedDates.add(dt);
+    }
+    for (final m in _dayMonthRe.allMatches(ascii)) {
+      final dt = _resolveExplicitDate(
+        m[3] == null ? null : int.parse(m[3]!),
+        _months[m[2]!.toLowerCase()]!,
+        int.parse(m[1]!),
+        callDay,
+      );
+      if (dt != null) resolvedDates.add(dt);
+    }
+  }
+
+  final clausesByTurn = <int, List<String>>{};
+  for (final t in input.turns) {
+    saidNumbers.addAll(extractNumbers(t.text));
+    final affirmative = <String>[];
+    for (final clause in t.text.split(_clauseSplit)) {
+      final norm = _evidenceNorm(clause);
+      if (norm.isEmpty || _negationWord.hasMatch(norm)) continue;
+      affirmative.add(' $norm ');
+      addPhrase(clause);
+    }
+    clausesByTurn[t.idx] = affirmative;
+  }
+  void addVerifiedPhrase(int turnIdx, String? phrase) {
+    if (phrase == null || !turnText.containsKey(turnIdx)) return;
+    final norm = _evidenceNorm(phrase);
+    if (norm.isEmpty) return;
+    final clauses = clausesByTurn[turnIdx] ?? const [];
+    if (clauses.any((c) => c.contains(' $norm '))) addPhrase(phrase);
+  }
+
+  for (final e in entities) {
+    if (e.kind == EntityKind.date) addVerifiedPhrase(e.turnIdx, e.rawText);
+  }
+  for (final p in promises) {
+    addVerifiedPhrase(p.turnIdx, p.duePhrase);
+  }
+
+  bool lineBacked(String line) {
+    final masked = _maskResolvedDatesAndTimes(line, resolvedDates, resolvedTimes);
+    return extractNumbers(masked, skipAmbiguousStandalone: true).every(saidNumbers.contains);
+  }
+
+  if (lines.length == 1 && !_bareRecapHeader.hasMatch(lines.single)) return lineBacked(lines.single) ? lines.single : null;
+  final details = [
+    for (final line in lines)
+      if (!_bareRecapHeader.hasMatch(line) && lineBacked(line)) line,
+  ];
+  if (details.isEmpty) return null;
+  if (!_recapPrefix.hasMatch(details.first)) details.insert(0, 'As discussed:');
+  return details.take(_maxRecapLines).join('\n');
+}
 
 DigestOutput validateDigest(String? content, DigestInput input) {
   final errors = <String>[];
@@ -547,6 +710,7 @@ DigestOutput validateDigest(String? content, DigestInput input) {
 
   final recap = field<String>(j, 'recap_draft', 'root');
   if (errors.isNotEmpty) throw DigestInvalid(errors);
+  final checkedRecap = _validateRecap(recap, input, turnText, entities, promises);
   passages.sort((a, b) => a.id.compareTo(b.id));
   return DigestOutput(
     userSpeakerId: userSpk,
@@ -556,7 +720,7 @@ DigestOutput validateDigest(String? content, DigestInput input) {
     entities: entities,
     promises: promises,
     otherParty: other,
-    recapDraft: recap?.trim(),
+    recapDraft: checkedRecap,
     scamSignals: scam,
   );
 }

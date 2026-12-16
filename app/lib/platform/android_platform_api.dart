@@ -428,11 +428,17 @@ class AndroidPlatformApi implements PlatformApi {
     ),
   );
 
-  @override
-  Future<bool> openWhatsApp({required String e164, required String text}) {
+  /// The `wa.me` link for [e164] with [text] percent-encoded and line breaks
+  /// normalised to LF (`%0A`).
+  static Uri whatsAppUri({required String e164, required String text}) {
     final digits = e164.replaceAll(RegExp(r'\D'), '');
-    return _launch(Uri.parse('https://wa.me/$digits?text=${Uri.encodeComponent(text)}'));
+    final body = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    return Uri.parse('https://wa.me/$digits?text=${Uri.encodeComponent(body)}');
   }
+
+  @override
+  Future<bool> openWhatsApp({required String e164, required String text}) =>
+      _launch(whatsAppUri(e164: e164, text: text));
 
   @override
   Future<bool> openSms({required String e164, required String text}) =>

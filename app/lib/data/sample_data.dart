@@ -354,7 +354,13 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
         '20 boxes of 2x2 vitrified tiles cost ₹12,000 in total, loading free.',
         'He delivers by Friday; you send a ₹5,000 advance today.',
       ],
-      recap: 'As discussed: 20 boxes by Friday, ₹12,000 total. I will send ₹5,000 advance today.',
+      recap:
+          'As discussed:\n'
+          'Item: 2x2 vitrified tiles\n'
+          'Quantity: 20 boxes\n'
+          'Total: ₹12,000, loading free\n'
+          'Delivery: by Friday\n'
+          'Payment: ₹5,000 advance today',
     );
     turns(c3, [
       (
@@ -439,7 +445,11 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
         'You send the tile quote by Thursday and a fitter on Friday morning.',
         'He pays ₹8,000 on Saturday.',
       ],
-      recap: 'As discussed: quote by Thursday, fitter on Friday morning, ₹8,000 on Saturday.',
+      recap:
+          'As discussed:\n'
+          'Item: bathroom tiles, quote by Thursday\n'
+          'Fitting: Friday morning\n'
+          'Payment: ₹8,000 on Saturday',
     );
     turns(c4, [
       ('user', 2400, 7000, 'Mehta ji, namaste. Bathroom ka tile quote aapko Thursday tak bhej deta hoon.'),
