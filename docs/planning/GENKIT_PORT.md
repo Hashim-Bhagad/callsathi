@@ -64,7 +64,7 @@ AskService ─ AskAgent ─ one ai.generate per question (Genkit)
 - **`openai_dart` 14.0.0, pinned, for chat and embeddings.** One SDK client, the same injected HTTP client, the same error mapping, no SDK retries.
 - **Why not Genkit's OpenAI plugin (`genkit_openai` 1.0.3).** We tested it. It sends `strict: false` with a fixed schema name, it drops reasoning fields when a message is sent back, and it throws on broken tool arguments. Each of these breaks a rule above.
 - **Why 14.0.0 and not an older one.** Since version 13 the SDK takes extra body fields, so our message list is sent as it is. Older versions drop an empty `content: null`.
-- **One change on the wire.** An assistant message that only calls tools now carries `content: null`, as Fireworks sent it. LangChain turned it into `content: ""`. The live eval must confirm that Fireworks accepts it.
+- **Two small changes on the wire,** both because a message now goes back exactly as Fireworks sent it. An assistant message that only calls tools carries `content: null`, where LangChain sent `content: ""`. Empty tool arguments stay `""`, where LangChain sent `"{}"`. The live eval confirmed that Fireworks accepts the first one.
 - `langchain_core`, `langchain_openai` and what they bring leave both lock files.
 
 ### 2. The agent loop
@@ -93,7 +93,7 @@ AskService ─ AskAgent ─ one ai.generate per question (Genkit)
 `tools/ask_lab` runs the real agent, search and guardrails over the app's Sample calls. Those calls are made up, so no User data is ever sent. It is not part of the app.
 
 - `bin/serve.dart` serves the agent on this machine as a Genkit flow.
-- promptfoo asks the questions and checks facts first: the outcome, the cited Call, the amounts and dates, the tools, the drafts and the time. A second model (GLM 5.3 Flash, on Fireworks) scores only what a fixed check cannot.
+- promptfoo asks the questions and checks facts first: the outcome, the cited Call, the amounts and dates, the drafts and the time. A second model (GLM 5.3 Flash, on Fireworks) scores only what a fixed check cannot.
 - promptfoo's telemetry, sharing, update check and remote generation are off.
 - Needs a Fireworks key, so it runs by hand, not in CI. CI runs the lab's offline tests.
 

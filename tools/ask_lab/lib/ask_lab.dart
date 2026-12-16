@@ -2,6 +2,8 @@
 /// JSON that a test can check.
 library;
 
+import 'dart:io' show Platform;
+
 import 'package:callsathi_core/ask.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/testing.dart';
@@ -86,6 +88,8 @@ class AskLab {
       'steps': [for (final s in a.steps) s.toJson()],
       'ms': sw.elapsedMilliseconds,
       'model': FireworksModels.short(_model),
+      // Which code answered, so two result files cannot be mixed up.
+      'build': Platform.environment['ASK_LAB_BUILD'] ?? 'not recorded',
       'usage': llm.usage,
     };
   }
@@ -115,7 +119,9 @@ class AskLab {
   }
 }
 
-/// Adds up the tokens of one question's model calls.
+/// Adds up the tokens of one question's model calls. `calls` counts every
+/// call; a call that times out reports no tokens, so compare token totals only
+/// between runs with about the same number of timeouts.
 class _MeteredLlm implements LlmClient {
   _MeteredLlm(this._inner);
   final LlmClient _inner;
@@ -133,6 +139,7 @@ class _MeteredLlm implements LlmClient {
     String? reasoningEffort,
     Duration? timeout,
   }) async {
+    usage['calls'] = usage['calls']! + 1;
     final r = await _inner.chat(
       model: model,
       messages: messages,
@@ -145,7 +152,6 @@ class _MeteredLlm implements LlmClient {
       timeout: timeout,
     );
     void add(String key, String from) => usage[key] = usage[key]! + ((r.usage?[from] as num?)?.toInt() ?? 0);
-    usage['calls'] = usage['calls']! + 1;
     add('prompt', 'prompt_tokens');
     add('completion', 'completion_tokens');
     add('total', 'total_tokens');

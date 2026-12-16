@@ -145,7 +145,8 @@ class FireworksClient implements LlmClient, EmbeddingApi {
   }
 
   /// Runs one SDK call and maps every failure onto [ApiError] / [ApiTimeout].
-  /// No message here ever holds the request body (transcript text).
+  /// Fireworks words the message, and it may repeat part of the request, so
+  /// callers log only the status or the type, never the message.
   Future<T> _guard<T>(String what, Duration? timeout, Future<T> Function() call) async {
     try {
       return await call().timeout(timeout ?? defaultTimeout);
