@@ -911,7 +911,7 @@ class AskHistory {
   static ({String text, Set<String> keys}) _keepLive(String marked, Set<String> cited, Set<String> live) {
     String clean(String s) => s
         .replaceAll(_marker, '')
-        .replaceAllMapped(RegExp(r'[ \t]+([.,;:!?\u0964\u0965])'), (mt) => mt[1]!)
+        .replaceAllMapped(RegExp(r'(?<![ \t])[ \t]+([.,;:!?\u0964\u0965])'), (mt) => mt[1]!)
         .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
         .trim();
     if (cited.every(live.contains)) return (text: clean(marked), keys: cited);

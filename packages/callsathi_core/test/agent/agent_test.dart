@@ -515,6 +515,64 @@ void main() {
       expect(a.text, contains('for 3 (unverified) boxes'));
     });
 
+    // The call was on 3 Dec 2026. An answer comes in the language of the
+    // question, and the tools give the model dates as 2026-12-03.
+    for (final (text, unverified) in [
+      ('on 2026-12-03 for 3 boxes', ['3']),
+      ('on 2026-12-04', ['04']),
+      ('3 दिसंबर को 3 बॉक्स', ['3']),
+      ('3 दिसम्बर को', <String>[]),
+      ('4 दिसंबर को', ['4']),
+      ('3 डिसेंबरला 3 बॉक्स', ['3']),
+      ('दिसंबर 3 को', <String>[]),
+      ('3 டிசம்பரில் 3 பெட்டிகள்', ['3']),
+      ('3-ஆம் தேதி', <String>[]),
+      ('3 tarikh ko 3 box', ['3']),
+      ('3 तारीख को', <String>[]),
+      ('3 मेहता जी', ['3']),
+      ('2-3 boxes', ['2', '3']),
+      // Every part must come from the same date, and money is never a date.
+      ('on 2026-03-12', ['03', '12']),
+      ('on 2026-12-12', ['12']),
+      ('on 2025-12-03', ['2025', '12', '03']),
+      ('on 3 Jan', ['3']),
+      ('on 3 December 2025', ['3', '2025']),
+      ('on 3 Dec 2026', <String>[]),
+      ('on December 3, 2026', <String>[]),
+      ('on 3/12', <String>[]),
+      ('on 3/12/26', <String>[]),
+      ('on 12/3', ['12', '3']),
+      ('on 3 Dec 3 boxes', ['3']),
+      ('₹3 Dec', ['₹3']),
+      ('for ₹2,026', ['₹2,026']),
+      ('3 जनवरी को', ['3']),
+      ('₹3 दिसंबर में', ['₹3']),
+      ('3 ஜனவரியில்', ['3']),
+      ('3 டிசம்பர் 2026', <String>[]),
+      ('3 decorative tiles', ['3']),
+      ('paid the money, 3 times', ['3']),
+      ('Thursday, the 3 of them', <String>[]),
+      ('on 3 Sept', ['3']),
+      ('डिसेंबरमध्ये 3 बॉक्स', ['3']),
+      ('on Dec. 3', <String>[]),
+      ('AUGUST 3', ['3']),
+      ('3 DECEMBER', <String>[]),
+      ('12/3/2026 and 3/12/2026', ['12', '3']),
+    ]) {
+      test('dates in any language: "$text"', () async {
+        searchThen('$text [[p:${h.demo.pTileQuote}]].');
+        expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, unverified);
+      });
+    }
+
+    test('a long answer is checked in time that grows with its length', () async {
+      searchThen('${'7 ' * 20000}${' ' * 60000}7${' ' * 60000}[[p:${h.demo.pTileQuote}]].');
+      final sw = Stopwatch()..start();
+      expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, hasLength(20001));
+      // Half this length took 9 s when each number searched the whole text again.
+      expect(sw.elapsed, lessThan(const Duration(seconds: 3)));
+    });
+
     test('an amount stored in paise backs the rupee figure, not the raw paise number', () async {
       h.mdb.db.execute("UPDATE entity SET value_num = 1200000, unit = 'paise' WHERE passage_id = ? AND kind = 'amount'",
           [h.demo.pTileQuote]);
