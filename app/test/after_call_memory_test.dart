@@ -8,6 +8,7 @@ import 'package:callsathi/platform/platform_api.dart';
 import 'package:callsathi/router/router.dart';
 import 'package:callsathi_core/ask.dart' show ConfirmCheck;
 import 'package:callsathi_core/memory.dart' show SkipPickResult;
+import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -253,5 +254,94 @@ void main() {
     await dragUntilFound(tester, line, find.byType(Scrollable).first);
     expect(line, findsOneWidget);
     expect(find.textContaining('Highest AI-voice reading 0.12 out of 1.'), findsOneWidget);
+  });
+
+  testWidgets('multi-line recap shows lines, edits up to 8 lines, copies and opens WhatsApp with line breaks, fits 2x text', (
+    tester,
+  ) async {
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (MethodCall call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+
+    final (_, api) = await pumpApp(tester);
+    final c = _container(tester);
+    final db = c.read(memoryRepoProvider).memory.db;
+    final id = _callId(c, SampleKeys.ramesh);
+    const recap = 'As discussed:\n'
+        'Item: floor tiles\n'
+        'Rate: ₹68 per sq ft\n'
+        'Quantity: 500 sq ft\n'
+        'Delivery: Dec 20\n'
+        'Payment: ₹10,000 advance by Dec 18';
+    db.execute('UPDATE call SET recap_draft = ? WHERE id = ?', [recap, id]);
+    await _openCall(tester, c, id);
+
+    final scroll = find.byType(Scrollable).first;
+    await dragUntilFound(tester, find.text('Send on WhatsApp'), scroll);
+    await dragUntilFound(tester, find.text('WHATSAPP RECAP'), scroll, dy: 200);
+    await tester.pumpAndSettle();
+
+    // Each line renders as its own Text line, and the single-line caption remains.
+    for (final line in recap.split('\n')) {
+      expect(find.text(line), findsOneWidget);
+    }
+
+    // Copy keeps line breaks.
+    await tester.ensureVisible(find.byTooltip('Copy recap'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Copy recap'));
+    await tester.pumpAndSettle();
+    expect(copied, recap);
+
+    // Edit dialog grows to 8 lines, scrolls, and keeps line breaks on save.
+    await tester.tap(find.byTooltip('Edit recap'));
+    await tester.pumpAndSettle();
+    final dialog = tester.widget<AlertDialog>(find.byType(AlertDialog));
+    expect(dialog.scrollable, isTrue);
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.maxLines, 8);
+    expect(field.decoration?.helperMaxLines, greaterThanOrEqualTo(2));
+    const edited = '$recap\nLoading included';
+    await tester.enterText(find.byType(TextField), edited);
+    await tester.pump();
+    await tester.tap(find.widgetWithText(TextButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('Loading included'), findsOneWidget);
+
+    // Send on WhatsApp keeps line breaks.
+    final send = find.text('Send on WhatsApp');
+    await dragUntilFound(tester, send, scroll);
+    await tester.ensureVisible(send);
+    await tester.pumpAndSettle();
+    await tester.tap(send);
+    await tester.pumpAndSettle();
+    expect(api.messages.single.channel, 'whatsapp');
+    expect(api.messages.single.text, edited);
+    expectNoFakeWord(tester);
+
+    // 2x text size: both the 7-line card and its open edit dialog lay out cleanly.
+    tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final errors = <String>[];
+    final previous = FlutterError.onError;
+    FlutterError.onError = (d) => errors.add(d.exceptionAsString().split('\n').first);
+    try {
+      await tester.pumpAndSettle();
+      await dragUntilFound(tester, find.byTooltip('Edit recap'), scroll, dy: 250);
+      await tester.ensureVisible(find.byTooltip('Edit recap'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Edit recap'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+    } finally {
+      FlutterError.onError = previous;
+    }
+    expect(errors, isEmpty, reason: errors.join('\n'));
   });
 }
