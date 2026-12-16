@@ -14,6 +14,7 @@ import '../../memory.dart';
 import '../../trust.dart';
 import '../ingest/live_draft.dart' show LiveDraftSummarizer;
 import '../retrieval/pitch_matcher.dart';
+import '../retrieval/quote_matcher.dart';
 import 'model_lifecycle.dart';
 import 'overlay_throttle.dart';
 import 'ports.dart';
@@ -432,7 +433,10 @@ final class CallBrain {
           _queuedCaptures.remove(path);
         }
         _shield.removeWhere((w)=>!_store.valid(w.call));
-        if(a!=null && a.live!=null) _allowed(a);
+        // The past call a quote came from may be the one just deleted.
+        final live=a?.live, shown=live?.lastQuote!=null;
+        live?..quotes=null..lastQuote=null;
+        if(a!=null && live!=null && _allowed(a) && shown) _present(a);
         if(a!=null && _phase==BrainPhase.identifying && a.number!=null &&
             (_store.isPrivate(a.number!) || _store.erased(a.number!,a.start))) { _suppress(a); }
         return;

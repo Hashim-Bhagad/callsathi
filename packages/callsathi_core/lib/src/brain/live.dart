@@ -204,6 +204,7 @@ extension _Live on CallBrain {
         live.finals.removeWhere((x)=>x.$2<e.endS-90);
         trust.addTranscript(TranscriptEvent(text:e.text,isFinal:true,startS:live.offset+e.startS,
             endS:live.offset+e.endS,receivedAtMs:e.receivedAtMs));
+        _matchQuote(a,e);
         final matcher=live.pitch;
         if(_settings.pitchMode && matcher!=null && matcher.hasPitch) {
           _matchPitch(a,matcher,epoch,e.text);
@@ -224,6 +225,26 @@ extension _Live on CallBrain {
       if(a!=_current || live.socket!=null || live.streamEpoch!=epoch || !_active(a)) return;
       _syncSocket(a);
     }));
+  }
+
+  /// "Last time: ₹62": what this Person last quoted for what was just priced.
+  void _matchQuote(Attempt a,TranscriptEvent e) {
+    final live=a.live!;
+    try {
+      final matcher=live.quotes??=QuoteMatcher(live.store.m,callId:live.ref.call.id,
+          personId:live.store.memory.calls.byId(live.ref.call.id)!.personId);
+      final check=matcher.onFinalSegment(e.text,earlier:[
+        for(final (start,end,text) in live.finals)
+          if(end>=e.endS-QuoteMatcher.topicSeconds && (start,end,text)!=(e.startS,e.endS,e.text)) text,
+      ]);
+      // A price for something else takes the old comparison down.
+      if(!check.priced || check.quote==live.lastQuote) return;
+      live.lastQuote=check.quote;
+      _present(a);
+    } catch (err) {
+      // Never suppress the call for this. The type only: no amounts or words.
+      log.log('Guard',LogLevel.warn,'last quote unavailable: ${err.runtimeType}');
+    }
   }
 
   void _matchPitch(Attempt a,PitchMatcher matcher,int epoch,String text) {
@@ -261,12 +282,15 @@ extension _Live on CallBrain {
   void _present(Attempt a) {
     final live=a.live!;
     final section=live.highlight?.section;
-    final view=LiveCallView(trust:live.trust?.state??TrustState.initial,brief:live.brief,
+    final trust=live.trust?.state??TrustState.initial;
+    final view=LiveCallView(trust:trust,brief:live.brief,
         liveness:live.trust?.liveness,replay:a.replay,speakerOn:a.speaker,
         streaming:live.connected,otherPartyName:live.contact?.displayName,
         pitchSectionId:section?.id,pitchHeading:section?.heading??section?.title,
         pitchBody:section==null ? null : String.fromCharCodes(section.body.trim().runes.take(240)),
-        pitchVia:live.highlight?.via.name);
+        pitchVia:live.highlight?.via.name,
+        // Safety first: a price comparison never sits beside a warning.
+        lastQuote:trust.level.rank<TrustLevel.beCareful.rank ? live.lastQuote : null);
     _views.add(view);
     if(_overlay.isOpen) {
       _overlay.update(view);
