@@ -490,9 +490,10 @@ class AnswerGuard {
   static const _dayWord = r'(?:tarikh|tareekh|तारीख|तारख|-?\s*(?:ஆம்|ம்)?\s*தேதி)';
   static const _end = r'(?![\p{L}\p{M}])';
 
-  /// Month names as they stand after a day: Marathi and Tamil add endings
-  /// ("14 डिसेंबरला", "14 டிசம்பரில்"), in Tamil in place of the last sign. Not after "मे" and "மே", which start
-  /// other words ("7 मेहता").
+  /// Month names as they stand after a day. Marathi and Tamil add endings
+  /// ("14 डिसेंबरला", "14 டிசம்பரில்"); in Tamil the ending replaces the last
+  /// sign. "मे" and "மே" must stand alone, because they start other words
+  /// ("7 मेहता").
   static final _monthAfter = [
     for (final m in _monthIndic) m.length < 3 ? '$m$_end' : '${m.replaceFirst(RegExp('\u0BCD\$'), '')}[\\p{L}\\p{M}]*',
   ].join('|');
