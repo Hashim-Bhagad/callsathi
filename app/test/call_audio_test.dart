@@ -1,0 +1,285 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:callsathi/guard/call_audio.dart';
+import 'package:callsathi/guard/mic_capture.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// Stereo PCM16 LE from (left, right) pairs.
+Uint8List stereo(List<(int, int)> frames) {
+  final b = ByteData(frames.length * 4);
+  for (final (i, (l, r)) in frames.indexed) {
+    b.setInt16(i * 4, l, Endian.little);
+    b.setInt16(i * 4 + 2, r, Endian.little);
+  }
+  return b.buffer.asUint8List();
+}
+
+List<int> samples(Uint8List? pcm) => [
+  if (pcm != null)
+    for (var i = 0; i + 1 < pcm.length; i += 2) ByteData.sublistView(pcm).getInt16(i, Endian.little),
+];
+
+class _Mic implements PcmSource {
+  final frames = StreamController<Uint8List>.broadcast(sync: true);
+  Completer<void>? opening;
+  Object? error;
+  int starts = 0;
+  int stops = 0;
+
+  @override
+  Future<Stream<Uint8List>> start() async {
+    starts++;
+    await opening?.future;
+    if (error case final e?) throw e;
+    return frames.stream;
+  }
+
+  @override
+  Future<void> stop() async => stops++;
+
+  @override
+  Future<void> dispose() async {}
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const events = EventChannel('callsathi/call_pcm');
+  const methods = MethodChannel('callsathi/call_audio');
+  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  final silence = Uint8List(3200);
+  final speech = stereo([for (var i = 0; i < 800; i++) (100, 7)]);
+
+  group('stereo to mix and caller', () {
+    test('the sides are added and clipped, never averaged', () {
+      final f = CallAudioPcmSource().split(stereo([(1000, 500), (30000, 30000), (-30000, -20000), (5, -5)]));
+      expect(samples(f.mix), [1500, 32767, -32768, 0]);
+      expect(samples(f.caller), [1000, 30000, -30000, 5]);
+    });
+
+    test('silence on one side leaves the other at full level', () {
+      final f = CallAudioPcmSource().split(stereo([(0, 900), (0, -900)]));
+      expect(samples(f.mix), [900, -900]);
+      expect(samples(f.caller), [0, 0]);
+    });
+
+    test('identical sides are one mix: no caller, and not doubled', () {
+      final f = CallAudioPcmSource().split(stereo([(20000, 20000), (-7, -7)]));
+      expect(samples(f.mix), [20000, -7]);
+      expect(f.caller, isNull);
+    });
+
+    test('odd chunk lengths keep every sample in place', () {
+      final whole = stereo([(1, 10), (2, 20), (3, 30)]);
+      final source = CallAudioPcmSource();
+      final mix = <int>[], caller = <int>[];
+      for (final (from, to) in [(0, 3), (3, 4), (4, 9), (9, 12)]) {
+        final f = source.split(Uint8List.sublistView(whole, from, to));
+        mix.addAll(samples(f.mix));
+        caller.addAll(samples(f.caller));
+      }
+      expect(mix, [11, 22, 33]);
+      expect(caller, [1, 2, 3]);
+    });
+
+    test('swapped: the Other party is on the right', () {
+      final f = CallAudioPcmSource(swapped: true).split(stereo([(1, 10)]));
+      expect(samples(f.caller), [10]);
+      expect(samples(f.mix), [11]);
+    });
+
+    test('one sample on either side counts as heard, zeros do not', () {
+      final source = CallAudioPcmSource()..split(silence);
+      expect(source.heard, isFalse);
+      source.split(stereo([(0, 1)]));
+      expect(source.heard, isTrue);
+    });
+  });
+
+  group('which source a call uses', () {
+    late SharedPreferences prefs;
+    late _Mic mic;
+    late GuardPcmSource guard;
+    late Map<String, String> status;
+    late MockStreamHandlerEventSink sink;
+    late int opens, closes, micTakesOver;
+    Completer<void>? checking;
+
+    Future<void> setUpWith({required bool on}) async {
+      SharedPreferences.setMockInitialValues({CallAudio.prefKey: on});
+      prefs = await SharedPreferences.getInstance();
+      mic = _Mic();
+      guard = GuardPcmSource(prefs, plugin: mic);
+      status = {'state': 'ready', 'via': 'shizuku'};
+      opens = closes = micTakesOver = 0;
+      checking = null;
+      messenger.setMockMethodCallHandler(methods, (call) async {
+        await checking?.future;
+        return status;
+      });
+      messenger.setMockStreamHandler(
+        events,
+        MockStreamHandler.inline(
+          onListen: (_, s) {
+            opens++;
+            sink = s;
+          },
+          onCancel: (_) => closes++,
+        ),
+      );
+    }
+
+    tearDown(() async {
+      await guard.stop();
+      messenger.setMockMethodCallHandler(methods, null);
+      messenger.setMockStreamHandler(events, null);
+    });
+
+    Future<List<PcmFrame>> listen({Duration limit = const Duration(milliseconds: 60)}) async {
+      final got = <PcmFrame>[];
+      (await guard.startCall(silence: limit, onMic: () => micTakesOver++)).listen(got.add, onError: (_) {});
+      await pumpEventQueue();
+      return got;
+    }
+
+    test('off: the mic, and the helper is never asked', () async {
+      await setUpWith(on: false);
+      final got = await listen();
+      mic.frames.add(Uint8List.fromList([1, 0]));
+      expect(got.single.caller, isNull);
+      expect(samples(got.single.mix), [1]);
+      expect((mic.starts, opens, micTakesOver), (1, 0, 0));
+      expect(guard.activeLabel, MicInput.plugin.label);
+    });
+
+    for (final state in ['unsupported', 'notInstalled', 'notRunning', 'needsPermission', 'a new word']) {
+      test('on but $state: the mic', () async {
+        await setUpWith(on: true);
+        status = {'state': state, 'via': 'shizuku'};
+        await listen();
+        expect((mic.starts, opens, micTakesOver), (1, 0, 0));
+        expect(guard.usesCallAudio, isFalse);
+      });
+    }
+
+    test('on and ready: call audio, and the mic stays closed', () async {
+      await setUpWith(on: true);
+      status['via'] = 'adb';
+      final got = await listen();
+      sink.success(speech);
+      await pumpEventQueue();
+      expect(samples(got.single.caller).first, 100);
+      expect(samples(got.single.mix).first, 107);
+      expect(guard.activeLabel, 'Call audio (adb)');
+      await guard.stop();
+      expect((mic.starts, opens, closes), (0, 1, 1));
+      expect(guard.activeLabel, isNull);
+    });
+
+    test('opening fails: the mic takes over the same stream', () async {
+      await setUpWith(on: true);
+      final got = await listen();
+      sink.error(code: 'open');
+      sink.endOfStream();
+      await pumpEventQueue();
+      expect((mic.starts, micTakesOver), (1, 1));
+      expect(guard.activeLabel, MicInput.plugin.label);
+      mic.frames.add(Uint8List.fromList([9, 0]));
+      await pumpEventQueue();
+      expect(samples(got.single.mix), [9]);
+      await guard.stop();
+      expect(mic.stops, 1);
+    });
+
+    test('an error or an early end mid-call: the mic, once', () async {
+      for (final end in [() => sink.error(code: 'ended'), () => sink.endOfStream()]) {
+        await setUpWith(on: true);
+        await listen();
+        sink.success(speech);
+        await pumpEventQueue();
+        end();
+        await pumpEventQueue();
+        expect((mic.starts, micTakesOver), (1, 1));
+        await guard.stop();
+      }
+    });
+
+    test('only zeros from the start: the mic after the limit', () async {
+      await setUpWith(on: true);
+      await listen();
+      sink.success(silence);
+      await pumpEventQueue();
+      expect(mic.starts, 0);
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect((mic.starts, micTakesOver, closes), (1, 1, 1));
+    });
+
+    test('a helper that never sends anything: the mic after the limit', () async {
+      await setUpWith(on: true);
+      await listen();
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect((mic.starts, micTakesOver), (1, 1));
+    });
+
+    test('zeros later in the call change nothing', () async {
+      await setUpWith(on: true);
+      await listen();
+      sink.success(speech);
+      await pumpEventQueue();
+      for (var i = 0; i < 4; i++) {
+        sink.success(silence);
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+      }
+      expect((mic.starts, micTakesOver), (0, 0));
+      expect(guard.usesCallAudio, isTrue);
+    });
+
+    test('a stop while the helper is asked opens nothing', () async {
+      await setUpWith(on: true);
+      checking = Completer<void>();
+      final starting = guard.startCall(silence: const Duration(seconds: 6), onMic: () => micTakesOver++);
+      await pumpEventQueue();
+      await guard.stop();
+      checking!.complete();
+      await (await starting).drain<void>();
+      expect((mic.starts, opens, micTakesOver), (0, 0, 0));
+    });
+
+    test('a stop before anyone listens ends the stream', () async {
+      await setUpWith(on: true);
+      final stream = await guard.startCall(silence: const Duration(seconds: 6), onMic: () => micTakesOver++);
+      await guard.stop();
+      await stream.drain<void>();
+      expect(guard.usesCallAudio, isFalse);
+      expect(mic.starts, 0);
+    });
+
+    test('a stop while the mic takes over leaves no mic open', () async {
+      await setUpWith(on: true);
+      final opening = mic.opening = Completer<void>();
+      await listen();
+      sink.error(code: 'open');
+      await pumpEventQueue();
+      expect(mic.starts, 1);
+      final stopping = guard.stop();
+      opening.complete();
+      await stopping;
+      expect(mic.stops, greaterThan(0));
+      expect(mic.frames.hasListener, isFalse);
+      expect(guard.activeLabel, isNull);
+    });
+
+    test('the mic fails too: the stream says so and ends', () async {
+      await setUpWith(on: true);
+      mic.error = StateError('busy');
+      final stream = await guard.startCall(silence: const Duration(seconds: 6), onMic: () => micTakesOver++);
+      final result = expectLater(stream, emitsInOrder([emitsError(isStateError), emitsDone]));
+      await pumpEventQueue();
+      sink.error(code: 'open');
+      await result;
+      expect(micTakesOver, 1);
+    });
+  });
+}

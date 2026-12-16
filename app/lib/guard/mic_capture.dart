@@ -5,6 +5,8 @@ import 'package:flutter/services.dart' show EventChannel;
 import 'package:record/record.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'call_audio.dart';
+
 /// A source of call audio: PCM16 little-endian, mono, 16 kHz.
 abstract interface class PcmSource {
   /// Starts capture. The stream ends when [stop] is called.
@@ -123,25 +125,129 @@ class GuardPcmSource implements PcmSource {
   PcmSource? _plugin;
   PcmSource? _active;
 
+  /// Set while call audio is the source.
+  CallAudioVia? _callAudio;
+  bool _callAudioReady = false;
+  int _run = 0;
+  Future<void> Function()? _closeCall;
+  Future<void> _switching = Future.value();
+
   MicInput? get active => switch (_active) {
     null => null,
     NativeAudioRecordPcmSource() => MicInput.native,
     _ => MicInput.plugin,
   };
 
+  String? get activeLabel => _callAudio?.label ?? active?.label;
+
+  bool get usesCallAudio => _callAudio != null;
+
+  /// The answer of the last [checkCallAudio].
+  bool get callAudioReady => _callAudioReady;
+
+  /// Whether the next call can use call audio: turned on, and a helper is ready.
+  Future<CallAudioStatus?> checkCallAudio() async {
+    final status = prefs.getBool(CallAudio.prefKey) == true ? await CallAudio.status() : null;
+    _callAudioReady = status?.state == CallAudioState.ready;
+    return _callAudioReady ? status : null;
+  }
+
+  PcmSource _mic() => _active = switch (MicInput.selected(prefs)) {
+    MicInput.plugin => _plugin ??= RecordPcmSource(),
+    MicInput.native => _native,
+  };
+
+  /// The mic only. A call uses [startCall].
   @override
-  Future<Stream<Uint8List>> start() {
-    final source = _active = switch (MicInput.selected(prefs)) {
-      MicInput.plugin => _plugin ??= RecordPcmSource(),
-      MicInput.native => _native,
+  Future<Stream<Uint8List>> start() => _mic().start();
+
+  static PcmFrame _micFrame(Uint8List bytes) => (mix: bytes, caller: null);
+
+  /// Call audio if it is on and ready, else the mic.
+  ///
+  /// When call audio fails, ends, or gives only zeros for [silence] from its
+  /// start, the same stream goes on with the mic until [stop], and [onMic]
+  /// runs first. Zeros later change nothing: a hold or a network drop does that.
+  Future<Stream<PcmFrame>> startCall({required Duration silence, required void Function() onMic}) async {
+    final run = ++_run;
+    final status = await checkCallAudio();
+    if (run != _run) return const Stream.empty();
+    if (status == null) return (await start()).map(_micFrame);
+    _callAudio = status.via;
+
+    final out = StreamController<PcmFrame>();
+    final call = CallAudioPcmSource(swapped: prefs.getBool(CallAudio.swapPrefKey) == true);
+    StreamSubscription<PcmFrame>? input;
+    Timer? limit;
+
+    Future<void> useMic() async {
+      limit?.cancel();
+      // The helper lets go of the call before the mic opens.
+      await input?.cancel();
+      if (run != _run) return;
+      final mic = _mic();
+      onMic();
+      try {
+        final frames = await mic.start();
+        if (run != _run) return await mic.stop();
+        input = frames.map(_micFrame).listen(out.add, onError: out.addError, onDone: out.close);
+      } catch (e, s) {
+        if (run != _run) return;
+        out.addError(e, s);
+        unawaited(out.close());
+      }
+    }
+
+    void fallBack() {
+      if (run != _run || _callAudio == null) return;
+      _callAudio = null;
+      _switching = useMic();
+    }
+
+    out.onListen = () {
+      limit = Timer(silence, fallBack);
+      var opened = false;
+      input = call.frames().listen(
+        (frame) {
+          if (call.heard) {
+            limit?.cancel();
+          } else if (!opened) {
+            // Opening the helper took time. Count the zeros from here.
+            limit?.cancel();
+            limit = Timer(silence, fallBack);
+          }
+          opened = true;
+          out.add(frame);
+        },
+        onError: (Object _) => fallBack(),
+        onDone: fallBack,
+      );
     };
-    return source.start();
+    Future<void> close() async {
+      limit?.cancel();
+      await input?.cancel();
+    }
+
+    out.onCancel = close;
+    _closeCall = () async {
+      await close();
+      // A revoked capture may never have had a listener.
+      unawaited(out.close());
+    };
+    return out.stream;
   }
 
   @override
   Future<void> stop() async {
+    _run++;
+    _callAudio = null;
     final source = _active;
     _active = null;
+    final closeCall = _closeCall;
+    _closeCall = null;
+    await closeCall?.call();
+    // A switch to the mic that was still opening stops it again by itself.
+    await _switching;
     await source?.stop();
   }
 

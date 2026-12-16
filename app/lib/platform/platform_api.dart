@@ -13,6 +13,7 @@ import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart' show SkipPickResult;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../guard/call_audio.dart' show CallAudioState;
 import '../guard/guard_protocol.dart' show ReplayOutcome;
 
 export '../guard/guard_protocol.dart' show ReplayOutcome, replayReplyWait;
@@ -166,6 +167,12 @@ abstract interface class PlatformApi {
   /// The User turned on auto-start on its settings page. Stored, since no
   /// API can read it back; [PermissionItem.autoStart] then shows as allowed.
   Future<void> confirmAutoStart();
+
+  /// Whether the phone can give both voices with the speaker off.
+  Future<CallAudioState> callAudioState();
+
+  /// Opens the next step towards [CallAudioState.ready] and returns at once.
+  Future<void> requestCallAudio();
 
   /// Opens the dialer's auto-record setting if the OEM exposes one.
   Future<void> openDialerRecordingSettings();
@@ -360,6 +367,17 @@ class FakePlatformApi implements PlatformApi {
 
   @override
   Future<void> openRestrictedSettingsGuide() async {}
+
+  CallAudioState callAudio = CallAudioState.notInstalled;
+
+  /// Times [requestCallAudio] was called.
+  int callAudioRequests = 0;
+
+  @override
+  Future<CallAudioState> callAudioState() async => callAudio;
+
+  @override
+  Future<void> requestCallAudio() async => callAudioRequests++;
 
   /// Times [requestRetentionSweep] was called.
   int retentionSweepRequests = 0;

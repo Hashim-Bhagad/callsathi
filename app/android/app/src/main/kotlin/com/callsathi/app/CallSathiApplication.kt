@@ -9,6 +9,7 @@ import com.callsathi.app.a11y.OverlayBridge
 import com.callsathi.app.audio.MicBridge
 import com.callsathi.app.boot.BootReceiver
 import com.callsathi.app.buzz.Buzzer
+import com.callsathi.app.callaudio.CallAudioBridge
 import com.callsathi.app.calllog.CallLogReader
 import com.callsathi.app.screening.ScreeningBridge
 import com.callsathi.app.sms.SmsBridge
@@ -44,6 +45,7 @@ class CallSathiApplication : Application() {
                 ScreeningBridge.attach(m)
                 OverlayBridge.attach(m)
                 MicBridge.attach(this@CallSathiApplication, m)
+                CallAudioBridge.attachGuard(this@CallSathiApplication, m)
                 SmsBridge.attach(this@CallSathiApplication, m)
                 CallLogReader.attach(this@CallSathiApplication, m)
                 Buzzer.attach(this@CallSathiApplication, m)
@@ -62,6 +64,7 @@ class CallSathiApplication : Application() {
                     ScreeningBridge.detach(it)
                     OverlayBridge.detach()
                     MicBridge.detach(it)
+                    CallAudioBridge.detach(it)
                     SmsBridge.detach(it)
                     CallLogReader.detach(it)
                     Buzzer.detach(it)

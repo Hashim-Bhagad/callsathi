@@ -99,7 +99,7 @@ extension _Live on CallBrain {
     _present(a);
   }
 
-  void _pcm(Uint8List pcm,String key,int epoch,int at) {
+  void _pcm(Uint8List pcm,String key,int epoch,int at,Uint8List? caller) {
     final a=_current;
     if(a==null || token!=key || epoch!=a.epoch || pcm.isEmpty || !_active(a)) return;
     final live=a.live!;
@@ -124,7 +124,7 @@ extension _Live on CallBrain {
       _discard(live);
     }
     if(!a.speaker) return;
-    live.trust!.addPcm(pcm);
+    live.trust!.addPcm(caller??pcm);
     if(live.connected && connectivity.isOnline) {
       final before=live.sentBytes;
       try {
