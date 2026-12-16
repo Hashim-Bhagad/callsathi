@@ -108,6 +108,8 @@ AskService ─ AskAgent ─ one ai.generate per question (Genkit)
 | Existing core and app tests | all pass, unchanged |
 | APK size | measured in CI and reported |
 
+**How the first rule is counted.** Written down on Dec 16, after the first scores (77 of 102 answers before, 74 after) showed that three repeats are too few to tell a real change from chance, and before the second scores were in. Both builds are scored twice, so each question has six answers. The port may be lower by at most one question's worth: 6 of 204 answers.
+
 ## Order of work
 
 1. ✅ `tools/ask_lab`: the agent as a Genkit flow.
