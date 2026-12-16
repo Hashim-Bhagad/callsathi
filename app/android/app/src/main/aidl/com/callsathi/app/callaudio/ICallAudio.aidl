@@ -9,6 +9,7 @@ interface ICallAudio {
     /** Opens the call's two voices. Read PCM16 LE, 16 kHz, stereo from the pipe. */
     ParcelFileDescriptor start() = 2;
 
+    /** Returns once the call is let go. */
     void stop() = 3;
 
     /** Shizuku's reserved "destroy" number: end the process. */

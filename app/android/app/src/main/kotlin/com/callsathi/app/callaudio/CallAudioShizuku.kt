@@ -33,6 +33,7 @@ internal object CallAudioShizuku {
 
         override fun onServiceDisconnected(name: ComponentName?) {
             service = null
+            waiting?.completeExceptionally(IllegalStateException("The helper ended"))
         }
     }
 
@@ -65,9 +66,15 @@ internal object CallAudioShizuku {
 
     /** Waits for the service, so never call it on the main thread. Later calls reuse it. */
     fun connect(context: Context): ICallAudio {
-        service?.takeIf { it.asBinder().pingBinder() }?.let { return it }
+        check(Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) { "Not allowed in Shizuku" }
+        alive()?.let { return it }
         val result = CompletableFuture<ICallAudio>()
         main.post {
+            // An earlier bind may have answered after its wait was over.
+            alive()?.let {
+                result.complete(it)
+                return@post
+            }
             waiting = result
             try {
                 Shizuku.bindUserService(
@@ -84,6 +91,8 @@ internal object CallAudioShizuku {
         }
         return result.get(BIND_TIMEOUT_S, TimeUnit.SECONDS)
     }
+
+    private fun alive(): ICallAudio? = service?.takeIf { it.asBinder().pingBinder() }
 
     private fun isInstalled(context: Context): Boolean = try {
         context.packageManager.getPackageInfo(PACKAGE, 0)

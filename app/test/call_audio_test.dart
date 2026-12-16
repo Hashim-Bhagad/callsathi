@@ -94,7 +94,10 @@ void main() {
       final source = CallAudioPcmSource()..split(silence);
       expect(source.heard, isFalse);
       source.split(stereo([(0, 1)]));
-      expect(source.heard, isTrue);
+      expect((source.heard, source.heardCaller), (true, false));
+      source.split(stereo([(1, 0)]));
+      expect(source.heardCaller, isTrue);
+      expect((CallAudioPcmSource(swapped: true)..split(stereo([(0, 1)]))).heardCaller, isTrue);
     });
   });
 
@@ -104,8 +107,8 @@ void main() {
     late GuardPcmSource guard;
     late Map<String, String> status;
     late MockStreamHandlerEventSink sink;
-    late int opens, closes, micTakesOver;
-    Completer<void>? checking;
+    late int opens, closes, micTakesOver, releases;
+    Completer<void>? checking, releasing;
 
     Future<void> setUpWith({required bool on}) async {
       SharedPreferences.setMockInitialValues({CallAudio.prefKey: on});
@@ -113,9 +116,14 @@ void main() {
       mic = _Mic();
       guard = GuardPcmSource(prefs, plugin: mic);
       status = {'state': 'ready', 'via': 'shizuku'};
-      opens = closes = micTakesOver = 0;
-      checking = null;
+      opens = closes = micTakesOver = releases = 0;
+      checking = releasing = null;
       messenger.setMockMethodCallHandler(methods, (call) async {
+        if (call.method == 'stop') {
+          releases++;
+          await releasing?.future;
+          return null;
+        }
         await checking?.future;
         return status;
       });
@@ -137,9 +145,18 @@ void main() {
       messenger.setMockStreamHandler(events, null);
     });
 
-    Future<List<PcmFrame>> listen({Duration limit = const Duration(milliseconds: 60)}) async {
+    Future<List<PcmFrame>> listen({
+      Duration caller = const Duration(seconds: 60),
+      Duration open = const Duration(seconds: 10),
+    }) async {
       final got = <PcmFrame>[];
-      (await guard.startCall(silence: limit, onMic: () => micTakesOver++)).listen(got.add, onError: (_) {});
+      final stream = await guard.startCall(
+        silence: const Duration(milliseconds: 60),
+        caller: caller,
+        open: open,
+        onMic: () => micTakesOver++,
+      );
+      stream.listen(got.add, onError: (_) {});
       await pumpEventQueue();
       return got;
     }
@@ -216,11 +233,79 @@ void main() {
       expect((mic.starts, micTakesOver, closes), (1, 1, 1));
     });
 
-    test('a helper that never sends anything: the mic after the limit', () async {
+    test('a helper that never sends anything: the mic after its own limit', () async {
+      await setUpWith(on: true);
+      await listen(open: const Duration(milliseconds: 150));
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      expect(mic.starts, 0);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect((mic.starts, micTakesOver), (1, 1));
+    });
+
+    test("only the User's side has sound: the mic after the longer limit", () async {
+      await setUpWith(on: true);
+      await listen(caller: const Duration(milliseconds: 150));
+      for (var i = 0; i < 3; i++) {
+        sink.success(stereo([for (var i = 0; i < 800; i++) (0, 7)]));
+        await Future<void>.delayed(const Duration(milliseconds: 35));
+      }
+      expect(mic.starts, 0);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect((mic.starts, micTakesOver), (1, 1));
+    });
+
+    test('the mic opens only after the helper has let go', () async {
       await setUpWith(on: true);
       await listen();
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      expect((mic.starts, micTakesOver), (1, 1));
+      releasing = Completer<void>();
+      sink.error(code: 'ended');
+      await pumpEventQueue();
+      expect((releases, mic.starts), (1, 0));
+      releasing!.complete();
+      await pumpEventQueue();
+      expect((releases, mic.starts), (1, 1));
+    });
+
+    test('a stop waits for the helper to let go', () async {
+      await setUpWith(on: true);
+      await listen();
+      releasing = Completer<void>();
+      var stopped = false;
+      final stopping = guard.stop().then((_) => stopped = true);
+      await pumpEventQueue();
+      expect((releases, stopped), (1, false));
+      releasing!.complete();
+      await stopping;
+      expect(mic.starts, 0);
+    });
+
+    test('turned off during a call: the same stream goes on with the mic', () async {
+      await setUpWith(on: true);
+      final got = await listen();
+      sink.success(speech);
+      await pumpEventQueue();
+      await prefs.setBool(CallAudio.prefKey, false);
+      guard.dropCallAudio();
+      await pumpEventQueue();
+      expect((releases, closes, mic.starts, micTakesOver), (1, 1, 1, 1));
+      expect(guard.callAudioReady, isFalse);
+      mic.frames.add(Uint8List.fromList([9, 0]));
+      await pumpEventQueue();
+      expect(samples(got.last.mix), [9]);
+      guard.dropCallAudio();
+      await pumpEventQueue();
+      expect(mic.starts, 1);
+    });
+
+    test('a slow answer does not undo turning it off', () async {
+      await setUpWith(on: true);
+      checking = Completer<void>();
+      final asked = guard.checkCallAudio();
+      await pumpEventQueue();
+      guard.dropCallAudio();
+      checking!.complete();
+      expect(await asked, isNull);
+      expect(guard.callAudioReady, isFalse);
     });
 
     test('zeros later in the call change nothing', () async {
@@ -275,7 +360,7 @@ void main() {
       await setUpWith(on: true);
       mic.error = StateError('busy');
       final stream = await guard.startCall(silence: const Duration(seconds: 6), onMic: () => micTakesOver++);
-      final result = expectLater(stream, emitsInOrder([emitsError(isStateError), emitsDone]));
+      final result = expectLater(stream, emitsInOrder([emitsError(isA<CaptureLost>()), emitsDone]));
       await pumpEventQueue();
       sink.error(code: 'open');
       await result;

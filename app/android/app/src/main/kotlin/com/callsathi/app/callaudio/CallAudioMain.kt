@@ -59,7 +59,7 @@ object CallAudioMain {
             }
             Log.i(TAG, "CallSathi took the helper")
         } catch (e: Throwable) {
-            Log.e(TAG, "Could not start the helper", e)
+            logFailure("Could not start the helper", e)
             exitProcess(1)
         }
         Looper.loop()

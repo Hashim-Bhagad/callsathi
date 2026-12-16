@@ -527,6 +527,8 @@ final class CallBrain {
   /// Trust check then judges only them. The file and live text get [pcm16le].
   void onPcm(Uint8List pcm16le,{required String token,required int audioEpoch,required int capturedAtMs,
       Uint8List? caller}) => _dispatch(()=>_pcm(pcm16le,token,audioEpoch,capturedAtMs,caller));
+  /// The sound ended during the call and nothing can replace it.
+  void onCaptureLost({required String token,required int audioEpoch}) => _dispatch(()=>_captureLost(token,audioEpoch));
   void onSms(SmsSignal signal,{bool replay=false})=>_dispatch(()=>_sms(signal,replay));
   Future<void> reconcileCallLog()=>_reconcile();
   Future<void> drainDueJobs()=>_draining??=_drain().whenComplete(()=>_draining=null);
