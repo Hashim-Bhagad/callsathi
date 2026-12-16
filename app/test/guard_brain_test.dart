@@ -62,6 +62,9 @@ class _Speaker implements SpeakerWatch {
   }
 
   @override
+  Future<bool> isOn() async => on;
+
+  @override
   void stop() => route = null;
 }
 
@@ -575,6 +578,23 @@ void main() {
       await rig.flush(300);
       expect(views().last.speakerOn, isFalse);
       expect(rig.messages.last['source'], MicInput.plugin.label);
+    });
+
+    test('all call audio turned off during the call: the view says so, with no Live check and no file', () async {
+      await call();
+      sink.success(both);
+      await pumpEventQueue();
+      rig.settings = (brain: rig.settings.brain, recordingAllowed: false);
+      await rig.guard.onAppMessage({GuardMsg.type: GuardMsg.settingsChanged});
+      await pumpEventQueue();
+      await rig.flush(300);
+      expect((closes, rig.mic.streams.length), (1, 0));
+      expect(views().last.speakerOn, isFalse);
+      expect(views().last.trust.reasons.map((r) => r.code), ['audio_off']);
+      expect(rig.files.paths, isEmpty);
+      rig.guard.onAction({'action': OverlayActions.startLiveCheck, 'token': rig.guard.token});
+      await rig.flush(300);
+      expect(views().last.liveness, isNull);
     });
 
     test('when the mic cannot replace it, the view says so and the recording stays', () async {

@@ -181,19 +181,24 @@ class GuardPcmSource implements PcmSource {
   /// How long only the User's side may have sound.
   static const _callerLimit = Duration(seconds: 60);
 
+  static Future<bool> _speakerUnknown() async => false;
+
   static PcmFrame _micFrame(Uint8List bytes) => (mix: bytes, caller: null);
 
   /// Call audio if it is on and ready, else the mic.
   ///
   /// The same stream goes on with the mic, after [onMic], when call audio
   /// fails or ends, sends nothing for [open], starts with only zeros for
-  /// [silence], or keeps the Other party's side at zero for [caller]. Zeros
-  /// later change nothing: a hold or a network drop does that.
+  /// [silence], or keeps the Other party's side at zero for [caller]. With the
+  /// speaker on the mic would hear them, so then [speakerCheck] is enough.
+  /// Zeros later change nothing: a hold or a network drop does that.
   Future<Stream<PcmFrame>> startCall({
     required Duration silence,
     required void Function() onMic,
     Duration caller = _callerLimit,
     Duration open = _openLimit,
+    Duration speakerCheck = const Duration(seconds: 6),
+    Future<bool> Function() speakerOn = _speakerUnknown,
   }) async {
     final run = ++_run;
     final status = await checkCallAudio();
@@ -226,7 +231,16 @@ class GuardPcmSource implements PcmSource {
       try {
         final frames = await mic.start();
         if (closed || run != _run) return await mic.stop();
-        input = frames.map(_micFrame).listen(out.add, onError: out.addError, onDone: out.close);
+        var opened = false;
+        input = frames.map(_micFrame).listen(
+          (frame) {
+            opened = true;
+            out.add(frame);
+          },
+          // The Android mic opens on listen, so a failed open arrives here.
+          onError: (Object e, StackTrace s) => out.addError(opened ? e : const CaptureLost(), s),
+          onDone: out.close,
+        );
       } catch (_, s) {
         if (closed || run != _run) return;
         out.addError(const CaptureLost(), s);
@@ -245,6 +259,16 @@ class GuardPcmSource implements PcmSource {
       limit = Timer(time, fallBack);
     }
 
+    void userOnlyFor(Duration left) {
+      final step = left < speakerCheck ? left : speakerCheck;
+      limit?.cancel();
+      limit = Timer(step, () async {
+        final over = left <= step || await speakerOn();
+        if (closed || run != _run || _callAudio == null || call.heardCaller) return;
+        over ? fallBack() : userOnlyFor(left - step);
+      });
+    }
+
     out.onListen = () {
       wait(open);
       var opened = false, userOnly = false;
@@ -255,7 +279,7 @@ class GuardPcmSource implements PcmSource {
             limit?.cancel();
           } else if (call.heard && !userOnly) {
             userOnly = true;
-            wait(caller);
+            userOnlyFor(caller);
           } else if (!opened) {
             wait(silence);
           }

@@ -171,6 +171,10 @@ class GuardBrain implements CaptureControl {
   /// hear, and Android does not tell apps when it is.
   Duration get _silenceLimit => Duration(seconds: _outgoing ? 60 : 6);
 
+  /// The same while only the User is heard and the speaker is on. An outgoing
+  /// call may ring that long.
+  Duration get _speakerCheck => Duration(seconds: _outgoing ? 20 : 6);
+
   @override
   Future<void> start({required String token, required int audioEpoch}) async {
     final id = (token, audioEpoch);
@@ -195,6 +199,8 @@ class GuardBrain implements CaptureControl {
       final stream = source is GuardPcmSource
           ? await source.startCall(
               silence: _silenceLimit,
+              speakerCheck: _speakerCheck,
+              speakerOn: speaker.isOn,
               onMic: () {
                 if (_capture != id || !current()) return;
                 log.log('Guard', LogLevel.warn, 'Call audio stopped, using the mic');
@@ -204,7 +210,8 @@ class GuardBrain implements CaptureControl {
             )
           : (await source.start()).map<PcmFrame>((bytes) => (mix: bytes, caller: null));
       _capture = id;
-      if (!current() || !_settings.recordingAllowed) {
+      if (!_settings.recordingAllowed) throw const CaptureDeclined();
+      if (!current()) {
         await stop(token: token, audioEpoch: audioEpoch);
         return;
       }
@@ -316,6 +323,8 @@ class GuardBrain implements CaptureControl {
     if (pcm case GuardPcmSource(callAudioOn: false) && final source) source.dropCallAudio();
     final id = _capture;
     if (!next.recordingAllowed && id != null) {
+      _brain.onCaptureLost(token: id.$1, audioEpoch: id.$2, declined: true);
+      _unclaimSpeaker(_clock.nowMs());
       await stop(token: id.$1, audioEpoch: id.$2);
     }
   }

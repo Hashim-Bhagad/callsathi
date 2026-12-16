@@ -68,11 +68,12 @@ extension _Live on CallBrain {
     _present(a);
   }
 
-  void _captureLost(String key,int epoch) {
+  void _captureLost(String key,int epoch,bool declined) {
     final a=_current,live=a?.live;
     if(a==null || live==null || token!=key || epoch!=a.epoch || !_active(a) || live.captureFailed) return;
+    live.audioDeclined=declined;
     // Nothing heard: no file. Else the part up to here is worth keeping.
-    if(live.bytes==0) _discard(live);
+    if(declined || live.bytes==0) _discard(live);
     _captureFailed(a,live);
   }
 

@@ -21,7 +21,6 @@ internal object CallAudioShizuku {
     private const val BIND_TIMEOUT_S = 5L
     private val main = Handler(Looper.getMainLooper())
 
-    // Both change on the main thread only.
     @Volatile private var service: ICallAudio? = null
     private var waiting: CompletableFuture<ICallAudio>? = null
 
@@ -71,20 +70,13 @@ internal object CallAudioShizuku {
         val result = CompletableFuture<ICallAudio>()
         main.post {
             // An earlier bind may have answered after its wait was over.
-            alive()?.let {
+            service?.takeIf { it.asBinder().isBinderAlive }?.let {
                 result.complete(it)
                 return@post
             }
             waiting = result
             try {
-                Shizuku.bindUserService(
-                    Shizuku.UserServiceArgs(ComponentName(context.packageName, CallAudioService::class.java.name))
-                        .daemon(false)
-                        .tag("callaudio")
-                        .version(CallAudioService.VERSION)
-                        .processNameSuffix("callaudio"),
-                    connection,
-                )
+                Shizuku.bindUserService(args(context), connection)
             } catch (e: RuntimeException) {
                 result.completeExceptionally(e)
             }
@@ -92,7 +84,21 @@ internal object CallAudioShizuku {
         return result.get(BIND_TIMEOUT_S, TimeUnit.SECONDS)
     }
 
-    private fun alive(): ICallAudio? = service?.takeIf { it.asBinder().pingBinder() }
+    /** The next [connect] starts a new process instead of getting [old] back. */
+    fun retire(context: Context, old: ICallAudio) {
+        if (service !== old) return
+        service = null
+        runCatching { within(ANSWER_MS) { Shizuku.unbindUserService(args(context), connection, true) } }
+    }
+
+    private fun args(context: Context) =
+        Shizuku.UserServiceArgs(ComponentName(context.packageName, CallAudioService::class.java.name))
+            .daemon(false)
+            .tag("callaudio")
+            .version(CallAudioService.VERSION)
+            .processNameSuffix("callaudio")
+
+    private fun alive(): ICallAudio? = service?.takeIf(::answers)
 
     private fun isInstalled(context: Context): Boolean = try {
         context.packageManager.getPackageInfo(PACKAGE, 0)
