@@ -311,35 +311,35 @@ Set<String> _numbers(String s) => {
 const double unsupportedPromiseConfidence = 0.5;
 
 /// A Promise amount in paise. A model that gave rupees (8000 for ₹8,000) is
-/// put right from what was said: extracted amounts count for more than bare
-/// digits (a quantity, a size), and the Promise's own turn for more than the
-/// turns next to it. With nothing to go by, the amount stays as [given].
+/// put right when an amount taken from its own turn, or the turns next to it
+/// ([nearby]), says so. An amount that was itself said is never changed: in
+/// its own turn, anywhere in the call ([said]), or in digits around it
+/// ([window]).
 int promiseAmountPaise(
   int given, {
   required Set<int> own,
   required Set<int> nearby,
-  required String turn,
+  required Set<int> said,
   required String window,
 }) {
   final rupees = given * 100;
   if (own.contains(given)) return given;
   if (own.contains(rupees)) return rupees;
-  if (_digitsAsPaise(turn).contains(given) || nearby.contains(given)) return given;
-  if (nearby.contains(rupees)) return rupees;
-  final digits = _digitsAsPaise(window);
-  return !digits.contains(given) && digits.contains(rupees) ? rupees : given;
+  if (said.contains(given) || _digitsAsPaise(window).contains(given)) return given;
+  return nearby.contains(rupees) ? rupees : given;
 }
 
-/// Every number written in digits in [s], read as rupees, in paise.
+/// Every number written in digits in [s], read as rupees, in paise. Longer
+/// ones than any amount (an account number) are left out.
 Set<int> _digitsAsPaise(String s) => {
-      for (final n in _numbers(s)) (double.parse(n) * 100).round(),
+      for (final n in _numbers(s))
+        if (n.length <= 15) (double.parse(n) * 100).round(),
     };
 
 /// Whether a Promise's details are in the words around its turn ([window]:
 /// the turn and its neighbours). The due phrase must be said there, and a due
-/// date needs a due phrase. An amount must match an extracted amount entity,
-/// or be written in digits there (as paise, or as rupees for a model that
-/// gave rupees).
+/// date needs a due phrase. An amount ([promiseAmountPaise]) must match an
+/// extracted amount entity, or be written in digits there.
 bool promiseEvidenceHolds({
   required String window,
   required int? amountPaise,
@@ -351,11 +351,7 @@ bool promiseEvidenceHolds({
   final phrase = duePhrase == null ? '' : _evidenceNorm(duePhrase);
   if (phrase.isNotEmpty && !' $words '.contains(' $phrase ')) return false;
   if (dueDate != null && dueDate.trim().isNotEmpty && phrase.isEmpty) return false;
-  if (amountPaise != null && !saidAmountsPaise.contains(amountPaise) && !saidAmountsPaise.contains(amountPaise * 100)) {
-    final digits = _digitsAsPaise(window);
-    if (!digits.contains(amountPaise) && !digits.contains(amountPaise * 100)) return false;
-  }
-  return true;
+  return amountPaise == null || saidAmountsPaise.contains(amountPaise) || _digitsAsPaise(window).contains(amountPaise);
 }
 
 /// Devanagari digits (०-९) as ASCII.
@@ -492,30 +488,30 @@ DigestOutput validateDigest(String? content, DigestInput input) {
     if ((owed == 'user' || owed == 'other') && t != null) {
       // Something free ("no charge") can come back as 0: no amount.
       final given = field<num>(raw, 'amount_paise', where)?.round();
-      final amount = given == 0 ? null : given;
       final dueDate = field<String>(raw, 'due_date', where);
       final duePhrase = field<String>(raw, 'due_phrase', where);
       final window = [turnText[t - 1], turnText[t], turnText[t + 1]].nonNulls.join(' ');
-      final saidPaise = {...?amountsByTurn[t - 1], ...?amountsByTurn[t], ...?amountsByTurn[t + 1]};
+      final nearby = {...?amountsByTurn[t - 1], ...?amountsByTurn[t], ...?amountsByTurn[t + 1]};
+      final amount = given == null || given == 0
+          ? null
+          : promiseAmountPaise(
+              given,
+              own: amountsByTurn[t] ?? const {},
+              nearby: nearby,
+              said: {for (final v in amountsByTurn.values) ...v},
+              window: window,
+            );
       final supported = promiseEvidenceHolds(
         window: window,
         amountPaise: amount,
-        saidAmountsPaise: saidPaise,
+        saidAmountsPaise: nearby,
         dueDate: dueDate,
         duePhrase: duePhrase,
       );
       promises.add(DigestPromise(
         owedBy: OwedBy.fromWire(owed as String),
         what: what.trim(),
-        amountPaise: amount == null
-            ? null
-            : promiseAmountPaise(
-                amount,
-                own: amountsByTurn[t] ?? const {},
-                nearby: saidPaise,
-                turn: turnText[t] ?? '',
-                window: window,
-              ),
+        amountPaise: amount,
         dueDate: dueDate,
         duePhrase: duePhrase,
         turnIdx: t,
