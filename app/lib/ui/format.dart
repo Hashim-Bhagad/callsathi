@@ -24,8 +24,13 @@ String formatDayMonth(int ms) => _dayMonth.format(DateTime.fromMillisecondsSince
 /// "Last time: ₹62 per sq ft, 14 Nov". Never who said it, or whether the new
 /// price is better. A call from long ago carries its year.
 String quoteWords(LastQuote q, {DateTime? now}) {
+  return '${q.same ? 'Same as last time' : 'Last time'}: ${quotePrice(q, now: now)}';
+}
+
+/// "₹62 per sq ft, 14 Nov".
+String quotePrice(LastQuote q, {DateTime? now}) {
   final unit = q.unit == null ? '' : ' per ${q.unit}';
-  return '${q.same ? 'Same as last time' : 'Last time'}: ${formatPaise(q.amountPaise)}$unit, ${_quoteDay(q, now)}';
+  return '${formatPaise(q.amountPaise)}$unit, ${_quoteDay(q, now)}';
 }
 
 /// The overlay pill's short form: "Last: ₹62, 14 Nov".

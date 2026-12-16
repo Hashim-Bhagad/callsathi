@@ -19,7 +19,7 @@ import '../../overlay/overlay_protocol.dart' show QuickAnswerState, QuickAnswerV
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../common.dart';
-import '../format.dart' show audioSentWords, chipLabel, quoteShort, quoteWords, voiceCheckWords;
+import '../format.dart' show audioSentWords, chipLabel, quotePrice, quoteShort, quoteWords, voiceCheckWords;
 import '../pixel_voice_bars.dart';
 import '../trust.dart';
 
@@ -604,13 +604,17 @@ class _LastTime extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ExcludeSemantics(child: Text('LAST TIME', style: CsType.of(context).label)),
+          ExcludeSemantics(
+            child: Text(quote.same ? 'SAME AS LAST TIME' : 'LAST TIME', style: CsType.of(context).label),
+          ),
           const SizedBox(height: Space.xs),
           // Announce only the price over a live call; the line is read on focus.
           Semantics(
             container: true,
             liveRegion: true,
-            child: Text(quoteWords(quote), style: t.titleSmall?.copyWith(color: Palette.paper)),
+            label: quoteWords(quote),
+            excludeSemantics: true,
+            child: Text(quotePrice(quote), style: t.titleSmall?.copyWith(color: Palette.paper)),
           ),
           if (line != null) ...[
             const SizedBox(height: Space.xxs),
