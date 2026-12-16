@@ -616,6 +616,8 @@ void main() {
       // The month or year on the far side of the day word.
       ('दिसंबर की 3 तारीख को', <String>[]),
       ('जनवरी की 3 तारीख को', ['3']),
+      ('जनवरी महीने की 3 तारीख को', ['3']),
+      ('January mein 3 tarikh ko', ['3']),
       ('3 तारीख दिसंबर 2026 को', <String>[]),
       ('3 तारीख दिसंबर 2025 को', ['3', '2025']),
       // Ranges share their month.
@@ -673,6 +675,21 @@ void main() {
       ('I will come on the 15th', 'on 15 December', <String>[]),
       ('मैं १५ तारीख को आऊँगा', 'on 15 December', <String>[]),
       ('15 din mein ho jayega', 'in 15 days, by 15 December', ['15']),
+      ('I will come on Friday the 4th', 'on 4 December', <String>[]),
+      ('I will come on Friday the 4th', 'on 4 January', ['4']),
+      ('In December 15 boxes were delivered', '15 boxes in December', <String>[]),
+      ('On December 15 Ramesh comes', 'on 15 December, not on 15 January', ['15']),
+      ('Delivery is scheduled for 15-12-2026', 'on 15 December 2026', <String>[]),
+      ('Delivery is scheduled for 15-12-2026', 'on 15 January 2027', ['15', '2027']),
+      ('फेब्रुवारीच्या 15 तारखेला भेटूया', '15 फेब्रुवारीला भेटायचं आहे', <String>[]),
+      ('பிப்ரவரியில் 15-ஆம் தேதி வருவேன்', '15 பிப்ரவரி அன்று அவர் வருவார்', <String>[]),
+      ('फरवरी महीने की 15 तारीख को भेज दूँगा', 'वह 15 फरवरी को भेजेंगे', <String>[]),
+      ('फरवरी महीने की 15 तारीख को भेज दूँगा', 'वह 15 मार्च को भेजेंगे', ['15']),
+      ('February mein aana, 15 tarikh ko', 'on 15 February', <String>[]),
+      ('24 ला येतो', '24 डिसेंबरला येणार आहे', <String>[]),
+      ('Of those orders, 15 may qualify for a refund', '15 orders may qualify for a refund', <String>[]),
+      ('15 may ko aana', 'on 15 May', <String>[]),
+      ('15 may ko aana', 'on 15 June', ['15']),
     ]) {
       test('the call says "$said", the answer "$answer"', () async {
         h.mdb.db.execute("UPDATE passage SET text_original = text_original || ? WHERE id = ?",

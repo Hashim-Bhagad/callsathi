@@ -574,13 +574,15 @@ class AnswerGuard {
     caseSensitive: false,
     unicode: true,
   );
-  // "Dec 9", "Dec. 9", "Friday, the 9", "2026 Dec 9", "दिसंबर की 9 तारीख": the word right before.
+  // "Dec 9", "Dec. 9", "Friday, the 9", "2026 Dec 9": the word right before.
+  // "दिसंबर महीने की 9 तारीख", "December mein 9 tarikh": with what joins them.
   static final _wordBefore = RegExp(
-    '(?:(\\d+)$_sp*)?(?<![\\p{L}\\p{M}])($_word)([.,]?)(?:$_sp+(?:the|(की|के|ki|ke)))?$_sp*\$',
+    '(?:(\\d+)$_sp*)?(?<![\\p{L}\\p{M}])($_word)([.,]?)(?:$_sp+the|((?:$_sp+(?:$_joins))*))$_sp*\$',
     caseSensitive: false,
     unicode: true,
   );
-  static const _beforeWindow = 24;
+  static const _joins = 'की|के|में|महीने|महिन्याच्या|மாதம்|ki|ke|me|mein|mahine|month';
+  static const _beforeWindow = 32;
   static final _yearAfter = RegExp(',?$_sp+(\\d{4})(?!\\d|[,.]\\d)');
   static final _onTheBefore = RegExp('(?<![\\p{L}\\p{M}])(?:on|by|till|until|since)$_sp+(?:the$_sp+)?\$',
       caseSensitive: false, unicode: true);
@@ -592,24 +594,27 @@ class AnswerGuard {
     caseSensitive: false,
     unicode: true,
   );
-  // "2026-12-14", as the tools give dates to the model, and "14/12/2026". A
+  // "2026-12-14", as the tools give dates to the model, "14/12/2026" and "14-12-2026". A
   // letter next to one makes it a code.
   static const _code = r'A-Za-zÀ-ɏ\d_-';
   static final _isoDate = RegExp('(?<![$_code])(\\d{4})-(\\d{2})-(\\d{2})(?![$_code])');
+  static final _dashDate = RegExp('(?<![$_code])(\\d{1,2})-(\\d{1,2})-(\\d{4})(?![$_code])');
   static final _slashDate = RegExp('(?<![/$_code])(\\d{1,2})/(\\d{1,2})(?:/(\\d{4}|\\d{2}))?(?![/$_code])');
   static const _fractions = {'1/2', '1/4', '3/4'};
   static final _partOf = RegExp('$_sp+(?:of|inch)\\b|"', caseSensitive: false);
   static final _plainNumber = RegExp(r'^\d{1,4}$');
   static final _moneyAfter = RegExp('/-|$_sp*(?:rs\\b|inr\\b|rupee|रु|ரூ)', caseSensitive: false);
-  // "He may have 3", "3 may be enough".
-  static final _verbAfter = RegExp('$_sp+(?:be|have|not|also|need|come|go|take|get|still|only|never|work|want|arrive)\\b');
-  static const _ko = {'ko', 'को'};
+  static const _ko = {'ko', 'को', 'ला', 'रोजी'};
   // Words that can follow a date. Any other word may be what is counted: "Thursday, 3 boxes".
   static const _notCounted = {
     ..._ko, 'and', 'or', 'at', 'by', 'for', 'in', 'to', 'from', 'with', 'he', 'she', 'they', 'you', 'i', 'it', 'we', //
     'was', 'is', 'will', 'as', 'but', 'so', 'when', 'that', 'after', 'before', 'around', 'se', 'tak', 'par', 'aur', 'ya',
-    'से', 'तक', 'पर', 'और', 'या', 'ला', 'रोजी', 'आणि', 'அன்று', 'மற்றும்', 'முதல்', 'வரை',
+    'से', 'तक', 'पर', 'और', 'या', 'आणि', 'அன்று', 'மற்றும்', 'முதல்', 'வரை',
   };
+
+  static final _anyWord = RegExp(_word, unicode: true);
+  static Set<int> _monthsIn(String text) =>
+      {for (final w in _anyWord.allMatches(text)) ?_monthOf(w[0]!.toLowerCase())};
 
   static bool _isYear(int n) => n >= 1900 && n <= 2100;
   static int? _exactMonth(String word) => _monthsEn[word] ?? _monthsIndic[word];
@@ -640,6 +645,7 @@ class AnswerGuard {
     final tail = _wordAfter.matchAsPrefix(text, m.end);
     final next = tail?[1]!.toLowerCase();
     final counted = next != null && !_notCounted.contains(next);
+    final isDay = next != null && _named(_dayWords, next) != null;
 
     // The number starts at most 8 letters into its own date.
     for (var start = m.start; start >= 0 && start >= m.start - 8; start--) {
@@ -652,7 +658,7 @@ class AnswerGuard {
           _ => claim(y, mo, n, weekday: _weekdayBefore(_before(text, start))),
         };
       }
-      final slash = _slashDate.matchAsPrefix(text, start);
+      final slash = _slashDate.matchAsPrefix(text, start) ?? _dashDate.matchAsPrefix(text, start);
       if (slash != null && m.end <= slash.end) {
         final sure = slash[3] != null;
         if (!sure) {
@@ -663,6 +669,7 @@ class AnswerGuard {
         }
         final y = sure ? int.parse(slash[3]!) + (slash[3]!.length == 2 ? 2000 : 0) : null;
         final mo = int.parse(slash[2]!);
+        if (mo < 1 || mo > 12 || int.parse(slash[1]!) > 31) return null;
         if (m.start == start) return claim(y, mo, n, weekday: _weekdayBefore(_before(text, start)), sure: sure);
         return m.start == start + slash[1]!.length + 1 ? claim(y, mo, null, sure: sure) : claim(y, null, null);
       }
@@ -670,10 +677,12 @@ class AnswerGuard {
     if (_isYear(n) && ordinal == null) {
       return _moneyAfter.matchAsPrefix(text, m.end) == null ? claim(n, null, null, sure: false) : null;
     }
+    if (n < 1 || n > 31) return null;
     int? yearAt(int end) => int.tryParse(_yearAfter.matchAsPrefix(text, end)?[1] ?? '');
-    int? monthIn(Match word) {
-      if (word[1] == 'may' && _verbAfter.matchAsPrefix(text, word.end) != null) return null;
-      return _monthOf(word[1]!.toLowerCase());
+    int? monthIn(Match word) => _monthOf(word[1]!.toLowerCase());
+    bool countedAfter(int end) {
+      final word = _wordAfter.matchAsPrefix(text, end)?[1]?.toLowerCase();
+      return word != null && !_notCounted.contains(word);
     }
 
     // The word before: a month (with its year, "2026 Dec 3"), a weekday, or
@@ -686,14 +695,18 @@ class AnswerGuard {
       final lead = before[1], word = before[2]!.toLowerCase(), mark = before[3]!;
       if (mark.isEmpty || (mark == '.' && word.length <= 4 && !counted)) {
         if (lead != null && lead.length == 4 && _isYear(int.parse(lead))) yearBefore = int.parse(lead);
-        if (lead == null || yearBefore != null) monthBefore = _exactMonth(word);
+        if (lead == null || yearBefore != null) monthBefore = isDay ? _monthOf(word) : _exactMonth(word);
       }
     }
 
     if (tail != null) {
       final month = monthIn(tail);
-      if (month != null) return claim(yearAt(tail.end), month, n, weekday: weekday);
-      if (_named(_dayWords, next!) != null) {
+      if (month != null) {
+        // "15 may qualify": the verb, or a day in May.
+        final sure = tail[1] != 'may' || !countedAfter(tail.end);
+        return claim(yearAt(tail.end), month, n, weekday: weekday, sure: sure);
+      }
+      if (isDay) {
         // "9 तारीख दिसंबर 2025", "दिसंबर की 9 तारीख".
         final then = monthBefore == null ? _wordAfter.matchAsPrefix(text, tail.end) : null;
         final thenMonth = then == null ? null : monthIn(then);
@@ -701,8 +714,11 @@ class AnswerGuard {
             weekday: weekday);
       }
     }
-    // "December ke 3 box": the month counts the boxes' time, not the 3.
-    if (monthBefore != null && before![4] == null) return claim(yearBefore ?? yearAt(m.end), monthBefore, n);
+    // "On December 3 Ramesh came" is a day, "In December 3 boxes came" is not,
+    // and in "December ke 3 box" the 3 never is.
+    if (monthBefore != null && (before![4] ?? '').isEmpty) {
+      return claim(yearBefore ?? yearAt(m.end), monthBefore, n, sure: !counted || ordinal != null);
+    }
 
     final to = _rangeAfter.matchAsPrefix(text, m.end);
     final end = to == null ? null : _wordAfter.matchAsPrefix(text, to.end);
@@ -741,23 +757,34 @@ class _NumberPool {
   /// is 20 November, December or January).
   void addText(String text, DateTime said) {
     final ascii = _asciiDigits(text);
+    late final months = AnswerGuard._monthsIn(ascii);
     for (final m in _numberPattern.allMatches(ascii)) {
       if (m.group(1) != null) continue;
       final claim = AnswerGuard._dateClaim(ascii, m);
       if ((claim == null || !claim.sure) && !_isRank(m)) numbers.add(_valueOf(m)!);
-      if (claim != null && claim.day != null) _addSaid(claim, said);
+      if (claim != null && claim.day != null) _addSaid(claim, said, months);
     }
   }
 
-  void _addSaid(_DateClaim c, DateTime said) {
-    for (var i = -1; i <= 1; i++) {
-      final near = DateTime.utc(said.year, said.month + i);
-      final y = c.year ?? (c.month == null ? near.year : said.year + i);
-      final mo = c.month ?? near.month;
+  /// [months] are the ones the source names: "February mein aana, 15 tarikh ko".
+  void _addSaid(_DateClaim c, DateTime said, Set<int> months) {
+    final found = <DateTime>{};
+    void add(int y, int mo) {
       final d = DateTime.utc(y, mo, c.day!);
       // 31 February is no day at all.
-      if (d.month == mo && d.day == c.day) dates.add(d);
+      if (d.month == mo && d.day == c.day) found.add(d);
     }
+
+    for (var i = -1; i <= 1; i++) {
+      final near = DateTime.utc(said.year, said.month + i);
+      if (c.month == null) add(c.year ?? near.year, near.month);
+      for (final mo in c.month == null ? months : {c.month!}) {
+        add(c.year ?? said.year + i, mo);
+      }
+    }
+    // "Friday the 4th" is only a 4th that is a Friday, unless they got it wrong.
+    final named = found.where((d) => d.weekday == c.weekday);
+    dates.addAll(named.isEmpty ? found : named);
   }
 
   void addAllFrom(Iterable<_NumberPool> pools) {
