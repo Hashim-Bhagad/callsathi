@@ -147,7 +147,7 @@ class GuardedAnswer {
     }
     return b
         .toString()
-        .replaceAllMapped(RegExp(r'[ \t]+([.,;:!?])'), (m) => m[1]!)
+        .replaceAllMapped(RegExp(r'(?<![ \t])[ \t]+([.,;:!?])'), (m) => m[1]!)
         .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
         .trim();
   }
@@ -479,8 +479,8 @@ class AnswerGuard {
     'sept': 9,
   };
   static const _monthsIndic = {
-    // Hindi. "फ़" and "फ़" are two spellings of one letter.
-    'जनवरी': 1, 'फरवरी': 2, 'फ़रवरी': 2, 'फ़रवरी': 2, 'मार्च': 3, 'अप्रैल': 4, 'मई': 5, 'जून': 6, //
+    // Hindi. "फ\u093C" and "\u095E" are two spellings of one letter.
+    'जनवरी': 1, 'फरवरी': 2, 'फ\u093Cरवरी': 2, '\u095Eरवरी': 2, 'मार्च': 3, 'अप्रैल': 4, 'मई': 5, 'जून': 6, //
     'जुलाई': 7, 'अगस्त': 8, 'सितंबर': 9, 'सितम्बर': 9, 'अक्टूबर': 10, 'अक्तूबर': 10, 'नवंबर': 11, 'नवम्बर': 11,
     'दिसंबर': 12, 'दिसम्बर': 12,
     // Marathi
@@ -508,14 +508,14 @@ class AnswerGuard {
     if (exact != null || !endings) return exact;
     for (final MapEntry(key: name, value: month) in _monthsIndic.entries) {
       if (name.length < 3) continue;
-      final stem = name.endsWith('்') ? name.substring(0, name.length - 1) : name;
+      final stem = name.endsWith('\u0BCD') ? name.substring(0, name.length - 1) : name;
       if (word.startsWith(stem)) return month;
     }
     return null;
   }
 
   // "9 Dec", "9 of December", "9-ஆம் தேதி": the word right after the number.
-  static final _wordAfter = RegExp(r'\s*-?\s*(?:of\s+|ஆம்\s+)?([\p{L}\p{M}]+)', unicode: true);
+  static final _wordAfter = RegExp(r'\s*(?:-\s*)?(?:of\s+|ஆம்\s+)?([\p{L}\p{M}]+)', unicode: true);
   // "Dec 9", "Dec. 9", "Friday, the 9": the word right before. In "3 Dec 9
   // boxes" the month belongs to the 3.
   static final _wordBefore = RegExp(

@@ -1,6 +1,6 @@
 ---
 title: Port the Ask agent to Genkit Dart, with promptfoo evals
-status: building on branch feat/genkit-evals
+status: built and scored on branch feat/genkit-evals; the User keeps it apart from main for now (Dec 16)
 date: 2026-12-16
 decided_by: the User, Dec 16 2026
 replaces: the "Amendment, Dec 15 2026" of ADR-0009 (langchain_openai as the HTTP client), once merged
@@ -110,14 +110,33 @@ AskService ─ AskAgent ─ one ai.generate per question (Genkit)
 
 **How the first rule is counted.** Written down on Dec 16, after the first scores (77 of 102 answers before, 74 after) showed that three repeats are too few to tell a real change from chance, and before the second scores were in. Both builds are scored twice, so each question has six answers. The port may be lower by at most one question's worth: 6 of 204 answers.
 
+### Scores, 16 December 2026
+
+Every answer was graded with the same checks. "Only the mark" means a right answer in which the app put "(unverified)" next to a right number.
+
+| | Agent on `main` | Port | Port with the date fix |
+|---|---|---|---|
+| Answers | 204 | 204 | 102 |
+| Fully right | 152 (75%) | 149 (73%) | 86 (84%) |
+| Only the mark | 40 | 45 | 11 |
+| Stopped by the 8 s limit | 12 | 9 | 4 |
+| Middle time per answer | 4.16 s | 4.10 s | 3.85 s |
+| Tokens per answer | 7,944 | 8,079 | 8,144 |
+
+- **The port passes every rule.** It is 3 answers lower, and 6 were allowed.
+- **One answer about a payment to Selvam** ("due today") was rejected by the judge in the port's second run and again in the date-fix run. The judge passed the same words in other runs. Asked 12 more times each, the agent on `main` added that due date 6 times and the port 2 times, so it is not new.
+- **The APK** grows by about 0.15 MB (87.3 to 87.5 MB, profile build).
+- **Scored code:** the date-fix column is commit `0dd2b0b`. After it, the date check was rewritten to be faster, with the same rules and more tests, and not scored again.
+- **Not tested:** on a phone.
+
 ## Order of work
 
 1. ✅ `tools/ask_lab`: the agent as a Genkit flow.
-2. Question set and checks. Score today's agent. Today's agent is frozen as its own build first, so the port cannot change the "before" score.
-3. In parallel: the Fireworks client (part 1) and the loop (part 2).
-4. Release test, CI job, docs and ADR.
-5. Score again and compare. Review by two other models.
-6. Fix the date bug in the number check, then score once more.
+2. ✅ Question set and checks. Score today's agent. Today's agent is frozen as its own build first, so the port cannot change the "before" score.
+3. ✅ In parallel: the Fireworks client (part 1) and the loop (part 2).
+4. ✅ Release test, CI job, docs and ADR.
+5. ✅ Score again and compare. Review by two other models. Both stopped at the date check; it was fixed. A second look at the fix was cut short and is still open.
+6. ✅ Fix the date bug in the number check, then score once more.
 7. Draft pull request. The User decides on the merge.
 
 ## Found while planning, not part of the port

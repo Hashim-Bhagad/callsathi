@@ -565,10 +565,10 @@ void main() {
       });
     }
 
-    test('a long answer full of numbers is checked in time that grows with its length', () async {
-      searchThen('${'7 ' * 20000}[[p:${h.demo.pTileQuote}]].');
+    test('a long answer is checked in time that grows with its length', () async {
+      searchThen('${'7 ' * 20000}${' ' * 60000}7${' ' * 60000}[[p:${h.demo.pTileQuote}]].');
       final sw = Stopwatch()..start();
-      expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, hasLength(20000));
+      expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, hasLength(20001));
       // Half this length took 9 s when each number searched the whole text again.
       expect(sw.elapsed, lessThan(const Duration(seconds: 3)));
     });
