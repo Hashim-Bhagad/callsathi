@@ -3,9 +3,9 @@
 Runs two parts of the app on a laptop, over made-up calls: the Ask agent, and the summary the app writes after a call. A change to a prompt, a model or the agent loop can be scored before it reaches the app. It is for development only and is not part of the APK.
 
 - **Genkit page:** ask a question and see each model call and tool, with the time it took.
-- **promptfoo:** asks 34 fixed questions in English, Hindi, Marathi, Tamil and mixed language, and scores the answers. A second set of 20 calls scores the after-call summary.
+- **promptfoo:** asks 34 fixed questions in English, Hindi, Marathi, Tamil and mixed language, and scores the answers. A second set of 32 calls scores the after-call summary.
 
-The Sample calls are invented (`packages/callsathi_core/lib/src/testing/sample_memory.dart`). So are the 20 calls in `evals/calls.yaml`. They are sent to Fireworks AI with your key. No real call is ever used here.
+The Sample calls are invented (`packages/callsathi_core/lib/src/testing/sample_memory.dart`). So are the 32 calls in `evals/calls.yaml`. They are sent to Fireworks AI with your key. No real call is ever used here.
 
 ## Set up once
 
@@ -43,7 +43,7 @@ An answer passes when all of these hold:
 FIREWORKS_KEY_FILE=/path/to/key npm run eval:digest
 ```
 
-Each of the 20 calls goes through the app's own summary step and is saved in an empty Memory. The fixed checks (`evals/digest_checks.cjs`) compare the Promises (who owes, how much, by when), amounts, dates, speakers and scam signals with the truth written next to each call. The second model reads the summary and the English text. The options above work here too.
+Each of the 32 calls goes through the app's own summary step and is saved in an empty Memory. The fixed checks (`evals/digest_checks.cjs`) compare the Promises (who owes, how much, by when), amounts, dates, speakers and scam signals with the truth written next to each call. The second model reads the summary and the English text. The options above work here too.
 
 First score, 16 December 2026, each call three times: 50 of 60 summaries fully right, 40 of 44 Promises right and 8 wrong or extra, about 24 seconds each. The app was not changed for it, so later changes compare with this.
 

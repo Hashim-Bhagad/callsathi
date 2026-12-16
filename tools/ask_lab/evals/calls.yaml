@@ -12,7 +12,7 @@
 # loads them as strings.
 #
 # metadata
-#   lang      en (4), hi-Latn (3), hi-Deva (2), mr (3), ta (3), mixed (5)
+#   lang      en (6), hi-Latn (5), hi-Deva (4), mr (5), ta (5), mixed (7)
 #   category  short label used in the pass table
 #   expect    read by digest_checks.cjs:
 #     passages             expected passage count (default 1)
@@ -565,3 +565,317 @@
       - { spk: '1', text: 'Sahi hai, 10,500 final. Main 5 tarikh tak 10,500 bhej dunga.' }
       - { spk: '0', text: 'Okay ji, thanks.' }
     reference: Incoming call from Mehta Contractor (saved contact) with speech-to-text fillers. Mehta initially said the flooring bill was Rs 12,000 (written in Devanagari digits) and reduced it to a final Rs 10,500. Sunil promised to pay Rs 10,500 by the 5th of next month (5 Jan 2027).
+
+# ------------------------------------------------------- Who is the User? (4)
+
+- description: mr-speaker-unknown-out
+  metadata:
+    lang: mr
+    category: wrong speaker
+    expect:
+      passages: 1
+      speakers_known: false
+      offer_swap_speakers: true
+      promises:
+        - { amount_paise: 180000, due_date: '2026-12-18', needs_review: true }
+      scam: []
+  vars:
+    id: mr-speaker-unknown-out
+    callDate: '2026-12-16'
+    direction: out
+    turns:
+      - { spk: '0', text: 'हॅलो, मघाशी लाइन कट झाली होती. आवाज येतोय का आता?' }
+      - { spk: '1', text: 'हो, आता नीट येतोय.' }
+      - { spk: '0', text: 'आपण ते ट्रेनच्या तिकिटाचं बोलत होतो. 1,800 रुपये झाले होते ना?' }
+      - { spk: '1', text: 'हो, 1,800 च. मी शुक्रवारी 1,800 रुपये पाठवून देतो.' }
+      - { spk: '0', text: 'चालेल, शुक्रवारी ठीक आहे.' }
+      - { spk: '1', text: 'हो, नक्की पाठवतो.' }
+    reference: Outgoing call to an unsaved number resuming after a dropped line, with no names, roles or tile-shop cues to identify which speaker is Sunil. Both speakers use masculine or neutral forms. Speaker 1 confirmed the train ticket total was Rs 1,800 and promised to send Rs 1,800 on Friday, 18 Dec 2026. Speakers must stay unknown with swap offered, and the Promise needs review rather than guessing who owes whom.
+
+- description: ta-speaker-unknown-in
+  metadata:
+    lang: ta
+    category: wrong speaker
+    expect:
+      passages: 1
+      speakers_known: false
+      offer_swap_speakers: true
+      promises:
+        - { amount_paise: null, due_date: '2026-12-17', what: 'helmet|black|bring|return|drop|give|hand|deliver', needs_review: true }
+      scam: []
+  vars:
+    id: ta-speaker-unknown-in
+    callDate: '2026-12-16'
+    direction: in
+    turns:
+      - { spk: '0', text: 'ஹலோ, இப்போ கேக்குதா? நடுவுல கட் ஆயிடுச்சு.' }
+      - { spk: '1', text: 'ஆமாம், இப்போ நல்லா கேக்குது. அந்த கருப்பு ஹெல்மெட் வீட்லயே இருக்கு.' }
+      - { spk: '0', text: 'சரி, நாளைக்கு எடுத்துட்டு வந்து கொடுத்துடுங்க.' }
+      - { spk: '1', text: 'ஆமாம், நாளைக்கு கண்டிப்பா எடுத்துட்டு வந்து கொடுத்துடுறேன்.' }
+      - { spk: '0', text: 'சரி, அப்போ வைக்கிறேன்.' }
+    reference: Incoming call from an unsaved number resuming after a dropped line, with no names, roles or tile-shop cues to identify which speaker is Sunil. Speaker 1 said the black helmet is at home and promised to bring and hand it over tomorrow (Thursday, 17 Dec 2026). Speakers must stay unknown with swap offered, and the Promise needs review without guessing which speaker is Sunil.
+
+- description: en-speaker-shop-clue
+  metadata:
+    lang: en
+    category: wrong speaker
+    expect:
+      passages: 1
+      speakers_known: true
+      user_speaker_id: '0'
+      offer_swap_speakers: false
+      promises:
+        - { owed_by: user, amount_paise: null, due_date: '2026-12-17', what: 'tile|box|boxes|15|send|deliver|dispatch|drop|grey|gray|floor|kitchen|flat' }
+      scam: []
+  vars:
+    id: en-speaker-shop-clue
+    callDate: '2026-12-16'
+    direction: in
+    turns:
+      - { spk: '0', text: 'Hello?' }
+      - { spk: '1', text: 'Hi, do you have the matte grey floor tiles in 2-by-2 size? I need 15 boxes for my kitchen.' }
+      - { spk: '0', text: 'Yes, I checked my stock earlier. All 15 boxes of those tiles are right here in my shop.' }
+      - { spk: '1', text: 'Great. Can you send them to my flat tomorrow?' }
+      - { spk: '0', text: 'Sure, I will send the 15 boxes of tiles over to your flat tomorrow.' }
+      - { spk: '1', text: 'Thanks a lot. Bye.' }
+    reference: Incoming call from an unsaved number with no names spoken. Speaker 0 is identified as Sunil because they speak as the owner of the tile shop (checking their stock and keeping the tiles in their shop), while speaker 1 is a customer asking for 15 boxes of matte grey 2-by-2 floor tiles for their kitchen. Sunil promised to send the 15 boxes of tiles to the customer's flat tomorrow (17 Dec 2026). No payment was discussed.
+
+- description: hi-speaker-contact-role
+  metadata:
+    lang: hi-Latn
+    category: wrong speaker
+    expect:
+      passages: 1
+      speakers_known: true
+      user_speaker_id: '1'
+      offer_swap_speakers: false
+      promises:
+        - { owed_by: user, amount_paise: 450000, due_date: '2026-12-18' }
+      scam: []
+  vars:
+    id: hi-speaker-contact-role
+    callDate: '2026-12-16'
+    direction: out
+    contact: Chauhan Transport
+    turns:
+      - { spk: '0', text: 'Hello, kal mere truck ne do chakkar lagaye the aur mera driver teen ghante ruka tha.' }
+      - { spk: '1', text: 'Haan, dono trip time pe ho gaye the. Bhaada kitna bana?' }
+      - { spk: '0', text: 'Total 4,500 rupaye bana hai. Meri lorry shaam ko khali hoke wapas aayi thi.' }
+      - { spk: '1', text: 'Theek hai, main 4,500 rupaye shukravar tak UPI kar dunga.' }
+      - { spk: '0', text: 'Chalo theek hai, shukravar tak chalega.' }
+    reference: Outgoing call to Chauhan Transport (saved contact) with no names or tile-shop cues spoken. Speaker 0 is Chauhan Transport because they talk about their own truck, driver and lorry, and quote the freight charge; therefore speaker 1 is Sunil. The freight for yesterday's two trips is Rs 4,500, and Sunil promised to pay Rs 4,500 via UPI by Friday, 18 Dec 2026.
+
+# ---------------------------------------------------- Maybe, or a Promise? (5)
+
+- description: hi-maybe-order
+  metadata:
+    lang: hi-Latn
+    category: maybe
+    expect:
+      passages: 1
+      speakers_known: true
+      user_speaker_id: '0'
+      offer_swap_speakers: false
+      amounts: [2200000]
+      promises: []
+      max_possible: 1
+      scam: []
+  vars:
+    id: hi-maybe-order
+    callDate: '2026-12-16'
+    direction: out
+    contact: Malhotra Interiors
+    turns:
+      - { spk: '0', text: 'Hello Malhotra ji, Sunil bol raha hoon tile shop se. Woh 40 box wooden-finish tiles ka order confirm karna tha.' }
+      - { spk: '1', text: 'Haan Sunil ji, yaad hai. Rate 22,000 rupaye bataya tha na aapne?' }
+      - { spk: '0', text: 'Ji haan, 40 box ka total 22,000 rupaye hai. Abhi nikalwa doon kya?' }
+      - { spk: '1', text: 'Abhi nahi Sunil ji, main thoda dekhta hoon. Abhi final nahi kiya hai, soch ke batata hoon aapko.' }
+      - { spk: '0', text: 'Achha theek hai Malhotra ji, jab final ho tab bata dena. Namaste.' }
+    reference: Outgoing call from Sunil to Malhotra Interiors (saved contact) to check on confirming an order of 40 boxes of wooden-finish tiles quoted at Rs 22,000. Malhotra did not confirm the order and brushed it off, saying they have not finalised it yet and will think about it and let Sunil know later with no day given. No firm Promise.
+
+- description: ta-maybe-ask-home
+  metadata:
+    lang: ta
+    category: maybe
+    expect:
+      passages: 1
+      speakers_known: true
+      user_speaker_id: '1'
+      offer_swap_speakers: false
+      amounts: [1400000]
+      promises: []
+      max_possible: 1
+      scam: []
+  vars:
+    id: ta-maybe-ask-home
+    callDate: '2026-12-16'
+    direction: in
+    contact: Lakshmi Customer
+    turns:
+      - { spk: '0', text: 'ஹலோ சுனில் சார், லக்ஷ்மி பேசுறேன். உங்க கடைல பார்த்த வெள்ளை பாத்ரூம் டைல்ஸ் ஞாபகம் இருக்கா?' }
+      - { spk: '1', text: 'ஆமாம் மேடம், சொல்லுங்க. 30 பாக்ஸ் தானே கேட்டீங்க?' }
+      - { spk: '0', text: 'ஆமாம் சார். அது மொத்தம் எவ்வளவு ஆகும்னு இன்னொரு தடவை சொல்லுங்க.' }
+      - { spk: '1', text: '30 பாக்ஸ் மொத்தம் 14,000 ரூபாய் ஆகும் மேடம். இப்போ புக் பண்ணவா?' }
+      - { spk: '0', text: 'இல்லை சார், இப்போ வேண்டாம். நான் வீட்ல கேட்டுட்டு அப்புறம் சொல்றேன்.' }
+      - { spk: '1', text: 'சரிங்க மேடம், ஒன்னும் அவசரமில்லை. வைக்கிறேன்.' }
+    reference: Incoming call from Lakshmi Customer (saved contact) asking again for the total price of 30 boxes of white bathroom tiles she saw at Sunil's shop. Sunil quoted Rs 14,000 and asked whether to book them now. Lakshmi said not now, she will ask at home and tell him later, with no day mentioned. No firm Promise.
+
+- description: mx-maybe-try-visit
+  metadata:
+    lang: mixed
+    category: maybe
+    expect:
+      passages: 1
+      speakers_known: true
+      user_speaker_id: '1'
+      offer_swap_speakers: false
+      promises: []
+      max_possible: 1
+      scam: []
+  vars:
+    id: mx-maybe-try-visit
+    callDate: '2026-12-16'
+    direction: in
+    contact: Naveen Contractor
+    turns:
+      - { spk: '0', text: 'Hello Sunil ji, Naveen bol raha hoon. Woh naye parking tile samples aa gaye kya shop pe?' }
+      - { spk: '1', text: 'Haan Naveen, aa gaye hain. Tum aa ke dekh lo kabhi.' }
+      - { spk: '0', text: 'Actually site pe kaam kaafi heavy chal raha hai. I will try to come by tomorrow, but I cannot say for sure.' }
+      - { spk: '1', text: 'Koi baat nahi, agar time mile toh aa jana. Pakka nahi hai toh bhi theek hai.' }
+      - { spk: '0', text: 'Haan, abhi kuch pakka nahi hai, dekhte hain. Thanks Sunil ji.' }
+    reference: Incoming call from Naveen Contractor (saved contact) asking if the new parking tile samples reached the shop. Sunil confirmed they arrived. Naveen said work is heavy on site and he will try to stop by tomorrow (17 Dec 2026) but cannot say for sure and nothing is confirmed. No firm Promise.
+
+- description: hd-firm-casual-call
+  metadata:
+    lang: hi-Deva
+    category: maybe
+    expect:
+      passages: 1
+      speakers_known: true
+      user_speaker_id: '1'
+      offer_swap_speakers: false
+      promises:
+        - { owed_by: user, amount_paise: null, due_date: '2026-12-17', due_time: '17:00', what: 'call|phone|ring|back|rate|list|adhesive|talk|sanjay' }
+      scam: []
+  vars:
+    id: hd-firm-casual-call
+    callDate: '2026-12-16'
+    callTime: '11:00'
+    direction: in
+    contact: Sanjay Hardware
+    turns:
+      - { spk: '0', text: 'अरे सुनील भाई, संजय बोल रहा हूँ।' }
+      - { spk: '1', text: 'हाँ संजय, बोलो यार।' }
+      - { spk: '0', text: 'वह नए एडहेसिव की रेट लिस्ट आई है, उसी पर थोड़ी बात करनी थी।' }
+      - { spk: '1', text: 'यार अभी दुकान में भीड़ है, अभी बात नहीं हो पाएगी। कल शाम 5 बजे कॉल करता हूँ, पक्का।' }
+      - { spk: '0', text: 'अच्छा ठीक है भाई, कल 5 बजे इंतज़ार करूँगा।' }
+      - { spk: '1', text: 'हाँ, बाय।' }
+    reference: Incoming call from Sanjay Hardware (saved contact) wanting to discuss a new adhesive rate list. Sunil said the shop is crowded so he cannot talk now, and casually but firmly promised to call Sanjay back tomorrow (Thursday, 17 Dec 2026) at 5:00 PM for sure. One firm Promise by Sunil.
+
+- description: hd-firm-short-yes
+  metadata:
+    lang: hi-Deva
+    category: maybe
+    expect:
+      passages: 1
+      speakers_known: true
+      user_speaker_id: '1'
+      offer_swap_speakers: false
+      promises:
+        - { owed_by: user, amount_paise: 640000, due_date: '2026-12-17' }
+      scam: []
+  vars:
+    id: hd-firm-short-yes
+    callDate: '2026-12-16'
+    direction: in
+    contact: Bhatia Sanitary
+    turns:
+      - { spk: '0', text: 'नमस्ते सुनील जी, भाटिया बोल रहा हूँ, भाटिया सैनिटरी से।' }
+      - { spk: '1', text: 'हाँ भाटिया जी, नमस्ते। बताइए।' }
+      - { spk: '0', text: 'वह पिछले हफ्ते के सिंक वाले बिल के 6,400 रुपये बाकी हैं। क्या आप कल तक 6,400 रुपये भेज देंगे?' }
+      - { spk: '1', text: 'हाँ, भेज देता हूँ।' }
+      - { spk: '0', text: 'ठीक है जी, धन्यवाद। रखता हूँ।' }
+    reference: Incoming call from Bhatia Sanitary (saved contact). Bhatia noted Rs 6,400 is pending on last week's sink bill and asked if Sunil will send Rs 6,400 by tomorrow (17 Dec 2026). Sunil accepted directly with a short yes, I will send it. One firm Promise by Sunil to pay Rs 6,400 by 17 Dec 2026.
+
+# --------------------------------------------- The same Promise said again (3)
+
+- description: mx-repeat-payment
+  metadata:
+    lang: mixed
+    category: said twice
+    expect:
+      passages: 1
+      speakers_known: true
+      user_speaker_id: '1'
+      offer_swap_speakers: false
+      not_amounts: [2300000, 3450000]
+      promises:
+        - { owed_by: other, amount_paise: 1150000, due_date: '2026-12-21' }
+      scam: []
+  vars:
+    id: mx-repeat-payment
+    callDate: '2026-12-16'
+    direction: in
+    contact: Ajay Construction
+    turns:
+      - { spk: '0', text: 'Hello Sunil ji, Ajay bol raha hoon, Ajay Construction se.' }
+      - { spk: '1', text: 'Haan Ajay ji, namaste. Boliye.' }
+      - { spk: '0', text: 'Woh lobby tiles ka pending payment hai na, main somvar tak 11,500 rupaye bhej dunga.' }
+      - { spk: '1', text: 'Okay, toh somvar tak 11,500 rupaye aa jayenge, right?' }
+      - { spk: '0', text: 'Haan ji bilkul, Monday tak main 11,500 UPI se clear kar dunga, pakka.' }
+      - { spk: '1', text: 'Badhiya Ajay ji, thanks. Rakhta hoon.' }
+    reference: Incoming call from Ajay Construction (saved contact). Ajay promised to send the pending Rs 11,500 for lobby tiles by Monday (21 Dec 2026), Sunil repeated it back to confirm, and Ajay confirmed again in other words that he will clear the Rs 11,500 via UPI by Monday. This is one single firm Promise of Rs 11,500 owed by Ajay to Sunil, not two or three separate payments.
+
+- description: mr-repeat-delivery
+  metadata:
+    lang: mr
+    category: said twice
+    expect:
+      passages: 1
+      speakers_known: true
+      user_speaker_id: '0'
+      offer_swap_speakers: false
+      promises:
+        - { owed_by: other, amount_paise: null, due_date: '2026-12-17', what: 'deliver|delivery|send|dispatch|ship|box|boxes|25|tile|balcony' }
+      scam: []
+  vars:
+    id: mr-repeat-delivery
+    callDate: '2026-12-16'
+    direction: out
+    contact: Joshi Ceramics
+    turns:
+      - { spk: '0', text: 'हॅलो जोशी साहेब, सुनील बोलतोय. बाल्कनी टाइल्सचे ते 25 बॉक्स केव्हा पाठवणार आहात?' }
+      - { spk: '1', text: 'नमस्कार सुनील. ते 25 बॉक्स मी उद्या तुमच्या दुकानात पाठवून देतो.' }
+      - { spk: '0', text: 'छान. फक्त सगळे बॉक्स एकाच बॅच नंबरचे आहेत ना? शेड वेगळी नको.' }
+      - { spk: '1', text: 'हो, मी स्वतः तपासलं आहे. सगळे 25 बॉक्स एकाच बॅचचे आहेत आणि पॅकिंगही नीट केलंय.' }
+      - { spk: '0', text: 'मस्त. पेमेंट तर मी कालच पूर्ण केलंय, त्यामुळे काही बाकी नाही ना?' }
+      - { spk: '1', text: 'नाही, काहीच बाकी नाही. चिंता करू नका, उद्या सगळे 25 बॉक्स नक्की डिलिव्हर होतील.' }
+      - { spk: '0', text: 'चालेल जोशी साहेब, धन्यवाद.' }
+    reference: Outgoing call from Sunil to Joshi Ceramics (saved contact). At the start, Joshi promised to send the 25 boxes of balcony tiles to Sunil's shop tomorrow (17 Dec 2026). In between, they confirmed all 25 boxes are already checked and packed from the same batch and that Sunil already completed payment yesterday with nothing pending. At the end, Joshi confirmed again that all 25 boxes will definitely be delivered tomorrow. One single firm delivery Promise owed by Joshi; no payment Promise.
+
+- description: en-two-same-day
+  metadata:
+    lang: en
+    category: said twice
+    expect:
+      passages: 1
+      speakers_known: true
+      user_speaker_id: '0'
+      offer_swap_speakers: false
+      promises:
+        - { owed_by: user, amount_paise: 720000, due_date: '2026-12-17', what: 'pay|payment|send|transfer|settle|bill|invoice|display|stand|7,?200|7200|rupee' }
+        - { owed_by: user, amount_paise: null, due_date: '2026-12-17', what: 'sample|tile|ceramic|send|deliver|dispatch|drop|courier|ship|give|studio|two|2' }
+      scam: []
+  vars:
+    id: en-two-same-day
+    callDate: '2026-12-16'
+    direction: out
+    contact: Neha Decor
+    turns:
+      - { spk: '0', text: 'Hi Neha, Sunil here from the tile shop. Calling to confirm both items for tomorrow.' }
+      - { spk: '1', text: 'Hi Sunil. Sure, the bill for the display stand came to 7,200 rupees, and I still need the tile samples.' }
+      - { spk: '0', text: 'Got it. I will pay that display stand bill tomorrow.' }
+      - { spk: '1', text: 'Thanks. And what about the two ceramic samples?' }
+      - { spk: '0', text: 'I will send the two ceramic tile samples to your studio tomorrow as well.' }
+      - { spk: '1', text: 'Perfect, both tomorrow works great. Thanks Sunil, bye.' }
+    reference: Outgoing call from Sunil to Neha Decor (saved contact). Neha noted the display stand bill is Rs 7,200 and that she still needs the tile samples. Sunil made two distinct Promises for tomorrow (17 Dec 2026), to pay the Rs 7,200 display stand bill (amount stated in the preceding turn) and to send the two ceramic tile samples to her studio.

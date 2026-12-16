@@ -1,6 +1,6 @@
 # Evals for the after-call digest. Run them with ../run_evals.sh, which starts
 # the lab server and sets the environment. The calls are in calls.yaml.
-description: After-call digest on 20 hand-written calls
+description: After-call digest on 32 hand-written calls
 
 prompts:
   # Keeps the prompt short; digest_http.cjs sends vars.turns as structured JSON.
