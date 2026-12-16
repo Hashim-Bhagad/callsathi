@@ -68,8 +68,12 @@ class IngestCommitter {
     if (call == null) return false;
     final turns = store.calls.turns(callId);
     final byIdx = {for (final t in turns) t.idx: t};
+    bool sure() => out.speakerConfidence >= speakerConfidenceThreshold && out.userSpeakerId != 'unknown';
+    // The sides in [out] are guesses when the model did not know who is who,
+    // even if the User's swap settles that next.
+    final guessed = !sure();
     out = _keepUserSpeakers(callId, out, byIdx);
-    final known = out.speakerConfidence >= speakerConfidenceThreshold && out.userSpeakerId != 'unknown';
+    final known = sure();
 
     // Turns: speaker labels only (text stays as spoken).
     if (!known) {
@@ -146,7 +150,7 @@ class IngestCommitter {
       }
     }
 
-    _writePromises(call, out, known, passageOfTurn);
+    _writePromises(call, out, passageOfTurn, speakersKnown: known, guessed: guessed);
 
     // Scam signals, each quoted from the original turn. Signals in the
     // User's own turns never count against the Other party.
@@ -256,17 +260,25 @@ class IngestCommitter {
   /// "Swap speakers" is the User's word on who is who: a later digest of the
   /// same turns keeps it, and Promises the model put on the wrong side are
   /// turned round, so a reprocess neither undoes nor duplicates the swap. A
-  /// model that did not know the sides only guessed them, so then the Promise
-  /// belongs to whoever speaks in its turn.
+  /// model that did not know the sides only guessed them: then a Promise stays
+  /// on the side it is stored on, and a new one belongs to whoever speaks in
+  /// its turn.
   DigestOutput _keepUserSpeakers(int callId, DigestOutput out, Map<int, TurnRow> byIdx) {
     final chosen = store.m.getMeta(userSpeakersKey(callId));
-    if (chosen == null || chosen == out.userSpeakerId) return out;
+    if (chosen == null) return out;
     final guessed = out.userSpeakerId == 'unknown';
+    final stored = guessed ? store.promises.forCall(callId) : const <PromiseRow>[];
     OwedBy side(DigestPromise p) {
+      if (!guessed) {
+        return chosen == out.userSpeakerId ? p.owedBy : (p.owedBy == OwedBy.user ? OwedBy.other : OwedBy.user);
+      }
+      final sides = {
+        for (final q in stored)
+          if (q.turnIdx == p.turnIdx && _samePromise(q, p)) q.owedBy,
+      };
+      if (sides.length == 1) return sides.single;
       final speaker = byIdx[p.turnIdx]?.speakerId;
-      if (guessed && speaker == null) return p.owedBy;
-      final user = guessed ? speaker == chosen : p.owedBy != OwedBy.user;
-      return user ? OwedBy.user : OwedBy.other;
+      return speaker == null ? p.owedBy : (speaker == chosen ? OwedBy.user : OwedBy.other);
     }
 
     return DigestOutput(
@@ -282,30 +294,54 @@ class IngestCommitter {
     );
   }
 
+  /// [promises] without the ones the User already settled, for a digest that
+  /// only guessed the sides: the settled row stays as it is, and the same
+  /// Promise does not come back on either side.
+  /// Each settled commitment answers for one Promise, its own side first.
+  List<DigestPromise> _notSettledYet(Iterable<DigestPromise> promises, List<PromiseRow> stored) {
+    final open = [
+      for (final q in stored)
+        if (_settled(q)) ...List.filled(_commitments(q).length, q),
+    ];
+    bool claim(DigestPromise p, {required bool ownSide}) {
+      final i = open.indexWhere((q) => (q.owedBy == p.owedBy) == ownSide && _samePromise(q, p));
+      if (i < 0) return false;
+      open.removeAt(i);
+      return true;
+    }
+
+    final left = [
+      for (final p in promises)
+        if (!claim(p, ownSide: true)) p,
+    ];
+    // One that is stored on its own side too is a Promise of its own.
+    bool storedHere(DigestPromise p) => stored.any((q) => !_settled(q) && q.owedBy == p.owedBy && _samePromise(q, p));
+    return [
+      for (final p in left)
+        if (storedHere(p) || !claim(p, ownSide: false)) p,
+    ];
+  }
+
   void _writePromises(
     CallRow c,
     DigestOutput out,
-    bool speakersKnown,
-    int? Function(int turnIdx) passageOfTurn,
-  ) {
+    int? Function(int turnIdx) passageOfTurn, {
+    required bool speakersKnown,
+    required bool guessed,
+  }) {
     final db = store.m.db;
-    final settled = [
-      for (final p in store.promises.forCall(c.id))
-        if (p.status != 'open' || p.userConfirmed) p,
-    ];
-    // With unknown speakers the side is only a guess, so one the User already
-    // settled keeps its side and does not come back as a second Promise.
-    DigestPromise settledSide(DigestPromise p) {
-      if (speakersKnown) return p;
-      final same = settled.where((q) => _normWhat(q.what) == _normWhat(p.what)).firstOrNull ??
-          settled.where((q) => q.turnIdx == p.turnIdx).firstOrNull;
-      return same == null ? p : p.withOwedBy(same.owedBy);
-    }
+    final stored = store.promises.forCall(c.id);
+    final settled = stored.where(_settled).toList();
+    final settledKeys = {for (final p in settled) p.extractionKey};
+    final said = _saidOnce(out.promises, c.startedAt);
 
     // One row per extraction key; two commitments in one turn by one side merge.
     final merged = <String, DigestPromise>{};
-    for (final p in _saidOnce(out.promises.map(settledSide), c.startedAt)) {
-      final key = extractionKey(c.id, p.turnIdx, p.owedBy);
+    for (final p in guessed ? _notSettledYet(said, stored) : said) {
+      var key = extractionKey(c.id, p.turnIdx, p.owedBy);
+      // On a guess, never write over a row the User settled: what is left
+      // here is a different Promise, so it gets a row of its own.
+      if (guessed && settledKeys.contains(key)) key = '$key:2';
       final prev = merged[key];
       merged[key] = prev == null
           ? p
@@ -322,7 +358,8 @@ class IngestCommitter {
     }
     // A new digest can move a Promise to another turn, or mention it
     // twice. Keep the User's decision even if the extraction key changed.
-    final actedOn = {for (final p in settled) (p.owedBy, _normWhat(p.what)): p};
+    // (On a guess the settled ones are out already, and their rows stay put.)
+    final actedOn = {if (!guessed) for (final p in settled) (p.owedBy, _normWhat(p.what)): p};
     // Move these rows before any upserts. A different commitment can
     // take the old turn, regardless of which one the model lists first.
     final matched = <int>{};
@@ -456,17 +493,46 @@ String callTitle(PersonRow person, CallRow call) {
 }
 
 /// [promises] with one said again in the same call kept once: the same side,
-/// words, amount and due time. Anything that differs stays a second Promise.
+/// words, amount and due time. Anything that differs stays a second Promise,
+/// and so do two times on one day that were not understood ("kal subah",
+/// "kal shaam").
 Iterable<DigestPromise> _saidOnce(Iterable<DigestPromise> promises, int callStartMs) {
-  final once = <(OwedBy, String, int?, Object?), DigestPromise>{};
+  final once = <(OwedBy, String, int?, int?, String?), DigestPromise>{};
   for (final p in promises) {
     final phrase = p.duePhrase;
-    final due = resolveDueAtMs(phrase, p.dueDate, callStartMs) ?? (phrase == null ? null : _normWhat(phrase));
-    final key = (p.owedBy, _normWhat(p.what), p.amountPaise, due);
+    final key = (
+      p.owedBy,
+      _normWhat(p.what),
+      p.amountPaise,
+      resolveDueAtMs(phrase, p.dueDate, callStartMs),
+      phrase == null || dueTimeOfDayMinutes(phrase) != null ? null : _normWhat(phrase),
+    );
     final first = once[key];
     if (first == null || p.confidence > first.confidence) once[key] = p;
   }
   return once.values;
+}
+
+/// Whether the User already decided on this Promise: confirmed, done or
+/// cancelled.
+bool _settled(PromiseRow p) => p.userConfirmed || p.status != 'open';
+
+/// What [p] commits to: two commitments in one turn are stored as one row.
+List<String> _commitments(PromiseRow p) => p.what.split('; ');
+
+/// Whether [p] is the stored Promise [q], or one of its commitments, found
+/// again, whatever side each is on: the same amount, and the same words. In
+/// the same turn the words may be put another way, if there is an amount or
+/// half of them are shared.
+bool _samePromise(PromiseRow q, DigestPromise p) {
+  final parts = _commitments(q);
+  if (parts.length > 1 && q.turnIdx == p.turnIdx && parts.any((w) => _normWhat(w) == _normWhat(p.what))) return true;
+  if (q.amountPaise != p.amountPaise) return false;
+  if (_normWhat(q.what) == _normWhat(p.what)) return true;
+  if (q.turnIdx != p.turnIdx) return false;
+  if (p.amountPaise != null) return true;
+  final a = _normWhat(q.what).split(' ').toSet(), b = _normWhat(p.what).split(' ').toSet();
+  return a.intersection(b).length * 2 >= a.union(b).length;
 }
 
 /// A Promise's words with case, spaces and end punctuation set aside.

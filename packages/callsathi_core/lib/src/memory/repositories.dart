@@ -647,7 +647,10 @@ class PromiseRepository {
       return speaker == user ? OwedBy.user : OwedBy.other;
     }
 
-    final promises = forCall(callId);
+    // Ones the User settled first: they keep the key a later digest looks for.
+    final all = forCall(callId);
+    bool settled(PromiseRow p) => p.userConfirmed || p.status != 'open';
+    final promises = [...all.where(settled), ...all.where((p) => !settled(p))];
     for (final p in promises) {
       _m.db.execute("UPDATE promise SET extraction_key = 'swap:' || id WHERE id = ?", [p.id]);
     }
