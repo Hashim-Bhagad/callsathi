@@ -4,6 +4,7 @@
 #
 # Each job runs only when files it checks have changed:
 # - Cloud proxy: the Worker.
+# - Ask lab: the dev-only Dart package or the core package.
 # - Core: the core package.
 # - App: the app or the core package.
 # - Android APK, on a pull request: only when the Android host, the Gradle
@@ -43,6 +44,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       cloud_proxy: ${{ steps.filter.outputs.ci == 'true' || steps.filter.outputs.cloud_proxy == 'true' }}
+      ask_lab: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.ci == 'true' || steps.filter.outputs.ask_lab == 'true' }}
       core: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.ci == 'true' || steps.filter.outputs.core == 'true' }}
       app: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.ci == 'true' || steps.filter.outputs.app == 'true' }}
       android: >-
@@ -60,6 +62,14 @@ jobs:
               - '.github/workflows/ci.yml'
             cloud_proxy:
               - 'tools/cloud_proxy/**'
+            ask_lab:
+              - 'tools/ask_lab/pubspec.yaml'
+              - 'tools/ask_lab/pubspec.lock'
+              - 'tools/ask_lab/analysis_options.yaml'
+              - 'tools/ask_lab/lib/**'
+              - 'tools/ask_lab/bin/**'
+              - 'tools/ask_lab/test/**'
+              - 'packages/callsathi_core/**'
             core:
               - 'packages/callsathi_core/**'
             app:
@@ -93,6 +103,28 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+
+  ask_lab:
+    name: Ask lab (Dart)
+    needs: changes
+    if: needs.changes.outputs.ask_lab == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TZ: Asia/Kolkata
+    defaults:
+      run:
+        working-directory: tools/ask_lab
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: dart pub get
+      - run: dart analyze --fatal-infos
+      - run: dart test
 
   core:
     name: Core (Dart)

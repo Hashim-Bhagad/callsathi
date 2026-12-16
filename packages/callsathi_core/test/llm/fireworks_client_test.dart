@@ -1,6 +1,6 @@
-/// FireworksClient on langchain_openai: the request bodies, the reply
-/// mapping back to OpenAI-format maps, and the error mapping. Offline, on an
-/// injected MockClient.
+/// FireworksClient on the wire: the request bodies, the reply mapping to
+/// OpenAI-format maps, and the error mapping. Offline, on an injected
+/// MockClient.
 library;
 
 import 'dart:convert';
@@ -76,7 +76,7 @@ void main() {
           'strict': true,
         },
       });
-      // ChatOpenAI writes max_tokens as max_completion_tokens (a Fireworks alias).
+      // Fireworks documents max_completion_tokens as an alias of max_tokens.
       expect(sent.single['max_completion_tokens'], 1500);
       expect(sent.single.containsKey('max_tokens'), isFalse);
       expect(sent.single.containsKey('tools'), isFalse);

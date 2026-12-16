@@ -1,0 +1,20 @@
+{
+  "name": "callsathi-ask-lab",
+  "private": true,
+  "description": "promptfoo evals and the Genkit dev page for the Ask agent. Development only.",
+  "scripts": {
+    "eval": "bash run_evals.sh",
+    "view": "PROMPTFOO_CONFIG_DIR=.promptfoo PROMPTFOO_DISABLE_TELEMETRY=1 PROMPTFOO_DISABLE_UPDATE=1 PROMPTFOO_DISABLE_SHARING=1 promptfoo view",
+    "dev": "TZ=Asia/Kolkata genkit start --non-interactive -- dart run bin/serve.dart",
+    "flow": "genkit flow:run --non-interactive ask",
+    "traces": "genkit trace:list --non-interactive",
+    "trace": "genkit trace:get --non-interactive"
+  },
+  "devDependencies": {
+    "genkit-cli": "1.46.0",
+    "promptfoo": "0.128.0"
+  },
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26"
+  }
+}
