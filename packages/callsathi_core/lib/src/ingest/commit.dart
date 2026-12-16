@@ -94,7 +94,6 @@ class IngestCommitter {
 
     // Entities. Amounts in paise, parsed in Dart from what was said when possible.
     db.execute('DELETE FROM entity WHERE call_id = ? AND user_saved = 0', [callId]);
-    final turnAmounts = <int, List<int>>{};
     final op = out.otherParty;
     if (out.entities.isNotEmpty || op != null) {
       final insEntity = db.prepare(
@@ -109,7 +108,6 @@ class IngestCommitter {
           if (e.kind == EntityKind.amount) {
             value = parseAmountPaise(e.rawText) ?? e.valueNum;
             unit = 'paise';
-            if (value != null) turnAmounts.putIfAbsent(e.turnIdx, () => []).add(value.round());
           } else if (e.kind == EntityKind.date) {
             final iso = parseIsoDate(e.valueDate);
             date = iso != null ? isoDate(iso) : _iso(resolveDuePhrase(e.rawText, call.startedAt));
@@ -148,7 +146,7 @@ class IngestCommitter {
       }
     }
 
-    _writePromises(call, out, known, passageOfTurn, turnAmounts);
+    _writePromises(call, out, known, passageOfTurn);
 
     // Scam signals, each quoted from the original turn. Signals in the
     // User's own turns never count against the Other party.
@@ -293,12 +291,11 @@ class IngestCommitter {
     DigestOutput out,
     bool speakersKnown,
     int? Function(int turnIdx) passageOfTurn,
-    Map<int, List<int>> turnAmounts,
   ) {
     final db = store.m.db;
     // One row per extraction key; two commitments in one turn by one side merge.
     final merged = <String, DigestPromise>{};
-    for (final p in out.promises) {
+    for (final p in _saidOnce(out.promises, c.startedAt)) {
       final key = extractionKey(c.id, p.turnIdx, p.owedBy);
       final prev = merged[key];
       merged[key] = prev == null
@@ -349,14 +346,10 @@ class IngestCommitter {
     final ids = <int>[];
     for (final e in pending.entries) {
       final p = e.value;
-      var amount = p.amountPaise;
-      // The model gave rupees where the same turn's amount says paise.
-      final said = turnAmounts[p.turnIdx] ?? const [];
-      if (amount != null && said.any((paise) => paise == amount! * 100)) amount = amount * 100;
       final dueAt = resolveDueAtMs(p.duePhrase, p.dueDate, c.startedAt);
       // Said again on a later call ("kal tak bhej dunga" twice): the open
       // Promise from the earlier call stands, so it is not listed twice.
-      if (_openElsewhere(c, p.owedBy.wire, p.what, amount, dueAt)) continue;
+      if (_openElsewhere(c, p.owedBy.wire, p.what, p.amountPaise, dueAt)) continue;
       db.execute(
         'INSERT INTO promise(call_id, person_id, passage_id, turn_idx, owed_by, what, amount_paise, due_at, due_phrase, '
         'confidence, needs_review, extraction_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
@@ -365,7 +358,7 @@ class IngestCommitter {
         'confidence = excluded.confidence, '
         'needs_review = CASE WHEN promise.user_confirmed = 1 THEN 0 ELSE excluded.needs_review END',
         [
-          c.id, c.personId, passageOfTurn(p.turnIdx), p.turnIdx, p.owedBy.wire, p.what, amount, //
+          c.id, c.personId, passageOfTurn(p.turnIdx), p.turnIdx, p.owedBy.wire, p.what, p.amountPaise, //
           dueAt, p.duePhrase, p.confidence, speakersKnown ? 0 : 1, e.key,
         ],
       );
@@ -454,6 +447,39 @@ String callTitle(PersonRow person, CallRow call) {
     CallDirection.missed => 'missed',
   };
   return 'Call with $name ($tags), ${formatLongDate(call.startedAt)}, $dir';
+}
+
+/// [promises] with one said twice in the call ("kal bhej dunga", then "haan,
+/// kal pakka") kept once: the same side and words, and no amount or due day
+/// that differs. A firm one stays over a Possible one, then the one that says
+/// more, then the first.
+List<DigestPromise> _saidOnce(List<DigestPromise> promises, int callStartMs) {
+  int? due(DigestPromise p) => resolveDueAtMs(p.duePhrase, p.dueDate, callStartMs);
+  bool clash<T>(T? a, T? b) => a != null && b != null && a != b;
+  bool same(DigestPromise a, DigestPromise b) {
+    final (dueA, dueB) = (due(a), due(b));
+    return a.owedBy == b.owedBy &&
+        _normWhat(a.what) == _normWhat(b.what) &&
+        !clash(a.amountPaise, b.amountPaise) &&
+        !clash(dueA == null ? null : istDate(dueA), dueB == null ? null : istDate(dueB));
+  }
+
+  int weight(DigestPromise p) =>
+      (p.confidence >= firmPromiseConfidence ? 4 : 0) +
+      (p.amountPaise == null ? 0 : 1) +
+      (due(p) == null ? 0 : 1) +
+      (dueTimeOfDayMinutes(p.duePhrase) == null ? 0 : 1);
+
+  final once = <DigestPromise>[];
+  for (final p in promises) {
+    final i = once.indexWhere((q) => same(p, q));
+    if (i < 0) {
+      once.add(p);
+    } else if (weight(p) > weight(once[i])) {
+      once[i] = p;
+    }
+  }
+  return once;
 }
 
 /// A Promise's words with case, spaces and end punctuation set aside.

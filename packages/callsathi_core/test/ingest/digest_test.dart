@@ -569,6 +569,40 @@ void main() {
       expect(h.count('promise'), 3);
     });
 
+    test('a Promise said twice in one call is listed once', () async {
+      Map<String, dynamic> quote(int turn, {int? paise, String? phrase, double confidence = 0.9, String what = 'Send the quote'}) => {
+            'owed_by': 'other', 'what': what, 'amount_paise': paise, 'due_date': null, 'due_phrase': phrase, //
+            'turn_idx': turn, 'confidence': confidence,
+          };
+      Future<List<PromiseRow>> stored(List<Map<String, dynamic>> promises) async {
+        final h = Harness();
+        final id = await h.ingest(
+          digests: [standardDigest(promises: promises, rewrite: 'The quote is 12000 for 20 boxes, 5000 advance, at 9.')],
+          turns: const [
+            SttTurn(speakerId: '1', startMs: 0, endMs: 2000, text: '12000 ka quote kal bhej dunga'),
+            SttTurn(speakerId: '0', startMs: 2500, endMs: 4000, text: '20 box ka, 5000 advance'),
+            SttTurn(speakerId: '1', startMs: 4500, endMs: 6000, text: 'Haan pakka, kal subah 9 baje'),
+            SttTurn(speakerId: '1', startMs: 6500, endMs: 8000, text: 'parso bhi ek'),
+          ],
+        );
+        return h.store.promises.forCall(id);
+      }
+
+      final repeated = await stored([quote(0, phrase: 'kal'), quote(2, phrase: 'kal', what: 'send the  quote.')]);
+      expect(repeated.single.turnIdx, 0, reason: 'the first stays when they say the same');
+      final timed = await stored([quote(0, phrase: 'kal'), quote(2, phrase: 'kal subah 9 baje')]);
+      expect(timed.single.duePhrase, 'kal subah 9 baje', reason: 'the one that says more');
+      final priced = await stored([quote(2), quote(0, paise: 1200000)]);
+      expect(priced.single.amountPaise, 1200000);
+      final firm = await stored([quote(0, paise: 1200000, phrase: 'kal', confidence: 0.4), quote(2)]);
+      expect(firm.single.confidence, 0.9, reason: 'a firm one over a Possible one');
+
+      expect(await stored([quote(0, phrase: 'kal'), quote(3, phrase: 'parso')]), hasLength(2), reason: 'two days');
+      expect(await stored([quote(0, paise: 1200000), quote(2, paise: 500000)]), hasLength(2), reason: 'two amounts');
+      expect(await stored([quote(0), quote(2, what: 'Send the samples')]), hasLength(2), reason: 'two things');
+      expect(await stored([quote(0), {...quote(2), 'owed_by': 'user'}]), hasLength(2), reason: 'two sides');
+    });
+
     test('a proc_version change rebuilds from stored turns', () async {
       final h = Harness();
       final id = await h.ingest(contact: rameshContact);
@@ -576,10 +610,14 @@ void main() {
       h.m.db.execute("UPDATE call SET proc_version = 'digest:v0@old|embed:old' WHERE id = ?", [id]);
       h.llm.enqueueJson(standardDigest());
       expect(h.pipeline.queueReprocessForVersionChange(), 1);
+      h.notifier.shown.clear();
+      final refreshes = h.widget.refreshes.length;
       await h.runUntilIdle();
       expect(h.call(id).procVersion, h.pipeline.procVersion);
       expect(h.llm.requests, hasLength(2));
       expect(h.stt.created, isEmpty);
+      expect(h.notifier.shown, isEmpty, reason: 'the User already had the notification for this Call');
+      expect(h.widget.refreshes.length, greaterThan(refreshes));
 
       // Only the embedding model changed: re-embed, no digest.
       h.m.db.execute("UPDATE call SET proc_version = ? WHERE id = ?", ['${h.pipeline.digestVersion}|embed:old', id]);
@@ -729,6 +767,42 @@ void main() {
         ),
         isTrue,
       );
+    });
+
+    test('rupees given as paise are put right, wherever the amount was said nearby', () {
+      int? paise(int given, {Set<int> said = const {}, String window = ''}) =>
+          saidAmountPaise(given, saidPaise: said, window: window);
+      expect(paise(8000, said: {800000}), 800000);
+      expect(paise(800000, said: {800000}), 800000);
+      expect(paise(8000, window: 'unka baki 8,000 rupaye'), 800000);
+      expect(paise(800000, window: 'unka baki 8,000 rupaye'), 800000);
+      expect(paise(5000, said: {5000, 500000}), 5000, reason: 'both were said, so the model is believed');
+      expect(paise(900000, said: {800000}, window: '8,000'), isNull);
+
+      // ₹12,000 is said in turn 1, and the Promise is made in turn 2.
+      final out = validateDigest(
+        jsonEncode(standardDigest(promises: [
+          {
+            'owed_by': 'user', 'what': 'Send the money', 'amount_paise': 12000, 'due_date': null, //
+            'due_phrase': 'shukravar tak', 'turn_idx': 2, 'confidence': 0.9,
+          },
+        ])),
+        _input(),
+      );
+      expect((out.promises.single.amountPaise, out.promises.single.confidence), (1200000, 0.9));
+    });
+
+    test('a free thing has no amount, and stays a firm Promise', () {
+      final out = validateDigest(
+        jsonEncode(standardDigest(promises: [
+          {
+            'owed_by': 'other', 'what': 'Send the samples', 'amount_paise': 0, 'due_date': null, //
+            'due_phrase': 'kal tak', 'turn_idx': 3, 'confidence': 0.9,
+          },
+        ])),
+        _input(),
+      );
+      expect((out.promises.single.amountPaise, out.promises.single.confidence), (null, 0.9));
     });
 
     test('an unsupported Promise becomes Possible instead of rejecting the digest', () {

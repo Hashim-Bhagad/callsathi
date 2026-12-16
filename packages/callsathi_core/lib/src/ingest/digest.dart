@@ -12,7 +12,7 @@ import 'chunker.dart';
 
 /// Bump when the prompt, schema or validation changes: a change queues
 /// reprocess jobs that rebuild from stored turns.
-const int digestPromptVersion = 1;
+const int digestPromptVersion = 2;
 
 class DigestTurn {
   const DigestTurn({required this.idx, required this.speakerId, required this.startMs, required this.endMs, required this.text});
@@ -234,7 +234,12 @@ List<Map<String, dynamic>> buildDigestMessages(DigestInput input) {
     'One phone call between $user and $who. Call date: ${formatPromptDate(input.callStartMs)}. '
         'Direction: ${input.direction == CallDirection.outgoing ? 'out' : 'in'}. '
         'Input: speaker-labelled turns in mixed Hindi, Marathi, Tamil and English, grouped into Passages.',
-    'Decide which speaker id is the User. If unsure, answer unknown, and give speaker_confidence from 0 to 1.',
+    'Decide which speaker id is the User, and give speaker_confidence from 0 to 1. Go only by what is said: a name '
+        'someone gives or is called by, or a side talking about its own shop, goods or work. Who called, who speaks '
+        'first, who asks and who agrees show nothing: either side can do that. If nothing said shows it, answer '
+        'unknown with speaker_confidence 0, and do not weigh which is more likely: a wrong guess tells the wrong '
+        'person they owe money. The summary and recap then name neither side: write "one side" and "the other side". '
+        'Still list every Promise: owed_by is then only a guess that the User will check.',
     'For each Passage write a short, faithful English rewrite. Keep every name, number, unit and date exactly '
         '(write numbers in digits). Never add facts. Return every Passage id exactly once.',
     'keywords_en: 3 to 8 search words: romanised key words from the original plus English synonyms for roles and items '
@@ -244,7 +249,9 @@ List<Map<String, dynamic>> buildDigestMessages(DigestInput input) {
         'Dates as yyyy-mm-dd resolved against the call date.',
     'A Promise is an explicit commitment by one side to the other: who owes it (user or other), what, the amount in '
         'paise, the due date resolved against the call date (yyyy-mm-dd) and the words used for it (due_phrase), and '
-        'the turn idx where it was made. No wishes, no questions. confidence below 0.6 if it is not clearly a commitment.',
+        'the turn idx where it was made. No wishes, no questions. Leave out answers that only put it off: thinking it '
+        'over, asking someone first, trying, or letting the other side know later with no day given. confidence below '
+        '0.6 if it is not clearly a commitment. Give each Promise once, even when it is repeated or confirmed later.',
     'other_party: name and role only if stated or clearly implied, with the turn that shows it. summary_en: exactly '
         'three lines: who, what, next. recap_draft: one line starting "As discussed:".',
     'scam_signals: only OTP, PIN or password requests (credential_request), remote-access requests, arrest threats '
@@ -286,11 +293,22 @@ Set<String> _numbers(String s) => {
 /// Below the firm-Promise line (0.6): shown under "Possible Promises".
 const double unsupportedPromiseConfidence = 0.5;
 
+/// The model's Promise amount in paise, or null when it was not said near the
+/// Promise: not as an extracted amount ([saidPaise]) and not in digits in
+/// [window]. A model that gave rupees (8000 for ₹8,000) is read as rupees.
+int? saidAmountPaise(int given, {required Set<int> saidPaise, required String window}) {
+  if (saidPaise.contains(given)) return given;
+  if (saidPaise.contains(given * 100)) return given * 100;
+  final digits = {
+    for (final m in RegExp(r'\d[\d,]*').allMatches(_asciiDigits(window))) int.tryParse(m[0]!.replaceAll(',', '')),
+  };
+  if (given % 100 == 0 && digits.contains(given ~/ 100)) return given;
+  return digits.contains(given) ? given * 100 : null;
+}
+
 /// Whether a Promise's details are in the words around its turn ([window]:
-/// the turn and its neighbours). The due phrase must be said there, and a due
-/// date needs a due phrase. An amount must match an extracted amount entity,
-/// or be written in digits there (as paise, or as rupees for a model that
-/// gave rupees).
+/// the turn and its neighbours). The due phrase must be said there, a due
+/// date needs a due phrase, and an amount must be said ([saidAmountPaise]).
 bool promiseEvidenceHolds({
   required String window,
   required int? amountPaise,
@@ -302,14 +320,7 @@ bool promiseEvidenceHolds({
   final phrase = duePhrase == null ? '' : _evidenceNorm(duePhrase);
   if (phrase.isNotEmpty && !' $words '.contains(' $phrase ')) return false;
   if (dueDate != null && dueDate.trim().isNotEmpty && phrase.isEmpty) return false;
-  if (amountPaise != null && !saidAmountsPaise.contains(amountPaise) && !saidAmountsPaise.contains(amountPaise * 100)) {
-    final digits = {
-      for (final m in RegExp(r'\d[\d,]*').allMatches(_asciiDigits(window))) int.tryParse(m[0]!.replaceAll(',', '')),
-    };
-    final rupees = amountPaise % 100 == 0 ? amountPaise ~/ 100 : null;
-    if (!digits.contains(amountPaise) && (rupees == null || !digits.contains(rupees))) return false;
-  }
-  return true;
+  return amountPaise == null || saidAmountPaise(amountPaise, saidPaise: saidAmountsPaise, window: window) != null;
 }
 
 /// Devanagari digits (०-९) as ASCII.
@@ -444,20 +455,24 @@ DigestOutput validateDigest(String? content, DigestInput input) {
     if (what.trim().isEmpty) errors.add('$where.what is empty');
     final c = conf(raw, 'confidence', where);
     if ((owed == 'user' || owed == 'other') && t != null) {
-      final amount = field<num>(raw, 'amount_paise', where)?.round();
+      // Something free ("no charge") can come back as 0: no amount.
+      final given = field<num>(raw, 'amount_paise', where)?.round();
+      final amount = given == 0 ? null : given;
       final dueDate = field<String>(raw, 'due_date', where);
       final duePhrase = field<String>(raw, 'due_phrase', where);
+      final window = [turnText[t - 1], turnText[t], turnText[t + 1]].nonNulls.join(' ');
+      final saidPaise = {...?amountsByTurn[t - 1], ...?amountsByTurn[t], ...?amountsByTurn[t + 1]};
       final supported = promiseEvidenceHolds(
-        window: [turnText[t - 1], turnText[t], turnText[t + 1]].nonNulls.join(' '),
+        window: window,
         amountPaise: amount,
-        saidAmountsPaise: {...?amountsByTurn[t - 1], ...?amountsByTurn[t], ...?amountsByTurn[t + 1]},
+        saidAmountsPaise: saidPaise,
         dueDate: dueDate,
         duePhrase: duePhrase,
       );
       promises.add(DigestPromise(
         owedBy: OwedBy.fromWire(owed as String),
         what: what.trim(),
-        amountPaise: amount,
+        amountPaise: amount == null ? null : saidAmountPaise(amount, saidPaise: saidPaise, window: window) ?? amount,
         dueDate: dueDate,
         duePhrase: duePhrase,
         turnIdx: t,
