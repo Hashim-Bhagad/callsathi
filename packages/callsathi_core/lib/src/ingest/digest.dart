@@ -34,6 +34,7 @@ class DigestInput {
     this.personName,
     this.personRole,
     this.isSavedContact = false,
+    this.userSpeakerId,
   });
   final int callStartMs;
   final CallDirection direction;
@@ -44,6 +45,9 @@ class DigestInput {
   final String? personName;
   final String? personRole;
   final bool isSavedContact;
+
+  /// Set when the User settled who is who on this Call ("Swap speakers").
+  final String? userSpeakerId;
 
   List<String> get speakerIds {
     final ids = <String>{for (final t in turns) if (t.speakerId != null) t.speakerId!}.toList()..sort();
@@ -94,6 +98,16 @@ class DigestPromise {
   final String? duePhrase;
   final int turnIdx;
   final double confidence;
+
+  DigestPromise withOwedBy(OwedBy side) => DigestPromise(
+        owedBy: side,
+        what: what,
+        turnIdx: turnIdx,
+        confidence: confidence,
+        amountPaise: amountPaise,
+        dueDate: dueDate,
+        duePhrase: duePhrase,
+      );
 }
 
 class DigestOtherParty {
@@ -234,12 +248,15 @@ List<Map<String, dynamic>> buildDigestMessages(DigestInput input) {
     'One phone call between $user and $who. Call date: ${formatPromptDate(input.callStartMs)}. '
         'Direction: ${input.direction == CallDirection.outgoing ? 'out' : 'in'}. '
         'Input: speaker-labelled turns in mixed Hindi, Marathi, Tamil and English, grouped into Passages.',
-    'Decide which speaker id is the User, and give speaker_confidence from 0 to 1. Go only by what is said: a name '
-        'someone gives or is called by, or a side talking about its own shop, goods or work. Who called, who speaks '
-        'first, who asks and who agrees show nothing: either side can do that. If nothing said shows it, answer '
-        'unknown with speaker_confidence 0, and do not weigh which is more likely: a wrong guess tells the wrong '
-        'person they owe money. The summary and recap then name neither side: write "one side" and "the other side". '
-        'Still list every Promise: owed_by is then only a guess that the User will check.',
+    if (input.userSpeakerId case final String id)
+      'The User is speaker id "$id": they said so themselves. Answer that id with speaker_confidence 1.'
+    else
+      'Decide which speaker id is the User, and give speaker_confidence from 0 to 1. Go only by what is said: a name '
+          'someone gives or is called by, or a side talking about its own shop, goods or work. Who called, who speaks '
+          'first, who asks and who agrees show nothing: either side can do that. If nothing said shows it, answer '
+          'unknown with speaker_confidence 0, and do not weigh which is more likely: a wrong guess tells the wrong '
+          'person they owe money. The summary and recap then name neither side: write "one side" and "the other side". '
+          'Still list every Promise: owed_by is then only a guess that the User will check.',
     'For each Passage write a short, faithful English rewrite. Keep every name, number, unit and date exactly '
         '(write numbers in digits). Never add facts. Return every Passage id exactly once.',
     'keywords_en: 3 to 8 search words: romanised key words from the original plus English synonyms for roles and items '
@@ -293,22 +310,36 @@ Set<String> _numbers(String s) => {
 /// Below the firm-Promise line (0.6): shown under "Possible Promises".
 const double unsupportedPromiseConfidence = 0.5;
 
-/// The model's Promise amount in paise, or null when it was not said near the
-/// Promise: not as an extracted amount ([saidPaise]) and not in digits in
-/// [window]. A model that gave rupees (8000 for ₹8,000) is read as rupees.
-int? saidAmountPaise(int given, {required Set<int> saidPaise, required String window}) {
-  if (saidPaise.contains(given)) return given;
-  if (saidPaise.contains(given * 100)) return given * 100;
-  final digits = {
-    for (final m in RegExp(r'\d[\d,]*').allMatches(_asciiDigits(window))) int.tryParse(m[0]!.replaceAll(',', '')),
-  };
-  if (given % 100 == 0 && digits.contains(given ~/ 100)) return given;
-  return digits.contains(given) ? given * 100 : null;
+/// A Promise amount in paise. A model that gave rupees (8000 for ₹8,000) is
+/// put right from what was said: extracted amounts count for more than bare
+/// digits (a quantity, a size), and the Promise's own turn for more than the
+/// turns next to it. With nothing to go by, the amount stays as [given].
+int promiseAmountPaise(
+  int given, {
+  required Set<int> own,
+  required Set<int> nearby,
+  required String turn,
+  required String window,
+}) {
+  final rupees = given * 100;
+  if (own.contains(given)) return given;
+  if (own.contains(rupees)) return rupees;
+  if (_digitsAsPaise(turn).contains(given) || nearby.contains(given)) return given;
+  if (nearby.contains(rupees)) return rupees;
+  final digits = _digitsAsPaise(window);
+  return !digits.contains(given) && digits.contains(rupees) ? rupees : given;
 }
 
+/// Every number written in digits in [s], read as rupees, in paise.
+Set<int> _digitsAsPaise(String s) => {
+      for (final n in _numbers(s)) (double.parse(n) * 100).round(),
+    };
+
 /// Whether a Promise's details are in the words around its turn ([window]:
-/// the turn and its neighbours). The due phrase must be said there, a due
-/// date needs a due phrase, and an amount must be said ([saidAmountPaise]).
+/// the turn and its neighbours). The due phrase must be said there, and a due
+/// date needs a due phrase. An amount must match an extracted amount entity,
+/// or be written in digits there (as paise, or as rupees for a model that
+/// gave rupees).
 bool promiseEvidenceHolds({
   required String window,
   required int? amountPaise,
@@ -320,7 +351,11 @@ bool promiseEvidenceHolds({
   final phrase = duePhrase == null ? '' : _evidenceNorm(duePhrase);
   if (phrase.isNotEmpty && !' $words '.contains(' $phrase ')) return false;
   if (dueDate != null && dueDate.trim().isNotEmpty && phrase.isEmpty) return false;
-  return amountPaise == null || saidAmountPaise(amountPaise, saidPaise: saidAmountsPaise, window: window) != null;
+  if (amountPaise != null && !saidAmountsPaise.contains(amountPaise) && !saidAmountsPaise.contains(amountPaise * 100)) {
+    final digits = _digitsAsPaise(window);
+    if (!digits.contains(amountPaise) && !digits.contains(amountPaise * 100)) return false;
+  }
+  return true;
 }
 
 /// Devanagari digits (०-९) as ASCII.
@@ -472,7 +507,15 @@ DigestOutput validateDigest(String? content, DigestInput input) {
       promises.add(DigestPromise(
         owedBy: OwedBy.fromWire(owed as String),
         what: what.trim(),
-        amountPaise: amount == null ? null : saidAmountPaise(amount, saidPaise: saidPaise, window: window) ?? amount,
+        amountPaise: amount == null
+            ? null
+            : promiseAmountPaise(
+                amount,
+                own: amountsByTurn[t] ?? const {},
+                nearby: saidPaise,
+                turn: turnText[t] ?? '',
+                window: window,
+              ),
         dueDate: dueDate,
         duePhrase: duePhrase,
         turnIdx: t,
@@ -511,7 +554,7 @@ DigestOutput validateDigest(String? content, DigestInput input) {
   passages.sort((a, b) => a.id.compareTo(b.id));
   return DigestOutput(
     userSpeakerId: userSpk,
-    speakerConfidence: speakerConfidence,
+    speakerConfidence: userSpk == 'unknown' ? 0 : speakerConfidence,
     summary: summary,
     passages: passages,
     entities: entities,

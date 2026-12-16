@@ -308,7 +308,8 @@ class AfterCallPipeline {
   }
 
   /// Rebuilds a Call from its stored turns (speech-to-text never runs twice).
-  /// [quiet] posts no notification: the User already had one for this Call.
+  /// [quiet] posts no second recap, and a scam warning only if the Call had
+  /// no scam signs before.
   void reprocess(int callId, {bool quiet = false}) => store.tx(() {
     if (_m.db.select('SELECT 1 FROM turn WHERE call_id = ? LIMIT 1', [callId]).isEmpty) return;
     _jobs.cancelForCall(callId);
@@ -815,6 +816,7 @@ class AfterCallPipeline {
       personName: person.hasShowableName ? person.displayName : null,
       personRole: person.role,
       isSavedContact: person.isSavedContact,
+      userSpeakerId: _m.getMeta(userSpeakersKey(call.id)),
     );
     final result = await digestRunner.run(
       input,
@@ -839,7 +841,8 @@ class AfterCallPipeline {
           return true;
         });
         if (ok && notify) {
-          if (job?.payload['quiet'] != true) await _bestEffort('notifications', () => _afterIngest(call.id, r));
+          final before = job?.payload['quiet'] == true ? call : null;
+          await _bestEffort('notifications', () => _afterIngest(call.id, r, before: before));
           await _bestEffort('widget', () => store.promises.refreshWidget(widget));
         }
         return ok;
@@ -868,7 +871,8 @@ class AfterCallPipeline {
     }
   }
 
-  Future<void> _afterIngest(int callId, int rev) async {
+  /// [before] is the Call as it was, when a quiet reprocess rebuilt it.
+  Future<void> _afterIngest(int callId, int rev, {CallRow? before}) async {
     final detail = store.calls.detail(callId);
     if (detail == null || detail.call.ingestRev != rev) return;
     final call = detail.call;
@@ -890,18 +894,21 @@ class AfterCallPipeline {
     // A backlog processed long after the calls (offline all day, then home
     // Wi-Fi at night) posts without a sound per call.
     final late = _clock.nowMs() - _endedAt(call) > lateRecapAfter.inMilliseconds;
-    await _bestEffort(
-      'recap',
-      () => notifier.show(
-        CallNotificationSpec.recap(
-          callId: callId,
-          title: '$tag${detail.person.label}: ${parts.join(', ')}',
-          body: call.summary.length > 1 ? call.summary[1] : (call.summary.firstOrNull ?? ''),
-          late: late,
+    if (before == null) {
+      await _bestEffort(
+        'recap',
+        () => notifier.show(
+          CallNotificationSpec.recap(
+            callId: callId,
+            title: '$tag${detail.person.label}: ${parts.join(', ')}',
+            body: call.summary.length > 1 ? call.summary[1] : (call.summary.firstOrNull ?? ''),
+            late: late,
+          ),
         ),
-      ),
-    );
-    if (call.speakerOnS == 0 && call.scamSignals.isNotEmpty && committer.isCurrent(callId, rev)) {
+      );
+    }
+    final warned = before != null && before.scamSignals.isNotEmpty;
+    if (!warned && call.speakerOnS == 0 && call.scamSignals.isNotEmpty && committer.isCurrent(callId, rev)) {
       // Shown on the lock screen: fixed text only, never the Person or the call.
       await notifier.show(CallNotificationSpec.scamWarning(callId: callId, replay: call.isReplay));
     }

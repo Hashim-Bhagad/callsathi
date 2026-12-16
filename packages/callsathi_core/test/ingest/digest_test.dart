@@ -588,19 +588,113 @@ void main() {
         return h.store.promises.forCall(id);
       }
 
-      final repeated = await stored([quote(0, phrase: 'kal'), quote(2, phrase: 'kal', what: 'send the  quote.')]);
-      expect(repeated.single.turnIdx, 0, reason: 'the first stays when they say the same');
-      final timed = await stored([quote(0, phrase: 'kal'), quote(2, phrase: 'kal subah 9 baje')]);
-      expect(timed.single.duePhrase, 'kal subah 9 baje', reason: 'the one that says more');
-      final priced = await stored([quote(2), quote(0, paise: 1200000)]);
-      expect(priced.single.amountPaise, 1200000);
-      final firm = await stored([quote(0, paise: 1200000, phrase: 'kal', confidence: 0.4), quote(2)]);
-      expect(firm.single.confidence, 0.9, reason: 'a firm one over a Possible one');
+      final again = await stored([quote(0, phrase: 'kal'), quote(2, phrase: 'kal', what: 'send the  quote.')]);
+      expect(again.single.turnIdx, 0);
+      final surer = await stored([quote(0, phrase: 'kal', confidence: 0.4), quote(2, phrase: 'kal')]);
+      expect(surer.single.confidence, 0.9, reason: 'said for sure the second time');
 
-      expect(await stored([quote(0, phrase: 'kal'), quote(3, phrase: 'parso')]), hasLength(2), reason: 'two days');
-      expect(await stored([quote(0, paise: 1200000), quote(2, paise: 500000)]), hasLength(2), reason: 'two amounts');
-      expect(await stored([quote(0), quote(2, what: 'Send the samples')]), hasLength(2), reason: 'two things');
-      expect(await stored([quote(0), {...quote(2), 'owed_by': 'user'}]), hasLength(2), reason: 'two sides');
+      // Anything that differs is kept: losing an amount or a day is worse than one line too many.
+      for (final (why, two) in [
+        ('two days', [quote(0, phrase: 'kal'), quote(3, phrase: 'parso')]),
+        ('two times', [quote(0, phrase: 'kal'), quote(2, phrase: 'kal subah 9 baje')]),
+        ('two amounts', [quote(0, paise: 1200000), quote(2, paise: 500000)]),
+        ('an amount and a day', [quote(0, paise: 1200000), quote(2, phrase: 'kal')]),
+        ('two phrases with no date', [quote(0, phrase: 'kal bhej dunga'), quote(2, phrase: 'haan pakka')]),
+        ('two things', [quote(0), quote(2, what: 'Send the samples')]),
+        ('two sides', [quote(0), {...quote(2), 'owed_by': 'user'}]),
+      ]) {
+        expect(await stored(two), hasLength(2), reason: why);
+      }
+    });
+
+    group('speakers nobody can tell apart', () {
+      const turns = [
+        SttTurn(speakerId: '0', startMs: 0, endMs: 1000, text: '5000 kal bhej dunga'),
+        SttTurn(speakerId: '1', startMs: 1500, endMs: 2500, text: 'Theek hai'),
+      ];
+      Map<String, dynamic> digest(String user, String owedBy, {String what = 'Send the advance', List<Map<String, dynamic>> scam = const []}) =>
+          standardDigest(
+            userSpeakerId: user,
+            rewrite: 'One side will send 5000 tomorrow.',
+            entities: const [],
+            scamSignals: scam,
+            promises: [
+              {
+                'owed_by': owedBy, 'what': what, 'amount_paise': 500000, 'due_date': null, //
+                'due_phrase': 'kal', 'turn_idx': 0, 'confidence': 0.9,
+              },
+            ],
+          );
+      Future<void> redo(Harness h, int id, Map<String, dynamic> d) async {
+        h.llm.enqueueJson(d);
+        h.pipeline.reprocess(id, quiet: true);
+        await h.runUntilIdle();
+      }
+
+      test('unknown is never sure, whatever the model says', () async {
+        final h = Harness();
+        final id = await h.ingest(turns: turns, digests: [digest('unknown', 'user')]); // With confidence 0.9.
+        expect(h.store.calls.detail(id)!.offerSwapSpeakers, isTrue);
+        expect(h.store.promises.forCall(id).single.needsReview, isTrue);
+      });
+
+      test('a swap gives each Promise to whoever speaks in its turn, and settles it', () async {
+        for (final guess in ['user', 'other']) {
+          final h = Harness();
+          final id = await h.ingest(turns: turns, digests: [digest('unknown', guess)]);
+          h.store.promises.swapSpeakers(id);
+          var p = h.store.promises.forCall(id).single;
+          expect((h.call(id).userSpeakerId, p.owedBy, p.needsReview), ('0', OwedBy.user, false));
+          h.store.promises.swapSpeakers(id);
+          p = h.store.promises.forCall(id).single;
+          expect((h.call(id).userSpeakerId, p.owedBy, p.needsReview), ('1', OwedBy.other, false));
+        }
+      });
+
+      test('a swap leaves alone what the User confirmed', () async {
+        final h = Harness();
+        final id = await h.ingest(turns: turns, digests: [digest('unknown', 'other')]);
+        h.store.promises.confirm(h.store.promises.forCall(id).single.id);
+        h.store.promises.swapSpeakers(id);
+        expect(h.store.promises.forCall(id).single.owedBy, OwedBy.other);
+      });
+
+      test('the model is told who the User said they are, and a redo keeps the swap even if it answers unknown', () async {
+        final h = Harness();
+        final id = await h.ingest(turns: turns, digests: [digest('0', 'user')]);
+        expect(h.llm.requests.last.messages.first['content'], contains('Decide which speaker id is the User'));
+        h.store.promises.swapSpeakers(id);
+        await redo(h, id, digest('unknown', 'user'));
+        final system = h.llm.requests.last.messages.first['content'] as String;
+        expect(system, contains('The User is speaker id "1"'));
+        expect(system, isNot(contains('Decide which speaker id')));
+        final p = h.store.promises.forCall(id).single;
+        expect((p.owedBy, p.needsReview), (OwedBy.other, false));
+        expect(h.count('task'), 0);
+      });
+
+      test('a Promise the User settled does not come back on the other side', () async {
+        for (final what in ['Send the advance', 'Send 5,000 rupees']) {
+          final h = Harness();
+          final id = await h.ingest(turns: turns, digests: [digest('0', 'user')]);
+          h.store.promises.markDone(h.store.promises.forCall(id).single.id);
+          await redo(h, id, digest('unknown', 'other', what: what));
+          final p = h.store.promises.forCall(id).single;
+          expect((p.owedBy, p.status), (OwedBy.user, 'done'), reason: what);
+        }
+      });
+
+      test('a redo warns of scam signs it finds for the first time, once', () async {
+        const signs = [{'category': 'credential_request', 'turn_idx': 0}];
+        final h = Harness();
+        final id = await h.ingest(turns: turns, digests: [digest('0', 'user', scam: signs)]);
+        h.notifier.shown.clear();
+        await redo(h, id, digest('unknown', 'user', scam: signs));
+        expect(h.notifier.shown.map((n) => n.body), [scamAfterCallWarning]);
+        h.notifier.shown.clear();
+        await redo(h, id, digest('unknown', 'user', scam: signs));
+        expect(h.notifier.shown, isEmpty);
+      });
     });
 
     test('a proc_version change rebuilds from stored turns', () async {
@@ -770,14 +864,21 @@ void main() {
     });
 
     test('rupees given as paise are put right, wherever the amount was said nearby', () {
-      int? paise(int given, {Set<int> said = const {}, String window = ''}) =>
-          saidAmountPaise(given, saidPaise: said, window: window);
-      expect(paise(8000, said: {800000}), 800000);
-      expect(paise(800000, said: {800000}), 800000);
+      int paise(int given, {Set<int> own = const {}, Set<int> nearby = const {}, String turn = '', String window = ''}) =>
+          promiseAmountPaise(given, own: own, nearby: {...own, ...nearby}, turn: turn, window: '$turn $window');
+      expect(paise(8000, own: {800000}), 800000);
+      expect(paise(8000, nearby: {800000}), 800000);
       expect(paise(8000, window: 'unka baki 8,000 rupaye'), 800000);
-      expect(paise(800000, window: 'unka baki 8,000 rupaye'), 800000);
-      expect(paise(5000, said: {5000, 500000}), 5000, reason: 'both were said, so the model is believed');
-      expect(paise(900000, said: {800000}, window: '8,000'), isNull);
+      expect(paise(5000, own: {500000}, turn: '50 box ka 5000 kal'), 500000, reason: 'the 50 is boxes');
+      expect(paise(8000, own: {800000}, nearby: {8000}), 800000, reason: 'the own turn counts first');
+
+      // Already in paise: nothing nearby may change it.
+      expect(paise(800000, nearby: {800000}), 800000);
+      expect(paise(50000, nearby: {5000000}, turn: '500 rupaye visit charge kal de dunga'), 50000);
+      expect(paise(5000, own: {5000, 500000}), 5000);
+      expect(paise(1200, nearby: {1200}, turn: '600x1200 bhej dunga'), 1200);
+      expect(paise(250, turn: '250 grams at ₹2.50'), 250);
+      expect(paise(900000, nearby: {800000}, window: '8,000'), 900000, reason: 'nothing to go by');
 
       // ₹12,000 is said in turn 1, and the Promise is made in turn 2.
       final out = validateDigest(

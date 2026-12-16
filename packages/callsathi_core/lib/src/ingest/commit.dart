@@ -66,9 +66,9 @@ class IngestCommitter {
     final db = store.m.db;
     final call = store.calls.byId(callId);
     if (call == null) return false;
-    out = _keepUserSpeakers(callId, out);
     final turns = store.calls.turns(callId);
     final byIdx = {for (final t in turns) t.idx: t};
+    out = _keepUserSpeakers(callId, out, byIdx);
     final known = out.speakerConfidence >= speakerConfidenceThreshold && out.userSpeakerId != 'unknown';
 
     // Turns: speaker labels only (text stays as spoken).
@@ -255,31 +255,27 @@ class IngestCommitter {
 
   /// "Swap speakers" is the User's word on who is who: a later digest of the
   /// same turns keeps it, and Promises the model put on the wrong side are
-  /// turned round, so a reprocess neither undoes nor duplicates the swap.
-  DigestOutput _keepUserSpeakers(int callId, DigestOutput out) {
+  /// turned round, so a reprocess neither undoes nor duplicates the swap. A
+  /// model that did not know the sides only guessed them, so then the Promise
+  /// belongs to whoever speaks in its turn.
+  DigestOutput _keepUserSpeakers(int callId, DigestOutput out, Map<int, TurnRow> byIdx) {
     final chosen = store.m.getMeta(userSpeakersKey(callId));
     if (chosen == null || chosen == out.userSpeakerId) return out;
-    final flip = out.userSpeakerId != 'unknown';
+    final guessed = out.userSpeakerId == 'unknown';
+    OwedBy side(DigestPromise p) {
+      final speaker = byIdx[p.turnIdx]?.speakerId;
+      if (guessed && speaker == null) return p.owedBy;
+      final user = guessed ? speaker == chosen : p.owedBy != OwedBy.user;
+      return user ? OwedBy.user : OwedBy.other;
+    }
+
     return DigestOutput(
       userSpeakerId: chosen,
       speakerConfidence: 1.0,
       summary: out.summary,
       passages: out.passages,
       entities: out.entities,
-      promises: [
-        for (final p in out.promises)
-          flip
-              ? DigestPromise(
-                  owedBy: p.owedBy == OwedBy.user ? OwedBy.other : OwedBy.user,
-                  what: p.what,
-                  turnIdx: p.turnIdx,
-                  confidence: p.confidence,
-                  amountPaise: p.amountPaise,
-                  dueDate: p.dueDate,
-                  duePhrase: p.duePhrase,
-                )
-              : p,
-      ],
+      promises: [for (final p in out.promises) p.withOwedBy(side(p))],
       otherParty: out.otherParty,
       recapDraft: out.recapDraft,
       scamSignals: out.scamSignals,
@@ -293,9 +289,22 @@ class IngestCommitter {
     int? Function(int turnIdx) passageOfTurn,
   ) {
     final db = store.m.db;
+    final settled = [
+      for (final p in store.promises.forCall(c.id))
+        if (p.status != 'open' || p.userConfirmed) p,
+    ];
+    // With unknown speakers the side is only a guess, so one the User already
+    // settled keeps its side and does not come back as a second Promise.
+    DigestPromise settledSide(DigestPromise p) {
+      if (speakersKnown) return p;
+      final same = settled.where((q) => _normWhat(q.what) == _normWhat(p.what)).firstOrNull ??
+          settled.where((q) => q.turnIdx == p.turnIdx).firstOrNull;
+      return same == null ? p : p.withOwedBy(same.owedBy);
+    }
+
     // One row per extraction key; two commitments in one turn by one side merge.
     final merged = <String, DigestPromise>{};
-    for (final p in _saidOnce(out.promises, c.startedAt)) {
+    for (final p in _saidOnce(out.promises.map(settledSide), c.startedAt)) {
       final key = extractionKey(c.id, p.turnIdx, p.owedBy);
       final prev = merged[key];
       merged[key] = prev == null
@@ -313,10 +322,7 @@ class IngestCommitter {
     }
     // A new digest can move a Promise to another turn, or mention it
     // twice. Keep the User's decision even if the extraction key changed.
-    final actedOn = {
-      for (final p in store.promises.forCall(c.id))
-        if (p.status != 'open' || p.userConfirmed) (p.owedBy, _normWhat(p.what)): p,
-    };
+    final actedOn = {for (final p in settled) (p.owedBy, _normWhat(p.what)): p};
     // Move these rows before any upserts. A different commitment can
     // take the old turn, regardless of which one the model lists first.
     final matched = <int>{};
@@ -449,37 +455,18 @@ String callTitle(PersonRow person, CallRow call) {
   return 'Call with $name ($tags), ${formatLongDate(call.startedAt)}, $dir';
 }
 
-/// [promises] with one said twice in the call ("kal bhej dunga", then "haan,
-/// kal pakka") kept once: the same side and words, and no amount or due day
-/// that differs. A firm one stays over a Possible one, then the one that says
-/// more, then the first.
-List<DigestPromise> _saidOnce(List<DigestPromise> promises, int callStartMs) {
-  int? due(DigestPromise p) => resolveDueAtMs(p.duePhrase, p.dueDate, callStartMs);
-  bool clash<T>(T? a, T? b) => a != null && b != null && a != b;
-  bool same(DigestPromise a, DigestPromise b) {
-    final (dueA, dueB) = (due(a), due(b));
-    return a.owedBy == b.owedBy &&
-        _normWhat(a.what) == _normWhat(b.what) &&
-        !clash(a.amountPaise, b.amountPaise) &&
-        !clash(dueA == null ? null : istDate(dueA), dueB == null ? null : istDate(dueB));
-  }
-
-  int weight(DigestPromise p) =>
-      (p.confidence >= firmPromiseConfidence ? 4 : 0) +
-      (p.amountPaise == null ? 0 : 1) +
-      (due(p) == null ? 0 : 1) +
-      (dueTimeOfDayMinutes(p.duePhrase) == null ? 0 : 1);
-
-  final once = <DigestPromise>[];
+/// [promises] with one said again in the same call kept once: the same side,
+/// words, amount and due time. Anything that differs stays a second Promise.
+Iterable<DigestPromise> _saidOnce(Iterable<DigestPromise> promises, int callStartMs) {
+  final once = <(OwedBy, String, int?, Object?), DigestPromise>{};
   for (final p in promises) {
-    final i = once.indexWhere((q) => same(p, q));
-    if (i < 0) {
-      once.add(p);
-    } else if (weight(p) > weight(once[i])) {
-      once[i] = p;
-    }
+    final phrase = p.duePhrase;
+    final due = resolveDueAtMs(phrase, p.dueDate, callStartMs) ?? (phrase == null ? null : _normWhat(phrase));
+    final key = (p.owedBy, _normWhat(p.what), p.amountPaise, due);
+    final first = once[key];
+    if (first == null || p.confidence > first.confidence) once[key] = p;
   }
-  return once;
+  return once.values;
 }
 
 /// A Promise's words with case, spaces and end punctuation set aside.

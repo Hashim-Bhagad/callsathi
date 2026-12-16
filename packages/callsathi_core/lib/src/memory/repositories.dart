@@ -605,7 +605,9 @@ class PromiseRepository {
 
   /// "Swap speakers": one update that flips who is the User, flips owed_by on
   /// every Promise of the Call, and rebuilds their Tasks. The User's tap
-  /// settles the labels, so review flags are cleared.
+  /// settles the labels, so review flags are cleared. With no User speaker
+  /// known before, owed_by was only a guess: each Promise then goes to whoever
+  /// speaks in its turn, except one the User confirmed.
   void swapSpeakers(int callId) => _s.tx(() {
     final call = _s.calls.byId(callId);
     if (call == null) return;
@@ -616,8 +618,6 @@ class PromiseRepository {
       ))
         r['speaker_id'] as String,
     ];
-    // Owed-by follows the speakers only when they were known: with no User
-    // speaker before, a Promise's side was never tied to a speaker id.
     final current = call.userSpeakerId;
     final knew = ids.isEmpty || (current != null && current != 'unknown');
     if (ids.isNotEmpty) {
@@ -638,17 +638,26 @@ class PromiseRepository {
       );
       _m.db.execute('UPDATE call SET speaker_confidence = 1.0 WHERE id = ?', [callId]);
     }
-    final promises = knew ? forCall(callId) : const <PromiseRow>[];
+    final user = _s.calls.byId(callId)!.userSpeakerId;
+    final speakerOf = {for (final t in _s.calls.turns(callId)) t.idx: t.speakerId};
+    OwedBy sideNow(PromiseRow p) {
+      if (knew) return p.owedBy == OwedBy.user ? OwedBy.other : OwedBy.user;
+      final speaker = speakerOf[p.turnIdx];
+      if (p.userConfirmed || speaker == null) return p.owedBy;
+      return speaker == user ? OwedBy.user : OwedBy.other;
+    }
+
+    final promises = forCall(callId);
     for (final p in promises) {
       _m.db.execute("UPDATE promise SET extraction_key = 'swap:' || id WHERE id = ?", [p.id]);
     }
+    final keys = <String>{};
     for (final p in promises) {
-      final flipped = p.owedBy == OwedBy.user ? OwedBy.other : OwedBy.user;
-      _m.db.execute('UPDATE promise SET owed_by = ?, needs_review = 0, extraction_key = ? WHERE id = ?', [
-        flipped.wire,
-        extractionKey(callId, p.turnIdx ?? -p.id, flipped),
-        p.id,
-      ]);
+      final side = sideNow(p);
+      var key = extractionKey(callId, p.turnIdx ?? -p.id, side);
+      // Two guessed sides in one turn can turn out to be the same side.
+      if (!keys.add(key)) key = extractionKey(callId, -p.id, side);
+      _m.db.execute('UPDATE promise SET owed_by = ?, needs_review = 0, extraction_key = ? WHERE id = ?', [side.wire, key, p.id]);
       syncTaskForPromise(_m.db, p.id);
     }
     _s.refresher.refresh(call.personId);
