@@ -13,6 +13,7 @@ const rows = JSON.parse(fs.readFileSync(file, 'utf8')).results.results.map((r) =
     category: meta.category ?? '?',
     pass: r.success,
     ms: r.response?.metadata?.ms,
+    build: r.response?.metadata?.build,
     // No graded part means the agent or the judge could not be reached.
     why: failed.length
       ? failed.map((p) => `[${p.assertion.metric}] ${p.reason}`)
@@ -41,4 +42,5 @@ for (const r of bad) {
 const times = rows.map((r) => r.ms).filter(Number.isFinite).sort((a, b) => a - b);
 console.log(`\nTotal ${rows.length - bad.length}/${rows.length}`);
 if (times.length) console.log(`Answer time: median ${times[Math.floor((times.length - 1) / 2)]} ms, slowest ${times.at(-1)} ms`);
+console.log(`Code scored: ${[...new Set(rows.map((r) => r.build ?? 'not recorded'))].join(', ')}`);
 console.log(`Full results: ${file} (or npm run view)`);

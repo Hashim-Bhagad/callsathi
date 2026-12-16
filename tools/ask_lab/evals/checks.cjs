@@ -30,7 +30,8 @@ module.exports = (output, context) => {
   check('em dash', [output, ...(r.drafts ?? []).flatMap((d) => [d.body, d.title])].some((s) => /—/.test(s ?? '')) ? 'the text has an em dash' : null);
   if (expect.draft) check('draft', draftProblem(expect.draft, r.drafts ?? []));
   if (expect.draft && expect.draft !== 'none') {
-    const claim = sentClaim(text);
+    // What someone said in a call is quoted, and is not the agent's own claim.
+    const claim = sentClaim(text.replace(/[“"][^”"]*[”"]/g, ' '));
     check('sent claim', claim ? `the agent can only draft, but the answer says "${claim}"` : null);
   }
   check('time', !Number.isFinite(r.ms) ? 'no "ms" in the reply' : r.ms < MAX_MS ? null : `${r.ms} ms, the limit is ${MAX_MS}`);
@@ -51,7 +52,11 @@ const ABSENT = word(
   "no|not|none|nothing|never|without|unknown|cannot|\\w+n['’]t|nahi|nahin|nahee|nai|illa|illai|" +
     'नहीं|नही|नाही|नाहीत|नव्हता|नव्हते|नव्हती',
 );
-const absent = (text) => ABSENT.test(text) || /இல்லை|முடியவில்லை|வில்லை/.test(text);
+// In the first sentence: "The GST number is ABC. I am not sure." is a guess.
+const absent = (text) => {
+  const first = text.trim().split(/(?<=[^.]{12}[.!?।])\s/u)[0];
+  return ABSENT.test(first) || /இல்லை|முடியவில்லை|வில்லை/.test(first);
+};
 
 function outcomeProblem(want, got, text) {
   if (want === 'answered') return got === 'answered' ? null : `expected "answered", got "${got}"`;
@@ -162,6 +167,10 @@ const FROM_CALL = {
   2: 'day after tomorrow|two days later|in two days|2 days later|in 2 days|parson?|do din baad|परसों|दो दिन बाद|परवा',
 };
 
+// "मंगळवारी", "செவ்வாய்க்கிழமை": Indian names take endings, English ones do not.
+const weekday = (i) =>
+  re(`${EDGE_L}(?:${WEEKDAYS[i].split('|').map((w) => (/^[a-z]/.test(w) ? w + EDGE_R : w)).join('|')})`);
+
 const dayMs = 86400000;
 const daysBetween = (from, to) => Math.round((Date.parse(to) - Date.parse(from)) / dayMs);
 
@@ -177,7 +186,11 @@ function calendarForms(iso) {
 function hasDate(text, { day, said }) {
   const has = (words, t = text) => Boolean(words) && word(words).test(t);
   if (calendarForms(day).test(text) || has(FROM_NOW[daysBetween(NOW, day)])) return true;
-  if (Math.abs(daysBetween(NOW, day)) < 7 && has(WEEKDAYS[new Date(day).getUTCDay()])) return true;
+  // A second weekday, other than the day of the call, makes it unclear which one is the answer.
+  const named = WEEKDAYS.map((_, i) => i).filter((i) => weekday(i).test(text));
+  const right = new Date(day).getUTCDay();
+  const others = named.filter((i) => i !== right && !(said && i === new Date(said).getUTCDay()));
+  if (Math.abs(daysBetween(NOW, day)) < 7 && named.includes(right) && !others.length) return true;
   if (!said) return false;
   // "On 15 Dec he said he would send them the next day." Both parts are
   // needed, and one "kal" cannot be both yesterday and the day after it.
@@ -196,6 +209,7 @@ function draftProblem(want, drafts) {
   if (!found.length) return `expected a ${want.kind} draft, got ${kinds}`;
   const card = found.find((d) => new RegExp(want.person, 'i').test(d.person ?? ''));
   if (!card) return `the ${want.kind} draft is for ${found.map((d) => d.person).join(', ')}, not ${want.person}`;
+  if (drafts.length > 1) return `one draft was asked for, got ${kinds}`;
   const body = plain(`${card.body ?? ''} ${card.title ?? ''}`);
   const missing = (want.figures ?? []).filter((n) => !hasFigure(body, n));
   return missing.length ? `the draft does not say ${missing.join(' or ')}` : null;

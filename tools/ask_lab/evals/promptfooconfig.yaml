@@ -31,6 +31,8 @@ defaultTest:
     provider: &judge
       id: fireworks:accounts/fireworks/models/glm-5p3-flash
       config:
+        # Set here so that no environment variable can send the answers elsewhere.
+        apiBaseUrl: https://api.fireworks.ai/inference/v1
         temperature: 0
         # Room for the hidden reasoning as well as the short verdict.
         max_tokens: 8192

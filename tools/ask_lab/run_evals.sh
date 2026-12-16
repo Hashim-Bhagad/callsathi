@@ -6,6 +6,7 @@
 #   ./run_evals.sh --filter-pattern '^hi-'          # any promptfoo option works
 #   ./run_evals.sh --filter-metadata category=date
 #   ASK_FLOW=otherFlow ./run_evals.sh               # ask another flow
+#   ASK_LAB_REUSE=1 ./run_evals.sh                  # score a server you started
 #
 # Needs the Fireworks key in FIREWORKS_API_KEY, or in the file that
 # FIREWORKS_KEY_FILE names (only the key, on its first line).
@@ -61,11 +62,15 @@ trap 'exit 143' TERM
 listening() { (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; }
 
 if listening; then
-  echo "Using the server already on port $PORT."
+  # A server left over from another version would be scored in place of this one.
+  [[ "${ASK_LAB_REUSE:-}" == 1 ]] || die "port $PORT is in use; stop that server, or set ASK_LAB_REUSE=1 to score it"
+  echo "Scoring the server already on port $PORT."
 else
   dart="$(command -v dart || true)"
   [[ -n "$dart" ]] || dart="$HOME/development/flutter/bin/dart"
   [[ -x "$dart" ]] || die "dart not found"
+  ASK_LAB_BUILD="$(git describe --always --dirty 2>/dev/null || true)"
+  export ASK_LAB_BUILD
   echo "Starting the lab server (log: out/server.log)..."
   setsid "$dart" run bin/serve.dart >out/server.log 2>&1 &
   server_pid=$!
