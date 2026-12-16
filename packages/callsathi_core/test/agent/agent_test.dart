@@ -558,6 +558,52 @@ void main() {
       ('AUGUST 3', ['3']),
       ('3 DECEMBER', <String>[]),
       ('12/3/2026 and 3/12/2026', ['12', '3']),
+      // The source also says 20 boxes: a quantity never backs a date.
+      ('on 2026-12-20', ['20']),
+      ('on 20 Dec', ['20']),
+      ('20 दिसंबर को', ['20']),
+      ('20 तारीख को', ['20']),
+      ('On Thursday, 20 boxes', <String>[]),
+      // The month belongs to the sentence, not to the number after the comma.
+      ('In December, 3 boxes were delivered', ['3']),
+      ('In December. 3 boxes were delivered', ['3']),
+      ('MidDecember${' ' * 16}3 boxes', ['3']),
+      // Words that only begin like a month or a date word.
+      ('3 दिसंबरी बैंड आए', ['3']),
+      ('3 தேதிகள் கிடைத்தன', ['3']),
+      ('3 டிசம்பருக்கு', <String>[]),
+      ('3 தேதிக்குள்', <String>[]),
+      ('3 तारखेला', <String>[]),
+      // A month or weekday on the other side of the number counts too. 3 Dec 2026 was a Thursday.
+      ('ஜனவரி 3-ஆம் தேதி', ['3']),
+      ('டிசம்பர் 3-ஆம் தேதி', <String>[]),
+      ('शुक्रवार, 3 को कॉल हुई', ['3']),
+      ('गुरुवार, 3 को कॉल हुई', <String>[]),
+      ('Friday, 3 Dec', ['3']),
+      ('Thursday, 3 Dec', <String>[]),
+      // Codes, money and fractions are not dates.
+      ('order X2026-12-03Z', ['12']),
+      ('2026 rupees', ['2026']),
+      ('1/2 a box', ['1', '2']),
+      ('in 2026', <String>[]),
+      // The year counts at the end of a sentence, and before the month.
+      ('It was on 3 December 2025.', ['3', '2025']),
+      ('It was on 3 December 2026.', <String>[]),
+      ('on 2026 Dec 3', <String>[]),
+      ('on 2025 Dec 3', ['2025', '3']),
+      ('THURSDAY, THE 3', <String>[]),
+      ('on 3 OF DECEMBER', <String>[]),
+      // Ordinals are only checked as dates.
+      ('on 3rd December', <String>[]),
+      ('on December 4th', ['4th']),
+      ('on the 4th of January', ['4th']),
+      ('the 4th floor', <String>[]),
+      ('4ஆம் தேதி', ['4ஆம்']),
+      ('3ஆம் தேதி', <String>[]),
+      // Digits as Hindi, Marathi and Tamil write them.
+      ('३ दिसंबर को २० बॉक्स, ₹१२,०००', <String>[]),
+      ('४ दिसंबर को ₹१५,०००', ['४', '₹१५,०००']),
+      ('௪ டிசம்பர்', ['௪']),
     ]) {
       test('dates in any language: "$text"', () async {
         searchThen('$text [[p:${h.demo.pTileQuote}]].');
@@ -571,6 +617,26 @@ void main() {
       expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, hasLength(20001));
       // Half this length took 9 s when each number searched the whole text again.
       expect(sw.elapsed, lessThan(const Duration(seconds: 3)));
+    });
+
+    test('open thinking tags and dropped citations do not slow the check', () async {
+      searchThen('Quoted 12,000 [[p:${h.demo.pTileQuote}]].${'<think>' * 20000}${'x [[p:999]] ' * 20000}');
+      final sw = Stopwatch()..start();
+      await h.service.ask('tile quote?').answer;
+      expect(sw.elapsed, lessThan(const Duration(seconds: 3)));
+    });
+
+    test('a day the source says itself backs that day, and no other month', () async {
+      h.mdb.db.execute("UPDATE passage SET text_original = text_original || ' Aaj nahi, 9 Dec ko.' WHERE id = ?",
+          [h.demo.pTileQuote]);
+      searchThen('He comes on 2026-12-09, not on 9 Jan [[p:${h.demo.pTileQuote}]].');
+      expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, ['9']);
+    });
+
+    test('a stored date that does not exist backs nothing', () async {
+      h.mdb.db.execute("UPDATE entity SET value_date = '2026-02-31' WHERE passage_id = ?", [h.demo.pTileQuote]);
+      searchThen('He comes on 2026-03-03 [[p:${h.demo.pTileQuote}]].');
+      expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, ['03', '03']);
     });
 
     test('an amount stored in paise backs the rupee figure, not the raw paise number', () async {

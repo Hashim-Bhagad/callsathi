@@ -14,6 +14,7 @@ export '../memory/ask_history.dart' show noteEvidence, noteLabels;
 import '../memory/ask_history.dart' show askAnswerSentences, citedKeys, noteEvidence;
 import '../memory/database.dart';
 import '../memory/tx.dart' show readSnapshot;
+import '../memory/values.dart' show parseIsoDate;
 import '../retrieval/call_search.dart';
 import '../retrieval/models.dart';
 import '../retrieval/models.dart' as labels show offsetLabel;
@@ -157,20 +158,29 @@ final citationPattern = RegExp(r'\[\[\s*([pn])\s*:\s*(\d+)\s*\]\]');
 
 // Time of day / offset first (02:14), then money and plain numbers with
 // Indian or Western grouping, an optional decimal part and a k / lakh /
-// crore multiplier.
+// crore multiplier, or an ordinal ending ("3rd", "3ஆம்"). Use it on
+// [_asciiDigits] text.
 final _numberPattern = RegExp(
   r'(?<![\p{L}\p{N}.,:])'
   r'(?:(\d{1,2}:\d{2}(?::\d{2})?)'
-  r'|(?:₹|rs\.?\s?|inr\s?)?(\d+(?:,\d+)*(?:\.\d+)?)(?:\s?(k|lakh|lakhs|lac|crore|crores|cr)\b)?)'
+  r'|(?:₹|rs\.?\s?|inr\s?)?(\d+(?:,\d+)*(?:\.\d+)?)(?:\s?(k|lakh|lakhs|lac|crore|crores|cr)\b|(st|nd|rd|th|ஆம்)(?![\p{L}\p{M}]))?)'
   r'(?![\p{L}\p{N}])',
   caseSensitive: false,
   unicode: true,
 );
 
-/// Numeric values in [text] (for the verified set).
+/// [text] with Devanagari and Tamil digits as 0-9, at the same positions.
+String _asciiDigits(String text) => text.replaceAllMapped(
+  RegExp('[\u0966-\u096F\u0BE6-\u0BEF]'),
+  (m) => '${(m[0]!.codeUnitAt(0) - 6) & 0xF}',
+);
+
+/// Numeric values in [text] (for the verified set). An ordinal is a place in
+/// a row ("the 3rd floor"), so it backs no quantity.
 Set<double> numbersIn(String text) {
   final out = <double>{};
-  for (final m in _numberPattern.allMatches(text)) {
+  for (final m in _numberPattern.allMatches(_asciiDigits(text))) {
+    if (m.group(4) != null) continue;
     final v = _valueOf(m);
     if (v != null) out.add(v);
   }
@@ -199,8 +209,22 @@ class AnswerGuard {
   /// and the chips see the same rows.
   GuardedAnswer check(String raw, TurnContext ctx) => readSnapshot(db, () => _check(raw, ctx));
 
+  /// One pass, however many tags are left open.
+  static String _withoutThinking(String raw) {
+    const open = '<think>', close = '</think>';
+    final b = StringBuffer();
+    var pos = 0;
+    while (true) {
+      final start = raw.indexOf(open, pos);
+      final end = start < 0 ? -1 : raw.indexOf(close, start + open.length);
+      if (end < 0) return (b..write(raw.substring(pos))).toString();
+      b.write(raw.substring(pos, start));
+      pos = end + close.length;
+    }
+  }
+
   GuardedAnswer _check(String raw, TurnContext ctx) {
-    var cleaned = raw.replaceAll(RegExp(r'<think>[\s\S]*?</think>'), '');
+    var cleaned = _withoutThinking(raw);
     final dropped = <String>[];
     // Every Passage and Note section the answer may cite, read once: the
     // gone check and the chips below use the same rows.
@@ -319,26 +343,36 @@ class AnswerGuard {
       final text = s as String;
       var pos = 0;
       final scope = scopes[i]!;
-      for (final m in _numberPattern.allMatches(text)) {
+      final ascii = _asciiDigits(text);
+      for (final m in _numberPattern.allMatches(ascii)) {
         final ok = m.group(1) != null
             ? verifiedTimes.contains(m.group(1)!.padLeft(5, '0'))
-            : scope.verifies(_valueOf(m), date: () => _dateClaim(text, m));
+            : scope.verifies(_valueOf(m)!, _dateClaim(ascii, m), ordinal: m.group(4) != null);
         if (ok) continue;
+        final shown = text.substring(m.start, m.end);
         if (m.start > pos) parts.add(TextPart(text.substring(pos, m.start)));
-        parts.add(UnverifiedNumberPart(m.group(0)!));
-        unverified.add(m.group(0)!);
+        parts.add(UnverifiedNumberPart(shown));
+        unverified.add(shown);
         pos = m.end;
       }
       if (pos < text.length) parts.add(TextPart(text.substring(pos)));
     }
     final merged = <AnswerPart>[];
+    final run = StringBuffer();
+    void endRun() {
+      if (run.isNotEmpty) merged.add(TextPart(run.toString()));
+      run.clear();
+    }
+
     for (final p in parts) {
-      if (p is TextPart && merged.isNotEmpty && merged.last is TextPart) {
-        merged[merged.length - 1] = TextPart((merged.last as TextPart).text + p.text);
+      if (p is TextPart) {
+        run.write(p.text);
       } else {
+        endRun();
         merged.add(p);
       }
     }
+    endRun();
     return GuardedAnswer(
       hasCitation: chips.isNotEmpty,
       parts: merged,
@@ -421,22 +455,21 @@ class AnswerGuard {
 
   /// Numbers each cited source supports, keyed `p:ID` / `n:ID`. Amounts are
   /// in rupees (Promise and entity amounts are stored in paise); dates are
-  /// kept apart and only back a number written as that date, so "20 boxes" is
-  /// not verified by a call on the 20th, and neither is "20 Jan" by a call on
-  /// 20 Dec.
+  /// kept apart. "20 boxes" is not verified by a call on the 20th, "20 Jan"
+  /// not by a call on 20 Dec, and "20 Dec" not by 20 boxes.
   Map<String, _NumberPool> _evidence(Iterable<PassageHit> passages, List<int> noteIds) {
     final out = <String, _NumberPool>{};
     final ids = <int>[];
     for (final h in passages) {
       final pool = out.putIfAbsent('p:${h.passageId}', _NumberPool.new);
       ids.add(h.passageId);
-      pool.numbers.addAll(numbersIn(h.textOriginal));
-      if (h.rewriteEn != null) pool.numbers.addAll(numbersIn(h.rewriteEn!));
+      pool.addText(h.textOriginal);
+      if (h.rewriteEn != null) pool.addText(h.rewriteEn!);
       for (final e in h.entities) {
         final v = e.valueNum;
         if (v != null) pool.numbers.add(e.unit == 'paise' ? v / 100 : v);
-        pool.numbers.addAll(numbersIn(e.rawText));
-        final date = DateTime.tryParse(e.valueDate ?? '');
+        pool.addText(e.rawText);
+        final date = parseIsoDate(e.valueDate);
         if (date != null) pool.addDate(date);
       }
       pool.addDate(DateTime.fromMillisecondsSinceEpoch(h.callStartedAt));
@@ -458,10 +491,7 @@ class AnswerGuard {
         'SELECT id, heading, body FROM note_section WHERE id IN (${List.filled(noteIds.length, '?').join(',')})',
         noteIds,
       )) {
-        out
-            .putIfAbsent('n:${r['id']}', _NumberPool.new)
-            .numbers
-            .addAll(numbersIn('${r['heading'] ?? ''} ${r['body']}'));
+        out.putIfAbsent('n:${r['id']}', _NumberPool.new).addText('${r['heading'] ?? ''} ${r['body']}');
       }
     }
     return out;
@@ -491,108 +521,187 @@ class AnswerGuard {
     'செப்டம்பர்': 9, 'அக்டோபர்': 10, 'நவம்பர்': 11, 'டிசம்பர்': 12,
   };
   static const _weekdays = {
-    'mon', 'monday', 'tue', 'tues', 'tuesday', 'wed', 'wednesday', 'thu', 'thur', 'thurs', 'thursday', //
-    'fri', 'friday', 'sat', 'saturday', 'sun', 'sunday',
-    'सोमवार', 'मंगलवार', 'मंगळवार', 'बुधवार', 'गुरुवार', 'गुरूवार', 'शुक्रवार', 'शनिवार', 'रविवार',
-    'திங்கள்', 'செவ்வாய்', 'புதன்', 'வியாழன்', 'வெள்ளி', 'சனி', 'ஞாயிறு',
+    'mon': 1, 'monday': 1, 'tue': 2, 'tues': 2, 'tuesday': 2, 'wed': 3, 'wednesday': 3, 'thu': 4, 'thur': 4, //
+    'thurs': 4, 'thursday': 4, 'fri': 5, 'friday': 5, 'sat': 6, 'saturday': 6, 'sun': 7, 'sunday': 7,
+    'सोमवार': 1, 'मंगलवार': 2, 'मंगळवार': 2, 'बुधवार': 3, 'गुरुवार': 4, 'गुरूवार': 4, 'शुक्रवार': 5, 'शनिवार': 6, //
+    'रविवार': 7,
+    'திங்கள்': 1, 'செவ்வாய்': 2, 'புதன்': 3, 'வியாழன்': 4, 'வெள்ளி': 5, 'சனி': 6, 'ஞாயிறு': 7,
   };
   // "5 tarikh", "5 तारीख", "5-ஆம் தேதி": the 5th of a month.
-  static const _dayWords = ['tarikh', 'tareekh', 'तारीख', 'तारख', 'தேதி'];
+  static const _dayWords = {
+    'tarikh': true, 'tareekh': true, 'तारीख': true, 'तारिख': true, 'तारख': true, 'तारखे': true, 'தேதி': true, //
+  };
 
-  /// The month [word] names. Marathi and Tamil add endings ("14 डिसेंबरला",
-  /// "14 டிசம்பரில்"), and in Tamil the ending replaces the last sign; [endings]
-  /// allows them. "मे" and "மே" never take one, because they start other words
-  /// ("7 मेहता").
-  static int? _monthOf(String word, {required bool endings}) {
-    final exact = _monthsEn[word] ?? _monthsIndic[word];
-    if (exact != null || !endings) return exact;
-    for (final MapEntry(key: name, value: month) in _monthsIndic.entries) {
+  // What Marathi and Tamil add to a month or day word ("14 डिसेंबरला", "14
+  // டிசம்பரில்", "5 தேதிக்குள்"). Only these: "मार्चिंग" is not March and
+  // "தேதிகள்" is "dates".
+  static final _ending = RegExp(
+    '^(?:ला|लाच|त|ात|मध्ये|पर्यंत|पासून|च्या|चा|ची|चे|चं|नंतर|पूर्वी|अखेर|स'
+    '|ில்|ின்|ிலிருந்து|ிற்கு|ுக்கு|ுக்குள்|்சில்|்டில்'
+    '|யில்|யின்|யிலிருந்து|யிற்கு|யன்று|க்கு|க்குள்)\$',
+  );
+
+  /// The entry of [names] that [word] is, with or without an ending. In Tamil
+  /// the ending replaces the last sign. "मे" and "மே" never take one, because
+  /// they start other words ("7 मेहता").
+  static T? _named<T>(Map<String, T> names, String word) {
+    final exact = names[word];
+    if (exact != null) return exact;
+    for (final MapEntry(key: name, :value) in names.entries) {
       if (name.length < 3) continue;
-      final stem = name.endsWith('\u0BCD') ? name.substring(0, name.length - 1) : name;
-      if (word.startsWith(stem)) return month;
+      final stem = name.endsWith('்') ? name.substring(0, name.length - 1) : name;
+      if (word.startsWith(stem) && _ending.hasMatch(word.substring(stem.length))) return value;
     }
     return null;
   }
 
-  // "9 Dec", "9 of December", "9-ஆம் தேதி": the word right after the number.
-  static final _wordAfter = RegExp(r'\s*(?:-\s*)?(?:of\s+|ஆம்\s+)?([\p{L}\p{M}]+)', unicode: true);
-  // "Dec 9", "Dec. 9", "Friday, the 9": the word right before. In "3 Dec 9
-  // boxes" the month belongs to the 3.
-  static final _wordBefore = RegExp(
-    r'(\d\s*)?(?<![\p{L}\p{M}])([\p{L}\p{M}]+)[.,]?(?:\s+the)?\s*$',
+  static int? _monthOf(String word) => _monthsEn[word] ?? _named(_monthsIndic, word);
+
+  // "9 Dec", "9th of December", "9-ஆம் தேதி": the word right after the number.
+  static final _wordAfter = RegExp(
+    r'\s*(?:-\s*)?(?:of\s+|ஆம்\s+)?([\p{L}\p{M}]+)',
+    caseSensitive: false,
     unicode: true,
   );
-  static final _yearAfter = RegExp(r',?\s+(\d{4})(?![\d,.])');
-  // "2026-12-14", as the tools give dates to the model, and "14/12/2026".
-  static final _isoDate = RegExp(r'(?<![\d-])(\d{4})-(\d{2})-(\d{2})(?![\d-])');
-  static final _slashDate = RegExp(r'(?<![\d/])(\d{1,2})/(\d{1,2})(?:/(\d{4}|\d{2}))?(?![\d/])');
+  // "Dec 9", "Dec. 9", "Friday, the 9", "2026 Dec 9": the word right before.
+  static final _wordBefore = RegExp(
+    r'(?:(\d+)\s*)?(?<![\p{L}\p{M}])([\p{L}\p{M}]+)([.,]?)(?:\s+the)?\s*$',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static const _beforeWindow = 24;
+  static final _yearAfter = RegExp(r',?\s+(\d{4})(?!\d|[,.]\d)');
+  // "2026-12-14", as the tools give dates to the model, and "14/12/2026". A
+  // letter next to one makes it a code.
+  static final _isoDate = RegExp(r'(?<![A-Za-z\d-])(\d{4})-(\d{2})-(\d{2})(?![A-Za-z\d-])');
+  static final _slashDate = RegExp(r'(?<![A-Za-z\d/])(\d{1,2})/(\d{1,2})(?:/(\d{4}|\d{2}))?(?![A-Za-z\d/])');
+  static const _fractions = {'1/2', '1/4', '3/4'};
   static final _plainNumber = RegExp(r'^\d{1,4}$');
+  static final _moneyAfter = RegExp(r'\s*(?:rs\b|inr\b|rupee|रु|ரூ)', caseSensitive: false);
+
+  static bool _isYear(int n) => n >= 1900 && n <= 2100;
 
   /// The date that number [m] is written as a part of, or null when it is not
   /// part of a date. Parts the text does not give are null, so "9 tarikh" asks
   /// for any 9th and "9 Dec" for a 9 December. The month or weekday must touch
   /// the number, so "on 3 Dec for 3 boxes" does not lend the date to the boxes.
-  static _Date? _dateClaim(String text, RegExpMatch m) {
+  static _DateClaim? _dateClaim(String text, RegExpMatch m) {
     // Money and grouped or decimal numbers ("₹3", "2,026") are never a date.
-    if (!_plainNumber.hasMatch(m.group(0)!)) return null;
-    final n = int.parse(m.group(0)!);
+    final ordinal = m.group(4) ?? '';
+    final digits = m.group(0)!.substring(0, m.group(0)!.length - ordinal.length);
+    if (!_plainNumber.hasMatch(digits)) return null;
+    final n = int.parse(digits);
+    _DateClaim claim(int? y, int? mo, int? d, {int? weekday, bool sure = true}) =>
+        (year: y, month: mo, day: d, weekday: weekday, sure: sure);
     // The number starts at most 8 letters into its own date.
     for (var start = m.start; start >= 0 && start >= m.start - 8; start--) {
       final iso = _isoDate.matchAsPrefix(text, start);
       if (iso != null && m.end <= iso.end) {
         final y = int.parse(iso[1]!), mo = int.parse(iso[2]!);
-        return switch (m.start - start) { 0 => (y, null, null), 5 => (y, mo, null), _ => (y, mo, n) };
+        return switch (m.start - start) { 0 => claim(y, null, null), 5 => claim(y, mo, null), _ => claim(y, mo, n) };
       }
       final slash = _slashDate.matchAsPrefix(text, start);
       if (slash != null && m.end <= slash.end) {
+        if (_fractions.contains(slash[0])) return null;
         final y = slash[3] == null ? null : int.parse(slash[3]!) + (slash[3]!.length == 2 ? 2000 : 0);
         final mo = int.parse(slash[2]!);
-        if (m.start == start) return (y, mo, n);
-        return m.start == start + slash[1]!.length + 1 ? (y, mo, null) : (y, null, null);
+        // "3/4" can also be a size, so without a year a source may say it as plain numbers.
+        if (m.start == start) return claim(y, mo, n, sure: y != null);
+        return m.start == start + slash[1]!.length + 1
+            ? claim(y, mo, null, sure: y != null)
+            : claim(y, null, null);
       }
     }
-    if (n >= 1900 && n <= 2100) return (n, null, null);
+    if (_isYear(n)) {
+      return _moneyAfter.matchAsPrefix(text, m.end) == null ? claim(n, null, null, sure: false) : null;
+    }
     int? yearAt(int end) => int.tryParse(_yearAfter.matchAsPrefix(text, end)?[1] ?? '');
+
+    // The word before: a month (with its year, "2026 Dec 3"), a weekday, or
+    // neither. In "3 Dec 9 boxes" the month belongs to the 3, and in "In
+    // December, 3 boxes" to neither.
+    int? monthBefore, yearBefore, weekday;
+    final from = (m.start - _beforeWindow).clamp(0, text.length);
+    final before = _wordBefore.firstMatch(text.substring(from, m.start));
+    // A match from the edge of the window may be the end of a longer word.
+    if (before != null && (from == 0 || before.start > 0)) {
+      final lead = before[1], word = before[2]!.toLowerCase(), mark = before[3]!;
+      if (lead == null) weekday = _weekdays[word];
+      if (mark.isEmpty || (mark == '.' && word.length <= 4)) {
+        if (lead != null && lead.length == 4 && _isYear(int.parse(lead))) yearBefore = int.parse(lead);
+        if (lead == null || yearBefore != null) monthBefore = _monthsEn[word] ?? _monthsIndic[word];
+      }
+    }
+
     final after = _wordAfter.matchAsPrefix(text, m.end);
     if (after != null) {
       final word = after[1]!.toLowerCase();
-      final month = _monthOf(word, endings: true);
-      if (month != null) return (yearAt(after.end), month, n);
-      if (_dayWords.any(word.startsWith)) return (null, null, n);
+      final month = _monthOf(word);
+      if (month != null) return claim(yearAt(after.end), month, n, weekday: weekday);
+      if (_named(_dayWords, word) != null) return claim(yearBefore, monthBefore, n, weekday: weekday);
     }
-    final before = _wordBefore.firstMatch(text.substring((m.start - 24).clamp(0, text.length), m.start));
-    if (before == null || before[1] != null) return null;
-    final word = before[2]!.toLowerCase();
-    final month = _monthOf(word, endings: false);
-    if (month != null) return (yearAt(m.end), month, n);
-    return _weekdays.contains(word) ? (null, null, n) : null;
+    if (monthBefore != null) return claim(yearBefore ?? yearAt(m.end), monthBefore, n);
+    // "On Thursday, 20 boxes" may also be a quantity.
+    return weekday == null ? null : claim(null, null, n, weekday: weekday, sure: false);
   }
 }
 
-/// Year, month and day; null for a part the text does not give.
-typedef _Date = (int?, int?, int?);
+/// A date as an answer or a source writes it; null for a part it does not
+/// give. [sure] is false when the number may also be a plain quantity.
+typedef _DateClaim = ({int? year, int? month, int? day, int? weekday, bool sure});
 
 /// The numbers one source (or a claim's sources) supports.
 class _NumberPool {
   final numbers = <double>{};
-  final dates = <_Date>{};
 
-  void addDate(DateTime d) => dates.add((d.year, d.month, d.day));
+  /// Whole dates: when the call was, when a Promise is due, dates it names.
+  final dates = <DateTime>{};
+
+  /// Days the source says itself ("20 tarikh", "20 Dec"), month or year open.
+  final saidDays = <_DateClaim>{};
+
+  void addDate(DateTime d) => dates.add(DateTime.utc(d.year, d.month, d.day));
+
+  void addText(String text) {
+    numbers.addAll(numbersIn(text));
+    final ascii = _asciiDigits(text);
+    for (final m in _numberPattern.allMatches(ascii)) {
+      if (m.group(1) != null) continue;
+      final said = AnswerGuard._dateClaim(ascii, m);
+      if (said != null && said.sure && said.day != null) saidDays.add(said);
+    }
+  }
 
   void addAllFrom(Iterable<_NumberPool> pools) {
     for (final p in pools) {
       numbers.addAll(p.numbers);
       dates.addAll(p.dates);
+      saidDays.addAll(p.saidDays);
     }
   }
 
-  /// [date] needs one source date that has all of its parts: the day of one
-  /// date and the month of another do not add up to a third.
-  bool verifies(double? v, {required _Date? Function() date}) {
-    if (v == null || numbers.any((x) => (x - v).abs() < 1e-6)) return true;
-    final claim = date();
-    if (claim == null) return false;
-    final (y, m, d) = claim;
-    return dates.any((s) => (y == null || y == s.$1) && (m == null || m == s.$2) && (d == null || d == s.$3));
+  /// Whether a source backs the number [v]. Written as a date ([claim]), it
+  /// needs one source date that has all of its parts: the day of one date and
+  /// the month of another do not add up to a third, and 20 boxes do not back
+  /// "20 Dec". An [ordinal] is only checked as a date.
+  bool verifies(double v, _DateClaim? claim, {required bool ordinal}) {
+    bool same(int? asked, int? given) => asked == null || asked == given;
+    bool open(int? asked, int? said) => asked == null || said == null || asked == said;
+    if (claim != null) {
+      if (dates.any((s) =>
+          same(claim.year, s.year) &&
+          same(claim.month, s.month) &&
+          same(claim.day, s.day) &&
+          same(claim.weekday, s.weekday))) {
+        return true;
+      }
+      if (claim.day != null &&
+          saidDays.any((s) => s.day == claim.day && open(claim.month, s.month) && open(claim.year, s.year))) {
+        return true;
+      }
+    }
+    if (ordinal) return claim == null || !claim.sure;
+    if (claim != null && claim.sure) return false;
+    return numbers.any((x) => (x - v).abs() < 1e-6);
   }
 }
