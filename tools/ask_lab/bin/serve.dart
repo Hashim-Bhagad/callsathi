@@ -51,7 +51,15 @@ Future<void> main() async {
     name: 'digest',
     inputSchema: .map(.string(), .dynamicSchema()),
     outputSchema: .map(.string(), .dynamicSchema()),
-    fn: (input, _) => runDigest(input, llm: fireworks),
+    fn: (input, _) async {
+      try {
+        return await runDigest(input, llm: fireworks);
+      } catch (e) {
+        // The HTTP reply says only "Internal server error".
+        stderr.writeln('digest ${input['id']} failed: $e');
+        rethrow;
+      }
+    },
   );
 
   // Loopback only: nothing else on the network can reach it.
