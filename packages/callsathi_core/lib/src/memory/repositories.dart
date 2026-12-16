@@ -333,7 +333,7 @@ class CallRepository {
     final id = _m.db.lastInsertRowId;
     // SQLite reuses a deleted Call's id: nothing keyed by the old Call may
     // carry over to this one.
-    _m.db.execute('DELETE FROM meta WHERE key IN (?, ?)', [ProofClipRepository.clipPinKey(id), userSpeakersKey(id)]);
+    deleteCallMeta(_m, id);
     return id;
   });
 
@@ -687,9 +687,19 @@ class PromiseRepository {
   });
 }
 
-/// `meta` key of the speaker id the User chose with "Swap speakers" for a
-/// Call.
+/// `meta` key of the speaker id that is the User: heard on their own side of
+/// the call, or chosen with "Swap speakers". No digest changes it.
 String userSpeakersKey(int callId) => 'user_speaker_by_user:$callId';
+
+/// `meta` key of the live capture's `CallSides`, until its text is named.
+String callSidesKey(int callId) => 'call_sides:$callId';
+
+/// Drops what `meta` keeps for one Call: a reused id must not inherit it.
+void deleteCallMeta(MemoryDatabase m, int callId) => m.db.execute('DELETE FROM meta WHERE key IN (?, ?, ?)', [
+  ProofClipRepository.clipPinKey(callId),
+  userSpeakersKey(callId),
+  callSidesKey(callId),
+]);
 
 class TaskRepository {
   TaskRepository._(this._s);

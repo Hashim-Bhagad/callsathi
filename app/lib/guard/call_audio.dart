@@ -33,11 +33,14 @@ abstract final class CallAudio {
 
   static Future<CallAudioStatus> status() async {
     try {
-      final m = await _methods.invokeMapMethod<String, String>('status');
+      final m = await _methods.invokeMapMethod<String, String>('status').timeout(const Duration(seconds: 2));
       return (
         state: CallAudioState.values.asNameMap()[m?['state']] ?? _off.state,
         via: CallAudioVia.values.asNameMap()[m?['via']] ?? _off.via,
       );
+    } on TimeoutException {
+      // A helper that hangs must not hold up the mic.
+      return (state: CallAudioState.notRunning, via: CallAudioVia.shizuku);
     } on PlatformException {
       return _off;
     } on MissingPluginException {

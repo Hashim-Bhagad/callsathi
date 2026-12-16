@@ -281,7 +281,7 @@ class PersonLifecycle {
       // Meta rows keyed by their Call ids: a reused id must not inherit one.
       final callIds = [for (final r in m.db.select('SELECT id FROM call WHERE person_id = ?', [personId])) r['id'] as int];
       for (final id in callIds) {
-        m.db.execute('DELETE FROM meta WHERE key IN (?, ?)', [ProofClipRepository.clipPinKey(id), userSpeakersKey(id)]);
+        deleteCallMeta(m, id);
       }
       m.db.execute('DELETE FROM person WHERE id = ?', [personId]);
       // An overlapping call-log re-scan must not re-import their old Calls

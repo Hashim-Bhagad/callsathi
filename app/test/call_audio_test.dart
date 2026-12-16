@@ -147,6 +147,7 @@ void main() {
 
     Future<List<PcmFrame>> listen({
       Duration caller = const Duration(seconds: 60),
+      Future<bool> Function()? speakerOn,
       Duration open = const Duration(seconds: 10),
     }) async {
       final got = <PcmFrame>[];
@@ -154,6 +155,8 @@ void main() {
         silence: const Duration(milliseconds: 60),
         caller: caller,
         open: open,
+        speakerCheck: const Duration(milliseconds: 50),
+        speakerOn: speakerOn ?? () async => false,
         onMic: () => micTakesOver++,
       );
       stream.listen(got.add, onError: (_) {});
@@ -252,6 +255,38 @@ void main() {
       expect(mic.starts, 0);
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect((mic.starts, micTakesOver), (1, 1));
+    });
+
+    test("only the User's side has sound and the speaker comes on: the mic at the next check", () async {
+      await setUpWith(on: true);
+      var speaker = false;
+      await listen(speakerOn: () async => speaker);
+      sink.success(stereo([(0, 7)]));
+      await Future<void>.delayed(const Duration(milliseconds: 130));
+      expect(mic.starts, 0);
+      speaker = true;
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect((mic.starts, micTakesOver), (1, 1));
+    });
+
+    test('both sides have sound: the speaker does not matter', () async {
+      await setUpWith(on: true);
+      await listen(speakerOn: () async => true);
+      sink.success(stereo([(0, 7)]));
+      await pumpEventQueue();
+      sink.success(speech);
+      await Future<void>.delayed(const Duration(milliseconds: 130));
+      expect(mic.starts, 0);
+    });
+
+    test('a helper that hangs when asked: the mic, after 2 seconds', () async {
+      await setUpWith(on: true);
+      checking = Completer<void>();
+      await listen();
+      expect((mic.starts, opens, micTakesOver), (1, 0, 0));
+      checking!.complete();
+      await pumpEventQueue();
+      expect((mic.starts, opens), (1, 0));
     });
 
     test('the mic opens only after the helper has let go', () async {
@@ -365,6 +400,23 @@ void main() {
       sink.error(code: 'open');
       await result;
       expect(micTakesOver, 1);
+    });
+
+    test('a mic that fails as it opens counts as lost, a later error does not', () async {
+      for (final opened in [false, true]) {
+        await setUpWith(on: true);
+        final errors = <Object>[];
+        final stream = await guard.startCall(silence: const Duration(seconds: 6), onMic: () => micTakesOver++);
+        stream.listen((_) {}, onError: errors.add);
+        await pumpEventQueue();
+        sink.error(code: 'open');
+        await pumpEventQueue();
+        if (opened) mic.frames.add(Uint8List(2));
+        mic.frames.addError(StateError('busy'));
+        await pumpEventQueue();
+        expect(errors.single, opened ? isStateError : isA<CaptureLost>());
+        await guard.stop();
+      }
     });
   });
 }

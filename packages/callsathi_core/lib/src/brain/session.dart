@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../../callsathi_core.dart';
 import '../../trust.dart';
+import '../ingest/call_sides.dart';
 import '../retrieval/pitch_matcher.dart';
 import '../retrieval/quote_matcher.dart';
 import 'ports.dart';
@@ -43,6 +44,8 @@ class LiveSession {
   bool audioDeclined=false;
   CaptureSink? sink;
   int bytes=0;
+  /// Who spoke when in [sink]'s file, while the two voices come apart.
+  final sides=CallSides();
   int? nextPcm;
   int? speakerSince;
   int speakerMs=0;

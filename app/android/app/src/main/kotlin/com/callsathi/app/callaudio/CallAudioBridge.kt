@@ -15,7 +15,45 @@ import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.FileDescriptor
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import kotlin.concurrent.thread
+
+internal const val ANSWER_MS = 1_000L
+
+/**
+ * Asks another process, with a limit: one that hangs must not hold up the next
+ * call. [late] gets an answer that came after the limit.
+ */
+internal fun <T> within(ms: Long, late: (T) -> Unit = {}, ask: () -> T): T {
+    val answer = CompletableFuture<T>()
+    thread(name = "CallAudioAsk") {
+        try {
+            val value = ask()
+            if (!answer.complete(value)) late(value)
+        } catch (e: Throwable) {
+            answer.completeExceptionally(e)
+        }
+    }
+    return try {
+        answer.get(ms, TimeUnit.MILLISECONDS)
+    } catch (e: TimeoutException) {
+        if (answer.completeExceptionally(e)) throw e
+        answer.get() // It came in between.
+    } catch (e: ExecutionException) {
+        throw e.cause ?: e
+    }
+}
+
+/** False for a helper that is gone or hangs. */
+internal fun answers(service: ICallAudio): Boolean = try {
+    within(ANSWER_MS) { service.asBinder().pingBinder() }
+} catch (_: TimeoutException) {
+    false
+}
 
 /**
  * Both voices of a call for the Guard, from whichever helper is alive: the one
@@ -29,6 +67,8 @@ object CallAudioBridge {
     private val main = Handler(Looper.getMainLooper())
     private const val POLL_MS = 250
     private const val STALLED_AFTER = 40 // polls: 10 s without a sample
+    private const val START_MS = 6_000L // The helper gives up by itself after 5 s.
+    private const val STOP_MS = 1_500L // It waits 1 s for its recorder.
 
     // One capture at a time for the whole app: the next one waits here until
     // the last one has let go of the call.
@@ -84,15 +124,32 @@ object CallAudioBridge {
     fun attachAdb(service: ICallAudio) {
         val old = adb
         adb = service
-        runCatching { old?.destroy() }
+        old?.let(::end)
     }
 
-    private fun liveAdb(): ICallAudio? = adb?.takeIf { it.asBinder().pingBinder() }
+    /** Not waited for: a helper that hangs may not answer this either. */
+    private fun end(service: ICallAudio) = thread(name = "CallAudioEnd") { runCatching { service.destroy() } }
+
+    /** Never used again: it still holds the recorder, and only its end lets go of that. */
+    private fun retire(app: Context, service: ICallAudio) {
+        Log.w(TAG, "Call audio did not stop, ending the helper")
+        synchronized(this) { if (adb === service) adb = null }
+        CallAudioShizuku.retire(app, service)
+        end(service)
+    }
+
+    private fun liveAdb(): ICallAudio? = adb?.takeIf(::answers)
 
     private fun status(app: Context): Map<String, String> = when {
         Build.VERSION.SDK_INT < 31 -> mapOf("state" to "unsupported")
         liveAdb() != null -> mapOf("state" to "ready", "via" to "adb")
-        else -> mapOf("state" to CallAudioShizuku.state(app), "via" to "shizuku")
+        else -> mapOf("state" to shizukuState(app), "via" to "shizuku")
+    }
+
+    private fun shizukuState(app: Context): String = try {
+        within(ANSWER_MS) { CallAudioShizuku.state(app) }
+    } catch (_: TimeoutException) {
+        "notRunning"
     }
 
     private class Capture(private val app: Context) : EventChannel.StreamHandler {
@@ -118,9 +175,11 @@ object CallAudioBridge {
                 }
                 val found = liveAdb() ?: CallAudioShizuku.connect(app)
                 service = found
-                check(found.version() == CallAudioService.VERSION) { "The helper is from another version" }
+                check(within(ANSWER_MS) { found.version() } == CallAudioService.VERSION) {
+                    "The helper is from another version"
+                }
                 if (active !== sink) return
-                found.start().use { pipe ->
+                within(START_MS, late = { it.close() }) { found.start() }.use { pipe ->
                     while (active === sink) {
                         val bytes = ByteArray(FRAME)
                         if (!fill(pipe, sink, bytes)) return fail(sink, "ended", "Call audio ended.")
@@ -132,7 +191,17 @@ object CallAudioBridge {
             } finally {
                 // The pipe is closed by now, so the helper ends even without
                 // this. Stopping waits until it has let go of the call.
-                runCatching { service?.stop() }
+                service?.let(::stop)
+            }
+        }
+
+        private fun stop(service: ICallAudio) {
+            try {
+                within(STOP_MS) { service.stop() }
+            } catch (_: TimeoutException) {
+                retire(app, service)
+            } catch (_: Exception) {
+                // It is gone already.
             }
         }
 
