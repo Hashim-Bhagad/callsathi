@@ -515,6 +515,196 @@ void main() {
       expect(a.text, contains('for 3 (unverified) boxes'));
     });
 
+    // The call was on 3 Dec 2026. An answer comes in the language of the
+    // question, and the tools give the model dates as 2026-12-03.
+    for (final (text, unverified) in [
+      ('on 2026-12-03 for 3 boxes', ['3']),
+      ('on 2026-12-04', ['04']),
+      ('3 दिसंबर को 3 बॉक्स', ['3']),
+      ('3 दिसम्बर को', <String>[]),
+      ('4 दिसंबर को', ['4']),
+      ('3 डिसेंबरला 3 बॉक्स', ['3']),
+      ('दिसंबर 3 को', <String>[]),
+      ('3 டிசம்பரில் 3 பெட்டிகள்', ['3']),
+      ('3-ஆம் தேதி', <String>[]),
+      ('3 tarikh ko 3 box', ['3']),
+      ('3 तारीख को', <String>[]),
+      ('3 मेहता जी', ['3']),
+      ('2-3 boxes', ['2', '3']),
+      // Every part must come from the same date, and money is never a date.
+      ('on 2026-03-12', ['03', '12']),
+      ('on 2026-12-12', ['12']),
+      ('on 2025-12-03', ['2025', '12', '03']),
+      ('on 3 Jan', ['3']),
+      ('on 3 December 2025', ['3', '2025']),
+      ('on 3 Dec 2026', <String>[]),
+      ('on December 3, 2026', <String>[]),
+      ('on 3/12', <String>[]),
+      ('on 3/12/26', <String>[]),
+      ('on 12/3', ['12', '3']),
+      ('on 3 Dec 3 boxes', ['3']),
+      ('₹3 Dec', ['₹3']),
+      ('for ₹2,026', ['₹2,026']),
+      ('3 जनवरी को', ['3']),
+      ('₹3 दिसंबर में', ['₹3']),
+      ('3 ஜனவரியில்', ['3']),
+      ('3 டிசம்பர் 2026', <String>[]),
+      ('3 decorative tiles', ['3']),
+      ('paid the money, 3 times', ['3']),
+      ('Thursday, the 3 of them', ['3']),
+      ('Thursday, 3 boxes', ['3']),
+      ('on 3 Sept', ['3']),
+      ('डिसेंबरमध्ये 3 बॉक्स', ['3']),
+      ('on Dec. 3', <String>[]),
+      ('AUGUST 3', ['3']),
+      ('3 DECEMBER', <String>[]),
+      ('12/3/2026 and 3/12/2026', ['12', '3']),
+      // The source also says 20 boxes: a quantity never backs a date.
+      ('on 2026-12-20', ['20']),
+      ('on 20 Dec', ['20']),
+      ('20 दिसंबर को', ['20']),
+      ('20 तारीख को', ['20']),
+      ('On Thursday, 20 boxes', <String>[]),
+      // The month belongs to the sentence, not to the number after the comma.
+      ('In December, 3 boxes were delivered', ['3']),
+      ('In December. 3 boxes were delivered', ['3']),
+      ('MidDecember${' ' * 16}3 boxes', ['3']),
+      // Words that only begin like a month or a date word.
+      ('3 दिसंबरी बैंड आए', ['3']),
+      ('3 தேதிகள் கிடைத்தன', ['3']),
+      ('3 டிசம்பருக்கு', <String>[]),
+      ('3 தேதிக்குள்', <String>[]),
+      ('3 तारखेला', <String>[]),
+      // A month or weekday on the other side of the number counts too. 3 Dec 2026 was a Thursday.
+      ('ஜனவரி 3-ஆம் தேதி', ['3']),
+      ('டிசம்பர் 3-ஆம் தேதி', <String>[]),
+      ('शुक्रवार, 3 को कॉल हुई', ['3']),
+      ('गुरुवार, 3 को कॉल हुई', <String>[]),
+      ('Friday, 3 Dec', ['3']),
+      ('Thursday, 3 Dec', <String>[]),
+      // Codes, money and fractions are not dates.
+      ('order X2026-12-03Z', ['12']),
+      ('2026 rupees', ['2026']),
+      ('1/2 a box', ['1', '2']),
+      ('in 2026', <String>[]),
+      // The year counts at the end of a sentence, and before the month.
+      ('It was on 3 December 2025.', ['3', '2025']),
+      ('It was on 3 December 2026.', <String>[]),
+      ('on 2026 Dec 3', <String>[]),
+      ('on 2025 Dec 3', ['2025', '3']),
+      ('THURSDAY, THE 3', <String>[]),
+      ('on 3 OF DECEMBER', <String>[]),
+      // Ordinals are only checked as dates.
+      ('on 3rd December', <String>[]),
+      ('on December 4th', ['4th']),
+      ('on the 4th of January', ['4th']),
+      ('the 4th floor', <String>[]),
+      ('4ஆம் தேதி', ['4ஆம்']),
+      ('3ஆம் தேதி', <String>[]),
+      ('it was on the 3rd', <String>[]),
+      ('it was on the 4th', ['4th']),
+      ('Friday, the 4th', ['4th']),
+      ('on the 4th floor', <String>[]),
+      ('4वीं मंज़िल', <String>[]),
+      ('the 1,200th box', ['1,200th']),
+      // "may" the verb, a full stop before a count, and a new line.
+      ('20 may be late', <String>[]),
+      ('3 may be late', ['3']),
+      ('on 20 May', ['20']),
+      ('Dec. 3 boxes', ['3']),
+      ('in December\n3 boxes', ['3']),
+      // The month or year on the far side of the day word.
+      ('दिसंबर की 3 तारीख को', <String>[]),
+      ('जनवरी की 3 तारीख को', ['3']),
+      ('जनवरी महीने की 3 तारीख को', ['3']),
+      ('January mein 3 tarikh ko', ['3']),
+      ('3 तारीख दिसंबर 2026 को', <String>[]),
+      ('3 तारीख दिसंबर 2025 को', ['3', '2025']),
+      // Ranges share their month.
+      ('3-5 Dec', ['5']),
+      ('from 3 to 5 January', ['3', '5']),
+      ('3 ko aayega', <String>[]),
+      ('4 ko aayega', ['4']),
+      ('20 ko diya', <String>[]),
+      ('on 1/2', ['1', '2']),
+      // Digits as Hindi, Marathi and Tamil write them.
+      ('३ दिसंबर को २० बॉक्स, ₹१२,०००', <String>[]),
+      ('४ दिसंबर को ₹१५,०००', ['४', '₹१५,०००']),
+      ('௪ டிசம்பர்', ['௪']),
+    ]) {
+      test('dates in any language: "$text"', () async {
+        searchThen('$text [[p:${h.demo.pTileQuote}]].');
+        expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, unverified);
+      });
+    }
+
+    test('a long answer is checked in time that grows with its length', () async {
+      searchThen('${'7 ' * 20000}${' ' * 60000}7${' ' * 60000}[[p:${h.demo.pTileQuote}]].');
+      final sw = Stopwatch()..start();
+      expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, hasLength(20001));
+      // Half this length took 9 s when each number searched the whole text again.
+      expect(sw.elapsed, lessThan(const Duration(seconds: 3)));
+    });
+
+    test('open thinking tags and dropped citations do not slow the check', () async {
+      searchThen('Quoted 12,000 [[p:${h.demo.pTileQuote}]].${'<think>' * 20000}${'x [[p:999]] ' * 20000}');
+      final sw = Stopwatch()..start();
+      await h.service.ask('tile quote?').answer;
+      expect(sw.elapsed, lessThan(const Duration(seconds: 3)));
+    });
+
+    test('a day the source says itself backs that day, and no other month', () async {
+      h.mdb.db.execute("UPDATE passage SET text_original = text_original || ' Aaj nahi, 9 Dec ko.' WHERE id = ?",
+          [h.demo.pTileQuote]);
+      searchThen('He comes on 2026-12-09, not on 9 Jan [[p:${h.demo.pTileQuote}]].');
+      expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, ['9']);
+    });
+
+    // What the call itself says, on 3 Dec 2026. A day without its month is the nearest one.
+    for (final (said, answer, unverified) in [
+      ('25 tarikh ko aana', 'on 25 December 2026', <String>[]),
+      ('25 tarikh ko aana', 'on 25 March', ['25']),
+      ('31 tarikh ko', 'on 31 December, not 31 November', ['31']),
+      ('25 ko aaunga', 'on 25 December for 25 boxes', <String>[]),
+      ('25 box bhejna', 'on 25 December', ['25']),
+      ('5 January ko', 'on 5 January 2027', <String>[]),
+      ('5 January ko', 'on 5 January 2026 for 5 boxes', ['5']),
+      ('10/12 ko milte hain', 'on 10 December', <String>[]),
+      ('3/4 inch ka pipe', 'a 3/4 inch pipe, on 3 April', ['3']),
+      ('Dec 5 to 8 chhutti hai', 'from 5 to 8 December', <String>[]),
+      ('I will come on the 15th', 'on 15 December', <String>[]),
+      ('मैं १५ तारीख को आऊँगा', 'on 15 December', <String>[]),
+      ('15 din mein ho jayega', 'in 15 days, by 15 December', ['15']),
+      ('I will come on Friday the 4th', 'on 4 December', <String>[]),
+      ('I will come on Friday the 4th', 'on 4 January', ['4']),
+      ('In December 15 boxes were delivered', '15 boxes in December', <String>[]),
+      ('On December 15 Ramesh comes', 'on 15 December, not on 15 January', ['15']),
+      ('Delivery is scheduled for 15-12-2026', 'on 15 December 2026', <String>[]),
+      ('Delivery is scheduled for 15-12-2026', 'on 15 January 2027', ['15', '2027']),
+      ('फेब्रुवारीच्या 15 तारखेला भेटूया', '15 फेब्रुवारीला भेटायचं आहे', <String>[]),
+      ('பிப்ரவரியில் 15-ஆம் தேதி வருவேன்', '15 பிப்ரவரி அன்று அவர் வருவார்', <String>[]),
+      ('फरवरी महीने की 15 तारीख को भेज दूँगा', 'वह 15 फरवरी को भेजेंगे', <String>[]),
+      ('फरवरी महीने की 15 तारीख को भेज दूँगा', 'वह 15 मार्च को भेजेंगे', ['15']),
+      ('February mein aana, 15 tarikh ko', 'on 15 February', <String>[]),
+      ('24 ला येतो', '24 डिसेंबरला येणार आहे', <String>[]),
+      ('Of those orders, 15 may qualify for a refund', '15 orders may qualify for a refund', <String>[]),
+      ('15 may ko aana', 'on 15 May', <String>[]),
+      ('15 may ko aana', 'on 15 June', ['15']),
+    ]) {
+      test('the call says "$said", the answer "$answer"', () async {
+        h.mdb.db.execute("UPDATE passage SET text_original = text_original || ? WHERE id = ?",
+            ['\n$said.', h.demo.pTileQuote]);
+        searchThen('$answer [[p:${h.demo.pTileQuote}]].');
+        expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, unverified);
+      });
+    }
+
+    test('a stored date that does not exist backs nothing', () async {
+      h.mdb.db.execute("UPDATE entity SET value_date = '2026-02-31' WHERE passage_id = ?", [h.demo.pTileQuote]);
+      searchThen('He comes on 2026-03-03 [[p:${h.demo.pTileQuote}]].');
+      expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, ['03', '03']);
+    });
+
     test('an amount stored in paise backs the rupee figure, not the raw paise number', () async {
       h.mdb.db.execute("UPDATE entity SET value_num = 1200000, unit = 'paise' WHERE passage_id = ? AND kind = 'amount'",
           [h.demo.pTileQuote]);
