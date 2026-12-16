@@ -515,6 +515,29 @@ void main() {
       expect(a.text, contains('for 3 (unverified) boxes'));
     });
 
+    // The call was on 3 Dec 2026. An answer comes in the language of the
+    // question, and the tools give the model dates as 2026-12-03.
+    for (final (text, unverified) in [
+      ('on 2026-12-03 for 3 boxes', ['3']),
+      ('on 2026-12-04', ['04']),
+      ('3 दिसंबर को 3 बॉक्स', ['3']),
+      ('3 दिसम्बर को', <String>[]),
+      ('4 दिसंबर को', ['4']),
+      ('3 डिसेंबरला 3 बॉक्स', ['3']),
+      ('दिसंबर 3 को', <String>[]),
+      ('3 டிசம்பரில் 3 பெட்டிகள்', ['3']),
+      ('3-ஆம் தேதி', <String>[]),
+      ('3 tarikh ko 3 box', ['3']),
+      ('3 तारीख को', <String>[]),
+      ('3 मेहता जी', ['3']),
+      ('2-3 boxes', ['2', '3']),
+    ]) {
+      test('dates in any language: "$text"', () async {
+        searchThen('$text [[p:${h.demo.pTileQuote}]].');
+        expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, unverified);
+      });
+    }
+
     test('an amount stored in paise backs the rupee figure, not the raw paise number', () async {
       h.mdb.db.execute("UPDATE entity SET value_num = 1200000, unit = 'paise' WHERE passage_id = ? AND kind = 'amount'",
           [h.demo.pTileQuote]);

@@ -469,22 +469,60 @@ class AnswerGuard {
     return out;
   }
 
-  static const _month = r'(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*';
-  static const _weekday = r'(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*';
-  // "9 Dec", "9th of December", "9/12": the month right after the number.
-  static final _dateAfter = RegExp('^(?:st|nd|rd|th)?\\s*(?:of\\s+)?$_month\\b|^/\\d', caseSensitive: false);
-  // "Dec 9", "Friday, the 9", "9/12" (second part): the month right before.
-  static final _dateBefore = RegExp('(?:\\b$_month\\.?|\\b$_weekday,?(?:\\s+the)?)\\s*\$|\\d/\$', caseSensitive: false);
+  // An answer comes back in the language of the question. English names also
+  // match in their short forms.
+  static const _monthEn = r'(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*';
+  static const _monthIndic = [
+    // Hindi. "फ\u093C" and "\u095E" are two spellings of one letter.
+    'जनवरी', 'फरवरी', 'फ\u093Cरवरी', '\u095Eरवरी', 'मार्च', 'अप्रैल', 'मई', 'जून', 'जुलाई', 'अगस्त', //
+    'सितंबर', 'सितम्बर', 'अक्टूबर', 'अक्तूबर', 'नवंबर', 'नवम्बर', 'दिसंबर', 'दिसम्बर',
+    // Marathi
+    'जानेवारी', 'फेब्रुवारी', 'एप्रिल', 'मे', 'जुलै', 'ऑगस्ट', 'सप्टेंबर', 'ऑक्टोबर', 'नोव्हेंबर', 'डिसेंबर',
+    // Tamil
+    'ஜனவரி', 'பிப்ரவரி', 'மார்ச்', 'ஏப்ரல்', 'மே', 'ஜூன்', 'ஜூலை', 'ஆகஸ்ட்', //
+    'செப்டம்பர்', 'அக்டோபர்', 'நவம்பர்', 'டிசம்பர்',
+  ];
+  static const _weekday =
+      r'(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*'
+      r'|(?:सोम|मंगल|मंगळ|बुध|गुरु|गुरू|शुक्र|शनि|रवि)वार'
+      r'|திங்கள்|செவ்வாய்|புதன்|வியாழன்|வெள்ளி|சனி|ஞாயிறு)';
+  // "5 tarikh", "5 तारीख", "5-ஆம் தேதி": the 5th of a month.
+  static const _dayWord = r'(?:tarikh|tareekh|तारीख|तारख|-?\s*(?:ஆம்|ம்)?\s*தேதி)';
+  static const _end = r'(?![\p{L}\p{M}])';
 
-  /// "9 Dec", "Dec 9", "the 9th", "9/12", "2026": numbers a date part may
-  /// back. The month or weekday must touch the number, so "on 3 Dec for 3
+  /// Month names as they stand after a day: Marathi and Tamil add endings
+  /// ("14 डिसेंबरला", "14 டிசம்பரில்"), in Tamil in place of the last sign. Not after "मे" and "மே", which start
+  /// other words ("7 मेहता").
+  static final _monthAfter = [
+    for (final m in _monthIndic) m.length < 3 ? '$m$_end' : '${m.replaceFirst(RegExp('\u0BCD\$'), '')}[\\p{L}\\p{M}]*',
+  ].join('|');
+
+  // "9 Dec", "9th of December", "9/12": the month right after the number.
+  static final _dateAfter = RegExp(
+    '^(?:st|nd|rd|th)?\\s*(?:of\\s+)?(?:$_monthEn$_end|$_monthAfter|$_dayWord)|^/\\d',
+    caseSensitive: false,
+    unicode: true,
+  );
+  // "Dec 9", "Friday, the 9", "9/12" (second part): the month right before.
+  static final _dateBefore = RegExp(
+    '(?<![\\p{L}\\p{M}])(?:(?:$_monthEn|${_monthIndic.join('|')})\\.?|$_weekday,?(?:\\s+the)?)\\s*\$|\\d/\$',
+    caseSensitive: false,
+    unicode: true,
+  );
+  // "2026-12-14", as the tools give dates to the model.
+  static final _isoDate = RegExp(r'(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)');
+
+  /// "9 Dec", "Dec 9", "the 9th", "9/12", "2026-12-09", "2026": numbers a date
+  /// part may back. The month or weekday must touch the number, so "on 3 Dec for 3
   /// boxes" does not lend the date to the boxes.
   static bool _inDateContext(String text, RegExpMatch m) {
     final v = _valueOf(m);
     if (v != null && v >= 1900 && v <= 2100 && v == v.roundToDouble()) return true;
     final after = text.substring(m.end, (m.end + 16).clamp(0, text.length));
     final before = text.substring((m.start - 16).clamp(0, text.length), m.start);
-    return _dateAfter.hasMatch(after) || _dateBefore.hasMatch(before);
+    return _dateAfter.hasMatch(after) ||
+        _dateBefore.hasMatch(before) ||
+        _isoDate.allMatches(text).any((d) => d.start <= m.start && m.end <= d.end);
   }
 
   static Iterable<double> _dateParts(String iso) sync* {
