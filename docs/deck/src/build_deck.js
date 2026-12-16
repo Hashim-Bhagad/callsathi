@@ -52,7 +52,7 @@ const run = (t, o = {}) => ({ text: t, options: o });
 pres.addSection({ title: "Pitch" });
 {
   const s = pres.addSlide({ masterName: "TITLE", sectionTitle: "Pitch" });
-  s.addImage({ path: path.join(LOGO, "callsathi-lockup-transparent.png"), x: L, y: 0.5, h: 0.52, w: 0.52 * (1274 / 400), altText: "CallSathi logo" });
+  s.addImage({ path: path.join(LOGO, "callsathi-lockup-transparent.png"), x: L, y: 0.5, h: 0.52, w: 0.52 * (1234 / 400), altText: "CallSathi logo" });
   img(s, "l_event", { x: L, y: 1.5, h: 0.19, alt: "iQOO Builders Cup 2026, Productivity track, Team daemon" });
   img(s, "h1", { x: L, y: 1.85, h: 2.2, alt: "Knows who's real. Remembers every call." });
   text(s, "A call companion for people whose work runs on phone calls.", { x: L, y: 4.17, w: 7.9, h: 0.4, fontSize: 19 });
