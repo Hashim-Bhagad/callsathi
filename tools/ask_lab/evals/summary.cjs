@@ -14,6 +14,8 @@ const rows = JSON.parse(fs.readFileSync(file, 'utf8')).results.results.map((r) =
     pass: r.success,
     ms: r.response?.metadata?.ms,
     build: r.response?.metadata?.build,
+    // Only the after-call summary has these.
+    promises: r.namedScores ?? {},
     // No graded part means the agent or the judge could not be reached.
     why: failed.length
       ? failed.map((p) => `[${p.assertion.metric}] ${p.reason}`)
@@ -42,5 +44,10 @@ for (const r of bad) {
 const times = rows.map((r) => r.ms).filter(Number.isFinite).sort((a, b) => a - b);
 console.log(`\nTotal ${rows.length - bad.length}/${rows.length}`);
 if (times.length) console.log(`Answer time: median ${times[Math.floor((times.length - 1) / 2)]} ms, slowest ${times.at(-1)} ms`);
+const sum = (key) => rows.reduce((n, r) => n + (r.promises[key] ?? 0), 0);
+if (rows.some((r) => 'promise_tp' in r.promises)) {
+  const [right, extra, missed] = ['promise_tp', 'promise_fp', 'promise_fn'].map(sum);
+  console.log(`Promises: ${right} of ${right + missed} right, ${extra} wrong or extra, ${sum('possible_promises')} possible ones`);
+}
 console.log(`Code scored: ${[...new Set(rows.map((r) => r.build ?? 'not recorded'))].join(', ')}`);
 console.log(`Full results: ${file} (or npm run view)`);

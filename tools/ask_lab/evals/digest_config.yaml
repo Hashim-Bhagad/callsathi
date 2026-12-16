@@ -16,8 +16,7 @@ providers:
       headers:
         Content-Type: application/json
       # digest_http.cjs builds the whole body as data, so quotes and any script are safe.
-      # promptfoo 0.128's http provider has no timeoutMs option; it reads REQUEST_TIMEOUT_MS
-      # (default 300000 ms; run_evals.sh sets 200000 ms for a 2 x 90 s digest retry).
+      # promptfoo waits 5 minutes for a reply, enough for two tries of 90 s each.
       body: {}
       transformRequest: file://digest_http.cjs:request
       transformResponse: file://digest_http.cjs:response
