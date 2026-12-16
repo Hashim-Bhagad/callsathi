@@ -202,3 +202,85 @@ it("keeps provider failures and private job IDs out of logs", async () => {
     [{ route: "status", upstream: "sarvam", status: 502, latencyMs: expect.any(Number) }],
   ]);
 });
+
+it.each([402, 412])("answers chat from the free backup when Fireworks has no credit (%i)", async (status) => {
+  upstream.mockResolvedValueOnce(new Response("test-diagnostic", { status }));
+  const answer = { choices: [{ message: { role: "assistant", content: "test-answer" } }] };
+  const run = vi.fn(async () => answer);
+  const messages = [{ role: "user", content: "test-private-words" }];
+  const body = JSON.stringify({
+    model: bindings.CHAT_MODELS[0], messages, reasoning_effort: "low", response_format: { type: "json_schema" },
+  });
+  const result = await send(chat, { method: "POST", headers: bearer, body }, { AI: { run } });
+  expect(result.status).toBe(200);
+  expect(await result.json()).toEqual(answer);
+  expect(run.mock.calls).toEqual([[bindings.BACKUP_CHAT_MODEL, {
+    messages, response_format: { type: "json_schema" }, reasoning_effort: "medium", max_completion_tokens: 12000,
+  }]]);
+  expect(logged.mock.calls).toEqual([
+    [{ route: "chat", upstream: "cloudflare", status: 200, latencyMs: expect.any(Number) }],
+  ]);
+});
+
+it("keeps the live check's own effort and token cap on the backup", async () => {
+  upstream.mockResolvedValueOnce(new Response(null, { status: 412 }));
+  const run = vi.fn(async () => ({}));
+  const body = JSON.stringify({
+    model: bindings.CHAT_MODELS[1], reasoning_effort: "low", max_completion_tokens: 1500,
+    response_format: { type: "json_schema" },
+  });
+  await send(chat, { method: "POST", headers: bearer, body }, { AI: { run } });
+  expect(run.mock.calls).toEqual([[bindings.BACKUP_CHAT_MODEL, {
+    reasoning_effort: "low", max_completion_tokens: 1500, response_format: { type: "json_schema" },
+  }]]);
+});
+
+it("sends the backup's own tool calls back in a form it accepts", async () => {
+  upstream.mockResolvedValueOnce(new Response(null, { status: 412 }));
+  const run = vi.fn(async (_model: string, _input: Record<string, unknown>) => ({}));
+  const call = { role: "assistant", content: null, tool_calls: [{ id: "c1" }] };
+  const found = { role: "tool", tool_call_id: "c1", content: "test-result" };
+  const body = JSON.stringify({ model: bindings.CHAT_MODELS[0], messages: [call, found] });
+  await send(chat, { method: "POST", headers: bearer, body }, { AI: { run } });
+  expect(run.mock.calls[0][1].messages).toEqual([{ ...call, content: "" }, found]);
+});
+
+it("stops asking Fireworks for a minute once it is out of credit", async () => {
+  upstream.mockResolvedValueOnce(new Response(null, { status: 412 }));
+  const AI = { run: vi.fn(async () => ({})) };
+  for (let i = 0; i < 2; i++) expect((await send(chat, inference(bindings.CHAT_MODELS[0]), { AI })).status).toBe(200);
+  expect(upstream).toHaveBeenCalledTimes(1);
+  expect(AI.run).toHaveBeenCalledTimes(2);
+  // Sarvam is not affected.
+  expect((await send(job, { method: "POST", headers: sarvam }, { AI })).status).toBe(200);
+  await bindings.DAILY.getByName("fireworks").pause(0);
+  await send(chat, inference(bindings.CHAT_MODELS[0]), { AI });
+  expect(upstream).toHaveBeenCalledTimes(3);
+  expect(AI.run).toHaveBeenCalledTimes(2);
+});
+
+it("asks the app to try later when the backup cannot answer either", async () => {
+  upstream.mockImplementation(async () => new Response("test-diagnostic", { status: 412 }));
+  const run = vi.fn(async () => { throw new Error("test-private-diagnostic"); });
+  const request = inference(bindings.CHAT_MODELS[0]);
+  for (const overrides of [{ AI: { run } }, { AI: { run }, BACKUP_DAILY_CAP: 0 }, { AI: { run }, BACKUP_CHAT_MODEL: "" }]) {
+    const result = await send(chat, request, overrides);
+    expect(result.status).toBe(503);
+    expect(await result.json()).toEqual({ error: "Service unavailable" });
+  }
+  expect(run).toHaveBeenCalledTimes(1);
+  // Search vectors from another model would not match the stored ones.
+  expect((await send(embeddings, inference(bindings.EMBEDDING_MODELS[0]), { AI: { run } })).status).toBe(503);
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it("leaves every other Fireworks and Sarvam failure to the app", async () => {
+  const run = vi.fn(async () => ({}));
+  for (const status of [400, 401, 429, 500]) {
+    upstream.mockResolvedValueOnce(new Response(null, { status }));
+    expect((await send(chat, inference(bindings.CHAT_MODELS[0]), { AI: { run }, REST_LIMIT: { limit: async () => ({ success: true }) } })).status).toBe(status);
+  }
+  upstream.mockResolvedValueOnce(new Response(null, { status: 402 }));
+  expect((await send(job, { method: "POST", headers: sarvam }, { AI: { run } })).status).toBe(402);
+  expect(run).not.toHaveBeenCalled();
+});
