@@ -160,7 +160,8 @@ void main() {
       final seen = <LastQuote>[];
       await card(tester, LiveCallView(trust: real, lastQuote: quote()), onSeeCall: seen.add);
       expect(find.text('LAST TIME'), findsOneWidget);
-      expect(find.text('Last time: ₹62 per sq ft, $date'), findsOneWidget);
+      expect(find.text('₹62 per sq ft, $date'), findsOneWidget);
+      expect(find.bySemanticsLabel('Last time: ₹62 per sq ft, $date'), findsOneWidget);
       expect(find.text('Ramesh quotes ₹62 per sq ft.'), findsOneWidget);
       await tester.tap(find.byKey(const Key('overlaySeeCall')));
       expect(seen, [quote()]);
