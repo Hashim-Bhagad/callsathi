@@ -531,6 +531,28 @@ void main() {
       ('3 तारीख को', <String>[]),
       ('3 मेहता जी', ['3']),
       ('2-3 boxes', ['2', '3']),
+      // Every part must come from the same date, and money is never a date.
+      ('on 2026-03-12', ['03', '12']),
+      ('on 2026-12-12', ['12']),
+      ('on 2025-12-03', ['2025', '12', '03']),
+      ('on 3 Jan', ['3']),
+      ('on 3 December 2025', ['3', '2025']),
+      ('on 3 Dec 2026', <String>[]),
+      ('on December 3, 2026', <String>[]),
+      ('on 3/12', <String>[]),
+      ('on 3/12/26', <String>[]),
+      ('on 12/3', ['12', '3']),
+      ('on 3 Dec 3 boxes', ['3']),
+      ('₹3 Dec', ['₹3']),
+      ('for ₹2,026', ['₹2,026']),
+      ('3 जनवरी को', ['3']),
+      ('₹3 दिसंबर में', ['₹3']),
+      ('3 ஜனவரியில்', ['3']),
+      ('3 டிசம்பர் 2026', <String>[]),
+      ('3 decorative tiles', ['3']),
+      ('paid the money, 3 times', ['3']),
+      ('Thursday, the 3 of them', <String>[]),
+      ('on 3 Sept', ['3']),
     ]) {
       test('dates in any language: "$text"', () async {
         searchThen('$text [[p:${h.demo.pTileQuote}]].');
