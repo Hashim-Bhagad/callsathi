@@ -154,8 +154,7 @@ int clearSampleMemory(MemoryStore store, {VectorIndex? vectors}) {
         r['file_path'] as String,
     };
     for (final r in m.db.select(sampleCalls)) {
-      final id = r['id'] as int;
-      m.db.execute('DELETE FROM meta WHERE key IN (?, ?)', [ProofClipRepository.clipPinKey(id), userSpeakersKey(id)]);
+      deleteCallMeta(m, r['id'] as int);
     }
     m.db.execute(
       "UPDATE job SET state = 'cancelled', lease_until = NULL, claim_token = NULL WHERE state IN ('queued','running') AND ("

@@ -131,8 +131,11 @@ extension _Live on CallBrain {
     final base=expected!=null && at<expected && at>=expected-CallBrain.pcmEarlyMs ? expected : at;
     live.nextPcm=base+(pcm.length/32).round();
     try {
-      live.sink?.add(pcm);
-      if(live.sink!=null) live.bytes+=pcm.length;
+      if(live.sink case final sink?) {
+        sink.add(pcm);
+        if(caller!=null) live.sides.add(live.bytes~/32,pcm,caller);
+        live.bytes+=pcm.length;
+      }
     } catch (_) {
       _discard(live);
     }

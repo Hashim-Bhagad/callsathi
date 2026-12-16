@@ -113,7 +113,8 @@ extension _AfterCall on CallBrain {
         modelId:scored ? trust.voiceHistory.last.score.modelId : null);
     var committed=false;
     try {
-      committed=live.store.finish(live.ref,record,talk,path,ambiguous:ambiguous,audioDeclined:live.audioDeclined);
+      committed=live.store.finish(live.ref,record,talk,path,sides:live.sides,ambiguous:ambiguous,
+          audioDeclined:live.audioDeclined);
       if(committed && !_disposed) {
         if(path!=null) _queuedCaptures.add(path);
         _ended.add(result);
