@@ -15,6 +15,7 @@ import 'package:callsathi/router/router.dart';
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
 import 'package:callsathi_core/memory.dart' show endOfIstDayMs;
 import 'package:callsathi_core/testing.dart' show RecordingWidgetRefresher;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -311,6 +312,32 @@ void main() {
       expect(info, contains('android:minHeight="180dp"'));
       final kt = File('android/app/src/main/kotlin/com/callsathi/app/widget/PromisesWidgetProvider.kt').readAsStringSync();
       expect(kt, contains('listOf(counts) + visible'));
+    });
+
+    test('the call button fills in the number in the phone app and never calls by itself', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final saved = <String, Object?>{};
+      const channel = MethodChannel('home_widget');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final args = call.arguments as Map;
+        if (call.method == 'saveWidgetData') saved[args['id'] as String] = args['data'];
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final kt = File('android/app/src/main/kotlin/com/callsathi/app/widget/PromisesWidgetProvider.kt').readAsStringSync();
+      await HomeScreenWidgetRefresher().setCallBack((e164: '+919812345602', name: 'Ramesh'));
+      expect(saved.values, ['+919812345602', 'Ramesh']);
+      for (final key in saved.keys) {
+        expect(kt, contains('"$key"'), reason: 'the widget reads what the app saves');
+      }
+      await HomeScreenWidgetRefresher().setCallBack(null);
+      expect(saved.values, ['', '']);
+
+      expect(kt, contains('Intent.ACTION_DIAL'));
+      expect(kt, isNot(contains('ACTION_CALL')));
+      expect(File('android/app/src/main/AndroidManifest.xml').readAsStringSync(), isNot(contains('permission.CALL_PHONE')));
     });
   });
 

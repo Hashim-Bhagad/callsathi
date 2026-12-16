@@ -1,7 +1,9 @@
 package com.callsathi.app.widget
 
+import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Bundle
@@ -16,6 +18,8 @@ import es.antonborri.home_widget.HomeWidgetProvider
 /**
  * "You owe 3 · Owed to you 2" plus the next 3 Promises. The data is written by
  * the Dart WidgetRefresher (home_widget) as strings; a tap opens /promises.
+ * The call button opens the phone app with the number of the top line's
+ * person filled in. It never calls by itself.
  *
  * The midnight redraw (HomeWidgetScheduledUpdateReceiver) only re-reads these
  * strings: the counts are of open Promises and the lines carry their own
@@ -91,7 +95,34 @@ class PromisesWidgetProvider : HomeWidgetProvider() {
             Uri.parse("callsathi://app/promises"),
         )
         views.setOnClickPendingIntent(R.id.widget_root, launch)
+        drawCallButton(context, views, id, widgetData)
         appWidgetManager.updateAppWidget(id, views)
+    }
+
+    /** "Call Ramesh", for the person in the top line. Hidden without a number. */
+    private fun drawCallButton(context: Context, views: RemoteViews, id: Int, widgetData: SharedPreferences) {
+        val number = widgetData.getString(KEY_CALL_NUMBER, null).orEmpty()
+        views.setViewVisibility(R.id.widget_call, if (number.isEmpty()) View.GONE else View.VISIBLE)
+        if (number.isEmpty()) return
+        val name = widgetData.getString(KEY_CALL_NAME, null).orEmpty()
+        val label = if (name.isEmpty()) {
+            context.getString(R.string.widget_call_back)
+        } else {
+            context.getString(R.string.widget_call, name)
+        }
+        views.setTextViewText(R.id.widget_call_label, label)
+        views.setContentDescription(R.id.widget_call, context.getString(R.string.widget_call_opens_dialer, label))
+        val dial = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        views.setOnClickPendingIntent(
+            R.id.widget_call,
+            PendingIntent.getActivity(
+                context,
+                id,
+                dial,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            ),
+        )
     }
 
     /**
@@ -114,5 +145,7 @@ class PromisesWidgetProvider : HomeWidgetProvider() {
         const val KEY_OWED_TO_YOU = "cs_widget_owed_to_you"
         const val KEY_NEXT_PREFIX = "cs_widget_next_"
         const val KEY_LOADED = "cs_widget_loaded"
+        const val KEY_CALL_NUMBER = "cs_widget_call_number"
+        const val KEY_CALL_NAME = "cs_widget_call_name"
     }
 }
