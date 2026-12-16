@@ -551,7 +551,8 @@ void main() {
       ('3 டிசம்பர் 2026', <String>[]),
       ('3 decorative tiles', ['3']),
       ('paid the money, 3 times', ['3']),
-      ('Thursday, the 3 of them', <String>[]),
+      ('Thursday, the 3 of them', ['3']),
+      ('Thursday, 3 boxes', ['3']),
       ('on 3 Sept', ['3']),
       ('डिसेंबरमध्ये 3 बॉक्स', ['3']),
       ('on Dec. 3', <String>[]),
@@ -600,6 +601,30 @@ void main() {
       ('the 4th floor', <String>[]),
       ('4ஆம் தேதி', ['4ஆம்']),
       ('3ஆம் தேதி', <String>[]),
+      ('it was on the 3rd', <String>[]),
+      ('it was on the 4th', ['4th']),
+      ('Friday, the 4th', ['4th']),
+      ('on the 4th floor', <String>[]),
+      ('4वीं मंज़िल', <String>[]),
+      ('the 1,200th box', ['1,200th']),
+      // "may" the verb, a full stop before a count, and a new line.
+      ('20 may be late', <String>[]),
+      ('3 may be late', ['3']),
+      ('on 20 May', ['20']),
+      ('Dec. 3 boxes', ['3']),
+      ('in December\n3 boxes', ['3']),
+      // The month or year on the far side of the day word.
+      ('दिसंबर की 3 तारीख को', <String>[]),
+      ('जनवरी की 3 तारीख को', ['3']),
+      ('3 तारीख दिसंबर 2026 को', <String>[]),
+      ('3 तारीख दिसंबर 2025 को', ['3', '2025']),
+      // Ranges share their month.
+      ('3-5 Dec', ['5']),
+      ('from 3 to 5 January', ['3', '5']),
+      ('3 ko aayega', <String>[]),
+      ('4 ko aayega', ['4']),
+      ('20 ko diya', <String>[]),
+      ('on 1/2', ['1', '2']),
       // Digits as Hindi, Marathi and Tamil write them.
       ('३ दिसंबर को २० बॉक्स, ₹१२,०००', <String>[]),
       ('४ दिसंबर को ₹१५,०००', ['४', '₹१५,०००']),
@@ -632,6 +657,30 @@ void main() {
       searchThen('He comes on 2026-12-09, not on 9 Jan [[p:${h.demo.pTileQuote}]].');
       expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, ['9']);
     });
+
+    // What the call itself says, on 3 Dec 2026. A day without its month is the nearest one.
+    for (final (said, answer, unverified) in [
+      ('25 tarikh ko aana', 'on 25 December 2026', <String>[]),
+      ('25 tarikh ko aana', 'on 25 March', ['25']),
+      ('31 tarikh ko', 'on 31 December, not 31 November', ['31']),
+      ('25 ko aaunga', 'on 25 December for 25 boxes', <String>[]),
+      ('25 box bhejna', 'on 25 December', ['25']),
+      ('5 January ko', 'on 5 January 2027', <String>[]),
+      ('5 January ko', 'on 5 January 2026 for 5 boxes', ['5']),
+      ('10/12 ko milte hain', 'on 10 December', <String>[]),
+      ('3/4 inch ka pipe', 'a 3/4 inch pipe, on 3 April', ['3']),
+      ('Dec 5 to 8 chhutti hai', 'from 5 to 8 December', <String>[]),
+      ('I will come on the 15th', 'on 15 December', <String>[]),
+      ('मैं १५ तारीख को आऊँगा', 'on 15 December', <String>[]),
+      ('15 din mein ho jayega', 'in 15 days, by 15 December', ['15']),
+    ]) {
+      test('the call says "$said", the answer "$answer"', () async {
+        h.mdb.db.execute("UPDATE passage SET text_original = text_original || ? WHERE id = ?",
+            ['\n$said.', h.demo.pTileQuote]);
+        searchThen('$answer [[p:${h.demo.pTileQuote}]].');
+        expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, unverified);
+      });
+    }
 
     test('a stored date that does not exist backs nothing', () async {
       h.mdb.db.execute("UPDATE entity SET value_date = '2026-02-31' WHERE passage_id = ?", [h.demo.pTileQuote]);
