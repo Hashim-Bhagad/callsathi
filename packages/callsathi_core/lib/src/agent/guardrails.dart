@@ -322,7 +322,7 @@ class AnswerGuard {
       for (final m in _numberPattern.allMatches(text)) {
         final ok = m.group(1) != null
             ? verifiedTimes.contains(m.group(1)!.padLeft(5, '0'))
-            : scope.verifies(_valueOf(m), date: _dateClaim(text, m));
+            : scope.verifies(_valueOf(m), date: () => _dateClaim(text, m));
         if (ok) continue;
         if (m.start > pos) parts.add(TextPart(text.substring(pos, m.start)));
         parts.add(UnverifiedNumberPart(m.group(0)!));
@@ -467,12 +467,17 @@ class AnswerGuard {
     return out;
   }
 
-  // An answer comes back in the language of the question. English names match
-  // in full and in their short forms only: "12 decorative tiles" is no date.
-  static const _monthsEn = [
-    'jan(?:uary)?', 'feb(?:ruary)?', 'mar(?:ch)?', 'apr(?:il)?', 'may', 'june?', 'july?', 'aug(?:ust)?', //
-    'sept?(?:ember)?', 'oct(?:ober)?', 'nov(?:ember)?', 'dec(?:ember)?',
+  // An answer comes back in the language of the question. Months and weekdays
+  // are looked up word by word: one pattern with all of them is slow to build,
+  // and this runs on the UI isolate.
+  static const _fullMonths = [
+    'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', //
+    'december',
   ];
+  static final _monthsEn = {
+    for (final (i, m) in _fullMonths.indexed) ...{m: i + 1, m.substring(0, 3): i + 1},
+    'sept': 9,
+  };
   static const _monthsIndic = {
     // Hindi. "फ़" and "फ़" are two spellings of one letter.
     'जनवरी': 1, 'फरवरी': 2, 'फ़रवरी': 2, 'फ़रवरी': 2, 'मार्च': 3, 'अप्रैल': 4, 'मई': 5, 'जून': 6, //
@@ -485,76 +490,82 @@ class AnswerGuard {
     'ஜனவரி': 1, 'பிப்ரவரி': 2, 'மார்ச்': 3, 'ஏப்ரல்': 4, 'மே': 5, 'ஜூன்': 6, 'ஜூலை': 7, 'ஆகஸ்ட்': 8, //
     'செப்டம்பர்': 9, 'அக்டோபர்': 10, 'நவம்பர்': 11, 'டிசம்பர்': 12,
   };
-  static const _weekday =
-      r'(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?'
-      r'|(?:सोम|मंगल|मंगळ|बुध|गुरु|गुरू|शुक्र|शनि|रवि)वार'
-      r'|திங்கள்|செவ்வாய்|புதன்|வியாழன்|வெள்ளி|சனி|ஞாயிறு)';
+  static const _weekdays = {
+    'mon', 'monday', 'tue', 'tues', 'tuesday', 'wed', 'wednesday', 'thu', 'thur', 'thurs', 'thursday', //
+    'fri', 'friday', 'sat', 'saturday', 'sun', 'sunday',
+    'सोमवार', 'मंगलवार', 'मंगळवार', 'बुधवार', 'गुरुवार', 'गुरूवार', 'शुक्रवार', 'शनिवार', 'रविवार',
+    'திங்கள்', 'செவ்வாய்', 'புதன்', 'வியாழன்', 'வெள்ளி', 'சனி', 'ஞாயிறு',
+  };
   // "5 tarikh", "5 तारीख", "5-ஆம் தேதி": the 5th of a month.
-  static const _dayWord = r'(?:tarikh|tareekh|तारीख|तारख|-?\s*(?:ஆம்|ம்)?\s*தேதி)';
-  static const _end = r'(?![\p{L}\p{M}])';
+  static const _dayWords = ['tarikh', 'tareekh', 'तारीख', 'तारख', 'தேதி'];
 
-  /// Month names. Marathi and Tamil add endings ("14 डिसेंबरला",
-  /// "14 டிசம்பரில்"); in Tamil the ending replaces the last sign. "मे" and
-  /// "மே" must stand alone, because they start other words ("7 मेहता").
-  static final _month = [
-    '(?:${_monthsEn.join('|')})$_end',
-    for (final m in _monthsIndic.keys) m.length < 3 ? '$m$_end' : '${_stem(m)}[\\p{L}\\p{M}]*',
-  ].join('|');
-  static String _stem(String month) => month.replaceFirst(RegExp('்\$'), '');
-
-  static int _monthNumber(String name) {
-    final en = _monthsEn.indexWhere((m) => name.toLowerCase().startsWith(m.substring(0, 3)));
-    return en >= 0 ? en + 1 : _monthsIndic.entries.firstWhere((e) => name.startsWith(_stem(e.key))).value;
+  /// The month [word] names. Marathi and Tamil add endings ("14 डिसेंबरला",
+  /// "14 டிசம்பரில்"), and in Tamil the ending replaces the last sign; [endings]
+  /// allows them. "मे" and "மே" never take one, because they start other words
+  /// ("7 मेहता").
+  static int? _monthOf(String word, {required bool endings}) {
+    final exact = _monthsEn[word] ?? _monthsIndic[word];
+    if (exact != null || !endings) return exact;
+    for (final MapEntry(key: name, value: month) in _monthsIndic.entries) {
+      if (name.length < 3) continue;
+      final stem = name.endsWith('்') ? name.substring(0, name.length - 1) : name;
+      if (word.startsWith(stem)) return month;
+    }
+    return null;
   }
 
-  // "9 Dec", "9th of December", "9 Dec 2026", "9 tarikh": right after the day.
-  static final _monthAfter = RegExp(
-    '(?:st|nd|rd|th)?\\s*(?:of\\s+)?(?:($_month)(?:,?\\s+(\\d{4})(?![\\d,.]))?|$_dayWord)',
-    caseSensitive: false,
-    unicode: true,
-  );
-  // "Dec 9", "Friday, the 9": right before the day. In "3 Dec 9 boxes" the
-  // month belongs to the 3.
-  static final _monthBefore = RegExp(
-    '(?<![\\p{L}\\p{M}])(?:(?<!\\d\\s*)($_month)\\.?|$_weekday,?(?:\\s+the)?)\\s*\$',
-    caseSensitive: false,
+  // "9 Dec", "9 of December", "9-ஆம் தேதி": the word right after the number.
+  static final _wordAfter = RegExp(r'\s*-?\s*(?:of\s+|ஆம்\s+)?([\p{L}\p{M}]+)', unicode: true);
+  // "Dec 9", "Dec. 9", "Friday, the 9": the word right before. In "3 Dec 9
+  // boxes" the month belongs to the 3.
+  static final _wordBefore = RegExp(
+    r'(\d\s*)?(?<![\p{L}\p{M}])([\p{L}\p{M}]+)[.,]?(?:\s+the)?\s*$',
     unicode: true,
   );
   static final _yearAfter = RegExp(r',?\s+(\d{4})(?![\d,.])');
   // "2026-12-14", as the tools give dates to the model, and "14/12/2026".
   static final _isoDate = RegExp(r'(?<![\d-])(\d{4})-(\d{2})-(\d{2})(?![\d-])');
   static final _slashDate = RegExp(r'(?<![\d/])(\d{1,2})/(\d{1,2})(?:/(\d{4}|\d{2}))?(?![\d/])');
+  static final _plainNumber = RegExp(r'^\d{1,4}$');
 
   /// The date that number [m] is written as a part of, or null when it is not
   /// part of a date. Parts the text does not give are null, so "9 tarikh" asks
   /// for any 9th and "9 Dec" for a 9 December. The month or weekday must touch
   /// the number, so "on 3 Dec for 3 boxes" does not lend the date to the boxes.
   static _Date? _dateClaim(String text, RegExpMatch m) {
-    final v = _valueOf(m);
     // Money and grouped or decimal numbers ("₹3", "2,026") are never a date.
-    if (v == null || !RegExp(r'^\d{1,4}$').hasMatch(m.group(0)!)) return null;
-    final n = v.toInt();
-    for (final d in _isoDate.allMatches(text)) {
-      if (m.start < d.start || m.end > d.end) continue;
-      final y = int.parse(d[1]!), mo = int.parse(d[2]!);
-      return switch (m.start - d.start) { 0 => (y, null, null), 5 => (y, mo, null), _ => (y, mo, n) };
-    }
-    for (final d in _slashDate.allMatches(text)) {
-      if (m.start < d.start || m.end > d.end) continue;
-      final y = d[3] == null ? null : int.parse(d[3]!) + (d[3]!.length == 2 ? 2000 : 0);
-      final mo = int.parse(d[2]!);
-      if (m.start == d.start) return (y, mo, n);
-      return m.start == d.start + d[1]!.length + 1 ? (y, mo, null) : (y, null, null);
+    if (!_plainNumber.hasMatch(m.group(0)!)) return null;
+    final n = int.parse(m.group(0)!);
+    // The number starts at most 8 letters into its own date.
+    for (var start = m.start; start >= 0 && start >= m.start - 8; start--) {
+      final iso = _isoDate.matchAsPrefix(text, start);
+      if (iso != null && m.end <= iso.end) {
+        final y = int.parse(iso[1]!), mo = int.parse(iso[2]!);
+        return switch (m.start - start) { 0 => (y, null, null), 5 => (y, mo, null), _ => (y, mo, n) };
+      }
+      final slash = _slashDate.matchAsPrefix(text, start);
+      if (slash != null && m.end <= slash.end) {
+        final y = slash[3] == null ? null : int.parse(slash[3]!) + (slash[3]!.length == 2 ? 2000 : 0);
+        final mo = int.parse(slash[2]!);
+        if (m.start == start) return (y, mo, n);
+        return m.start == start + slash[1]!.length + 1 ? (y, mo, null) : (y, null, null);
+      }
     }
     if (n >= 1900 && n <= 2100) return (n, null, null);
-    final after = _monthAfter.matchAsPrefix(text, m.end);
+    int? yearAt(int end) => int.tryParse(_yearAfter.matchAsPrefix(text, end)?[1] ?? '');
+    final after = _wordAfter.matchAsPrefix(text, m.end);
     if (after != null) {
-      return (after[2] == null ? null : int.parse(after[2]!), after[1] == null ? null : _monthNumber(after[1]!), n);
+      final word = after[1]!.toLowerCase();
+      final month = _monthOf(word, endings: true);
+      if (month != null) return (yearAt(after.end), month, n);
+      if (_dayWords.any(word.startsWith)) return (null, null, n);
     }
-    final before = _monthBefore.firstMatch(text.substring((m.start - 24).clamp(0, text.length), m.start));
-    if (before == null) return null;
-    final year = before[1] == null ? null : _yearAfter.matchAsPrefix(text, m.end)?[1];
-    return (year == null ? null : int.parse(year), before[1] == null ? null : _monthNumber(before[1]!), n);
+    final before = _wordBefore.firstMatch(text.substring((m.start - 24).clamp(0, text.length), m.start));
+    if (before == null || before[1] != null) return null;
+    final word = before[2]!.toLowerCase();
+    final month = _monthOf(word, endings: false);
+    if (month != null) return (yearAt(m.end), month, n);
+    return _weekdays.contains(word) ? (null, null, n) : null;
   }
 }
 
@@ -577,10 +588,11 @@ class _NumberPool {
 
   /// [date] needs one source date that has all of its parts: the day of one
   /// date and the month of another do not add up to a third.
-  bool verifies(double? v, {_Date? date}) {
+  bool verifies(double? v, {required _Date? Function() date}) {
     if (v == null || numbers.any((x) => (x - v).abs() < 1e-6)) return true;
-    if (date == null) return false;
-    final (y, m, d) = date;
+    final claim = date();
+    if (claim == null) return false;
+    final (y, m, d) = claim;
     return dates.any((s) => (y == null || y == s.$1) && (m == null || m == s.$2) && (d == null || d == s.$3));
   }
 }

@@ -553,12 +553,25 @@ void main() {
       ('paid the money, 3 times', ['3']),
       ('Thursday, the 3 of them', <String>[]),
       ('on 3 Sept', ['3']),
+      ('डिसेंबरमध्ये 3 बॉक्स', ['3']),
+      ('on Dec. 3', <String>[]),
+      ('AUGUST 3', ['3']),
+      ('3 DECEMBER', <String>[]),
+      ('12/3/2026 and 3/12/2026', ['12', '3']),
     ]) {
       test('dates in any language: "$text"', () async {
         searchThen('$text [[p:${h.demo.pTileQuote}]].');
         expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, unverified);
       });
     }
+
+    test('a long answer full of numbers is checked in time that grows with its length', () async {
+      searchThen('${'7 ' * 20000}[[p:${h.demo.pTileQuote}]].');
+      final sw = Stopwatch()..start();
+      expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, hasLength(20000));
+      // Half this length took 9 s when each number searched the whole text again.
+      expect(sw.elapsed, lessThan(const Duration(seconds: 3)));
+    });
 
     test('an amount stored in paise backs the rupee figure, not the raw paise number', () async {
       h.mdb.db.execute("UPDATE entity SET value_num = 1200000, unit = 'paise' WHERE passage_id = ? AND kind = 'amount'",
