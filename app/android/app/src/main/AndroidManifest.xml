@@ -70,6 +70,22 @@
             android:authorities="${applicationId}.onnxruntime_telemetry_initializer"
             tools:node="remove" />
 
+        <!-- Call audio with the speaker off. Shizuku hands its binder to the
+             first provider, tools/call_audio/start.sh to the second. Both ask
+             for a permission that adb's shell holds and apps cannot get. -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+        <provider
+            android:name=".callaudio.CallAudioProvider"
+            android:authorities="${applicationId}.callaudio"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -213,6 +229,8 @@
             <action android:name="android.intent.action.DIAL" />
             <data android:scheme="tel" />
         </intent>
+        <!-- Shizuku: is it installed, and open it (callaudio/CallAudioShizuku.kt). -->
+        <package android:name="moe.shizuku.privileged.api" />
         <package android:name="com.whatsapp" />
         <package android:name="com.whatsapp.w4b" />
         <!-- add_2_calendar -->

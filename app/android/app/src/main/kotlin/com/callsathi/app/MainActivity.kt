@@ -10,6 +10,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsAnimation
 import com.callsathi.app.a11y.AccessibilityBridge
 import com.callsathi.app.audio.AudioClipper
+import com.callsathi.app.callaudio.CallAudioBridge
 import com.callsathi.app.calllog.CallLogReader
 import com.callsathi.app.screening.ScreeningBridge
 import com.callsathi.app.voiceguard.VoiceGuardNpu
@@ -89,6 +90,7 @@ class MainActivity : FlutterActivity() {
         AudioClipper.attach(messenger)
         CallLogReader.attach(this, messenger)
         AccessibilityBridge.attach(this, messenger)
+        CallAudioBridge.attach(this, messenger)
         // The model check and the Debug screen run in this engine.
         VoiceGuardNpu.attach(this, messenger)
         MethodChannel(messenger, ScreeningBridge.METHODS_CHANNEL).setMethodCallHandler { call, result ->
@@ -151,6 +153,7 @@ class MainActivity : FlutterActivity() {
         ScreeningBridge.detach(flutterEngine.dartExecutor.binaryMessenger)
         CallLogReader.detach(flutterEngine.dartExecutor.binaryMessenger)
         AccessibilityBridge.detach(flutterEngine.dartExecutor.binaryMessenger)
+        CallAudioBridge.detach(flutterEngine.dartExecutor.binaryMessenger)
         VoiceGuardNpu.detach(flutterEngine.dartExecutor.binaryMessenger)
         super.cleanUpFlutterEngine(flutterEngine)
     }

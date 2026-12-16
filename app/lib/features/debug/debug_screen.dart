@@ -10,6 +10,7 @@ import '../../data/memory_repo.dart';
 import '../../data/models.dart';
 import '../../data/providers.dart';
 import '../../guard/guard_service.dart' show GuardService;
+import '../../guard/call_audio.dart' show CallAudio;
 import '../../guard/mic_capture.dart' show MicInput;
 import '../../platform/accessibility_channel.dart';
 import '../../platform/adapters/npu_voiceguard_engine.dart';
@@ -136,6 +137,7 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
   Widget build(BuildContext context) {
     final prefs = ref.watch(sharedPrefsProvider);
     final mic = MicInput.selected(prefs);
+    final callAudio = prefs.getBool(CallAudio.prefKey) == true;
     final activeMic = ref.watch(_activeMicProvider).value;
     final useAccessibility = OverlayPath.selected(prefs) == OverlayPath.accessibility;
     final activeOverlay = ref.watch(_activeOverlayProvider).value;
@@ -171,7 +173,10 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
               key: const Key('nativeMicSwitch'),
               contentPadding: EdgeInsets.zero,
               title: const Text('Use Android AudioRecord'),
-              subtitle: Text('Active mic: ${activeMic ?? 'off'}\nNext call: ${mic.label}'),
+              subtitle: Text(
+                'Active mic: ${activeMic ?? 'off'}\n'
+                "Next call: ${callAudio ? 'call audio if ready, else ' : ''}${mic.label}",
+              ),
               value: mic == MicInput.native,
               onChanged: (enabled) async {
                 await prefs.setBool(MicInput.prefKey, enabled);
@@ -180,6 +185,23 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
               },
             ),
           ),
+          if (callAudio) ...[
+            const SizedBox(height: 12),
+            SectionCard(
+              child: SwitchListTile(
+                key: const Key('callAudioSwapSwitch'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Swap the two sides'),
+                subtitle: const Text('Call audio: the Other party is on the left unless this is on.'),
+                value: prefs.getBool(CallAudio.swapPrefKey) == true,
+                onChanged: (enabled) async {
+                  await prefs.setBool(CallAudio.swapPrefKey, enabled);
+                  GuardService.settingsChanged();
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           SectionCard(
             child: SwitchListTile(

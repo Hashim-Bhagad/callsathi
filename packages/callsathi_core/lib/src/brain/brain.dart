@@ -443,7 +443,8 @@ final class CallBrain {
     }
     if(a==null || !_active(a)) return;
     final live=a.live!, trust=live.trust!;
-    if(command is StartLiveCheck && command.token==token && a.speaker && trust.liveness?.status!=LivenessStatus.pending) {
+    if(command is StartLiveCheck && command.token==token && a.speaker && !live.captureFailed &&
+        trust.liveness?.status!=LivenessStatus.pending) {
       live.challengeId++;
       trust.startLiveness(manual:!live.connected);
     } else if(command is SubmitManualLiveness && command.token==token &&
@@ -519,8 +520,14 @@ final class CallBrain {
     return off==null || elapsed==null ? null : off-elapsed;
   }
 
-  void onPcm(Uint8List pcm16le,{required String token,required int audioEpoch,required int capturedAtMs}) =>
-      _dispatch(()=>_pcm(pcm16le,token,audioEpoch,capturedAtMs));
+  /// [caller] is the Other party's voice alone, when the phone gives it: the
+  /// Trust check then judges only them. The file and live text get [pcm16le].
+  void onPcm(Uint8List pcm16le,{required String token,required int audioEpoch,required int capturedAtMs,
+      Uint8List? caller}) => _dispatch(()=>_pcm(pcm16le,token,audioEpoch,capturedAtMs,caller));
+  /// The sound ended during the call and nothing can replace it. [declined]:
+  /// the User turned call audio off, so the part heard so far goes too.
+  void onCaptureLost({required String token,required int audioEpoch,bool declined=false}) =>
+      _dispatch(()=>_captureLost(token,audioEpoch,declined));
   void onSms(SmsSignal signal,{bool replay=false})=>_dispatch(()=>_sms(signal,replay));
   Future<void> reconcileCallLog()=>_reconcile();
   Future<void> drainDueJobs()=>_draining??=_drain().whenComplete(()=>_draining=null);

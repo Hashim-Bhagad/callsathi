@@ -16,6 +16,7 @@ import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../memory/ask_controller.dart' show askControllerProvider;
 import '../onboarding/onboarding_screen.dart';
+import 'call_audio_tile.dart';
 import 'permissions_list.dart';
 
 final protectionRunningProvider = StreamProvider<bool>((ref) => ref.watch(platformApiProvider).protectionRunning);
@@ -265,6 +266,7 @@ class SettingsScreen extends ConsumerWidget {
             ),
           ]),
           section('During calls', [
+            const CallAudioTile(),
             SwitchListTile(
               key: const Key('pitchModeSwitch'),
               value: profile.pitchMode,
