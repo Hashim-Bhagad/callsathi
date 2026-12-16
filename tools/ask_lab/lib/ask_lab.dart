@@ -1,5 +1,5 @@
 /// The real Ask agent over the made-up Sample calls, with each answer as
-/// JSON that a test can check.
+/// JSON that a test can check. The after-call digest is in `digest_lab.dart`.
 library;
 
 import 'dart:io' show Platform;
@@ -9,10 +9,14 @@ import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/testing.dart';
 
 export 'cached_embeddings.dart';
+export 'digest_lab.dart';
 
 /// The lab's "now": 16 Dec 2026, 18:00 in India. The Sample calls are dated
 /// back from it, so a question about "Friday" has one right answer.
 final int labNowMs = DateTime.utc(2026, 12, 16, 12, 30).millisecondsSinceEpoch;
+
+/// Which code answered, so two result files cannot be mixed up.
+final String labBuild = Platform.environment['ASK_LAB_BUILD'] ?? 'not recorded';
 
 class AskLab {
   AskLab._(this._db, this._index, this._embeddings, this._llm, this._people, this._sourceKeys, this._model);
@@ -64,7 +68,7 @@ class AskLab {
       throw ArgumentError.value(person, 'person', 'use one of ${people.join(', ')}');
     }
     // One service per question, so the token count belongs to this question.
-    final llm = _MeteredLlm(_llm);
+    final llm = MeteredLlm(_llm);
     final service = AskService(
       db: _db,
       index: _index,
@@ -88,8 +92,7 @@ class AskLab {
       'steps': [for (final s in a.steps) s.toJson()],
       'ms': sw.elapsedMilliseconds,
       'model': FireworksModels.short(_model),
-      // Which code answered, so two result files cannot be mixed up.
-      'build': Platform.environment['ASK_LAB_BUILD'] ?? 'not recorded',
+      'build': labBuild,
       'usage': llm.usage,
     };
   }
@@ -119,11 +122,11 @@ class AskLab {
   }
 }
 
-/// Adds up the tokens of one question's model calls. `calls` counts every
+/// Adds up the tokens of the model calls behind one answer. `calls` counts every
 /// call; a call that times out reports no tokens, so compare token totals only
 /// between runs with about the same number of timeouts.
-class _MeteredLlm implements LlmClient {
-  _MeteredLlm(this._inner);
+class MeteredLlm implements LlmClient {
+  MeteredLlm(this._inner);
   final LlmClient _inner;
   final usage = <String, int>{'calls': 0, 'prompt': 0, 'completion': 0, 'total': 0};
 

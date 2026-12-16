@@ -69,6 +69,7 @@ jobs:
               - 'tools/ask_lab/lib/**'
               - 'tools/ask_lab/bin/**'
               - 'tools/ask_lab/test/**'
+              - 'tools/ask_lab/evals/**'
               - 'packages/callsathi_core/**'
             core:
               - 'packages/callsathi_core/**'
@@ -125,6 +126,9 @@ jobs:
       - run: dart pub get
       - run: dart analyze --fatal-infos
       - run: dart test
+      # Only the YAML reader: promptfoo itself is 750 MB and is not needed here.
+      - run: npm install --silent --prefix "$RUNNER_TEMP/yaml" js-yaml@5.5.0
+      - run: NODE_PATH="$RUNNER_TEMP/yaml/node_modules" node --test evals/digest_checks.test.cjs
 
   core:
     name: Core (Dart)
