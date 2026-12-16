@@ -515,7 +515,7 @@ Bottom navigation: **Calls · Memory · Promises**. Settings is a gear icon.
 
 Limits: 2 hours per file. Diarization is labelled beta. Settle the two marked steps with a Node script on Dec 15.
 
-**Fireworks request details** (OpenAI-compatible; client `openai_dart`, or `langchain_openai` used only as the HTTP client).
+**Fireworks request details** (OpenAI-compatible; client `openai_dart`; Genkit Dart runs the Ask agent's loop through the `LlmClient` port, see ADR-0009).
 - **Structured output** (digest, live check): `response_format: {type: "json_schema", json_schema: {name, schema}}` **[verify support on the chosen models]**.
 - **Tool calling** (agent): `tools: [{type: "function", function: {name, description, parameters}}]`, `tool_choice: "auto"`; results go back as `role: "tool"` messages with the `tool_call_id`.
 - **Reasoning:** keep it off or low for latency (`reasoning_effort` where the model supports it) **[verify per model]**.
