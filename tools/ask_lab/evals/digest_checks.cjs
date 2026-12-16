@@ -1,7 +1,7 @@
 // Fixed checks for the after-call digest (no AI judge). Each call's `expect`
 // block (see calls.yaml) says what must hold. Every failure gives its reason.
 
-const MAX_MS = 90000; // DigestRunner's per-attempt timeout
+const MAX_MS = 90000; // DigestRunner's timeout for one attempt; a retry gets its own
 const FIRM_CONFIDENCE = 0.6; // matches CallDetail.firmPromises
 const INDIC = /[\u0900-\u097F\u0B80-\u0BFF]/; // Devanagari and Tamil
 const EM_DASH = /—/;
@@ -23,7 +23,7 @@ module.exports = (output, context) => {
       ? `expected "indexed", got "${r.ingestState}"${errs}`
       : `reply text is "[rejected]"${errs}`;
     check('ingest', why);
-    check('time', timeProblem(r.ms));
+    check('time', timeProblem(r.ms, r.attempts));
     return finish(results, { promise_tp: 0, promise_fp: 0, promise_fn: wantPromises.length, possible_promises: 0 });
   }
   check('ingest', null);
@@ -42,7 +42,7 @@ module.exports = (output, context) => {
   } else {
     check('recap', null);
   }
-  check('time', timeProblem(r.ms));
+  check('time', timeProblem(r.ms, r.attempts));
 
   // Speakers & person
   if (expect.speakers_known !== undefined) {
@@ -145,9 +145,10 @@ function finish(results, namedScores) {
   };
 }
 
-function timeProblem(ms) {
+function timeProblem(ms, attempts) {
   if (!Number.isFinite(ms)) return 'no "ms" in the reply';
-  return ms < MAX_MS ? null : `${ms} ms, the limit is ${MAX_MS}`;
+  const limit = MAX_MS * (attempts ?? 1);
+  return ms < limit ? null : `${ms} ms, the limit is ${limit}`;
 }
 
 function isFirm(p) {
