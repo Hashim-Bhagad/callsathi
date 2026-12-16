@@ -33,7 +33,7 @@ This is an emergency backup. Tried on made-up calls on Dec 16, 2026:
 |---|---|
 | Ask | 3 of 3 questions answered with the right Call, in about 4 s |
 | Live scam check | 2 scam calls caught, 1 normal call left alone; 2 of the 3 answers came within the app's 4 s |
-| After-call summary | 3 of 9 calls passed every check, against more than 9 in 10 on DeepSeek. It misses Promises and can get a weekday's date wrong |
+| After-call summary | 3 of 9 calls passed every check, against more than 9 in 10 on DeepSeek. It misses Promises, gets some weekday dates wrong, and once read ₹3,500 as ₹1,500 |
 
 - A summary uses roughly 200 Neurons, so expect about 50 a day. After that the app gets a 503 and tries again later.
 - Embeddings have no backup: vectors from another model would not match the stored ones. New Calls are not searchable by meaning until Fireworks is back.
