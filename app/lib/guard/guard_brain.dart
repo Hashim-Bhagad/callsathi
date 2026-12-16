@@ -105,6 +105,9 @@ class GuardBrain implements CaptureControl {
   GuardSettings _settings;
   StreamSubscription<PcmFrame>? _frames;
   bool _outgoing = false;
+
+  /// The brain was told the speaker is on because call audio was ready.
+  bool _speakerClaimed = false;
   (String, int)? _capture;
   bool _disposed = false;
   Future<void> _settingsRead = Future.value();
@@ -149,11 +152,13 @@ class GuardBrain implements CaptureControl {
     switch (event.kind) {
       case CallEventKind.detected:
         _outgoing = event.direction == CallDirection.outgoing;
+        _speakerClaimed = false;
         if (pcm case GuardPcmSource source) unawaited(source.checkCallAudio());
       case CallEventKind.offHook:
         // Call audio hears both voices, so the live view must not open on
         // "Turn on the speaker". [start] corrects this if the mic is used.
         if (pcm case GuardPcmSource(callAudioReady: true) when _settings.recordingAllowed) {
+          _speakerClaimed = true;
           _brain.onCallEvent(CallEvent.speaker(on: true, tsMs: event.tsMs));
         }
       default:
@@ -178,7 +183,10 @@ class GuardBrain implements CaptureControl {
     // requesting the hardware in case the app just erased this Person.
     _brain.onCommand(const PrivacyChanged());
     if (!current()) return;
-    if (!_settings.recordingAllowed) throw const CaptureDeclined();
+    if (!_settings.recordingAllowed) {
+      _unclaimSpeaker(_clock.nowMs());
+      throw const CaptureDeclined();
+    }
     try {
       // Do not publish the capture until the recorder finishes opening.
       // A revocation during start must stop it *after* it actually opens.
@@ -189,7 +197,7 @@ class GuardBrain implements CaptureControl {
               silence: _silenceLimit,
               onMic: () {
                 if (_capture != id || !current()) return;
-                log.log('Guard', LogLevel.warn, 'Call audio failed, using the mic');
+                log.log('Guard', LogLevel.warn, 'Call audio stopped, using the mic');
                 watchSpeaker();
                 _reportMic();
               },
@@ -212,8 +220,13 @@ class GuardBrain implements CaptureControl {
         }
       }
 
-      watchSpeaker = () => speaker.start(setSpeaker);
+      watchSpeaker = () {
+        // Until the first reading says otherwise.
+        _unclaimSpeaker(stamp());
+        speaker.start(setSpeaker);
+      };
       if (source is GuardPcmSource && source.usesCallAudio) {
+        _speakerClaimed = true;
         setSpeaker(true);
       } else {
         watchSpeaker();
@@ -224,8 +237,12 @@ class GuardBrain implements CaptureControl {
           if (!current() || _capture != id || !_settings.recordingAllowed) return;
           _brain.onPcm(frame.mix, caller: frame.caller, token: token, audioEpoch: audioEpoch, capturedAtMs: at);
         },
-        onError: (Object _) {
+        onError: (Object e) {
           log.log('Guard', LogLevel.warn, 'Microphone stream failed');
+          if (e is CaptureLost && _capture == id) {
+            _brain.onCaptureLost(token: token, audioEpoch: audioEpoch);
+            unawaited(stop(token: token, audioEpoch: audioEpoch));
+          }
         },
         onDone: () {
           if (_capture == id) {
@@ -236,10 +253,17 @@ class GuardBrain implements CaptureControl {
       );
       _reportMic();
     } catch (_) {
+      _unclaimSpeaker(_clock.nowMs());
       _capture = id;
       await stop(token: token, audioEpoch: audioEpoch);
       rethrow;
     }
+  }
+
+  void _unclaimSpeaker(int tsMs) {
+    if (!_speakerClaimed) return;
+    _speakerClaimed = false;
+    _brain.onCallEvent(CallEvent.speaker(on: false, tsMs: tsMs));
   }
 
   @override
@@ -289,6 +313,7 @@ class GuardBrain implements CaptureControl {
     if (_disposed) return;
     _settings = next;
     _brain.onCommand(SettingsChanged(next.brain));
+    if (pcm case GuardPcmSource(callAudioOn: false) && final source) source.dropCallAudio();
     final id = _capture;
     if (!next.recordingAllowed && id != null) {
       await stop(token: id.$1, audioEpoch: id.$2);

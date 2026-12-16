@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
@@ -44,6 +45,20 @@ abstract final class CallAudio {
     }
   }
 
+  /// Waits until the helper has let go of the call, so the mic can open. A
+  /// helper that does not answer must not cost the mic.
+  static Future<void> release() async {
+    try {
+      await _methods.invokeMethod<void>('stop').timeout(const Duration(seconds: 2));
+    } on TimeoutException {
+      // The helper hangs.
+    } on PlatformException {
+      // Nothing was open.
+    } on MissingPluginException {
+      // Not on Android.
+    }
+  }
+
   /// Opens the next step: the Play Store page, Shizuku, or its question.
   /// Returns at once; read [status] again when the app comes back.
   static Future<void> requestAccess() async {
@@ -57,6 +72,11 @@ abstract final class CallAudio {
   }
 }
 
+/// Call audio failed and the mic did not open either.
+class CaptureLost implements Exception {
+  const CaptureLost();
+}
+
 /// Turns the helper's stereo stream into [PcmFrame]s. Left is the Other party
 /// and right the User, unless [swapped].
 class CallAudioPcmSource {
@@ -68,6 +88,9 @@ class CallAudioPcmSource {
 
   /// True once either side had a sample that is not exactly zero.
   bool heard = false;
+
+  /// True once the Other party's side had one.
+  bool heardCaller = false;
 
   /// Listening opens the capture and cancelling closes it.
   Stream<PcmFrame> frames() =>
@@ -85,8 +108,10 @@ class CallAudioPcmSource {
       if (left != right) same = false;
       if (left != 0 || right != 0) heard = true;
       // Added, not averaged: an average halves a voice while the other is silent.
+      final other = swapped ? right : left;
+      if (other != 0) heardCaller = true;
       mix.setInt16(i * 2, (left + right).clamp(-32768, 32767), Endian.little);
-      caller.setInt16(i * 2, swapped ? right : left, Endian.little);
+      caller.setInt16(i * 2, other, Endian.little);
     }
     // Two equal sides are one mix sent twice. Adding them would only clip it.
     return same

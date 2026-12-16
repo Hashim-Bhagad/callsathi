@@ -129,6 +129,8 @@ class GuardPcmSource implements PcmSource {
   CallAudioVia? _callAudio;
   bool _callAudioReady = false;
   int _run = 0;
+  int _check = 0;
+  void Function()? _fallBack;
   Future<void> Function()? _closeCall;
   Future<void> _switching = Future.value();
 
@@ -142,12 +144,24 @@ class GuardPcmSource implements PcmSource {
 
   bool get usesCallAudio => _callAudio != null;
 
+  bool get callAudioOn => prefs.getBool(CallAudio.prefKey) == true;
+
+  /// The User turned call audio off: a running call goes on with the mic.
+  void dropCallAudio() {
+    _check++;
+    _callAudioReady = false;
+    _fallBack?.call();
+  }
+
   /// The answer of the last [checkCallAudio].
   bool get callAudioReady => _callAudioReady;
 
   /// Whether the next call can use call audio: turned on, and a helper is ready.
   Future<CallAudioStatus?> checkCallAudio() async {
-    final status = prefs.getBool(CallAudio.prefKey) == true ? await CallAudio.status() : null;
+    final check = ++_check;
+    final status = callAudioOn ? await CallAudio.status() : null;
+    // A slow answer must not undo a newer one.
+    if (check != _check) return null;
     _callAudioReady = status?.state == CallAudioState.ready;
     return _callAudioReady ? status : null;
   }
@@ -161,14 +175,26 @@ class GuardPcmSource implements PcmSource {
   @override
   Future<Stream<Uint8List>> start() => _mic().start();
 
+  /// Longer than a helper takes to start or fail by itself.
+  static const _openLimit = Duration(seconds: 10);
+
+  /// How long only the User's side may have sound.
+  static const _callerLimit = Duration(seconds: 60);
+
   static PcmFrame _micFrame(Uint8List bytes) => (mix: bytes, caller: null);
 
   /// Call audio if it is on and ready, else the mic.
   ///
-  /// When call audio fails, ends, or gives only zeros for [silence] from its
-  /// start, the same stream goes on with the mic until [stop], and [onMic]
-  /// runs first. Zeros later change nothing: a hold or a network drop does that.
-  Future<Stream<PcmFrame>> startCall({required Duration silence, required void Function() onMic}) async {
+  /// The same stream goes on with the mic, after [onMic], when call audio
+  /// fails or ends, sends nothing for [open], starts with only zeros for
+  /// [silence], or keeps the Other party's side at zero for [caller]. Zeros
+  /// later change nothing: a hold or a network drop does that.
+  Future<Stream<PcmFrame>> startCall({
+    required Duration silence,
+    required void Function() onMic,
+    Duration caller = _callerLimit,
+    Duration open = _openLimit,
+  }) async {
     final run = ++_run;
     final status = await checkCallAudio();
     if (run != _run) return const Stream.empty();
@@ -179,21 +205,31 @@ class GuardPcmSource implements PcmSource {
     final call = CallAudioPcmSource(swapped: prefs.getBool(CallAudio.swapPrefKey) == true);
     StreamSubscription<PcmFrame>? input;
     Timer? limit;
+    var closed = false;
+    var helperOpen = false;
+
+    // Cancelling does not wait for Android, so ask for the end as well.
+    Future<void> release() async {
+      limit?.cancel();
+      await input?.cancel();
+      if (!helperOpen) return;
+      helperOpen = false;
+      await CallAudio.release();
+    }
 
     Future<void> useMic() async {
-      limit?.cancel();
       // The helper lets go of the call before the mic opens.
-      await input?.cancel();
-      if (run != _run) return;
+      await release();
+      if (closed || run != _run) return;
       final mic = _mic();
       onMic();
       try {
         final frames = await mic.start();
-        if (run != _run) return await mic.stop();
+        if (closed || run != _run) return await mic.stop();
         input = frames.map(_micFrame).listen(out.add, onError: out.addError, onDone: out.close);
-      } catch (e, s) {
-        if (run != _run) return;
-        out.addError(e, s);
+      } catch (_, s) {
+        if (closed || run != _run) return;
+        out.addError(const CaptureLost(), s);
         unawaited(out.close());
       }
     }
@@ -204,17 +240,24 @@ class GuardPcmSource implements PcmSource {
       _switching = useMic();
     }
 
+    void wait(Duration time) {
+      limit?.cancel();
+      limit = Timer(time, fallBack);
+    }
+
     out.onListen = () {
-      limit = Timer(silence, fallBack);
-      var opened = false;
+      wait(open);
+      var opened = false, userOnly = false;
+      helperOpen = true;
       input = call.frames().listen(
         (frame) {
-          if (call.heard) {
+          if (call.heardCaller) {
             limit?.cancel();
+          } else if (call.heard && !userOnly) {
+            userOnly = true;
+            wait(caller);
           } else if (!opened) {
-            // Opening the helper took time. Count the zeros from here.
-            limit?.cancel();
-            limit = Timer(silence, fallBack);
+            wait(silence);
           }
           opened = true;
           out.add(frame);
@@ -223,12 +266,13 @@ class GuardPcmSource implements PcmSource {
         onDone: fallBack,
       );
     };
-    Future<void> close() async {
-      limit?.cancel();
-      await input?.cancel();
+    Future<void> close() {
+      closed = true;
+      return release();
     }
 
     out.onCancel = close;
+    _fallBack = fallBack;
     _closeCall = () async {
       await close();
       // A revoked capture may never have had a listener.
@@ -244,7 +288,7 @@ class GuardPcmSource implements PcmSource {
     final source = _active;
     _active = null;
     final closeCall = _closeCall;
-    _closeCall = null;
+    _closeCall = _fallBack = null;
     await closeCall?.call();
     // A switch to the mic that was still opening stops it again by itself.
     await _switching;
@@ -253,6 +297,7 @@ class GuardPcmSource implements PcmSource {
 
   @override
   Future<void> dispose() async {
+    await stop();
     await _native.dispose();
     await _plugin?.dispose();
   }

@@ -40,7 +40,7 @@ class CallAudioService(private val appUid: Int) : ICallAudio.Stub() {
         val shell = checkNotNull(shell) { "Call audio needs Android 12 or later" }
         capture?.let {
             it.end()
-            it.join(OPEN_TIMEOUT_MS)
+            it.join(CLOSE_TIMEOUT_MS)
         }
         val (read, write) = ParcelFileDescriptor.createPipe()
         val next = Capture(shell, write)
@@ -52,9 +52,15 @@ class CallAudioService(private val appUid: Int) : ICallAudio.Stub() {
         throw IllegalStateException(problem)
     }
 
+    /** Returns once the recorder is released, so the mic can open next. */
+    @Synchronized
     override fun stop() {
         checkCaller()
-        capture?.end()
+        capture?.let {
+            it.end()
+            it.join(CLOSE_TIMEOUT_MS)
+        }
+        capture = null
     }
 
     /** Also called by Shizuku itself, when the app is gone or was updated. */
@@ -71,6 +77,9 @@ class CallAudioService(private val appUid: Int) : ICallAudio.Stub() {
     private class Capture(private val shell: ShellContext, private val pipe: ParcelFileDescriptor) :
         Thread("CallAudio") {
         private val opened = CountDownLatch(1)
+
+        // Not the thread itself: join() waits on that.
+        private val lock = Any()
         @Volatile private var problem: String? = null
         @Volatile private var ended = false
         private var recording: AudioRecord? = null
@@ -82,7 +91,7 @@ class CallAudioService(private val appUid: Int) : ICallAudio.Stub() {
         fun end() {
             ended = true
             // Wakes a blocking read. Only the thread itself releases the recorder.
-            synchronized(this) { runCatching { recording?.stop() } }
+            synchronized(lock) { runCatching { recording?.stop() } }
         }
 
         override fun run() {
@@ -91,10 +100,10 @@ class CallAudioService(private val appUid: Int) : ICallAudio.Stub() {
                 // On this thread, not the Binder one: there Android would see the app as the caller.
                 val mic = CallAudioRecord.open(shell)
                 record = mic
-                synchronized(this) { recording = mic }
+                synchronized(lock) { recording = mic }
                 opened.countDown()
                 ParcelFileDescriptor.AutoCloseOutputStream(pipe).use { out ->
-                    // 1 at 16 kHz, 3 at 48 kHz: that many samples become one.
+                    // 1 at 16 kHz, 3 at 48 kHz (open() allows no other): that many samples become one.
                     val group = mic.sampleRate / RATE
                     val samples = ShortArray(FRAMES * 2 * group)
                     val bytes = ByteArray(FRAMES * 4)
@@ -110,9 +119,10 @@ class CallAudioService(private val appUid: Int) : ICallAudio.Stub() {
             } catch (_: IOException) {
                 // The app closed the pipe or died.
             } catch (e: Exception) {
+                if (opened.count == 0L) logFailure("Call audio stopped", e)
                 problem = e.message ?: e.javaClass.simpleName
             } finally {
-                synchronized(this) { recording = null }
+                synchronized(lock) { recording = null }
                 record?.release()
                 runCatching { pipe.close() }
                 opened.countDown()
@@ -140,9 +150,17 @@ class CallAudioService(private val appUid: Int) : ICallAudio.Stub() {
         const val TAG = "CallAudio"
 
         /** Raise when this code changes, so Shizuku starts the new one. */
-        const val VERSION = 1
+        const val VERSION = 2
         const val RATE = 16_000
         private const val FRAMES = RATE / 50 // 20 ms
         private const val OPEN_TIMEOUT_MS = 4_000L
+        private const val CLOSE_TIMEOUT_MS = 1_000L
     }
+}
+
+/** Names the first cause. Its message and stack only show up at debug level. */
+internal fun logFailure(what: String, e: Throwable) {
+    val cause = generateSequence(e) { it.cause }.last()
+    Log.w(CallAudioService.TAG, "$what: ${cause.javaClass.simpleName}")
+    Log.d(CallAudioService.TAG, what, e)
 }

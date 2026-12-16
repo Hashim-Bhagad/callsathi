@@ -52,13 +52,16 @@ internal object CallAudioRecord {
             try {
                 record = create(context, rate)
                 record.startRecording()
-                if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                    Log.i(TAG, "Recording the call at $rate Hz, ${record.channelCount} channels")
+                val got = "${record.sampleRate} Hz, ${record.channelCount} channels"
+                if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING &&
+                    record.sampleRate == rate && record.channelCount == 2
+                ) {
+                    Log.i(TAG, "Recording the call at $got")
                     return record
                 }
-                Log.w(TAG, "The recorder did not start at $rate Hz")
+                Log.w(TAG, "The recorder did not start at $rate Hz (it says $got)")
             } catch (e: Exception) {
-                Log.w(TAG, "Could not record at $rate Hz", e)
+                logFailure("Could not record at $rate Hz", e)
             }
             record?.release()
         }
@@ -80,7 +83,7 @@ internal object CallAudioRecord {
         } catch (e: RuntimeException) {
             // AudioRecord.Builder throws a NullPointerException on vivo phones:
             // https://github.com/Genymobile/scrcpy/issues/3805
-            Log.i(TAG, "AudioRecord.Builder failed ($e), using the vivo workaround")
+            logFailure("AudioRecord.Builder failed, using the vivo workaround", e)
             createWithoutConstructor(context, rate, bufferSize)
         }
     }

@@ -23,12 +23,14 @@ class _Mic implements PcmSource {
   final streams = <StreamController<Uint8List>>[];
   int stops = 0;
   Completer<void>? opening;
+  bool fail = false;
   bool disposed = false;
   @override
   Future<Stream<Uint8List>> start() async {
     final stream = StreamController<Uint8List>.broadcast(sync: true);
     streams.add(stream);
     await opening?.future;
+    if (fail) throw StateError('busy');
     return stream.stream;
   }
 
@@ -560,6 +562,33 @@ void main() {
       await pumpEventQueue();
       expect(rig.mic.stops, 1);
       expect(rig.speaker.route, isNull);
+    });
+
+    test('turned off during the call: the mic, and the real speaker counts', () async {
+      await call();
+      sink.success(both);
+      await pumpEventQueue();
+      await source.prefs.setBool(CallAudio.prefKey, false);
+      await rig.guard.onAppMessage({GuardMsg.type: GuardMsg.settingsChanged});
+      await pumpEventQueue();
+      expect((closes, rig.mic.streams.length), (1, 1));
+      await rig.flush(300);
+      expect(views().last.speakerOn, isFalse);
+      expect(rig.messages.last['source'], MicInput.plugin.label);
+    });
+
+    test('when the mic cannot replace it, the view says so and the recording stays', () async {
+      await call();
+      sink.success(both);
+      await pumpEventQueue();
+      rig.mic.fail = true;
+      sink.error(code: 'ended');
+      await pumpEventQueue();
+      await rig.flush(300);
+      expect(views().last.speakerOn, isFalse);
+      expect(views().last.trust.reasons.map((r) => r.code), contains('mic_unavailable'));
+      expect(rig.files.paths.values.single, 1600);
+      expect(rig.messages.last['source'], isNull);
     });
 
     test('not ready: the mic and the real speaker, as without it', () async {

@@ -50,18 +50,30 @@ extension _Live on CallBrain {
         } catch (e) {
           _dispatch((){
             if(!_active(a)) return;
-            live.captureFailed=true;
             live.audioDeclined=e is CaptureDeclined;
-            trust.setNoAudio(e is CaptureDeclined ? TrustReasons.audioOff : TrustReasons.micUnavailable);
-            trust.setVoiceGuardAvailable(false);
-            _disconnect(live);
             _discard(live);
-            _present(a);
+            _captureFailed(a,live);
           });
         }
       }));
     }
     _syncSocket(a);
+  }
+
+  void _captureFailed(Attempt a,LiveSession live) {
+    live.captureFailed=true;
+    live.trust!.setNoAudio(live.audioDeclined ? TrustReasons.audioOff : TrustReasons.micUnavailable);
+    live.trust!.setVoiceGuardAvailable(false);
+    _disconnect(live);
+    _present(a);
+  }
+
+  void _captureLost(String key,int epoch) {
+    final a=_current,live=a?.live;
+    if(a==null || live==null || token!=key || epoch!=a.epoch || !_active(a) || live.captureFailed) return;
+    // Nothing heard: no file. Else the part up to here is worth keeping.
+    if(live.bytes==0) _discard(live);
+    _captureFailed(a,live);
   }
 
   void _record(LiveSession live,TrustEvent e) {
