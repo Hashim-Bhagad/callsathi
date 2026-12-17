@@ -71,7 +71,7 @@ void main() {
       expect(h.recordings.copied, ['content://media/Call_9820011111_rec.m4a']);
       expect(h.stt.created, hasLength(1));
       expect(h.stt.uploads.single.path, c.audioPath);
-      expect(c.procVersion, 'digest:v1@deepseek-v4p1-flash|embed:fake-embedding@64');
+      expect(c.procVersion, 'digest:v2@deepseek-v4p1-flash|embed:fake-embedding@64');
       expect(h.count('turn'), 4);
       expect(h.count('passage'), 1);
       expect(h.notifier.shown.single.title, 'Ramesh Tiles (tile supplier): 2 Promises, recap ready');
