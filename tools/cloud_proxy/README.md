@@ -2,7 +2,7 @@
 
 Public APKs send one app token to this Worker. It checks the route, token, limits and Fireworks model, then sets the provider key. Anyone with the APK can extract the app token. Keep spending limits on both provider accounts.
 
-The Worker handles Fireworks chat and embeddings, Sarvam batch control requests, voice Ask (speech-to-text in translate mode) and the realtime WebSocket. Sarvam gives the phone signed storage URLs for batch audio and results. Those files bypass the Worker.
+The Worker handles Fireworks chat and embeddings, Sarvam batch control requests, voice Ask (speech-to-text in translate mode) and the realtime WebSocket. Sarvam gives the phone signed storage URLs for batch audio and results. Those files bypass the Worker, except for the backup below.
 
 ## Set up and deploy
 
@@ -31,6 +31,13 @@ While the secrets `GATEWAY_URL` (no slash at the end) and `GATEWAY_API_KEY` are 
 - On a 401, 402, 403 or 404 (key refused, credit used up, or no host that fits) the Worker asks Fireworks and tries the gateway again a minute later. Other errors go to the app, which retries.
 - `GATEWAY_DAILY_CAP` allows 1,000 requests per UTC day. After that Fireworks is asked.
 - To stop using it, run `npx wrangler secret delete GATEWAY_API_KEY`.
+
+## When Sarvam cannot take a recording
+
+The app sends it to `/speech-to-text/backup/1`, and to `/2` if that fails. The Worker adds the key and the model from `STT_BACKUP_MODELS`, and passes the recording to the gateway as it arrives, without keeping it. The app sends base64 because only the gateway's JSON format carries the request for hosts that don't store audio.
+
+- A recording can be 24 MB (32 MB as base64). `STT_BACKUP_DAILY_CAP` allows 30 requests per UTC day, about $2 if all were 13 minutes long.
+- Without the gateway secrets the route answers 503, and the Call waits for Sarvam as before.
 
 ## When Fireworks has no credit
 

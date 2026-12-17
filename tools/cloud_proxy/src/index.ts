@@ -12,6 +12,8 @@ export interface Env {
   GATEWAY_URL?: string;
   GATEWAY_MODELS: Record<string, string>;
   GATEWAY_DAILY_CAP: number;
+  STT_BACKUP_MODELS: string[];
+  STT_BACKUP_DAILY_CAP: number;
   BACKUP_CHAT_MODEL: string;
   BACKUP_DAILY_CAP: number;
   AI: { run(model: string, input: Record<string, unknown>): Promise<unknown> };
@@ -61,6 +63,7 @@ function routeFor(method: string, path: string) {
     if (path === "/inference/v1/chat/completions") return "chat";
     if (path === "/inference/v1/embeddings") return "embeddings";
     if (path === "/speech-to-text") return "voice";
+    if (/^\/speech-to-text\/backup\/[12]$/.test(path)) return "stt-backup";
     if (path === "/speech-to-text/job/v1") return "create";
     if (path === "/speech-to-text/job/v1/upload-files") return "upload";
     if (path === "/speech-to-text/job/v1/download-files") return "download";
@@ -151,6 +154,69 @@ async function askGateway(env: Env, route: Route, request: Record<string, unknow
   });
 }
 
+// What the gateway takes in one request: 24 MiB of audio, as base64. At 16 kHz
+// that is 13 minutes of the app's own WAV, and far more of a dialer's m4a.
+const maxBackupAudio = 32 * 1024 * 1024;
+const audioFormats = new Set(["wav", "m4a", "mp3", "aac", "ogg", "flac", "webm"]);
+
+/**
+ * One recording to one of the two backup transcription models. The app asks
+ * here only after Sarvam could not take the Call. The body is the recording in
+ * base64, and it is passed on as it arrives: a Worker has no room to hold it.
+ */
+async function backupTranscript(request: Request, env: Env, url: URL) {
+  const model = env.STT_BACKUP_MODELS[Number(url.pathname.slice(-1)) - 1];
+  if (!env.GATEWAY_URL || !env.GATEWAY_API_KEY || !model) return error(503, "Service unavailable");
+  const length = Number(request.headers.get("content-length"));
+  if (!request.body || !Number.isSafeInteger(length) || length <= 0) return error(411, "Length required");
+  if (length > maxBackupAudio) return error(413, "Request too large");
+  let format: string;
+  let keyterms: string[];
+  try {
+    const options = JSON.parse(decodeURIComponent(request.headers.get("x-stt-options") ?? ""));
+    format = options.format;
+    keyterms = options.keyterms;
+    if (!audioFormats.has(format) || !Array.isArray(keyterms) || keyterms.length > 100
+      || keyterms.some(term => typeof term !== "string")) throw 0;
+  } catch {
+    return error(400, "Unsupported parameter");
+  }
+  if (!await env.DAILY.getByName("stt-backup").take(env.STT_BACKUP_DAILY_CAP)) return error(429, "Daily limit reached");
+
+  // The fields after the audio are ours. A body with quotes of its own can
+  // break the JSON but not change them: the last one of a repeated key counts.
+  const head = encoder.encode(`{"input_audio":{"format":"${format}","data":"`);
+  const tail = encoder.encode(`"},${JSON.stringify({
+    model, response_format: "verbose_json", diarize: true,
+    ...(keyterms.length ? { keyterms } : {}),
+    provider: { data_collection: "deny", zdr: true, options: { elevenlabs: { num_speakers: 2 } } },
+  }).slice(1)}`);
+  const body = new FixedLengthStream(head.byteLength + length + tail.byteLength);
+  const send = async (audio: ReadableStream<Uint8Array>) => {
+    let writer = body.writable.getWriter();
+    await writer.write(head);
+    writer.releaseLock();
+    await audio.pipeTo(body.writable, { preventClose: true });
+    writer = body.writable.getWriter();
+    await writer.write(tail);
+    await writer.close();
+  };
+  const sent = send(request.body);
+  sent.catch(() => {}); // A cut upload fails the fetch below.
+  const response = await fetch(env.GATEWAY_URL + "/audio/transcriptions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.GATEWAY_API_KEY}` },
+    body: body.readable, redirect: "manual", cache: "no-store",
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    return error(response.status >= 400 ? response.status : 502, "Upstream request failed");
+  }
+  return new Response(response.body, {
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+  });
+}
+
 /** The same chat request on Cloudflare's free daily allowance, or null when that cannot answer either. */
 async function backupChat(env: Env, request: Record<string, unknown>) {
   if (!env.BACKUP_CHAT_MODEL) return null;
@@ -191,6 +257,11 @@ async function proxy(
   const limiter = socket ? env.SOCKET_LIMIT : env.REST_LIMIT;
   const key = request.headers.get("CF-Connecting-IP") ?? "unknown";
   if (!(await limiter.limit({ key })).success) return error(429, "Too many requests");
+
+  if (route === "stt-backup") {
+    log.upstream = "gateway";
+    return backupTranscript(request, env, url);
+  }
 
   // Start from empty headers. Neither client credentials nor overrides such as
   // method, host or forwarding headers may reach either provider.

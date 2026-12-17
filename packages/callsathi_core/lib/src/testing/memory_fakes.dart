@@ -4,6 +4,7 @@ library;
 import 'dart:typed_data';
 
 import '../ingest/stt.dart';
+import '../ingest/stt_backup.dart';
 import '../memory/lifecycle.dart';
 import '../memory/values.dart';
 import '../memory/vector_index.dart';
@@ -130,6 +131,21 @@ class FakeSttBatch implements SttBatch {
   @override
   Future<List<SttTurn>> download(String jobId) async {
     _maybeFail('download');
+    return List.of(turns);
+  }
+}
+
+/// A scripted backup speech-to-text.
+class FakeSttBackup implements SttBackup {
+  FakeSttBackup({this.turns = const [], this.error});
+  List<SttTurn> turns;
+  Object? error;
+  final List<String> paths = [];
+
+  @override
+  Future<List<SttTurn>> transcribe(String filePath, {required List<String> keyterms}) async {
+    paths.add(filePath);
+    if (error case final e?) throw e;
     return List.of(turns);
   }
 }

@@ -72,6 +72,7 @@ Future<void> drainJobQueue(MemoryDatabase db, {required Log log, SecretStore? se
   final gate = await PrivateGate.open(db, secrets ?? KeystoreSecretStore());
   final fireworks = CloudClients.fireworks();
   final stt = CloudClients.sarvamBatch();
+  final backup = CloudClients.sttBackup();
   final connectivity = DeviceConnectivity();
   try {
     // In airplane mode, do not start cloud jobs on the default guess (L3).
@@ -80,6 +81,7 @@ Future<void> drainJobQueue(MemoryDatabase db, {required Log log, SecretStore? se
       store: MemoryStore(db, gate: gate),
       recordings: DeviceRecordingSource(),
       stt: VaultStt(stt, AudioVault.device),
+      sttBackup: backup == null ? null : VaultSttBackup(backup, AudioVault.device),
       files: AudioVault.device,
       llm: fireworks,
       embeddings: CloudClients.embeddings(fireworks),
@@ -94,6 +96,7 @@ Future<void> drainJobQueue(MemoryDatabase db, {required Log log, SecretStore? se
   } finally {
     fireworks.close();
     stt.close();
+    backup?.close();
     await connectivity.dispose();
   }
 }

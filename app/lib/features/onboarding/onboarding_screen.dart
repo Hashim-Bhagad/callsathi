@@ -228,7 +228,7 @@ class _HeroStep extends ConsumerWidget {
     final optIn = ref.watch(profileProvider).recordingOptIn;
     const points = <(IconData, String)>[
       (Icons.toggle_on_outlined, 'Recording is your choice. CallSathi uses call audio only if you turn it on below.'),
-      (Icons.graphic_eq, 'Call audio goes to Sarvam to be turned into text.'),
+      (Icons.graphic_eq, 'Audio goes to Sarvam to become text. Backups: Microsoft, ElevenLabs.'),
       (Icons.notes, "Transcript text goes to online AI hosts that say they don't store it."),
       (Icons.lock_outline, 'Your Memory stays encrypted on this phone.'),
       (Icons.auto_delete_outlined, 'Audio is deleted after 30 days unless you pin the call.'),
