@@ -38,7 +38,8 @@ abstract final class ModelFiles {
   /// same folders as XLS-R, and is never downloaded.
   static const pairId = voicePairModelId;
 
-  /// The pinned hash of the pair (override with --dart-define=PAIR_SHA256=<hex>).
+  /// The pinned hash of the pair (override with
+  /// `--dart-define=PAIR_SHA256=<hex>`).
   static const expectedPairSha256 = String.fromEnvironment(
     'PAIR_SHA256',
     defaultValue: '3088db91e74ec9b76b555afad9a6d45e8d9299e4f51acfed02d22d101275ea69',
