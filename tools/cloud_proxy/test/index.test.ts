@@ -284,3 +284,44 @@ it("leaves every other Fireworks and Sarvam failure to the app", async () => {
   expect((await send(job, { method: "POST", headers: sarvam }, { AI: { run } })).status).toBe(402);
   expect(run).not.toHaveBeenCalled();
 });
+
+const gateway = { GATEWAY_URL: "https://gateway.example/v1", GATEWAY_API_KEY: "test-gateway-key" };
+
+it.each([
+  [chat, "accounts/fireworks/models/deepseek-v4p1-flash", "/chat/completions", "deepseek/deepseek-v4.1-flash"],
+  [chat, "accounts/fireworks/models/glm-5p3-flash", "/chat/completions", "z-ai/glm-5.3-flash"],
+  [embeddings, "fireworks/qwen3-embedding-8b", "/embeddings", "qwen/qwen3-embedding-8b"],
+])("asks the prepaid gateway first, with hosts that keep nothing (%s %s)", async (path, model, target, gatewayModel) => {
+  const result = await send(path, inference(model), gateway);
+  expect(await result.json()).toEqual({ ok: true });
+  expect(upstream).toHaveBeenCalledTimes(1);
+  const request = forwarded();
+  expect(request.url).toBe(gateway.GATEWAY_URL + target);
+  expect(request.headers.get("Authorization")).toBe("Bearer test-gateway-key");
+  expect(await request.json()).toEqual({ model: gatewayModel, provider: { data_collection: "deny", zdr: true } });
+  expect(logged.mock.lastCall![0]).toMatchObject({ upstream: "gateway", status: 200 });
+});
+
+it.each([401, 402, 403, 404])("goes back to Fireworks for a minute when the gateway answers %i", async status => {
+  upstream.mockImplementationOnce(async () => new Response("test-private", { status }));
+  expect((await send(chat, inference(bindings.CHAT_MODELS[0]), gateway)).status).toBe(200);
+  expect((await send(chat, inference(bindings.CHAT_MODELS[0]), gateway)).status).toBe(200);
+  expect(upstream.mock.calls.map(([input]) => new URL(String(input)).hostname)).toEqual([
+    new URL(gateway.GATEWAY_URL).hostname, "api.fireworks.ai", "api.fireworks.ai",
+  ]);
+});
+
+it("leaves a busy gateway to the app's own retry, without its message", async () => {
+  upstream.mockImplementationOnce(async () => new Response("test-private", { status: 429 }));
+  const result = await send(chat, inference(bindings.CHAT_MODELS[0]), gateway);
+  expect(result.status).toBe(429);
+  expect(await result.text()).not.toContain("test-private");
+  expect(upstream).toHaveBeenCalledTimes(1);
+});
+
+it("uses Fireworks once the gateway's daily cap is reached", async () => {
+  const capped = { ...gateway, GATEWAY_DAILY_CAP: 1 };
+  await send(chat, inference(bindings.CHAT_MODELS[0]), capped);
+  await send(chat, inference(bindings.CHAT_MODELS[0]), capped);
+  expect(new URL(forwarded().url).hostname).toBe("api.fireworks.ai");
+});

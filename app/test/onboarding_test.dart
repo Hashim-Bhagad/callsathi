@@ -22,7 +22,7 @@ void main() {
     // 1. Hero and consent.
     expect(find.text("Knows who's real."), findsOneWidget);
     expect(find.textContaining('Sarvam'), findsOneWidget);
-    expect(find.textContaining("Fireworks AI, which doesn't store it"), findsOneWidget);
+    expect(find.textContaining("AI hosts that say they don't store it"), findsOneWidget);
     expect(find.textContaining('encrypted on this phone'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.textContaining('DPDP Act 2023'),

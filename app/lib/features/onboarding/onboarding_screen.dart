@@ -229,7 +229,7 @@ class _HeroStep extends ConsumerWidget {
     const points = <(IconData, String)>[
       (Icons.toggle_on_outlined, 'Recording is your choice. CallSathi uses call audio only if you turn it on below.'),
       (Icons.graphic_eq, 'Call audio goes to Sarvam to be turned into text.'),
-      (Icons.notes, "Transcript text goes to Fireworks AI, which doesn't store it."),
+      (Icons.notes, "Transcript text goes to online AI hosts that say they don't store it."),
       (Icons.lock_outline, 'Your Memory stays encrypted on this phone.'),
       (Icons.auto_delete_outlined, 'Audio is deleted after 30 days unless you pin the call.'),
       (Icons.gavel_outlined, "Your data is handled under India's DPDP Act 2023."),

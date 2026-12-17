@@ -37,13 +37,13 @@ CallSathi is an Android call companion. It tells the User who is real, and it re
   - a WhatsApp recap is drafted.
 - **Memory:** the User searches by role or topic ("mailman") or asks questions across all calls ("What did the tile guy quote?"). An agent answers with citations that jump to the exact moment in the call, and can make a Proof clip.
 
-All Memory lives in one encrypted SQLite file on the phone. There is no backend of ours. Call audio goes to Sarvam for transcription, and transcript text goes to Fireworks AI, which doesn't store it (ADR-0009).
+All Memory lives in one encrypted SQLite file on the phone. There is no backend of ours. Call audio goes to Sarvam for transcription, and transcript text goes to an online AI service, at hosts that say they don't store it (ADR-0009).
 
 ## User Stories
 
 ### Onboarding and consent
 
-1. As a User, I want a first-run screen in plain words, so that I know call audio goes to Sarvam, transcript text goes to Fireworks AI (which doesn't store it), Memory stays encrypted on my phone, and audio is deleted after 30 days unless pinned.
+1. As a User, I want a first-run screen in plain words, so that I know call audio goes to Sarvam, transcript text goes to an online AI service (at hosts that say they don't store it), Memory stays encrypted on my phone, and audio is deleted after 30 days unless pinned.
 2. As a User, I want to give my name, my business, my main language and up to 20 business terms, so that transcripts spell my product names right and summaries know who I am.
 3. As a User, I want to pick my Private people from my Saved contacts before anything is captured (with starred contacts pre-ticked), so that family and friends never enter Memory.
 4. As a User, I want a permissions checklist with live status for each permission, so that I can see what is missing and fix it in one place. The checklist covers:

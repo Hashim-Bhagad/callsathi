@@ -8,6 +8,10 @@ export interface Env {
   EMBEDDING_MODELS: string[];
   FIREWORKS_DAILY_CAP: number;
   SARVAM_DAILY_CAP: number;
+  GATEWAY_API_KEY?: string;
+  GATEWAY_URL?: string;
+  GATEWAY_MODELS: Record<string, string>;
+  GATEWAY_DAILY_CAP: number;
   BACKUP_CHAT_MODEL: string;
   BACKUP_DAILY_CAP: number;
   AI: { run(model: string, input: Record<string, unknown>): Promise<unknown> };
@@ -116,6 +120,35 @@ const outOfCredit = new Set([402, 412]);
 // Asking it again costs about half a second, and Ask has 8 s for all its steps.
 const retryFireworksMs = 60_000;
 
+// The gateway's answers when its key is refused, its credit is used up, or no
+// host meets the privacy rule below. Fireworks is asked instead.
+const gatewayCannot = new Set([401, 402, 403, 404]);
+
+/** The same request on the prepaid gateway (OpenRouter's format), or null when it cannot take it. */
+async function askGateway(env: Env, route: Route, request: Record<string, unknown>) {
+  const model = env.GATEWAY_MODELS[String(request.model)];
+  if (!env.GATEWAY_URL || !env.GATEWAY_API_KEY || !model) return null;
+  const usage = env.DAILY.getByName("gateway");
+  if (await usage.paused() || !await usage.take(env.GATEWAY_DAILY_CAP)) return null;
+  const response = await fetch(env.GATEWAY_URL + (route === "chat" ? "/chat/completions" : "/embeddings"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.GATEWAY_API_KEY}` },
+    // Only hosts that say they neither keep the text nor train on it.
+    body: JSON.stringify({ ...request, model, provider: { data_collection: "deny", zdr: true } }),
+    redirect: "manual", cache: "no-store",
+  });
+  if (gatewayCannot.has(response.status)) {
+    await response.body?.cancel();
+    await usage.pause(retryFireworksMs);
+    return null;
+  }
+  // Never pass back its headers, redirects or diagnostic error bodies.
+  if (!response.ok) return error(response.status >= 400 ? response.status : 502, "Upstream request failed");
+  return new Response(response.body, {
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+  });
+}
+
 /** The same chat request on Cloudflare's free daily allowance, or null when that cannot answer either. */
 async function backupChat(env: Env, request: Record<string, unknown>) {
   if (!env.BACKUP_CHAT_MODEL) return null;
@@ -162,6 +195,7 @@ async function proxy(
   const headers = new Headers();
   let body: BodyInit | undefined;
   let chat: Record<string, unknown> | undefined;
+  let inference: Record<string, unknown> | undefined;
   if (request.method === "POST") {
     const bytes = await readBody(request);
     if (!bytes) return error(413, "Request too large");
@@ -172,6 +206,7 @@ async function proxy(
         if (!models.includes(data?.model)) return error(403, "Model not allowed");
         // Forward the exact object checked above, even with duplicate JSON keys.
         body = JSON.stringify(data);
+        inference = data;
         if (route === "chat") chat = data;
       } catch {
         return error(400, "Invalid JSON");
@@ -181,6 +216,14 @@ async function proxy(
       body = bytes;
       const type = request.headers.get("Content-Type");
       if (type) headers.set("Content-Type", type);
+    }
+  }
+
+  if (inference) {
+    const answer = await askGateway(env, route, inference);
+    if (answer) {
+      log.upstream = "gateway";
+      return answer;
     }
   }
 
