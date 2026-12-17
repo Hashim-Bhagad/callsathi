@@ -8,6 +8,13 @@ export interface Env {
   EMBEDDING_MODELS: string[];
   FIREWORKS_DAILY_CAP: number;
   SARVAM_DAILY_CAP: number;
+  GATEWAY_API_KEY?: string;
+  GATEWAY_URL?: string;
+  GATEWAY_MODELS: Record<string, string>;
+  GATEWAY_DAILY_CAP: number;
+  BACKUP_CHAT_MODEL: string;
+  BACKUP_DAILY_CAP: number;
+  AI: { run(model: string, input: Record<string, unknown>): Promise<unknown> };
   REST_LIMIT: RateLimit;
   SOCKET_LIMIT: RateLimit;
   DAILY: DurableObjectNamespace<DailyCounter>;
@@ -18,6 +25,17 @@ export class DailyCounter extends DurableObject {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS usage (day TEXT PRIMARY KEY, requests INTEGER NOT NULL)");
+  }
+
+  // In memory only: a restart just asks the provider again.
+  private pausedUntil = 0;
+
+  pause(ms: number) {
+    this.pausedUntil = Date.now() + ms;
+  }
+
+  paused(): boolean {
+    return Date.now() < this.pausedUntil;
   }
 
   take(cap: number): boolean {
@@ -97,7 +115,68 @@ function error(status: number, message: string) {
   return Response.json({ error: message }, { status, headers: { "Cache-Control": "no-store" } });
 }
 
-async function proxy(request: Request, env: Env, url: URL, route: Route, provider: Provider) {
+// Fireworks answers these when its account has no credit left or is suspended.
+const outOfCredit = new Set([402, 412]);
+// Asking it again costs about half a second, and Ask has 8 s for all its steps.
+const retryFireworksMs = 60_000;
+
+// The gateway's answers when its key is refused, its credit is used up, or no
+// host meets the privacy rule below. Fireworks is asked instead.
+const gatewayCannot = new Set([401, 402, 403, 404]);
+
+/** The same request on the prepaid gateway (OpenRouter's format), or null when it cannot take it. */
+async function askGateway(env: Env, route: Route, request: Record<string, unknown>) {
+  const model = env.GATEWAY_MODELS[String(request.model)];
+  if (!env.GATEWAY_URL || !env.GATEWAY_API_KEY || !model) return null;
+  const usage = env.DAILY.getByName("gateway");
+  if (await usage.paused() || !await usage.take(env.GATEWAY_DAILY_CAP)) return null;
+  const response = await fetch(env.GATEWAY_URL + (route === "chat" ? "/chat/completions" : "/embeddings"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.GATEWAY_API_KEY}` },
+    // Only hosts that say they neither keep the text nor train on it. Fireworks
+    // first: the prompts were tuned there, and the cheaper hosts took twice as
+    // long and sometimes used all their tokens without an answer.
+    body: JSON.stringify({ ...request, model, provider: { order: ["fireworks"], data_collection: "deny", zdr: true } }),
+    redirect: "manual", cache: "no-store",
+  });
+  if (gatewayCannot.has(response.status)) {
+    await response.body?.cancel();
+    await usage.pause(retryFireworksMs);
+    return null;
+  }
+  // Never pass back its headers, redirects or diagnostic error bodies.
+  if (!response.ok) return error(response.status >= 400 ? response.status : 502, "Upstream request failed");
+  return new Response(response.body, {
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+  });
+}
+
+/** The same chat request on Cloudflare's free daily allowance, or null when that cannot answer either. */
+async function backupChat(env: Env, request: Record<string, unknown>) {
+  if (!env.BACKUP_CHAT_MODEL) return null;
+  if (!await env.DAILY.getByName("cloudflare").take(env.BACKUP_DAILY_CAP)) return null;
+  const { model: _, ...input } = request;
+  // The after-call summary is the one request with a schema and no token cap.
+  // This model gets its dates wrong there on low effort. Without a cap it
+  // stops after 256 tokens.
+  const summary = input.response_format != null && input.max_completion_tokens == null;
+  input.reasoning_effort = summary ? "medium" : "low";
+  input.max_completion_tokens ??= 12000;
+  // Its own tool calls come back with null content, which it then rejects.
+  if (Array.isArray(input.messages)) {
+    input.messages = input.messages.map(m => m?.content === null ? { ...m, content: "" } : m);
+  }
+  try {
+    const answer = await env.AI.run(env.BACKUP_CHAT_MODEL, input);
+    return Response.json(answer, { headers: { "Cache-Control": "no-store" } });
+  } catch {
+    return null; // The day's allowance is used up, or the model is busy.
+  }
+}
+
+async function proxy(
+  request: Request, env: Env, url: URL, route: Route, provider: Provider, log: { upstream: string },
+) {
   const fireworks = provider === "fireworks";
   const socket = route === "realtime";
   if (!await authenticated(request, provider, env.APP_TOKENS)) return error(401, "Unauthorized");
@@ -117,6 +196,8 @@ async function proxy(request: Request, env: Env, url: URL, route: Route, provide
   // method, host or forwarding headers may reach either provider.
   const headers = new Headers();
   let body: BodyInit | undefined;
+  let chat: Record<string, unknown> | undefined;
+  let inference: Record<string, unknown> | undefined;
   if (request.method === "POST") {
     const bytes = await readBody(request);
     if (!bytes) return error(413, "Request too large");
@@ -127,6 +208,8 @@ async function proxy(request: Request, env: Env, url: URL, route: Route, provide
         if (!models.includes(data?.model)) return error(403, "Model not allowed");
         // Forward the exact object checked above, even with duplicate JSON keys.
         body = JSON.stringify(data);
+        inference = data;
+        if (route === "chat") chat = data;
       } catch {
         return error(400, "Invalid JSON");
       }
@@ -138,6 +221,14 @@ async function proxy(request: Request, env: Env, url: URL, route: Route, provide
     }
   }
 
+  if (inference) {
+    const answer = await askGateway(env, route, inference);
+    if (answer) {
+      log.upstream = "gateway";
+      return answer;
+    }
+  }
+
   const apiKey = fireworks ? env.FIREWORKS_API_KEY : env.SARVAM_API_KEY;
   if (!apiKey) return error(503, "Service unavailable");
   if (fireworks) headers.set("Authorization", `Bearer ${apiKey}`);
@@ -145,7 +236,15 @@ async function proxy(request: Request, env: Env, url: URL, route: Route, provide
   if (socket) headers.set("Upgrade", "websocket");
 
   const cap = fireworks ? env.FIREWORKS_DAILY_CAP : env.SARVAM_DAILY_CAP;
-  if (!await env.DAILY.getByName(provider).take(cap)) return error(429, "Daily limit reached");
+  const usage = env.DAILY.getByName(provider);
+  const withoutCredit = async () => {
+    const backup = chat && await backupChat(env, chat);
+    if (backup) log.upstream = "cloudflare";
+    // The app tries a 503 again later. It would give up on a 402 or 412.
+    return backup || error(503, "Service unavailable");
+  };
+  if (fireworks && await usage.paused()) return withoutCredit();
+  if (!await usage.take(cap)) return error(429, "Daily limit reached");
 
   // Workers fetch uses an HTTPS upgrade for WSS. Leave the socket unaccepted
   // so the runtime can pass frames directly between the client and Sarvam.
@@ -156,6 +255,11 @@ async function proxy(request: Request, env: Env, url: URL, route: Route, provide
   });
   if (socket && response.webSocket) {
     return new Response(null, { status: 101, webSocket: response.webSocket });
+  }
+  if (fireworks && outOfCredit.has(response.status)) {
+    await response.body?.cancel();
+    await usage.pause(retryFireworksMs);
+    return withoutCredit();
   }
   // Never pass back provider headers, redirects or diagnostic error bodies.
   if (socket || !response.ok) {
@@ -174,17 +278,18 @@ export default {
     const route = routeFor(request.method, url.pathname);
     const upstream = route === "health" || route === "unknown" ? "none"
       : route === "chat" || route === "embeddings" ? "fireworks" : "sarvam";
+    const log: { upstream: string } = { upstream };
     let response: Response;
     try {
       if (upstream === "none") {
         response = route === "health" ? new Response("ok") : error(404, "Not found");
       } else {
-        response = await proxy(request, env, url, route, upstream);
+        response = await proxy(request, env, url, route, upstream, log);
       }
     } catch {
       response = error(502, "Service unavailable");
     }
-    console.log({ route, status: response.status, latencyMs: Date.now() - start, upstream });
+    console.log({ route, status: response.status, latencyMs: Date.now() - start, upstream: log.upstream });
     return response;
   },
 } satisfies ExportedHandler<Env>;

@@ -94,10 +94,13 @@ class PrimaryAction extends StatelessWidget {
 
 /// A small outlined tag in mono caps: "SAMPLE", "REPLAY", "UNVERIFIED".
 class Tag extends StatelessWidget {
-  const Tag(this.text, {super.key, this.color = Palette.grey500, this.icon});
+  const Tag(this.text, {super.key, this.color = Palette.grey500, this.icon, this.caps = true});
   final String text;
   final Color color;
   final IconData? icon;
+
+  /// Off for text with a unit in it ("69 ms").
+  final bool caps;
 
   /// Every seeded item says so (user story 98).
   const Tag.sample({Key? key}) : this('Sample', key: key);
@@ -119,7 +122,7 @@ class Tag extends StatelessWidget {
         if (icon != null) ...[Icon(icon, size: 11, color: color), const SizedBox(width: 3)],
         Flexible(
           child: Text(
-            text.toUpperCase(),
+            caps ? text.toUpperCase() : text,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: CsType.of(context).label.copyWith(color: color, fontSize: 10, letterSpacing: 0.8),

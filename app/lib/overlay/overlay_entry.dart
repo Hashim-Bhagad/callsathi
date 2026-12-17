@@ -64,6 +64,8 @@ Widget defaultOverlayBuilder(BuildContext context, OverlayFrame frame, OverlayCo
             if (chip.tsMs != null) 'tsMs': chip.tsMs,
           }, frame),
           onAskAbout: (personId) => controller.sendAction(OverlayActions.askAboutPerson, {'personId': personId}, frame),
+          onSeeCall: (q) =>
+              controller.sendAction(OverlayActions.openCall, {'callId': q.callId, 'atMs': q.atMs}, frame),
           onCheckWhatTheySay: () => controller.sendAction(OverlayActions.checkWhatTheyAreSaying, const {}, frame),
           quickAnswer: frame.quickAnswer,
           onQuickAnswer: frame.pitchMode ? controller.requestQuickAnswer : null,

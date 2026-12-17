@@ -7,6 +7,7 @@ import '../../platform/providers.dart' show vectorIndexProvider;
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
+import '../../ui/format.dart' show isNpuProvider;
 import '../../ui/model_check_card.dart';
 
 /// Chooses the VectorIndex first, so `VectorIndexStatus.current` (what the
@@ -21,9 +22,6 @@ final onPhoneAiFactsProvider = FutureProvider.autoDispose<OnPhoneAiFacts>((ref) 
   }
   return ref.watch(platformApiProvider).onPhoneAiFacts();
 });
-
-/// Says "on the NPU" only when the provider really is the NPU (QNN HTP).
-bool isNpuProvider(String provider) => RegExp('qnn|htp|npu', caseSensitive: false).hasMatch(provider);
 
 /// Verifiable facts about the phone's AI (user story 94).
 class OnPhoneAiScreen extends ConsumerWidget {

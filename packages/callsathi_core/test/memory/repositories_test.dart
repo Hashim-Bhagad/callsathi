@@ -283,6 +283,65 @@ void main() {
       expect(h.store.promises.openLists().youOwe, hasLength(1));
     });
 
+    group('the widget call button', () {
+      test('rings the person in the top line', () async {
+        final h = Harness();
+        await h.ingest(contact: rameshContact);
+        expect(h.store.promises.nextThree().first, startsWith('Ramesh Tiles owes you'));
+        expect(h.store.promises.widgetCallBack(), (e164: ramesh, name: 'Ramesh Tiles'));
+
+        // No open Promise, no button.
+        h.m.db.execute("UPDATE promise SET status = 'done'");
+        expect(h.store.promises.widgetCallBack(), isNull);
+      });
+
+      test('has no name on it for one that is only inferred', () async {
+        final h = Harness();
+        await h.ingest();
+        h.m.db.execute("UPDATE person SET display_name = 'Raju', name_source = 'inferred', name_evidence = 'self_intro'");
+        expect(h.store.promises.nextThree().first, startsWith('Probably: Raju'));
+        expect(h.store.promises.widgetCallBack(), (e164: ramesh, name: null));
+      });
+
+      test('is never there for a risky number, unless the User said it was a mistake', () async {
+        final h = Harness();
+        final id = await h.ingest(contact: rameshContact);
+        // A later Call from the same number, with no Promise of its own.
+        h.m.db.execute(
+          "INSERT INTO call(person_id, source_key, e164, direction, started_at) SELECT person_id, 'later', e164, 'in', started_at + 1 "
+          'FROM call WHERE id = ?',
+          [id],
+        );
+        for (final level in ['be_careful', 'likely_scam']) {
+          h.m.db.execute("UPDATE call SET trust_level = ?, trust_mistake = 0 WHERE source_key = 'later'", [level]);
+          expect(h.store.promises.widgetCallBack(), isNull, reason: level);
+          h.m.db.execute("UPDATE call SET trust_mistake = 1 WHERE source_key = 'later'");
+          expect(h.store.promises.widgetCallBack(), isNotNull, reason: level);
+        }
+        h.m.db.execute("UPDATE call SET trust_level = 'looks_real', trust_mistake = 0 WHERE source_key = 'later'");
+        expect(h.store.promises.widgetCallBack(), isNotNull);
+      });
+
+      test('needs a number to ring', () async {
+        final h = Harness();
+        await h.ingest(contact: rameshContact);
+        for (final none in ['', 'unknown', '-1']) {
+          h.m.db.execute('UPDATE call SET e164 = ?', [none]);
+          expect(h.store.promises.widgetCallBack(), isNull, reason: '"$none"');
+        }
+      });
+
+      test('is saved before the widget is drawn again, and cleared when it no longer applies', () async {
+        final h = Harness();
+        await h.ingest(contact: rameshContact);
+        final widget = _CallBackRecorder();
+        await h.store.promises.refreshWidget(widget);
+        h.m.db.execute("UPDATE promise SET status = 'done'");
+        await h.store.promises.refreshWidget(widget);
+        expect(widget.log, ['call Ramesh Tiles', 'draw 2', 'no call', 'draw 0']);
+      });
+    });
+
     test('Notes are split into sections and searchable', () {
       final h = Harness();
       final id = h.store.notes.create(
@@ -349,4 +408,15 @@ void main() {
       );
     });
   });
+}
+
+class _CallBackRecorder implements CallBackWidget {
+  final List<String> log = [];
+
+  @override
+  Future<void> setCallBack(WidgetCallBack? callBack) async => log.add(callBack == null ? 'no call' : 'call ${callBack.name}');
+
+  @override
+  Future<void> refresh({required int youOwe, required int owedToYou, required List<String> nextThree}) async =>
+      log.add('draw ${youOwe + owedToYou}');
 }

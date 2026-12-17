@@ -552,10 +552,10 @@ None of these numbers measures loudspeaker call audio. Section 6.5 does that.
 
 - **Digest (DeepSeek V4.1 Flash, JSON schema from 4.1):**
   - "One phone call between the User (<name>, <business>) and <person or 'an unsaved person'>. Call date: <date, weekday>. Direction: <in/out>. Input: speaker-labelled turns in mixed Hindi, Marathi, Tamil and English, grouped into Passages."
-  - "Decide which speaker id is the User. If unsure, answer unknown."
+  - "Decide which speaker id is the User, only by what is said (a name, or a side talking about its own shop, goods or work). Who called, who asks and who agrees show nothing. If nothing said shows it, answer unknown and still list every Promise, for the User to check."
   - "For each Passage write a short, faithful English rewrite. Keep every name, number, unit and date exactly. Never add facts."
   - "`keywords_en`: 3 to 8 search words: romanised key words from the original plus English synonyms for roles and items (dakiya → postman, mailman, courier)."
-  - "A Promise is an explicit commitment by one side to the other: who owes it, what, the amount, the due date resolved against the call date. No wishes, no questions."
+  - "A Promise is an explicit commitment by one side to the other: who owes it, what, the amount, the due date resolved against the call date. No wishes, no questions, no answers that only put it off ('I will think and tell you'). Each Promise once, even when it is said again."
   - "`other_party`: name and role only if stated or clearly implied, with the turn that shows it. `summary_en`: who, what, next. `recap_draft`: one line starting 'As discussed:'."
   - "`scam_signals`: only OTP, PIN or remote-access requests, arrest threats or fake KYC, made by the Other party."
 - **Live scam confirmation (GLM 5.3 Flash):**

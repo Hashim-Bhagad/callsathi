@@ -12,8 +12,21 @@
     ],
     "EMBEDDING_MODELS": ["fireworks/qwen3-embedding-8b"],
     "FIREWORKS_DAILY_CAP": 2000,
-    "SARVAM_DAILY_CAP": 5000
+    "SARVAM_DAILY_CAP": 5000,
+    // Asked before Fireworks while the secrets GATEWAY_URL and GATEWAY_API_KEY
+    // are set. It speaks OpenRouter's format and has the same three models.
+    "GATEWAY_MODELS": {
+      "accounts/fireworks/models/deepseek-v4p1-flash": "deepseek/deepseek-v4.1-flash",
+      "accounts/fireworks/models/glm-5p3-flash": "z-ai/glm-5.3-flash",
+      "fireworks/qwen3-embedding-8b": "qwen/qwen3-embedding-8b"
+    },
+    "GATEWAY_DAILY_CAP": 1000,
+    // Answers chat only while Fireworks has no credit. Runs on the free daily
+    // allowance of Workers AI; the cap also guards an account on the Paid plan.
+    "BACKUP_CHAT_MODEL": "@cf/openai/gpt-oss-120b",
+    "BACKUP_DAILY_CAP": 200
   },
+  "ai": { "binding": "AI" },
   "ratelimits": [
     { "name": "REST_LIMIT", "namespace_id": "1001", "simple": { "limit": 120, "period": 60 } },
     { "name": "SOCKET_LIMIT", "namespace_id": "1002", "simple": { "limit": 12, "period": 60 } }

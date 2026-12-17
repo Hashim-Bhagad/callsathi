@@ -84,8 +84,8 @@ class DeepLinks {
   }
 
   /// The go_router location for a deep link, or null if the app does not
-  /// route it. Accepted: `/promises`, `/calls`, `/calls/<id>`, `/memory` and
-  /// `/memory?person=<id>` (ids are digits only). Other query strings and
+  /// route it. Accepted: `/promises`, `/calls`, `/calls/<id>`,
+  /// `/calls/<id>?at=<ms>`, `/memory` and `/memory?person=<id>` (digits only). Other query strings and
   /// fragments are dropped.
   static String? route(String? raw) {
     final l = _normalise(raw?.trim());
@@ -98,6 +98,8 @@ class DeepLinks {
       return RegExp(r'^\d{1,18}$').hasMatch(person) ? '/memory?person=$person' : '/memory';
     }
     final m = RegExp(r'^/calls/(\d{1,18})$').firstMatch(path);
-    return m == null ? null : '/calls/${m.group(1)}';
+    if (m == null) return null;
+    final at = uri?.queryParameters['at'] ?? '';
+    return RegExp(r'^\d{1,9}$').hasMatch(at) ? '/calls/${m.group(1)}?at=$at' : '/calls/${m.group(1)}';
   }
 }

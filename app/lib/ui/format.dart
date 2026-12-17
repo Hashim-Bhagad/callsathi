@@ -2,7 +2,7 @@
 /// only; never log what these produce.
 library;
 
-import 'package:callsathi_core/callsathi_core.dart' show DetailChip, EntityKind;
+import 'package:callsathi_core/callsathi_core.dart' show DetailChip, EntityKind, LastQuote, LiveStats;
 import 'package:intl/intl.dart';
 
 import '../data/clock.dart';
@@ -20,6 +20,26 @@ String formatPaise(int paise) =>
 
 /// "3 Dec"
 String formatDayMonth(int ms) => _dayMonth.format(DateTime.fromMillisecondsSinceEpoch(ms));
+
+/// "Last time: ₹62 per sq ft, 14 Nov". Never who said it, or whether the new
+/// price is better. A call from long ago carries its year.
+String quoteWords(LastQuote q, {DateTime? now}) {
+  return '${q.same ? 'Same as last time' : 'Last time'}: ${quotePrice(q, now: now)}';
+}
+
+/// "₹62 per sq ft, 14 Nov".
+String quotePrice(LastQuote q, {DateTime? now}) {
+  final unit = q.unit == null ? '' : ' per ${q.unit}';
+  return '${formatPaise(q.amountPaise)}$unit, ${_quoteDay(q, now)}';
+}
+
+/// The overlay pill's short form: "Last: ₹62, 14 Nov".
+String quoteShort(LastQuote q, {DateTime? now}) => 'Last: ${formatPaise(q.amountPaise)}, ${_quoteDay(q, now)}';
+
+String _quoteDay(LastQuote q, DateTime? now) {
+  final d = DateTime.fromMillisecondsSinceEpoch(q.calledAtMs);
+  return (now ?? appNow()).difference(d).inDays > 300 ? DateFormat('d MMM yyyy').format(d) : formatDayMonth(q.calledAtMs);
+}
 
 /// What a detail chip shows and saves: the words as said, plus the day a
 /// relative date means ("kal · 16 Dec"), so a saved Note still makes sense
@@ -74,6 +94,23 @@ String formatOffset(int ms) {
   String two(int v) => v.toString().padLeft(2, '0');
   return h > 0 ? '$h:${two(m)}:${two(sec)}' : '${two(m)}:${two(sec)}';
 }
+
+/// Says "on the NPU" only when the provider really is the NPU (QNN HTP).
+bool isNpuProvider(String provider) => RegExp('qnn|htp|npu', caseSensitive: false).hasMatch(provider);
+
+/// "NPU, 69 ms": what ran the last voice check, and how long it took.
+String? voiceCheckWords(LiveStats? s) => switch (s) {
+  LiveStats(:final provider?, :final windowMs?) => '${isNpuProvider(provider) ? 'NPU' : 'CPU'}, $windowMs ms',
+  _ => null,
+};
+
+/// "Audio sent to Sarvam so far: 1:12", counted, or "none". A part of a
+/// second counts as one.
+String? audioSentWords(LiveStats? s) => switch (s?.audioSentMs) {
+  null => null,
+  0 => 'Audio sent so far: none',
+  final ms => 'Audio sent to Sarvam so far: ${formatDuration((ms / 1000).ceil())}',
+};
 
 /// "4:12" for a duration in seconds.
 String formatDuration(int seconds) {
