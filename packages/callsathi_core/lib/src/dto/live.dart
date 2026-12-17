@@ -200,6 +200,34 @@ class LastQuote {
   int get hashCode => Object.hash(callId, calledAtMs, atMs, amountPaise, unit, line, same);
 }
 
+/// Measured facts about this call so far, for the overlay's small badge.
+class LiveStats {
+  const LiveStats({this.provider, this.windowMs, this.audioSentMs});
+
+  /// What runs the voice check, as the runtime assigned it (`QNN_HTP`,
+  /// `CPU`). Null before the first result.
+  final String? provider;
+
+  /// How long the last voice check took, from window to score.
+  final int? windowMs;
+
+  /// How much of this call's audio was sent out for live speech to text.
+  /// 0 is none. Null in a replay, which sends nothing.
+  final int? audioSentMs;
+
+  Map<String, Object?> toJson() => {
+        if (provider != null) 'provider': provider,
+        if (windowMs != null) 'windowMs': windowMs,
+        if (audioSentMs != null) 'audioSentMs': audioSentMs,
+      };
+
+  factory LiveStats.fromJson(Map<String, Object?> j) => LiveStats(
+        provider: j['provider'] as String?,
+        windowMs: j['windowMs'] as int?,
+        audioSentMs: j['audioSentMs'] as int?,
+      );
+}
+
 /// One frame for the overlay.
 class LiveCallView {
   const LiveCallView({
@@ -215,6 +243,7 @@ class LiveCallView {
     this.pitchBody,
     this.pitchVia,
     this.lastQuote,
+    this.stats,
   });
 
   final TrustState trust;
@@ -241,6 +270,8 @@ class LiveCallView {
   /// Null when nothing matches, and while the level is Be careful or worse.
   final LastQuote? lastQuote;
 
+  final LiveStats? stats;
+
   Map<String, Object?> toJson() => {
         'trust': trust.toJson(),
         if (brief != null) 'brief': brief!.toJson(),
@@ -254,6 +285,7 @@ class LiveCallView {
         if (pitchBody != null) 'pitchBody': pitchBody,
         if (pitchVia != null) 'pitchVia': pitchVia,
         if (lastQuote != null) 'lastQuote': lastQuote!.toJson(),
+        if (stats != null) 'stats': stats!.toJson(),
       };
 
   factory LiveCallView.fromJson(Map<String, Object?> j) => LiveCallView(
@@ -269,5 +301,6 @@ class LiveCallView {
         pitchBody: j['pitchBody'] as String?,
         pitchVia: j['pitchVia'] as String?,
         lastQuote: j['lastQuote'] == null ? null : LastQuote.fromJson((j['lastQuote']! as Map).cast()),
+        stats: j['stats'] == null ? null : LiveStats.fromJson((j['stats']! as Map).cast()),
       );
 }

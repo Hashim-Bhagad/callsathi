@@ -2,7 +2,7 @@
 /// only; never log what these produce.
 library;
 
-import 'package:callsathi_core/callsathi_core.dart' show DetailChip, EntityKind, LastQuote;
+import 'package:callsathi_core/callsathi_core.dart' show DetailChip, EntityKind, LastQuote, LiveStats;
 import 'package:intl/intl.dart';
 
 import '../data/clock.dart';
@@ -94,6 +94,23 @@ String formatOffset(int ms) {
   String two(int v) => v.toString().padLeft(2, '0');
   return h > 0 ? '$h:${two(m)}:${two(sec)}' : '${two(m)}:${two(sec)}';
 }
+
+/// Says "on the NPU" only when the provider really is the NPU (QNN HTP).
+bool isNpuProvider(String provider) => RegExp('qnn|htp|npu', caseSensitive: false).hasMatch(provider);
+
+/// "NPU, 69 ms": what ran the last voice check, and how long it took.
+String? voiceCheckWords(LiveStats? s) => switch (s) {
+  LiveStats(:final provider?, :final windowMs?) => '${isNpuProvider(provider) ? 'NPU' : 'CPU'}, $windowMs ms',
+  _ => null,
+};
+
+/// "Audio sent to Sarvam so far: 1:12", counted, or "none". A part of a
+/// second counts as one.
+String? audioSentWords(LiveStats? s) => switch (s?.audioSentMs) {
+  null => null,
+  0 => 'Audio sent so far: none',
+  final ms => 'Audio sent to Sarvam so far: ${formatDuration((ms / 1000).ceil())}',
+};
 
 /// "4:12" for a duration in seconds.
 String formatDuration(int seconds) {
