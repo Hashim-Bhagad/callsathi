@@ -74,6 +74,6 @@ Public APKs use a [Cloudflare Worker](../../tools/cloud_proxy/README.md) for Fir
 
 The Round 2 credit is a gateway run by Reskilll in front of OpenRouter. It has the same three models, so prompts and stored vectors stay valid (Qwen3 Embedding 8B at 768 dimensions).
 - **Order in the Worker:** the gateway while the `GATEWAY_API_KEY` secret is set, then Fireworks, then the free Workers AI model for chat only.
-- **Privacy:** every gateway request asks for hosts that neither store nor train on the text (`provider: {data_collection: "deny", zdr: true}`). Reskilll and OpenRouter also handle the request on the way. What Reskilll logs is not known, so use made-up calls only until it is.
+- **Privacy:** every gateway request asks for hosts that neither store nor train on the text (`provider: {data_collection: "deny", zdr: true}`), Fireworks first. Reskilll and OpenRouter also handle the request on the way. What Reskilll logs is not known, so use made-up calls only until it is.
 - **Wording:** the "Wording everywhere" line above no longer holds. The first-run screen says transcript text goes to online AI hosts that say they don't store it. Go back to the old line only if Fireworks is the only provider again.
 - **Spending:** the Worker stops asking the gateway after `GATEWAY_DAILY_CAP` requests in a UTC day.

@@ -133,8 +133,10 @@ async function askGateway(env: Env, route: Route, request: Record<string, unknow
   const response = await fetch(env.GATEWAY_URL + (route === "chat" ? "/chat/completions" : "/embeddings"), {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.GATEWAY_API_KEY}` },
-    // Only hosts that say they neither keep the text nor train on it.
-    body: JSON.stringify({ ...request, model, provider: { data_collection: "deny", zdr: true } }),
+    // Only hosts that say they neither keep the text nor train on it. Fireworks
+    // first: the prompts were tuned there, and the cheaper hosts took twice as
+    // long and sometimes used all their tokens without an answer.
+    body: JSON.stringify({ ...request, model, provider: { order: ["fireworks"], data_collection: "deny", zdr: true } }),
     redirect: "manual", cache: "no-store",
   });
   if (gatewayCannot.has(response.status)) {

@@ -298,7 +298,9 @@ it.each([
   const request = forwarded();
   expect(request.url).toBe(gateway.GATEWAY_URL + target);
   expect(request.headers.get("Authorization")).toBe("Bearer test-gateway-key");
-  expect(await request.json()).toEqual({ model: gatewayModel, provider: { data_collection: "deny", zdr: true } });
+  expect(await request.json()).toEqual({
+    model: gatewayModel, provider: { order: ["fireworks"], data_collection: "deny", zdr: true },
+  });
   expect(logged.mock.lastCall![0]).toMatchObject({ upstream: "gateway", status: 200 });
 });
 

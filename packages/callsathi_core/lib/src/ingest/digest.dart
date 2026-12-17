@@ -15,7 +15,13 @@ import 'chunker.dart';
 const int digestPromptVersion = 2;
 
 class DigestTurn {
-  const DigestTurn({required this.idx, required this.speakerId, required this.startMs, required this.endMs, required this.text});
+  const DigestTurn({
+    required this.idx,
+    required this.speakerId,
+    required this.startMs,
+    required this.endMs,
+    required this.text,
+  });
   final int idx;
   final String? speakerId;
   final int startMs;
@@ -51,13 +57,20 @@ class DigestInput {
   final String? userSpeakerId;
 
   List<String> get speakerIds {
-    final ids = <String>{for (final t in turns) if (t.speakerId != null) t.speakerId!}.toList()..sort();
+    final ids = <String>{
+      for (final t in turns)
+        if (t.speakerId != null) t.speakerId!,
+    }.toList()..sort();
     return ids;
   }
 }
 
 class DigestPassage {
-  const DigestPassage({required this.id, required this.rewriteEn, required this.keywordsEn});
+  const DigestPassage({
+    required this.id,
+    required this.rewriteEn,
+    required this.keywordsEn,
+  });
   final int id;
   final String rewriteEn;
   final List<String> keywordsEn;
@@ -101,18 +114,24 @@ class DigestPromise {
   final double confidence;
 
   DigestPromise withOwedBy(OwedBy side) => DigestPromise(
-        owedBy: side,
-        what: what,
-        turnIdx: turnIdx,
-        confidence: confidence,
-        amountPaise: amountPaise,
-        dueDate: dueDate,
-        duePhrase: duePhrase,
-      );
+    owedBy: side,
+    what: what,
+    turnIdx: turnIdx,
+    confidence: confidence,
+    amountPaise: amountPaise,
+    dueDate: dueDate,
+    duePhrase: duePhrase,
+  );
 }
 
 class DigestOtherParty {
-  const DigestOtherParty({this.nameSaid, this.role, this.org, this.evidenceTurnIdx, required this.confidence});
+  const DigestOtherParty({
+    this.nameSaid,
+    this.role,
+    this.org,
+    this.evidenceTurnIdx,
+    required this.confidence,
+  });
   final String? nameSaid;
   final String? role;
   final String? org;
@@ -149,24 +168,34 @@ class DigestOutput {
   final List<DigestScamSignal> scamSignals;
 }
 
-const scamCategories = ['credential_request', 'remote_access', 'digital_arrest', 'fake_kyc'];
+const scamCategories = [
+  'credential_request',
+  'remote_access',
+  'digital_arrest',
+  'fake_kyc',
+];
 
 /// The exact output contract as a strict JSON schema. `user_speaker_id` is
 /// limited to this Call's speaker ids plus "unknown", or to [userSpeakerId].
-Map<String, dynamic> digestJsonSchema(List<String> speakerIds, {String? userSpeakerId}) {
+Map<String, dynamic> digestJsonSchema(
+  List<String> speakerIds, {
+  String? userSpeakerId,
+}) {
   Map<String, dynamic> nullable(String type) => {
-        'type': [type, 'null']
-      };
+    'type': [type, 'null'],
+  };
   Map<String, dynamic> obj(Map<String, dynamic> props) => {
-        'type': 'object',
-        'additionalProperties': false,
-        'required': props.keys.toList(),
-        'properties': props,
-      };
+    'type': 'object',
+    'additionalProperties': false,
+    'required': props.keys.toList(),
+    'properties': props,
+  };
   return obj({
     'user_speaker_id': {
       'type': 'string',
-      'enum': userSpeakerId == null ? {...speakerIds, 'unknown'}.toList() : [userSpeakerId],
+      'enum': userSpeakerId == null
+          ? {...speakerIds, 'unknown'}.toList()
+          : [userSpeakerId],
     },
     'speaker_confidence': {'type': 'number', 'minimum': 0, 'maximum': 1},
     'summary_en': {
@@ -239,11 +268,13 @@ List<Map<String, dynamic>> buildDigestMessages(DigestInput input) {
   final who = input.personName == null
       ? 'an unsaved person'
       : '${input.personName}${input.personRole == null ? '' : ' (${input.personRole})'}'
-          '${input.isSavedContact ? ', a saved contact' : ', an unsaved person'}';
+            '${input.isSavedContact ? ', a saved contact' : ', an unsaved person'}';
   // A blank onboarding answer is stored as an empty string.
   final name = input.userName?.trim(), business = input.userBusiness?.trim();
   final user = name == null || name.isEmpty
-      ? (business == null || business.isEmpty ? 'the User' : 'the User ($business)')
+      ? (business == null || business.isEmpty
+            ? 'the User'
+            : 'the User ($business)')
       : 'the User ($name${business == null || business.isEmpty ? '' : ', $business'})';
   final system = [
     'One phone call between $user and $who. Call date: ${formatPromptDate(input.callStartMs)}. '
@@ -260,6 +291,9 @@ List<Map<String, dynamic>> buildDigestMessages(DigestInput input) {
           'Still list every Promise: owed_by is then only a guess that the User will check.',
     'For each Passage write a short, faithful English rewrite. Keep every name, number, unit and date exactly '
         '(write numbers in digits). Never add facts. Return every Passage id exactly once.',
+    'Spoken fractions are exact, in every field: saade or sadhe adds a half (saade teen hazaar = 3,500), sava adds a '
+        'quarter (sava lakh = 1,25,000), paune takes a quarter off (paune do sau = 175), dedh or deed = 1.5, dhai or '
+        'adeech = 2.5. Never round them or write "about" unless the speaker did.',
     'keywords_en: 3 to 8 search words: romanised key words from the original plus English synonyms for roles and items '
         '(dakiya -> postman, mailman, courier). Synonyms go only in keywords, never in the rewrite.',
     'entities: amounts, quantities, dates, places, phone numbers, roles, organisations, items and names, each with the '
@@ -274,7 +308,8 @@ List<Map<String, dynamic>> buildDigestMessages(DigestInput input) {
         'three lines: who, what, next.',
     'recap_draft: for a deal, put "As discussed:" on line 1, then one line per detail actually said, in order when '
         'present: Item, Rate, Quantity, Total, Delivery, Payment, then any other firm commitment as a plain line '
-        '(at most 7 lines total). Leave out anything not said. No guesses, no calculated sums, no thanks or greetings; '
+        '(at most 7 lines total). Leave out anything not said. When a price, quantity or day changed during the call, give only the '
+        'last one both sides agreed, never the earlier one. No guesses, no calculated sums, no thanks or greetings; '
         'answers that only put something off are not commitments. When nothing like a deal was said, keep the '
         'one-line form "As discussed: ...". When speakers are unknown, name neither side.',
     'scam_signals: only OTP, PIN or password requests (credential_request), remote-access requests, arrest threats '
@@ -282,10 +317,18 @@ List<Map<String, dynamic>> buildDigestMessages(DigestInput input) {
   ].join('\n');
   final body = {
     'turns': [
-      for (final t in input.turns) {'idx': t.idx, 'spk': t.speakerId, 't0': t.startMs, 't1': t.endMs, 'text': t.text}
+      for (final t in input.turns)
+        {
+          'idx': t.idx,
+          'spk': t.speakerId,
+          't0': t.startMs,
+          't1': t.endMs,
+          'text': t.text,
+        },
     ],
     'passages': [
-      for (final c in input.chunks) {'id': c.idx, 'turn_from': c.turnFrom, 'turn_to': c.turnTo}
+      for (final c in input.chunks)
+        {'id': c.idx, 'turn_from': c.turnFrom, 'turn_to': c.turnTo},
     ],
   };
   return [
@@ -306,9 +349,11 @@ final _asciiNumber = RegExp(r'\d+(?:\.\d+)?');
 /// The numbers in [s]: commas dropped, Devanagari digits read as ASCII, and
 /// a zero decimal part ("12,000.00") the same as none.
 Set<String> _numbers(String s) => {
-      for (final m in _asciiNumber.allMatches(asciiDigits(s).replaceAllMapped(RegExp(r'(\d),(?=\d)'), (m) => m[1]!)))
-        m[0]!.replaceFirst(RegExp(r'\.0+$'), ''),
-    };
+  for (final m in _asciiNumber.allMatches(
+    asciiDigits(s).replaceAllMapped(RegExp(r'(\d),(?=\d)'), (m) => m[1]!),
+  ))
+    m[0]!.replaceFirst(RegExp(r'\.0+$'), ''),
+};
 
 /// Parses and validates a digest answer: every Passage id exactly once, every
 /// turn_idx exists, and each rewrite keeps every number of its Passage.
@@ -331,16 +376,17 @@ int promiseAmountPaise(
   final rupees = given * 100;
   if (own.contains(given)) return given;
   if (own.contains(rupees)) return rupees;
-  if (said.contains(given) || _digitsAsPaise(window).contains(given)) return given;
+  if (said.contains(given) || _digitsAsPaise(window).contains(given))
+    return given;
   return nearby.contains(rupees) ? rupees : given;
 }
 
 /// Every number written in digits in [s], read as rupees, in paise. Longer
 /// ones than any amount (an account number) are left out.
 Set<int> _digitsAsPaise(String s) => {
-      for (final n in _numbers(s))
-        if (n.length <= 15) (double.parse(n) * 100).round(),
-    };
+  for (final n in _numbers(s))
+    if (n.length <= 15) (double.parse(n) * 100).round(),
+};
 
 /// Whether a Promise's details are in the words around its turn ([window]:
 /// the turn and its neighbours). The due phrase must be said there, and a due
@@ -356,12 +402,17 @@ bool promiseEvidenceHolds({
   final words = _evidenceNorm(window);
   final phrase = duePhrase == null ? '' : _evidenceNorm(duePhrase);
   if (phrase.isNotEmpty && !' $words '.contains(' $phrase ')) return false;
-  if (dueDate != null && dueDate.trim().isNotEmpty && phrase.isEmpty) return false;
-  return amountPaise == null || saidAmountsPaise.contains(amountPaise) || _digitsAsPaise(window).contains(amountPaise);
+  if (dueDate != null && dueDate.trim().isNotEmpty && phrase.isEmpty)
+    return false;
+  return amountPaise == null ||
+      saidAmountsPaise.contains(amountPaise) ||
+      _digitsAsPaise(window).contains(amountPaise);
 }
 
-String _evidenceNorm(String s) =>
-    s.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}\p{M}]+', unicode: true), ' ').trim();
+String _evidenceNorm(String s) => s
+    .toLowerCase()
+    .replaceAll(RegExp(r'[^\p{L}\p{N}\p{M}]+', unicode: true), ' ')
+    .trim();
 
 const int _maxRecapLines = 7;
 
@@ -371,18 +422,51 @@ final _negationWord = RegExp(r'(?:^|\s)(?:nahi|nahin|नहीं|not|mat)(?=\s|
 final _clauseSplit = RegExp(r'[,.;!?।]+|\b(?:aur|and)\b', caseSensitive: false);
 
 const Map<String, int> _months = {
-  'jan': 1, 'january': 1, 'feb': 2, 'february': 2, 'mar': 3, 'march': 3, 'apr': 4, 'april': 4, 'may': 5,
-  'jun': 6, 'june': 6, 'jul': 7, 'july': 7, 'aug': 8, 'august': 8, 'sep': 9, 'sept': 9, 'september': 9,
-  'oct': 10, 'october': 10, 'nov': 11, 'november': 11, 'dec': 12, 'december': 12,
+  'jan': 1,
+  'january': 1,
+  'feb': 2,
+  'february': 2,
+  'mar': 3,
+  'march': 3,
+  'apr': 4,
+  'april': 4,
+  'may': 5,
+  'jun': 6,
+  'june': 6,
+  'jul': 7,
+  'july': 7,
+  'aug': 8,
+  'august': 8,
+  'sep': 9,
+  'sept': 9,
+  'september': 9,
+  'oct': 10,
+  'october': 10,
+  'nov': 11,
+  'november': 11,
+  'dec': 12,
+  'december': 12,
 };
 
-const _monthPat = r'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|'
+const _monthPat =
+    r'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|'
     r'sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';
 final _isoDateRe = RegExp(r'\b(\d{4})-(\d{1,2})-(\d{1,2})\b');
-final _monthDayRe = RegExp('\\b($_monthPat)\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?\\b', caseSensitive: false);
-final _dayMonthRe = RegExp('\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+($_monthPat)\\.?(?:,?\\s+(\\d{4}))?\\b', caseSensitive: false);
-final _slashDateRe = RegExp(r'(?<![\d/₹-])(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?(?![\d/-])');
-final _clockTimeRe = RegExp(r'\b(\d{1,2}):(\d{2})(?:\s*(a\.?m\.?|p\.?m\.?))?\b', caseSensitive: false);
+final _monthDayRe = RegExp(
+  '\\b($_monthPat)\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?\\b',
+  caseSensitive: false,
+);
+final _dayMonthRe = RegExp(
+  '\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+($_monthPat)\\.?(?:,?\\s+(\\d{4}))?\\b',
+  caseSensitive: false,
+);
+final _slashDateRe = RegExp(
+  r'(?<![\d/₹-])(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?(?![\d/-])',
+);
+final _clockTimeRe = RegExp(
+  r'\b(\d{1,2}):(\d{2})(?:\s*(a\.?m\.?|p\.?m\.?))?\b',
+  caseSensitive: false,
+);
 
 DateTime? _validDate(int y, int m, int d) {
   if (m < 1 || m > 12 || d < 1 || d > 31) return null;
@@ -397,22 +481,39 @@ DateTime? _resolveExplicitDate(int? y, int m, int d, DateTime callDay) {
   return _validDate(callDay.year + 1, m, d) ?? thisYear;
 }
 
-String _maskResolvedDatesAndTimes(String line, Set<DateTime> dates, Set<int> times) {
+String _maskResolvedDatesAndTimes(
+  String line,
+  Set<DateTime> dates,
+  Set<int> times,
+) {
   var s = asciiDigits(line);
   if (dates.isNotEmpty) {
-    bool has(int? y, int m, int d) => dates.any((dt) => dt.month == m && dt.day == d && (y == null || dt.year == y));
-    s = s.replaceAllMapped(_isoDateRe, (m) => has(int.parse(m[1]!), int.parse(m[2]!), int.parse(m[3]!)) ? ' ' : m[0]!);
+    bool has(int? y, int m, int d) => dates.any(
+      (dt) => dt.month == m && dt.day == d && (y == null || dt.year == y),
+    );
+    s = s.replaceAllMapped(
+      _isoDateRe,
+      (m) => has(int.parse(m[1]!), int.parse(m[2]!), int.parse(m[3]!))
+          ? ' '
+          : m[0]!,
+    );
     s = s.replaceAllMapped(_monthDayRe, (m) {
       final y = m[3] == null ? null : int.parse(m[3]!);
-      return has(y, _months[m[1]!.toLowerCase()]!, int.parse(m[2]!)) ? ' ' : m[0]!;
+      return has(y, _months[m[1]!.toLowerCase()]!, int.parse(m[2]!))
+          ? ' '
+          : m[0]!;
     });
     s = s.replaceAllMapped(_dayMonthRe, (m) {
       final y = m[3] == null ? null : int.parse(m[3]!);
-      return has(y, _months[m[2]!.toLowerCase()]!, int.parse(m[1]!)) ? ' ' : m[0]!;
+      return has(y, _months[m[2]!.toLowerCase()]!, int.parse(m[1]!))
+          ? ' '
+          : m[0]!;
     });
     s = s.replaceAllMapped(_slashDateRe, (m) {
       final rawY = m[3];
-      final y = rawY == null ? null : (rawY.length == 2 ? 2000 + int.parse(rawY) : int.parse(rawY));
+      final y = rawY == null
+          ? null
+          : (rawY.length == 2 ? 2000 + int.parse(rawY) : int.parse(rawY));
       return has(y, int.parse(m[2]!), int.parse(m[1]!)) ? ' ' : m[0]!;
     });
   }
@@ -427,7 +528,9 @@ String _maskResolvedDatesAndTimes(String line, Set<DateTime> dates, Set<int> tim
         final hh = pm ? (h == 12 ? 12 : h + 12) : (h == 12 ? 0 : h);
         return times.contains(hh * 60 + min) ? ' ' : m[0]!;
       }
-      final ok = times.contains(h * 60 + min) || (h >= 1 && h <= 11 && times.contains((h + 12) * 60 + min));
+      final ok =
+          times.contains(h * 60 + min) ||
+          (h >= 1 && h <= 11 && times.contains((h + 12) * 60 + min));
       return ok ? ' ' : m[0]!;
     });
   }
@@ -446,7 +549,8 @@ String? _validateRecap(
 ) {
   if (raw == null) return null;
   final lines = [
-    for (final line in raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n'))
+    for (final line
+        in raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n'))
       if (line.trim().isNotEmpty) line.trim(),
   ];
   if (lines.isEmpty) return null;
@@ -510,11 +614,19 @@ String? _validateRecap(
   }
 
   bool lineBacked(String line) {
-    final masked = _maskResolvedDatesAndTimes(line, resolvedDates, resolvedTimes);
-    return extractNumbers(masked, skipAmbiguousStandalone: true).every(saidNumbers.contains);
+    final masked = _maskResolvedDatesAndTimes(
+      line,
+      resolvedDates,
+      resolvedTimes,
+    );
+    return extractNumbers(
+      masked,
+      skipAmbiguousStandalone: true,
+    ).every(saidNumbers.contains);
   }
 
-  if (lines.length == 1 && !_bareRecapHeader.hasMatch(lines.single)) return lineBacked(lines.single) ? lines.single : null;
+  if (lines.length == 1 && !_bareRecapHeader.hasMatch(lines.single))
+    return lineBacked(lines.single) ? lines.single : null;
   final details = [
     for (final line in lines)
       if (!_bareRecapHeader.hasMatch(line) && lineBacked(line)) line,
@@ -565,10 +677,14 @@ DigestOutput validateDigest(String? content, DigestInput input) {
   }
 
   final userSpk = j['user_speaker_id']?.toString() ?? 'unknown';
-  if (!speakerIds.contains(userSpk)) errors.add('user_speaker_id must be one of ${speakerIds.join(', ')}');
+  if (!speakerIds.contains(userSpk))
+    errors.add('user_speaker_id must be one of ${speakerIds.join(', ')}');
   final speakerConfidence = conf(j, 'speaker_confidence', 'root');
 
-  final summary = [for (final s in (j['summary_en'] as List?) ?? const []) if (s is String) s];
+  final summary = [
+    for (final s in (j['summary_en'] as List?) ?? const [])
+      if (s is String) s,
+  ];
   if (summary.length != 3) errors.add('summary_en must have exactly 3 lines');
 
   final passages = <DigestPassage>[];
@@ -588,44 +704,57 @@ DigestOutput validateDigest(String? content, DigestInput input) {
       continue;
     }
     final rewrite = field<String>(raw, 'rewrite_en', 'passages[$i]') ?? '';
-    if (rewrite.trim().isEmpty) errors.add('Passage $id has an empty rewrite_en');
+    if (rewrite.trim().isEmpty)
+      errors.add('Passage $id has an empty rewrite_en');
     final chunk = input.chunks.firstWhere((c) => c.idx == id);
     final original = [
       for (final t in input.turns)
-        if (t.idx >= chunk.turnFrom && t.idx <= chunk.turnTo) t.text
+        if (t.idx >= chunk.turnFrom && t.idx <= chunk.turnTo) t.text,
     ].join(' ');
     final missing = _numbers(original).difference(_numbers(rewrite));
-    if (missing.isNotEmpty) errors.add('Passage $id rewrite_en drops the numbers ${missing.join(', ')}');
-    passages.add(DigestPassage(
-      id: id,
-      rewriteEn: rewrite.trim(),
-      keywordsEn: [for (final k in (raw['keywords_en'] as List?) ?? const []) if (k is String && k.trim().isNotEmpty) k.trim()],
-    ));
+    if (missing.isNotEmpty)
+      errors.add(
+        'Passage $id rewrite_en drops the numbers ${missing.join(', ')}',
+      );
+    passages.add(
+      DigestPassage(
+        id: id,
+        rewriteEn: rewrite.trim(),
+        keywordsEn: [
+          for (final k in (raw['keywords_en'] as List?) ?? const [])
+            if (k is String && k.trim().isNotEmpty) k.trim(),
+        ],
+      ),
+    );
   }
   final absent = passageIds.difference(seen);
-  if (absent.isNotEmpty) errors.add('Passage ids missing: ${(absent.toList()..sort()).join(', ')}');
+  if (absent.isNotEmpty)
+    errors.add('Passage ids missing: ${(absent.toList()..sort()).join(', ')}');
 
   final entities = <DigestEntity>[];
   for (final (i, raw) in ((j['entities'] as List?) ?? const []).indexed) {
     if (raw is! Map) continue;
     final where = 'entities[$i]';
     final pid = raw['passage_id'];
-    if (pid is! int || !passageIds.contains(pid)) errors.add('$where.passage_id = $pid is not a Passage id');
+    if (pid is! int || !passageIds.contains(pid))
+      errors.add('$where.passage_id = $pid is not a Passage id');
     final t = turnOf(raw, 'turn_idx', where);
     final kindWire = raw['kind'];
     final kind = EntityKind.values.where((k) => k.wire == kindWire).firstOrNull;
     if (kind == null) errors.add('$where.kind = $kindWire is not a known kind');
     final rawText = field<String>(raw, 'raw_text', where) ?? '';
     if (pid is int && t != null && kind != null) {
-      entities.add(DigestEntity(
-        passageId: pid,
-        turnIdx: t,
-        kind: kind,
-        rawText: rawText,
-        valueNum: field<num>(raw, 'value_num', where),
-        unit: field<String>(raw, 'unit', where),
-        valueDate: field<String>(raw, 'value_date', where),
-      ));
+      entities.add(
+        DigestEntity(
+          passageId: pid,
+          turnIdx: t,
+          kind: kind,
+          rawText: rawText,
+          valueNum: field<num>(raw, 'value_num', where),
+          unit: field<String>(raw, 'unit', where),
+          valueDate: field<String>(raw, 'value_date', where),
+        ),
+      );
     }
   }
 
@@ -644,7 +773,8 @@ DigestOutput validateDigest(String? content, DigestInput input) {
     if (raw is! Map) continue;
     final where = 'promises[$i]';
     final owed = raw['owed_by'];
-    if (owed != 'user' && owed != 'other') errors.add('$where.owed_by must be user or other');
+    if (owed != 'user' && owed != 'other')
+      errors.add('$where.owed_by must be user or other');
     final t = turnOf(raw, 'turn_idx', where);
     final what = field<String>(raw, 'what', where) ?? '';
     if (what.trim().isEmpty) errors.add('$where.what is empty');
@@ -654,8 +784,16 @@ DigestOutput validateDigest(String? content, DigestInput input) {
       final given = field<num>(raw, 'amount_paise', where)?.round();
       final dueDate = field<String>(raw, 'due_date', where);
       final duePhrase = field<String>(raw, 'due_phrase', where);
-      final window = [turnText[t - 1], turnText[t], turnText[t + 1]].nonNulls.join(' ');
-      final nearby = {...?amountsByTurn[t - 1], ...?amountsByTurn[t], ...?amountsByTurn[t + 1]};
+      final window = [
+        turnText[t - 1],
+        turnText[t],
+        turnText[t + 1],
+      ].nonNulls.join(' ');
+      final nearby = {
+        ...?amountsByTurn[t - 1],
+        ...?amountsByTurn[t],
+        ...?amountsByTurn[t + 1],
+      };
       final amount = given == null || given == 0
           ? null
           : promiseAmountPaise(
@@ -672,16 +810,20 @@ DigestOutput validateDigest(String? content, DigestInput input) {
         dueDate: dueDate,
         duePhrase: duePhrase,
       );
-      promises.add(DigestPromise(
-        owedBy: OwedBy.fromWire(owed as String),
-        what: what.trim(),
-        amountPaise: amount,
-        dueDate: dueDate,
-        duePhrase: duePhrase,
-        turnIdx: t,
-        // Unsupported details make it a Possible Promise for the User to check.
-        confidence: supported || c < unsupportedPromiseConfidence ? c : unsupportedPromiseConfidence,
-      ));
+      promises.add(
+        DigestPromise(
+          owedBy: OwedBy.fromWire(owed as String),
+          what: what.trim(),
+          amountPaise: amount,
+          dueDate: dueDate,
+          duePhrase: duePhrase,
+          turnIdx: t,
+          // Unsupported details make it a Possible Promise for the User to check.
+          confidence: supported || c < unsupportedPromiseConfidence
+              ? c
+              : unsupportedPromiseConfidence,
+        ),
+      );
     }
   }
 
@@ -692,7 +834,12 @@ DigestOutput validateDigest(String? content, DigestInput input) {
       nameSaid: field<String>(op, 'name_said', 'other_party'),
       role: field<String>(op, 'role', 'other_party'),
       org: field<String>(op, 'org', 'other_party'),
-      evidenceTurnIdx: turnOf(op, 'evidence_turn_idx', 'other_party', optional: true),
+      evidenceTurnIdx: turnOf(
+        op,
+        'evidence_turn_idx',
+        'other_party',
+        optional: true,
+      ),
       confidence: conf(op, 'confidence', 'other_party'),
     );
   }
@@ -703,7 +850,9 @@ DigestOutput validateDigest(String? content, DigestInput input) {
     final t = turnOf(raw, 'turn_idx', 'scam_signals[$i]');
     final cat = raw['category'];
     if (cat is! String || !scamCategories.contains(cat)) {
-      errors.add('scam_signals[$i].category must be one of ${scamCategories.join(', ')}');
+      errors.add(
+        'scam_signals[$i].category must be one of ${scamCategories.join(', ')}',
+      );
     } else if (t != null) {
       scam.add(DigestScamSignal(category: cat, turnIdx: t));
     }
@@ -711,7 +860,13 @@ DigestOutput validateDigest(String? content, DigestInput input) {
 
   final recap = field<String>(j, 'recap_draft', 'root');
   if (errors.isNotEmpty) throw DigestInvalid(errors);
-  final checkedRecap = _validateRecap(recap, input, turnText, entities, promises);
+  final checkedRecap = _validateRecap(
+    recap,
+    input,
+    turnText,
+    entities,
+    promises,
+  );
   passages.sort((a, b) => a.id.compareTo(b.id));
   return DigestOutput(
     userSpeakerId: userSpk,
@@ -740,16 +895,26 @@ class DigestRejected extends DigestResult {
 }
 
 class DigestRunner {
-  DigestRunner(this.llm, {this.model = FireworksModels.deepseekFlash, this.timeout = const Duration(seconds: 90)});
+  DigestRunner(
+    this.llm, {
+    this.model = FireworksModels.deepseekFlash,
+    this.timeout = const Duration(seconds: 90),
+  });
   final LlmClient llm;
   final String model;
   final Duration timeout;
 
   /// One call; on a validation failure one retry with the error text.
   /// [ApiError] and [ApiTimeout] propagate (the job queue retries them).
-  Future<DigestResult> run(DigestInput input, {void Function()? beforeRequest}) async {
+  Future<DigestResult> run(
+    DigestInput input, {
+    void Function()? beforeRequest,
+  }) async {
     final messages = buildDigestMessages(input);
-    final schema = digestJsonSchema(input.speakerIds, userSpeakerId: input.userSpeakerId);
+    final schema = digestJsonSchema(
+      input.speakerIds,
+      userSpeakerId: input.userSpeakerId,
+    );
     List<String>? lastErrors;
     for (var attempt = 0; attempt < 2; attempt++) {
       // Validation can request a second response after ownership changed.
@@ -771,7 +936,8 @@ class DigestRunner {
           ..add(res.message)
           ..add({
             'role': 'user',
-            'content': 'Your answer failed validation:\n- ${e.errors.join('\n- ')}\nReturn the corrected JSON only.',
+            'content':
+                'Your answer failed validation:\n- ${e.errors.join('\n- ')}\nReturn the corrected JSON only.',
           });
       }
     }

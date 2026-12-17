@@ -27,7 +27,7 @@ Enter each value at the hidden prompt. You can also redirect stdin from a privat
 
 While the secrets `GATEWAY_URL` (no slash at the end) and `GATEWAY_API_KEY` are set, chat and embeddings go there before Fireworks. It speaks OpenRouter's format. `GATEWAY_MODELS` maps each Fireworks model ID the app sends to the same model there, so the APK does not change.
 
-- Every request asks for hosts that neither store nor train on the text.
+- Every request asks for hosts that neither store nor train on the text, and for Fireworks first among them.
 - On a 401, 402, 403 or 404 (key refused, credit used up, or no host that fits) the Worker asks Fireworks and tries the gateway again a minute later. Other errors go to the app, which retries.
 - `GATEWAY_DAILY_CAP` allows 1,000 requests per UTC day. After that Fireworks is asked.
 - To stop using it, run `npx wrangler secret delete GATEWAY_API_KEY`.
