@@ -10,6 +10,7 @@ import 'ask_history.dart';
 import 'database.dart';
 import 'jobs.dart';
 import 'models.dart';
+import 'private_gate.dart';
 import 'repositories.dart';
 import 'tx.dart';
 import 'values.dart';
@@ -282,6 +283,14 @@ class PersonLifecycle {
       final callIds = [for (final r in m.db.select('SELECT id FROM call WHERE person_id = ?', [personId])) r['id'] as int];
       for (final id in callIds) {
         deleteCallMeta(m, id);
+      }
+      // Their chat accounts and what was found in their messages go with the
+      // row (cascade); a Private person's later messages are dropped too.
+      if (makePrivate && !person.isSample) {
+        store.gate.addNumbers([
+          for (final r in m.db.select('SELECT kind, account_id, external_id FROM chat_person WHERE person_id = ?', [personId]))
+            chatUserKey(r['kind'] as String, r['account_id'] as String, r['external_id'] as String),
+        ]);
       }
       m.db.execute('DELETE FROM person WHERE id = ?', [personId]);
       // An overlapping call-log re-scan must not re-import their old Calls
