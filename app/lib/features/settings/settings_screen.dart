@@ -11,6 +11,7 @@ import '../../guard/daily_digest_job.dart' show dailyDigestSettingProvider;
 import '../../platform/locked_audio.dart';
 import '../../platform/platform_api.dart';
 import '../../router/router.dart';
+import '../../slack/slack_service.dart' show slackAccountProvider, slackSourcesProvider;
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
@@ -263,6 +264,20 @@ class SettingsScreen extends ConsumerWidget {
                 }
                 if (uri != null) await notifier.setRecordingFolder(uri);
               },
+            ),
+          ]),
+          section('Chats', [
+            ListTile(
+              key: const Key('slackTile'),
+              leading: const Icon(Icons.tag),
+              title: const Text('Slack'),
+              subtitle: Text(switch (ref.watch(slackAccountProvider)) {
+                null => 'Not connected. See when Slack and a call say different things.',
+                final a when a.signedOut => 'Signed out by Slack. Connect again.',
+                final a => '${a.teamName} · ${ref.watch(slackSourcesProvider).length} picked',
+              }),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => context.push(Routes.slack),
             ),
           ]),
           section('During calls', [

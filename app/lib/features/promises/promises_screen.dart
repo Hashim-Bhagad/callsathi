@@ -4,12 +4,14 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../data/models.dart';
 import '../../data/providers.dart';
+import '../../slack/slack_service.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/trust.dart';
 import '../shell.dart';
+import '../slack/slack_cards.dart';
 import 'promise_tile.dart';
 import '../../data/clock.dart';
 
@@ -58,6 +60,9 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
     final check = all.where((p) => !p.isPossible && p.needsCheck).toList();
     final list = _side == _Side.youOwe ? youOwe : owed;
     final clashes = findClashes(all);
+    final owedBy = _side == _Side.youOwe ? OwedBy.user : OwedBy.other;
+    final mismatches = ref.watch(slackMismatchesProvider);
+    final slack = ref.watch(slackPromisesProvider).where((f) => f.owedBy == owedBy).toList();
     final now = appNow().millisecondsSinceEpoch;
     final overdue = list.where((p) => p.dueAt != null && p.dueAt! < now).length;
     final next = list.where((p) => p.dueAt != null && p.dueAt! >= now).map((p) => p.dueAt!).fold<int?>(
@@ -99,6 +104,15 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
               ].join(' · '),
               style: CsType.of(context).mono.copyWith(fontSize: 12, color: overdue > 0 ? Palette.paper : Palette.grey500),
             ),
+          ],
+          // On both sides: what a call and Slack disagree on comes first.
+          for (final x in mismatches) ...[
+            const SizedBox(height: 12),
+            MismatchCard(key: ValueKey('mismatch-${x.matchId}'), mismatch: x),
+          ],
+          for (final q in ref.watch(slackQuestionsProvider)) ...[
+            const SizedBox(height: 12),
+            SamePersonCard(key: ValueKey('same-${q.person.id}'), question: q),
           ],
           const SizedBox(height: 8),
           if (list.isEmpty && check.isEmpty)
@@ -150,6 +164,14 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
                 ]),
               ),
             ),
+          ],
+          // Apart from the counts above, which the home-screen widget shares:
+          // those are promises made on calls.
+          if (slack.isNotEmpty) ...[
+            const SizedBox(height: 20),
+            Semantics(header: true, child: Text('From Slack (${slack.length})', style: t.titleSmall)),
+            const SizedBox(height: 8),
+            SlackFactsCard(key: const Key('fromSlack'), facts: slack),
           ],
           if (cited) ...[
             const SizedBox(height: 10),

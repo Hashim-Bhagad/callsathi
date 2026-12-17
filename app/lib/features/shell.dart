@@ -10,6 +10,7 @@ import 'calls/calls_screen.dart' show overlayMissingProvider;
 import 'memory/ask_controller.dart' show askControllerProvider, askPersonProvider;
 import '../platform/platform_api.dart';
 import '../router/router.dart';
+import '../slack/slack_service.dart' show slackProvider;
 import '../theme/tokens.dart';
 import 'settings/permissions_list.dart';
 
@@ -32,7 +33,10 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
     WidgetsBinding.instance.addPostFrameCallback((_) {
       // After the start, so a Guard that just came up takes the request.
       _ensureProtection().whenComplete(_sweepRetention);
-      _resyncPrivate().whenComplete(_notificationsOnOpen);
+      _resyncPrivate().whenComplete(() {
+        _notificationsOnOpen();
+        _slackOnOpen();
+      });
     });
   }
 
@@ -52,7 +56,21 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
       ref.invalidate(overlayMissingProvider);
       if (widget.shell.currentIndex == _memoryTab) _askOpened();
       _ensureProtection().whenComplete(_sweepRetention);
-      _resyncPrivate().whenComplete(_notificationsOnOpen);
+      _resyncPrivate().whenComplete(() {
+        _notificationsOnOpen();
+        _slackOnOpen();
+      });
+    }
+  }
+
+  /// New Slack messages, when Slack is connected. After the Private resync,
+  /// so a contact made Private meanwhile is not read.
+  Future<void> _slackOnOpen() async {
+    if (!mounted) return;
+    try {
+      await ref.read(slackProvider.notifier).checkOnOpen();
+    } on Object {
+      // The next app open tries again.
     }
   }
 

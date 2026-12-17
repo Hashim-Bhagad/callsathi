@@ -16,6 +16,7 @@ import '../features/promises/promises_screen.dart';
 import '../features/settings/on_phone_ai_screen.dart';
 import '../features/settings/settings_screen.dart';
 import '../features/shell.dart';
+import '../features/slack/slack_screen.dart';
 import '../ui/common.dart';
 
 abstract final class Routes {
@@ -32,6 +33,7 @@ abstract final class Routes {
   static const promises = '/promises';
   static const settings = '/settings';
   static const onPhoneAi = '/settings/on-phone-ai';
+  static const slack = '/settings/slack';
   static const debug = '/debug';
 }
 
@@ -118,7 +120,10 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: Routes.settings,
         builder: (_, _) => const SettingsScreen(),
-        routes: [GoRoute(path: 'on-phone-ai', builder: (_, _) => const OnPhoneAiScreen())],
+        routes: [
+          GoRoute(path: 'on-phone-ai', builder: (_, _) => const OnPhoneAiScreen()),
+          GoRoute(path: 'slack', builder: (_, _) => const SlackScreen()),
+        ],
       ),
       GoRoute(path: Routes.debug, builder: (_, _) => const DebugScreen()),
     ],

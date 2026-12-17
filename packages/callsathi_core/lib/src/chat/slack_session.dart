@@ -100,6 +100,11 @@ class SlackSession {
         if (again == null) throw const SlackError('not_authed');
         if (_usable(again, after)) return again;
         final renewed = await api.renew(again, nowMs: _clock.nowMs());
+        if (await store.read() == null) {
+          // Disconnected meanwhile: leave nothing behind.
+          await api.revoke(renewed.access).catchError((Object _) {});
+          throw const SlackError('not_authed');
+        }
         await store.write(renewed);
         return renewed;
       } finally {

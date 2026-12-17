@@ -8,12 +8,14 @@ import '../../data/providers.dart';
 import '../../guard/guard_service.dart' show GuardService;
 import '../../platform/platform_api.dart';
 import '../../router/router.dart';
+import '../../slack/slack_service.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../calls/calls_screen.dart';
 import '../promises/promise_tile.dart';
+import '../slack/slack_cards.dart';
 import 'ask_controller.dart' show askControllerProvider, askPersonProvider;
 
 class PersonScreen extends ConsumerWidget {
@@ -34,6 +36,8 @@ class PersonScreen extends ConsumerWidget {
       );
     }
     final p = d.person;
+    final slack = ref.watch(slackPersonProvider(personId));
+    final sample = ref.watch(usingSampleProvider);
     final t = Theme.of(context).textTheme;
     final mono = CsType.of(context).mono;
     return _TitleOnScroll(
@@ -99,6 +103,9 @@ class PersonScreen extends ConsumerWidget {
           const SizedBox(height: 16),
           SectionCard(child: BriefBody(brief: p.brief!, showTitle: false)),
         ],
+        if (!sample)
+          for (final x in ref.watch(slackMismatchesProvider))
+            if (x.fact.personId == personId) ...[const SizedBox(height: 16), MismatchCard(mismatch: x)],
         const SizedBox(height: 16),
         if (d.promises.isNotEmpty) ...[
           const Eyebrow('Promises'),
@@ -117,6 +124,12 @@ class PersonScreen extends ConsumerWidget {
               ),
             ),
           ),
+          const SizedBox(height: 16),
+        ],
+        if (slack.isNotEmpty) ...[
+          Eyebrow('Slack (${slack.length})'),
+          const SizedBox(height: 6),
+          SlackFactsCard(facts: slack, showPerson: false),
           const SizedBox(height: 16),
         ],
         Eyebrow('Calls (${d.calls.length})'),

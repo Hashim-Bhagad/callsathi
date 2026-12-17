@@ -7,11 +7,13 @@ import '../../data/models.dart';
 import '../../data/providers.dart';
 import '../../platform/platform_api.dart';
 import '../../router/router.dart';
+import '../../slack/slack_service.dart' show slackConfirmedProvider;
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../data/clock.dart';
+import '../slack/slack_cards.dart' show SlackChip;
 
 /// "Raju · 3 Dec · 02:14": opens the Call at that moment.
 class CitationChip extends StatelessWidget {
@@ -269,6 +271,11 @@ class PromiseTile extends ConsumerWidget {
                     if (p.isSample) const Tag.sample(),
                   ],
                 ),
+                // A Slack message says the same, or the User took its terms.
+                if (ref.watch(slackConfirmedProvider)[p.id] case final fact?) ...[
+                  const SizedBox(height: 6),
+                  SlackChip(fact: fact, label: 'Also on Slack · ${formatDayMonth(fact.sentAt)}'),
+                ],
                 if (showCitation && p.tStartMs != null) ...[
                   const SizedBox(height: 6),
                   // The row already names the Person, so the chip keeps the room

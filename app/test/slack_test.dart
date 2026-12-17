@@ -1,0 +1,255 @@
+import 'dart:convert';
+
+import 'package:callsathi/data/clock.dart';
+import 'package:callsathi/data/providers.dart';
+import 'package:callsathi/features/slack/slack_screen.dart' show slackManifest;
+import 'package:callsathi/router/router.dart';
+import 'package:callsathi/slack/slack_service.dart';
+import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/chat.dart';
+import 'package:callsathi_core/memory.dart' show endOfIstDayMs;
+import 'package:callsathi_core/src/testing/fake_slack.dart';
+import 'package:callsathi_core/testing.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+
+import 'helpers.dart';
+
+const _lakh = 100000 * 100;
+int _ms(int d, int h) => DateTime(2026, 12, d, h).millisecondsSinceEpoch;
+
+/// Amit agreed on the 15th to 4.5 lakh by the 17th, then writes "5.2L" in a
+/// direct message on the 17th.
+class _Rig {
+  _Rig({this.name = 'Amit Shah', this.phone = '+91 98000 00000'}) {
+    db.db.execute("INSERT INTO person(display_name, name_source, contact_lookup_key, updated_at) VALUES (?, 'saved', 'lk', 0)", [name]);
+    db.db.execute("INSERT INTO person_phone(e164, person_id) VALUES ('+919800000000', 1)");
+    db.db.execute(
+      "INSERT INTO call(person_id, source_key, e164, direction, started_at, ingest_state) VALUES (1, 'k', '+919800000000', 'in', ?, 'indexed')",
+      [_ms(15, 18)],
+    );
+    db.db.execute("INSERT INTO turn(call_id, idx, t_start_ms, t_end_ms, text_original) VALUES (1, 0, 42000, 45000, 'saadhe chaar lakh de dunga')");
+    db.db.execute(
+      "INSERT INTO promise(call_id, person_id, owed_by, what, amount_paise, due_at, turn_idx, status, confidence, extraction_key) "
+      "VALUES (1, 1, 'other', 'Pay for the website', ?, ?, 0, 'open', 0.9, 'x')",
+      [45 * _lakh ~/ 10, endOfIstDayMs(DateTime.utc(2026, 12, 17))],
+    );
+    slack
+      ..addUser('UAMIT', 'Amit Shah', phone: phone)
+      ..addDm('DAMIT', 'UAMIT')
+      ..addChannel('C1', 'website')
+      ..post('DAMIT', 'UAMIT', 'Final is 5.2L', _ms(17, 10));
+  }
+  final String name;
+  final String? phone;
+  final db = MemoryDatabase.inMemory();
+  final slack = FakeSlack();
+  final llm = FakeLlmClient();
+  final tokens = FakeSlackTokenStore();
+  final opened = <String>[];
+  bool deny = false;
+
+  void answer({int? about = 1, String kind = 'change', String owedBy = 'other'}) => llm.enqueueJson({
+    'facts': [
+      {
+        'm': 0, 'kind': kind, 'owed_by': owedBy, 'with': 'P1', 'what': 'Pay for the website', 'quote': 'Final is 5.2L', //
+        'amount_text': '5.2L', 'amount_paise': 52 * _lakh ~/ 10, 'due_phrase': null, 'due_date': null, //
+        'confidence': 0.9, 'about': about, 'about_confidence': 0.9,
+      },
+    ],
+  });
+
+  Future<ProviderContainer> pump(WidgetTester tester) async {
+    pinAppClock(() => DateTime(2026, 12, 17, 12));
+    addTearDown(() => pinAppClock(null));
+    SharedPreferencesAsyncPlatform.instance = InMemorySharedPreferencesAsync.empty();
+    await pumpApp(
+      tester,
+      overrides: [
+        memoryDatabaseProvider.overrideWithValue(db),
+        slackApiProvider.overrideWithValue(slack.api),
+        slackTokenStoreProvider.overrideWithValue(tokens),
+        slackBrowserProvider.overrideWithValue((url) async => '${slack.approve(url, deny: deny)}'),
+        slackLlmProvider.overrideWithValue(llm),
+        openLinkProvider.overrideWithValue((url) async {
+          opened.add(url);
+          return true;
+        }),
+      ],
+    );
+    return ProviderScope.containerOf(tester.element(find.byType(Scaffold).first));
+  }
+
+  Future<void> tap(WidgetTester tester, Finder f) async {
+    await tester.ensureVisible(f);
+    await tester.pumpAndSettle();
+    await tester.tap(f);
+    await tester.pumpAndSettle();
+  }
+
+  Future<ProviderContainer> connected(WidgetTester tester, {bool check = true}) async {
+    final c = await pump(tester);
+    c.read(routerProvider).push(Routes.slack);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('slackClientId')), '1.2');
+    await tester.pump();
+    await tap(tester, find.byKey(const Key('connectSlack')));
+    await tap(tester, find.byKey(const Key('slack-DAMIT')));
+    if (check) await tap(tester, find.byKey(const Key('slackCheckNow')));
+    return c;
+  }
+
+  Map<String, Object?> get promise => db.db.select('SELECT * FROM promise').first;
+}
+
+void main() {
+  testWidgets('connect: says what happens first, needs an ID, and nothing is picked', (tester) async {
+    final r = _Rig();
+    final c = await r.pump(tester);
+    c.read(routerProvider).push(Routes.settings);
+    await tester.pumpAndSettle();
+    await dragUntilFound(tester, find.byKey(const Key('slackTile')), find.byType(Scrollable).last);
+    await r.tap(tester, find.byKey(const Key('slackTile')));
+    expect(find.textContaining('go to Fireworks AI'), findsOneWidget);
+    expect(tester.widget<FilledButton>(find.byType(FilledButton)).onPressed, isNull);
+    expectNoFakeWord(tester);
+    await r.tap(tester, find.byKey(const Key('slackHelp')));
+    expectNoFakeWord(tester);
+
+    await tester.enterText(find.byKey(const Key('slackClientId')), ' 1.2 ');
+    await tester.pump();
+    await r.tap(tester, find.byKey(const Key('connectSlack')));
+    expect(find.text('Demo'), findsOneWidget);
+    expect(find.text('Amit Shah'), findsOneWidget);
+    expect(find.text('website'), findsOneWidget);
+    expect(tester.widgetList<CheckboxListTile>(find.byType(CheckboxListTile)).map((t) => t.value), everyElement(isFalse));
+    expect(r.llm.requests, isEmpty, reason: 'nothing is read before a choice');
+    expectNoFakeWord(tester);
+  });
+
+  testWidgets('a "no" in Slack connects nothing and says so', (tester) async {
+    final r = _Rig()..deny = true;
+    final c = await r.pump(tester);
+    c.read(routerProvider).push(Routes.slack);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('slackClientId')), '1.2');
+    await tester.pump();
+    await r.tap(tester, find.byKey(const Key('connectSlack')));
+    expect(find.text('You said no in Slack, so nothing is connected.'), findsOneWidget);
+    expect(r.tokens.tokens, isNull);
+  });
+
+  testWidgets("Doesn't match: both quotes, links, Use Slack and Undo", (tester) async {
+    final r = _Rig()..answer();
+    final c = await r.connected(tester);
+    c.read(routerProvider).go(Routes.promises);
+    await tester.pumpAndSettle();
+    expect(find.text("DOESN'T MATCH"), findsOneWidget);
+    expect(find.text('"saadhe chaar lakh de dunga"'), findsOneWidget);
+    expect(find.text('"Final is 5.2L"'), findsOneWidget);
+    expect(find.text('₹4,50,000'), findsWidgets);
+    expect(find.text('₹5,20,000'), findsOneWidget);
+    expectNoFakeWord(tester);
+
+    await r.tap(tester, find.text('Open in Slack'));
+    expect(r.opened.single, startsWith('https://demo.slack.com/archives/DAMIT/p'));
+
+    await r.tap(tester, find.text('Use Slack'));
+    expect(find.text("DOESN'T MATCH"), findsNothing);
+    expect(r.promise['amount_paise'], 52 * _lakh ~/ 10);
+    await r.tap(tester, find.textContaining('Owed to you ('));
+    expect(find.text('Also on Slack · 17 Dec'), findsOneWidget);
+    await r.tap(tester, find.text('Undo'));
+    expect(r.promise['amount_paise'], 45 * _lakh ~/ 10);
+    expect(find.text("DOESN'T MATCH"), findsOneWidget);
+  });
+
+  testWidgets('Ask Amit: a draft the User sends', (tester) async {
+    final r = _Rig()..answer();
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
+      return null;
+    });
+    final c = await r.connected(tester);
+    c.read(routerProvider).go(Routes.promises);
+    await tester.pumpAndSettle();
+    await r.tap(tester, find.text('Ask Amit'));
+    expectNoFakeWord(tester);
+    await r.tap(tester, find.text('Copy and open Slack'));
+    expect(
+      copied,
+      'Hi Amit, on our call on 15 Dec we said ₹4,50,000. Your Slack message on 17 Dec says ₹5,20,000. Which one is right?',
+    );
+    expect(r.opened, hasLength(1));
+  });
+
+  testWidgets('a Slack promise has its own group; the counts stay the calls', (tester) async {
+    final r = _Rig()..answer(about: null, kind: 'promise', owedBy: 'user');
+    final c = await r.connected(tester);
+    c.read(routerProvider).go(Routes.promises);
+    await tester.pumpAndSettle();
+    expect(find.text('You owe (0)'), findsOneWidget);
+    expect(find.text('From Slack (1)'), findsOneWidget);
+    await r.tap(tester, find.byTooltip('Mark done'));
+    expect(find.text('From Slack (1)'), findsNothing);
+
+    c.read(routerProvider).push(Routes.person(1));
+    await tester.pumpAndSettle();
+    expect(find.text('SLACK (1)'), findsOneWidget);
+  });
+
+  testWidgets('a name alone is asked about, then compared', (tester) async {
+    final r = _Rig(name: 'Amit', phone: null)..answer(about: null);
+    await r.connected(tester);
+    expect(find.text('Is Amit Shah on Slack someone you talk to on calls?'), findsOneWidget);
+    expectNoFakeWord(tester);
+    r.llm.enqueueJson({
+      'links': [
+        {'fact': 0, 'about': 1, 'about_confidence': 0.9},
+      ],
+    });
+    await r.tap(tester, find.textContaining('Yes, Amit'));
+    expect(ChatStore(r.db).mismatches(), hasLength(1));
+    expect(find.textContaining('someone you talk to'), findsNothing);
+  });
+
+  testWidgets('disconnect deletes it all and ends the sign-in at Slack', (tester) async {
+    final r = _Rig()..answer();
+    await r.connected(tester);
+    await r.tap(tester, find.byKey(const Key('slackDisconnect')));
+    await r.tap(tester, find.text('Disconnect and delete').last);
+    expect(find.text('Disconnected. Everything from Slack is deleted.'), findsOneWidget);
+    expect(r.slack.revoked, isTrue);
+    expect(r.tokens.tokens, isNull);
+    for (final t in ['chat_source', 'chat_person', 'chat_fact', 'fact_match']) {
+      expect(r.db.db.select('SELECT * FROM $t'), isEmpty, reason: t);
+    }
+    expect(find.byKey(const Key('connectSlack')), findsOneWidget);
+  });
+
+  testWidgets('opening the app checks by itself, at most every 2 minutes', (tester) async {
+    final r = _Rig();
+    final c = await r.connected(tester, check: false);
+    r.answer();
+    for (var i = 0; i < 2; i++) {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+    }
+    expect(r.llm.requests, hasLength(1));
+    expect(c.read(slackMismatchesProvider), hasLength(1));
+    expect(r.slack.calls.where((c) => c.method == 'conversations.history'), hasLength(1));
+  });
+
+  test('the setup text asks for reading only, and PKCE', () {
+    expect(slackManifest, contains('pkce_enabled: true'));
+    expect(slackManifest, contains('- callsathislack://oauth'));
+    expect(slackManifest, isNot(contains(':write')));
+    expect(jsonEncode(slackManifest), isNot(contains('secret')));
+  });
+}
