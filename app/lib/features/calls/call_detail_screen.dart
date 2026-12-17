@@ -24,12 +24,16 @@ import '../promises/promise_tile.dart';
 import 'calls_screen.dart' show IngestLabel;
 
 class CallDetailScreen extends ConsumerStatefulWidget {
-  const CallDetailScreen({super.key, required this.callId, this.seekToMs});
+  const CallDetailScreen({super.key, required this.callId, this.seekToMs, this.autoplay = true});
   final int callId;
 
   /// A citation's t_start_ms: the player starts 1 s before it and the
   /// transcript scrolls to the turn.
   final int? seekToMs;
+
+  /// False when opened during a call ("See that call"): the Other party would
+  /// hear it.
+  final bool autoplay;
 
   @override
   ConsumerState<CallDetailScreen> createState() => _CallDetailScreenState();
@@ -302,6 +306,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
                       key: ValueKey(c.audioPath),
                       source: c.audioPath!,
                       seekToMs: widget.seekToMs,
+                      autoplay: widget.autoplay,
                       controller: _player,
                     )
                   else

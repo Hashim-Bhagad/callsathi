@@ -77,6 +77,10 @@ abstract final class OverlayActions {
   /// bound to that Person. data: {personId: int}
   static const askAboutPerson = 'askAboutPerson';
 
+  /// "See that call" under a past price: the Guard opens the app at that Call
+  /// and moment, without playing it. data: {callId: int, atMs: int}
+  static const openCall = 'openCall';
+
   /// Pitch mode: answer what the caller just asked from Memory (5 s).
   static const quickAnswer = 'quickAnswer';
 }

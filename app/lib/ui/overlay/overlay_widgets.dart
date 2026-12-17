@@ -19,7 +19,7 @@ import '../../overlay/overlay_protocol.dart' show QuickAnswerState, QuickAnswerV
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../common.dart';
-import '../format.dart' show chipLabel;
+import '../format.dart' show chipLabel, quotePrice, quoteShort, quoteWords;
 import '../pixel_voice_bars.dart';
 import '../trust.dart';
 
@@ -106,9 +106,14 @@ void _hapticOnRise(TrustLevel from, TrustLevel to) {
   to == TrustLevel.likelyScam ? HapticFeedback.heavyImpact() : HapticFeedback.mediumImpact();
 }
 
+/// The past price to show, never beside a warning (the Guard holds it back
+/// too).
+LastQuote? _quoteOf(LiveCallView v) => isRisky(v.trust.level) ? null : v.lastQuote;
+
 /// Collapsed: level icon, level word, pixel voice bars. Drag moves the window.
 /// At least 48 dp tall, tinted by the level, words in 15 sp semibold so it
-/// reads at a glance in sunlight.
+/// reads at a glance in sunlight. A new past price takes the place of the
+/// level word and the bars for [quoteFor]; the icon keeps the level.
 class OverlayPill extends StatefulWidget {
   const OverlayPill({
     super.key,
@@ -126,25 +131,56 @@ class OverlayPill extends StatefulWidget {
   /// Buzz once when the level rises to Be careful or Likely scam.
   final bool haptics;
 
+  static const quoteFor = Duration(seconds: 10);
+
   @override
   State<OverlayPill> createState() => _OverlayPillState();
 }
 
 class _OverlayPillState extends State<OverlayPill> {
+  /// Runs while a new past price is on the pill.
+  Timer? _quoteTimer;
+
+  @override
+  void dispose() {
+    _quoteTimer?.cancel();
+    super.dispose();
+  }
+
   @override
   void didUpdateWidget(OverlayPill old) {
     super.didUpdateWidget(old);
     if (widget.haptics) _hapticOnRise(old.view.trust.level, widget.view.trust.level);
+    final quote = _quoteOf(widget.view);
+    if (quote == _quoteOf(old.view)) return;
+    _quoteTimer?.cancel();
+    _quoteTimer = quote == null
+        ? null
+        : Timer(OverlayPill.quoteFor, () {
+            if (mounted) setState(() => _quoteTimer = null);
+          });
   }
 
   @override
   Widget build(BuildContext context) {
     final view = widget.view;
+    final quote = _quoteOf(view);
+    final showQuote = quote != null && _quoteTimer != null;
     final level = view.trust.level;
     final c = TrustColors.of(context).forLevel(level);
     final verdict = isVerdict(level);
-    final words = pillWords(view.trust);
-    final t = Theme.of(context).textTheme;
+    final words = showQuote ? quoteShort(quote) : pillWords(view.trust);
+    final text = Text(
+      words,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      // Neutral states use paper, not grey: legible outdoors.
+      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+        color: verdict ? c : Palette.paper,
+        fontSize: 15,
+        fontWeight: FontWeight.w600,
+      ),
+    );
     // The pill's window is a fixed 260 x 72 dp: past 1.3x text, "Likely
     // scam" would end in "...". The card it opens keeps the full text size.
     return MediaQuery.withClampedTextScaling(
@@ -152,7 +188,9 @@ class _OverlayPillState extends State<OverlayPill> {
       child: Semantics(
         button: true,
         liveRegion: true,
-        label: 'Trust check: ${trustWords(view.trust)}. Tap to open.',
+        // The quote stays in the label while it stands, so going back to the
+        // level word is not announced again.
+        label: 'Trust check: ${trustWords(view.trust)}. ${quote == null ? '' : '${quoteWords(quote)}. '}Tap to open.',
         excludeSemantics: true,
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
@@ -173,29 +211,32 @@ class _OverlayPillState extends State<OverlayPill> {
                   Icon(trustIcon(level), size: 20, color: c),
                   const SizedBox(width: Space.sm),
                   Flexible(
-                    child: Text(
-                      words,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      // Neutral states use paper, not grey: legible outdoors.
-                      style: t.labelLarge?.copyWith(
-                        color: verdict ? c : Palette.paper,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
+                    child: AnimatedSwitcher(
+                      // A short fade, no movement; instant under reduced motion.
+                      duration: (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ? Duration.zero : Motion.quick,
+                      layoutBuilder: (current, previous) =>
+                          Stack(alignment: Alignment.centerLeft, children: [...previous, ?current]),
+                      child: KeyedSubtree(
+                        key: ValueKey(showQuote),
+                        // A long price shrinks rather than lose its date.
+                        child: showQuote ? FittedBox(fit: BoxFit.scaleDown, child: text) : text,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  PixelVoiceBars(
-                    levels: view.trust.meter,
-                    bars: 8,
-                    rows: 4,
-                    cell: 3,
-                    gap: 1.5,
-                    color: _meterColor(context, level),
-                    rigid: _soundsSynthetic(view.trust),
-                    live: level != TrustLevel.notChecked,
-                  ),
+                  // The window is too narrow for a price, its day and the bars.
+                  if (!showQuote) ...[
+                    const SizedBox(width: 10),
+                    PixelVoiceBars(
+                      levels: view.trust.meter,
+                      bars: 8,
+                      rows: 4,
+                      cell: 3,
+                      gap: 1.5,
+                      color: _meterColor(context, level),
+                      rigid: _soundsSynthetic(view.trust),
+                      live: level != TrustLevel.notChecked,
+                    ),
+                  ],
                   if (view.replay) ...[const SizedBox(width: Space.sm), const Tag.replay()],
                 ],
               ),
@@ -220,6 +261,7 @@ class OverlayCard extends StatefulWidget {
     this.onChip,
     this.onAskAbout,
     this.onCheckWhatTheySay,
+    this.onSeeCall,
     this.now,
     this.haptics = true,
     this.quickAnswer,
@@ -240,9 +282,14 @@ class OverlayCard extends StatefulWidget {
   final ValueChanged<bool>? onManualLiveness;
   final ValueChanged<DetailChip>? onChip;
 
-  /// Saved contact whose voice raised doubt: stream this call for the full
-  /// Trust check, only on the User's tap (SPEC story 30, ADR-0007).
+  /// Saved contact: stream this call, only on the User's tap. For the full
+  /// Trust check when the voice raised doubt (SPEC story 30, ADR-0007), or to
+  /// compare prices with past calls.
   final VoidCallback? onCheckWhatTheySay;
+
+  /// "See that call" under a past price: opens the app at that Call without
+  /// playing it.
+  final ValueChanged<LastQuote>? onSeeCall;
 
   /// Clock for the 30 s countdown (tests).
   final DateTime Function()? now;
@@ -282,6 +329,10 @@ class _OverlayCardState extends State<OverlayCard> {
     final showBrief = view.brief != null && s.level == TrustLevel.checking && s.reasons.isEmpty;
     final verdict = isVerdict(s.level);
     final c = TrustColors.of(context).forLevel(s.level);
+    final quote = _quoteOf(view);
+    final canStreamSaved =
+        widget.onCheckWhatTheySay != null && view.otherPartyName != null && !view.streaming && !view.replay;
+    final voiceDoubt = s.reasons.any((r) => _voiceDoubt.contains(r.code));
     return OverlaySurface(
       padding: const EdgeInsets.fromLTRB(Space.lg, Space.xs, Space.lg, Space.lg),
       // The card edge carries the level only when it is loud.
@@ -338,6 +389,11 @@ class _OverlayCardState extends State<OverlayCard> {
             speakerOff: !view.replay && s.reasons.any((r) => r.code == 'speaker_off'),
           ),
           const SizedBox(height: Space.md),
+          if (quote != null) ...[
+            // A replay's past calls are not in the app's Memory.
+            _LastTime(quote: quote, onSeeCall: view.replay ? null : widget.onSeeCall),
+            const SizedBox(height: Space.md),
+          ],
           // Pitch mode: the section of the User's pitch Notes that fits what
           // the caller just said. Swaps with a short cross-fade.
           if (view.pitchSectionId != null) ...[
@@ -430,11 +486,7 @@ class _OverlayCardState extends State<OverlayCard> {
                 now: widget.now,
               ),
             ),
-          if (widget.onCheckWhatTheySay != null &&
-              view.otherPartyName != null &&
-              !view.streaming &&
-              !view.replay &&
-              s.reasons.any((r) => _voiceDoubt.contains(r.code))) ...[
+          if (canStreamSaved && voiceDoubt) ...[
             const SizedBox(height: Space.sm),
             OutlinedButton.icon(
               onPressed: widget.onCheckWhatTheySay,
@@ -443,6 +495,24 @@ class _OverlayCardState extends State<OverlayCard> {
             ),
             const SizedBox(height: Space.xs),
             Text('Also checks their words. Only when you tap.', style: t.bodySmall, textAlign: TextAlign.center),
+          ] else if (canStreamSaved &&
+              view.speakerOn &&
+              !noAudio &&
+              !isRisky(s.level) &&
+              view.brief?.lastAmountLine != null) ...[
+            const SizedBox(height: Space.sm),
+            OutlinedButton.icon(
+              key: const Key('comparePrices'),
+              onPressed: widget.onCheckWhatTheySay,
+              icon: const Icon(Icons.history, size: 18),
+              label: const Text('Compare with past prices'),
+            ),
+            const SizedBox(height: Space.xs),
+            Text(
+              "Sends this call's audio to Sarvam to read the words. Only when you tap.",
+              style: t.bodySmall,
+              textAlign: TextAlign.center,
+            ),
           ],
           // Without call audio there is nothing to measure.
           if (!noAudio) ...[
@@ -496,6 +566,54 @@ class _OverlayCardState extends State<OverlayCard> {
               ],
             ),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+/// What this Person last quoted for what was just priced. Words only: on
+/// speaker, the Other party would hear a clip.
+class _LastTime extends StatelessWidget {
+  const _LastTime({required this.quote, this.onSeeCall});
+  final LastQuote quote;
+  final ValueChanged<LastQuote>? onSeeCall;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final line = quote.line;
+    return _Inset(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ExcludeSemantics(
+            child: Text(quote.same ? 'SAME AS LAST TIME' : 'LAST TIME', style: CsType.of(context).label),
+          ),
+          const SizedBox(height: Space.xs),
+          // Announce only the price over a live call; the line is read on focus.
+          Semantics(
+            container: true,
+            liveRegion: true,
+            label: quoteWords(quote),
+            excludeSemantics: true,
+            child: Text(quotePrice(quote), style: t.titleSmall?.copyWith(color: Palette.paper)),
+          ),
+          if (line != null) ...[
+            const SizedBox(height: Space.xxs),
+            Text(line, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.bodyMedium?.copyWith(color: Palette.paper)),
+          ],
+          if (onSeeCall != null)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: const Key('overlaySeeCall'),
+                style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, Shape.minTouch)),
+                onPressed: () => onSeeCall!(quote),
+                icon: const Icon(Icons.notes, size: 18),
+                label: const Text('See that call'),
+              ),
+            ),
         ],
       ),
     );

@@ -4,6 +4,7 @@ import '../../callsathi_core.dart';
 import '../../trust.dart';
 import '../ingest/call_sides.dart';
 import '../retrieval/pitch_matcher.dart';
+import '../retrieval/quote_matcher.dart';
 import 'ports.dart';
 import 'store.dart';
 
@@ -59,6 +60,11 @@ class LiveSession {
   PitchMatch? highlight;
   int pitchSequence=0;
   int pitchApplied=0;
+
+  /// This Person's past prices, read once, and the one that fits the price
+  /// just said.
+  QuoteMatcher? quotes;
+  LastQuote? lastQuote;
   double offset=0;
   final finals = <(double,double,String)>{};
 

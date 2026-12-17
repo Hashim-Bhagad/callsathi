@@ -125,6 +125,10 @@ class GuardTaskHandler extends TaskHandler {
             final data = msg['data'];
             final id = data is Map ? data['personId'] : null;
             if (id is int) FlutterForegroundTask.launchApp('/memory?person=$id');
+          case OverlayActions.openCall:
+            final data = msg['data'];
+            final id = data is Map ? data['callId'] : null, at = data is Map ? data['atMs'] : null;
+            if (id is int && at is int) FlutterForegroundTask.launchApp('/calls/$id?at=$at');
           default:
             _brain?.onAction(msg);
         }

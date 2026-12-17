@@ -131,6 +131,75 @@ class LivenessView {
       );
 }
 
+/// What this Person last quoted for the thing a live segment just priced
+/// ("Last time: ₹62 per sq ft"). Words only, never audio: on speaker, the
+/// Other party would hear a clip.
+class LastQuote {
+  const LastQuote({
+    required this.callId,
+    required this.calledAtMs,
+    required this.atMs,
+    required this.amountPaise,
+    this.unit,
+    this.line,
+    this.same = false,
+  });
+
+  final int callId;
+
+  /// When that call started (Unix ms).
+  final int calledAtMs;
+
+  /// Where in that call it was said (ms from its start).
+  final int atMs;
+  final int amountPaise;
+
+  /// "sq ft" for a price per sq ft. Null when it is not certain.
+  final String? unit;
+
+  /// The sentence of that call's English rewrite with the price.
+  final String? line;
+
+  /// The price just said equals this one.
+  final bool same;
+
+  Map<String, Object?> toJson() => {
+        'callId': callId,
+        'calledAt': calledAtMs,
+        'at': atMs,
+        'amount': amountPaise,
+        if (unit != null) 'unit': unit,
+        if (line != null) 'line': line,
+        'same': same,
+      };
+
+  factory LastQuote.fromJson(Map<String, Object?> j) => LastQuote(
+        callId: j['callId']! as int,
+        calledAtMs: j['calledAt']! as int,
+        atMs: j['at']! as int,
+        amountPaise: j['amount']! as int,
+        unit: j['unit'] as String?,
+        line: j['line'] as String?,
+        same: (j['same'] as bool?) ?? false,
+      );
+
+  /// Every frame carries the quote again, so the overlay compares by value to
+  /// tell a new one.
+  @override
+  bool operator ==(Object other) =>
+      other is LastQuote &&
+      other.callId == callId &&
+      other.calledAtMs == calledAtMs &&
+      other.atMs == atMs &&
+      other.amountPaise == amountPaise &&
+      other.unit == unit &&
+      other.line == line &&
+      other.same == same;
+
+  @override
+  int get hashCode => Object.hash(callId, calledAtMs, atMs, amountPaise, unit, line, same);
+}
+
 /// One frame for the overlay.
 class LiveCallView {
   const LiveCallView({
@@ -145,6 +214,7 @@ class LiveCallView {
     this.pitchHeading,
     this.pitchBody,
     this.pitchVia,
+    this.lastQuote,
   });
 
   final TrustState trust;
@@ -168,6 +238,9 @@ class LiveCallView {
   /// "keywords" or "meaning".
   final String? pitchVia;
 
+  /// Null when nothing matches, and while the level is Be careful or worse.
+  final LastQuote? lastQuote;
+
   Map<String, Object?> toJson() => {
         'trust': trust.toJson(),
         if (brief != null) 'brief': brief!.toJson(),
@@ -180,6 +253,7 @@ class LiveCallView {
         if (pitchHeading != null) 'pitchHeading': pitchHeading,
         if (pitchBody != null) 'pitchBody': pitchBody,
         if (pitchVia != null) 'pitchVia': pitchVia,
+        if (lastQuote != null) 'lastQuote': lastQuote!.toJson(),
       };
 
   factory LiveCallView.fromJson(Map<String, Object?> j) => LiveCallView(
@@ -194,5 +268,6 @@ class LiveCallView {
         pitchHeading: j['pitchHeading'] as String?,
         pitchBody: j['pitchBody'] as String?,
         pitchVia: j['pitchVia'] as String?,
+        lastQuote: j['lastQuote'] == null ? null : LastQuote.fromJson((j['lastQuote']! as Map).cast()),
       );
 }
