@@ -279,7 +279,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
             ),
             gap,
           ],
-          if (c.recapDraft != null && !scam) ...[_Recap(call: c), gap],
+          if (c.recapDraft != null && c.recapDraft!.trim().isNotEmpty && !scam) ...[_Recap(call: c), gap],
           if (!risky && !unheard) ...[trust, gap],
           // With no audio, the status card above already says why; the Audio
           // card stays for done calls, where it says the audio is gone.
@@ -1523,30 +1523,37 @@ class _Recap extends ConsumerWidget {
   const _Recap({required this.call});
   final CallRow call;
 
+  static String _normaliseLines(String s) => s.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+
   Future<void> _edit(BuildContext context, WidgetRef ref) async {
     // Read before the dialog: this widget may be gone when it closes.
     final actions = ref.read(memoryActionsProvider);
-    final ctrl = TextEditingController(text: call.recapDraft);
+    final ctrl = TextEditingController(text: _normaliseLines(call.recapDraft!));
     final text = await showDialog<String>(
       context: context,
       builder: (ctx) => DisposeWith(
         controllers: [ctrl],
         child: AlertDialog(
+          scrollable: true,
           title: const Text('Edit recap'),
           content: TextField(
             controller: ctrl,
             autofocus: true,
-            maxLines: 4,
+            maxLines: 8,
             minLines: 2,
+            keyboardType: TextInputType.multiline,
             textCapitalization: TextCapitalization.sentences,
-            decoration: const InputDecoration(helperText: 'Sent as you write it. Nothing is sent until you tap Send.'),
+            decoration: const InputDecoration(
+              helperText: 'Sent as you write it. Nothing is sent until you tap Send.',
+              helperMaxLines: 3,
+            ),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
             ListenableBuilder(
               listenable: ctrl,
               builder: (_, _) => TextButton(
-                onPressed: ctrl.text.trim().isEmpty ? null : () => Navigator.pop(ctx, ctrl.text.trim()),
+                onPressed: ctrl.text.trim().isEmpty ? null : () => Navigator.pop(ctx, _normaliseLines(ctrl.text).trim()),
                 child: const Text('Save'),
               ),
             ),
@@ -1560,6 +1567,8 @@ class _Recap extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = Theme.of(context).textTheme;
+    final recap = _normaliseLines(call.recapDraft!);
+    final lines = [for (final line in recap.split('\n')) if (line.trim().isNotEmpty) line];
     return SectionCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1573,7 +1582,7 @@ class _Recap extends ConsumerWidget {
                   tooltip: 'Copy recap',
                   icon: const Icon(Icons.copy_outlined, size: 18),
                   onPressed: () async {
-                    await Clipboard.setData(ClipboardData(text: call.recapDraft!));
+                    await Clipboard.setData(ClipboardData(text: recap));
                     if (context.mounted) {
                       ScaffoldMessenger.of(context)
                         ..hideCurrentSnackBar()
@@ -1589,7 +1598,14 @@ class _Recap extends ConsumerWidget {
               ],
             ),
           ),
-          Text(call.recapDraft!, style: t.bodyLarge),
+          if (lines.length <= 1)
+            Text(recap, style: t.bodyLarge)
+          else
+            for (final (i, line) in lines.indexed)
+              Padding(
+                padding: EdgeInsets.only(bottom: i == lines.length - 1 ? 0 : 4),
+                child: Text(line, style: t.bodyLarge),
+              ),
           const SizedBox(height: 4),
           Text('Both sides then have it in writing.', style: t.bodySmall),
           const SizedBox(height: 14),
@@ -1597,7 +1613,7 @@ class _Recap extends ConsumerWidget {
             label: 'Send on WhatsApp',
             icon: Icons.send,
             onPressed: () async {
-              final ok = await ref.read(platformApiProvider).openWhatsApp(e164: call.e164, text: call.recapDraft!);
+              final ok = await ref.read(platformApiProvider).openWhatsApp(e164: call.e164, text: recap);
               if (!ok && context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(content: Text("Couldn't open WhatsApp. Copy the recap and send it yourself.")),

@@ -166,6 +166,9 @@ const Map<String, int> _multipliers = {
   'crore': 10000000, 'crores': 10000000, 'cr': 10000000, 'करोड़': 10000000, 'करोड': 10000000,
 };
 
+/// Devanagari digits (०-९) as ASCII.
+String asciiDigits(String s) => s.replaceAllMapped(RegExp('[\u0966-\u096F]'), (m) => '${m[0]!.codeUnitAt(0) - 0x0966}');
+
 /// Parses a spoken or written rupee amount into paise.
 ///
 /// "12 hazaar" -> 1,200,000; "barah hazaar paanch sau" -> 1,250,000;
@@ -179,7 +182,7 @@ const Map<String, int> _multipliers = {
 /// 60. The caller then uses the model's value, never a wrong partial
 /// reading.
 int? parseAmountPaise(String raw) {
-  var s = raw.toLowerCase().replaceAll(',', '').replaceAll('₹', ' ').replaceAll('/-', ' ');
+  var s = asciiDigits(raw).toLowerCase().replaceAll(',', '').replaceAll('₹', ' ').replaceAll('/-', ' ');
   s = s.replaceAll(RegExp(r'\b(rs|inr|rupees?|rupaye|rupaiye|rupay|rupiya|रुपये|रुपए)\b\.?', unicode: true), ' ');
   final tokens = RegExp(r'\d+(?:\.\d+)?|[\p{L}\p{M}]+', unicode: true).allMatches(s).map((m) => m[0]!).toList();
   double total = 0, current = 0;
@@ -190,6 +193,9 @@ int? parseAmountPaise(String raw) {
   var gap = false;
   // Whether "sau" came after the last number.
   var afterHundred = false;
+  // Largest-to-smallest check across multipliers above 100 ("12 hazaar 5000"
+  // is two separate amounts, not 17,000).
+  int? lastMult;
   for (var i = 0; i < tokens.length; i++) {
     final t = tokens[i];
     final before = i == 0 ? null : tokens[i - 1];
@@ -237,7 +243,10 @@ int? parseAmountPaise(String raw) {
         current *= 100;
         afterHundred = true;
       } else {
-        total += current * mult;
+        final group = current * mult;
+        if (lastMult != null && group >= lastMult) return null;
+        total += group;
+        lastMult = mult;
         current = 0;
         afterHundred = false;
       }
@@ -247,9 +256,127 @@ int? parseAmountPaise(String raw) {
     if ((t == 'aur' || t == 'and') && (current == 0 || afterHundred) && fraction == null) continue;
     if (sawNumber || fraction != null) gap = true;
   }
+  if (lastMult != null && current >= lastMult) return null;
   final paise = (total + current) * 100;
   if (!sawNumber || fraction != null || !paise.isFinite) return null;
   return paise.round();
+}
+
+final _plainDigits = RegExp(r'^\d+(?:\.\d+)?$');
+final _numberScanToken = RegExp(r'\d+(?:\.\d+)?|[\p{L}\p{M}]+|[^\s\p{L}\p{M}\d]+', unicode: true);
+
+/// Hindi number words (and "one") that double as ordinary English words in an
+/// English recap line ("will do", "paint tin", "one-time"). Still read when
+/// paired with a multiplier or another number word ("do hazaar", "twenty one").
+const Set<String> _ambiguousStandalone = {'do', 'tin', 'teen', 'char', 'bees', 'tees', 'one'};
+
+String _normNumber(String n) {
+  var s = n.replaceFirst(RegExp(r'^0+(?=\d)'), '');
+  if (s.contains('.')) s = s.replaceFirst(RegExp(r'\.?0+$'), '');
+  return s;
+}
+
+String _paiseToNumber(int paise) {
+  final whole = paise ~/ 100;
+  final rem = paise.remainder(100).abs();
+  if (rem == 0) return '$whole';
+  return '$whole.${rem.toString().padLeft(2, '0').replaceFirst(RegExp(r'0+$'), '')}';
+}
+
+/// Every number in [raw], parsed through [parseAmountPaise] so spoken words,
+/// multipliers ("12 hazaar", "12k", "1.5 lakh"), Devanagari digits and commas
+/// share one form ("12,000" == "12 hazaar" == "12000"). Plain standalone digit
+/// tokens keep full precision without rounding through paise. With
+/// [skipAmbiguousStandalone], single-word English/Hindi collisions such as
+/// "do" or "tin" are skipped unless paired with another number word.
+Set<String> extractNumbers(String raw, {bool skipAmbiguousStandalone = false}) {
+  final s = asciiDigits(raw)
+      .toLowerCase()
+      .replaceAllMapped(RegExp(r'(\d),(?=\d)'), (m) => m[1]!)
+      .replaceAllMapped(RegExp(r'(?<=[a-z])-(?=[a-z])'), (_) => ' ');
+  final tokens = [for (final m in _numberScanToken.allMatches(s)) m[0]!];
+  final out = <String>{};
+  final span = <String>[];
+  void flush() {
+    if (span.isEmpty) return;
+    _emitNumberSpan(span, out, skipAmbiguous: skipAmbiguousStandalone);
+    span.clear();
+  }
+
+  for (var i = 0; i < tokens.length; i++) {
+    final t = tokens[i];
+    if (span.isEmpty && (t == 'aur' || t == 'and')) continue;
+    final isWith = _sixtyOrWith.contains(t) && i > 0 && span.isEmpty;
+    if (!isWith && _isAmountWord(t)) {
+      span.add(t);
+    } else {
+      flush();
+    }
+  }
+  flush();
+  return out;
+}
+
+void _emitNumberSpan(List<String> rawSpan, Set<String> out, {required bool skipAmbiguous}) {
+  var start = 0;
+  var end = rawSpan.length;
+  while (start < end && (rawSpan[start] == 'aur' || rawSpan[start] == 'and')) {
+    start++;
+  }
+  while (end > start && (rawSpan[end - 1] == 'aur' || rawSpan[end - 1] == 'and')) {
+    end--;
+  }
+  while (start < end && _multipliers.containsKey(rawSpan[start])) {
+    start++;
+  }
+  if (start >= end) return;
+  final span = rawSpan.sublist(start, end);
+  if (span.length == 1) {
+    final t = span.single;
+    if (_plainDigits.hasMatch(t)) {
+      out.add(_normNumber(t));
+      return;
+    }
+    if (skipAmbiguous && _ambiguousStandalone.contains(t)) return;
+    final p = parseAmountPaise(t);
+    if (p != null) out.add(_paiseToNumber(p));
+    return;
+  }
+  final whole = parseAmountPaise(span.join(' '));
+  if (whole != null) {
+    out.add(_paiseToNumber(whole));
+    return;
+  }
+  if (span.contains('aur') || span.contains('and')) {
+    var partStart = 0;
+    for (var i = 0; i <= span.length; i++) {
+      if (i == span.length || span[i] == 'aur' || span[i] == 'and') {
+        if (i > partStart) _emitNumberSpan(span.sublist(partStart, i), out, skipAmbiguous: skipAmbiguous);
+        partStart = i + 1;
+      }
+    }
+    return;
+  }
+  const maxPhrase = 10;
+  var i = 0;
+  while (i < span.length) {
+    final limit = i == 0 ? span.length - 1 : span.length;
+    final top = i + maxPhrase < limit ? i + maxPhrase : limit;
+    var matched = false;
+    for (var j = top; j > i + 1; j--) {
+      final slice = span.sublist(i, j);
+      if (parseAmountPaise(slice.join(' ')) != null) {
+        _emitNumberSpan(slice, out, skipAmbiguous: skipAmbiguous);
+        i = j;
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) {
+      _emitNumberSpan([span[i]], out, skipAmbiguous: skipAmbiguous);
+      i++;
+    }
+  }
 }
 
 bool _isAmountWord(String t) =>
@@ -284,7 +411,7 @@ const Map<String, int> _weekdays = {
 /// (they come from Promises), so "kal" means tomorrow.
 DateTime? resolveDuePhrase(String? phrase, int callStartMs) {
   if (phrase == null) return null;
-  final p = ' ${phrase.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{M}\p{N} ]', unicode: true), ' ')} ';
+  final p = ' ${asciiDigits(phrase).toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{M}\p{N} ]', unicode: true), ' ')} ';
   final base = istDate(callStartMs);
   DateTime plus(int days) => DateTime.utc(base.year, base.month, base.day + days);
   bool has(String w) => p.contains(' $w ');
@@ -347,7 +474,7 @@ int? resolveDueAtMs(String? phrase, String? modelDate, int callStartMs) {
 /// negated phrase.
 int? dueTimeOfDayMinutes(String? phrase) {
   if (phrase == null) return null;
-  final p = ' ${phrase.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}: ]', unicode: true), ' ')} ';
+  final p = ' ${asciiDigits(phrase).toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}: ]', unicode: true), ' ')} ';
   bool has(String w) => p.contains(' $w ');
   if (has('nahi') || has('nahin') || has('नहीं') || has('not') || has('mat')) return null;
   // An hour in digits may touch its unit ("5pm"); a word needs a space
