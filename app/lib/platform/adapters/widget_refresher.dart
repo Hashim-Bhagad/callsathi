@@ -1,4 +1,4 @@
-import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart' show CallBackWidget, WidgetCallBack;
 import 'package:home_widget/home_widget.dart';
 
 /// [WidgetRefresher] over home_widget. Writes strings that
@@ -11,7 +11,7 @@ import 'package:home_widget/home_widget.dart';
 /// scheduled nights run out; every refresh (each ingest, each User action on
 /// Promises, the daily retention job, the app opening) schedules the next
 /// [nights] again, so it never stops while the app is in use.
-class HomeScreenWidgetRefresher implements WidgetRefresher {
+class HomeScreenWidgetRefresher implements CallBackWidget {
   static const qualifiedAndroidName = 'com.callsathi.app.widget.PromisesWidgetProvider';
 
   /// How many midnights ahead are scheduled on each refresh.
@@ -20,6 +20,13 @@ class HomeScreenWidgetRefresher implements WidgetRefresher {
   /// Set once data has been written, so the widget can tell "no Promises"
   /// from "not loaded yet" (a widget placed before the app first opened).
   static const loadedKey = 'cs_widget_loaded';
+
+  /// Kept in the app's own storage, which is never backed up.
+  @override
+  Future<void> setCallBack(WidgetCallBack? callBack) async {
+    await HomeWidget.saveWidgetData<String>('cs_widget_call_number', callBack?.e164 ?? '');
+    await HomeWidget.saveWidgetData<String>('cs_widget_call_name', callBack?.name ?? '');
+  }
 
   @override
   Future<void> refresh({required int youOwe, required int owedToYou, required List<String> nextThree}) async {
