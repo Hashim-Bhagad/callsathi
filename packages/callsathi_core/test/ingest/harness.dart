@@ -135,10 +135,10 @@ class Harness {
 
   /// Drains, then jumps the clock to the next due job, until nothing is
   /// queued before [limit] from now.
-  Future<void> runUntilIdle({Duration limit = const Duration(hours: 1)}) async {
+  Future<void> runUntilIdle({Duration limit = const Duration(hours: 1), AfterCallPipeline? on}) async {
     final stop = now + limit.inMilliseconds;
     for (var i = 0; i < 500; i++) {
-      await pipeline.drain();
+      await (on ?? pipeline).drain();
       final next = store.jobs.nextRunAt();
       if (next == null || next > stop) return;
       if (next > now) clock.now = next;

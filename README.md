@@ -161,11 +161,11 @@ Across India, shop owners, brokers, contractors, delivery coordinators, recruite
 | Data | Where it lives / goes | How it is protected |
 |---|---|---|
 | **Memory** (calls, transcripts, rewrites, vectors, People, Promises, Notes, Ask history) | **On the phone only.** There is no cloud database ([ADR-0006](docs/adr/0006-memory-stored-only-on-phone.md)). | One encrypted SQLite file (`SQLite3MultipleCiphers`); key stored in Android Keystore. |
-| **Call audio & Proof clips** | **On the phone only** (except Sarvam transcription below). | Encrypted at rest in an AES-256-GCM audio vault (64 KiB authenticated records; key in Android Keystore). Auto-deleted after 30 days unless pinned. |
+| **Call audio & Proof clips** | **On the phone only** (except speech-to-text below). | Encrypted at rest in an AES-256-GCM audio vault (64 KiB authenticated records; key in Android Keystore). Auto-deleted after 30 days unless pinned. |
 | **VoiceGuard AI-voice check** | **On the phone** ([ADR-0005](docs/adr/0005-only-voiceguard-runs-on-device.md)). | Runs locally via ONNX Runtime; works offline (capped at *Be careful*). |
-| **Speech-to-text** | **Sarvam API** (`saaras:v4`, [ADR-0003](docs/adr/0003-speech-to-text-via-sarvam-api.md)). | Live audio only for Unsaved persons (or Pitch mode / explicit tap on Saved contacts); after-call audio for diarized transcription. Disclosed on first run. |
+| **Speech-to-text** | **Sarvam API** (`saaras:v4`, [ADR-0003](docs/adr/0003-speech-to-text-via-sarvam-api.md)). | Live audio only for Unsaved persons (or Pitch mode / explicit tap on Saved contacts); after-call audio for diarized transcription. Disclosed on first run. When Sarvam is down or out of credit, public builds send after-call audio through the key proxy and the gateway below to Microsoft `mai-transcribe-2.5`, then ElevenLabs `scribe-v2`, asking for hosts that don't keep it. |
 | **Summaries, scam confirmation, Ask & embeddings** | **Open models online** (text only, [ADR-0009](docs/adr/0009-language-models-via-fireworks.md)): the hackathon's AI gateway (Reskilll, OpenRouter) first, then Fireworks AI, then Cloudflare Workers AI for chat. | Gateway requests only go to hosts that say they neither store nor train on the text. Fireworks stores nothing for open models by default. What the gateway itself logs is not known. |
-| **The key proxy in public builds** | **A Cloudflare Worker** ([`tools/cloud_proxy`](tools/cloud_proxy/README.md)) passes the two kinds of request above to Sarvam and the AI services, so the APK holds no provider keys. | It keeps no request content: it stores only a daily request count per provider, and logs only the route type, status and time taken. After-call audio goes straight to Sarvam's storage, not through the Worker. |
+| **The key proxy in public builds** | **A Cloudflare Worker** ([`tools/cloud_proxy`](tools/cloud_proxy/README.md)) passes the two kinds of request above to Sarvam and the AI services, so the APK holds no provider keys. | It keeps no request content: it stores only a daily request count per provider, and logs only the route type, status and time taken. After-call audio goes straight to Sarvam's storage. Only a recording for the backup speech-to-text passes through the Worker, which does not store it. |
 | **Consent & Private people** | **Opt-in on first run** (aligned with India's DPDP Act 2023). | Private people (starred contacts pre-ticked) are skipped at `HMAC-SHA256` before any capture. Deleting a Person cascades across SQLite, FTS5, `vec0`, and Ask history. |
 
 ---
@@ -253,7 +253,7 @@ VoiceGuard (`xlsr-aasist-indic-v0.1`) is an XLS-R + AASIST anti-spoofing model f
 
 | Role | Provider & Model | Notes |
 |---|---|---|
-| Live & after-call STT | **Sarvam** `saaras:v4` | Codemix realtime WebSocket + Batch with speaker diarization ([ADR-0003](docs/adr/0003-speech-to-text-via-sarvam-api.md)) |
+| Live & after-call STT | **Sarvam** `saaras:v4` | Codemix realtime WebSocket + Batch with speaker diarization ([ADR-0003](docs/adr/0003-speech-to-text-via-sarvam-api.md)). After-call backups: Microsoft `mai-transcribe-2.5`, ElevenLabs `scribe-v2` |
 | Post-call digest & Ask agent | **Fireworks AI** `DeepSeek V4.1 Flash` | OpenAI-compatible chat via `langchain_openai` HTTP client only; plain-Dart agent loop & guardrails ([ADR-0009](docs/adr/0009-language-models-via-fireworks.md)) |
 | Live scam confirmation & chips | **Fireworks AI** `GLM 5.3 Flash` | Structured JSON within 4 s budget (1.9 s in recorded API check with low reasoning effort) |
 | Semantic search embeddings | **Fireworks AI** `Qwen3 Embedding 8B` | 768-d normalised vectors via `openai_dart` (task instruction on queries only) |

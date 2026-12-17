@@ -221,7 +221,7 @@ class SettingsScreen extends ConsumerWidget {
               value: profile.recordingOptIn,
               title: const Text('Use call audio'),
               subtitle: const Text(
-                'For voice checks during calls and for Memory. Audio goes to Sarvam to be turned into text.',
+                'For voice checks and Memory. Audio goes to Sarvam for text. Backups: Microsoft, ElevenLabs.',
               ),
               onChanged: (v) => ref.read(profileProvider.notifier).setRecordingOptIn(v),
             ),
