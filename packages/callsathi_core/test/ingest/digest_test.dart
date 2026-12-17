@@ -667,7 +667,7 @@ void main() {
         h.store.promises.swapSpeakers(id);
         await redo(h, id, digest('unknown', 'user'));
         final system = h.llm.requests.last.messages.first['content'] as String;
-        expect(system, contains('The User is speaker id "1"'));
+        expect(system, contains('Speaker id "1" is the User'));
         expect(system, isNot(contains('Decide which speaker id')));
         final p = h.store.promises.forCall(id).single;
         expect((p.owedBy, p.needsReview), (OwedBy.other, false));
