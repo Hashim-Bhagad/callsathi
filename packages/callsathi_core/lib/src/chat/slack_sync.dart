@@ -113,10 +113,10 @@ class SlackSync {
       store.markSignedOut();
       return result(SlackCheck.signedOut);
     } on SlackRateLimited catch (e) {
-      log.log(_tag, LogLevel.warn, '$e');
+      log.log(_tag, LogLevel.warn, 'Slack asked to wait ${e.retryAfter.inSeconds}s');
       return result(SlackCheck.paused);
     } on SlackUnreachable catch (e) {
-      log.log(_tag, LogLevel.warn, '$e');
+      log.log(_tag, LogLevel.warn, 'Slack not reached: ${e.cause}');
       return result(SlackCheck.failed);
     } on ApiTimeout {
       log.log(_tag, LogLevel.warn, 'AI timeout');
