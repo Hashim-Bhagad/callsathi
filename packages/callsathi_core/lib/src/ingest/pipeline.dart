@@ -31,6 +31,7 @@ import 'digest.dart';
 import 'profile.dart';
 import 'recording_match.dart';
 import 'stt.dart';
+import 'stt_backup.dart';
 
 /// Calls shorter than this are not transcribed.
 const int minTalkSeconds = 10;
@@ -77,6 +78,7 @@ class AfterCallPipeline {
     required this.connectivity,
     required this.notifier,
     required this.widget,
+    this.sttBackup,
     this.files = const IoAudioFiles(),
     this.log = const NullLog(),
     this.digestModel = FireworksModels.deepseekFlash,
@@ -86,6 +88,9 @@ class AfterCallPipeline {
   final MemoryStore store;
   final RecordingSource recordings;
   final SttBatch stt;
+
+  /// Takes a Call that [stt] could not. Null in builds without the key proxy.
+  final SttBackup? sttBackup;
   final LlmClient llm;
   final EmbeddingApi embeddings;
   final VectorIndex vectors;
@@ -411,9 +416,9 @@ class AfterCallPipeline {
         case JobKind.findRecording:
           await _findRecording(job);
         case JobKind.sttSubmit:
-          await _sttSubmit(job);
+          await _orBackup(job, _sttSubmit);
         case JobKind.sttPoll:
-          await _sttPoll(job);
+          await _orBackup(job, _sttPoll);
         case JobKind.digest:
           await _digest(job);
         case JobKind.embed:
@@ -748,33 +753,69 @@ class AfterCallPipeline {
       return call;
     });
     if (call == null) return;
-    final rev = call.ingestRev;
     final jobId = call.sttJobId!;
     final status = await stt.status(jobId);
     if (_current(job) == null) return;
     switch (status.state) {
       case SttJobState.completed:
         final turns = await stt.download(jobId);
-        store.tx(() {
-          if (!_finish(job, call.id, rev)) return;
-          if (turns.isEmpty) {
-            store.calls.setIngestState(call.id, IngestState.metadataOnly);
-            return;
-          }
-          if (!committer.storeTurns(call.id, rev, turns, sides: _takeSides(call))) return;
-          _jobs.enqueue(JobKind.digest, callId: call.id, payload: {'rev': rev});
-          store.calls.setIngestState(call.id, IngestState.digesting);
-        });
+        _storeTranscript(job, call, turns);
       case SttJobState.failed:
+        if (await _useBackup(job)) return;
         _permanentFailure(job, 'speech-to-text job failed');
       case SttJobState.pending || SttJobState.running:
         final polls = ((job.payload['polls'] as int?) ?? 0) + 1;
         if (polls >= _maxSttPolls) {
+          if (await _useBackup(job)) return;
           _permanentFailure(job, 'speech-to-text job did not finish');
           return;
         }
         _jobs.reschedule(job, _clock.nowMs() + _sttPollEvery.inMilliseconds, payload: {...job.payload, 'polls': polls});
     }
+  }
+
+  void _storeTranscript(JobClaim job, CallRow call, List<SttTurn> turns) => store.tx(() {
+    final rev = call.ingestRev;
+    if (!_finish(job, call.id, rev)) return;
+    if (turns.isEmpty) {
+      store.calls.setIngestState(call.id, IngestState.metadataOnly);
+      return;
+    }
+    if (!committer.storeTurns(call.id, rev, turns, sides: _takeSides(call))) return;
+    _jobs.enqueue(JobKind.digest, callId: call.id, payload: {'rev': rev});
+    store.calls.setIngestState(call.id, IngestState.digesting);
+  });
+
+  /// Runs a Sarvam [step], and gives the Call to [sttBackup] when Sarvam
+  /// refuses it for good, or failed on the step's last try too. The proxy
+  /// answers 429 both when Sarvam is busy and when its credit is used up, so
+  /// the first failure waits for the usual retry.
+  Future<void> _orBackup(JobClaim job, Future<void> Function(JobClaim) step) async {
+    try {
+      await step(job);
+    } on Object catch (e) {
+      final refused = e is ApiError && !e.retryable && e.status >= 400 && e.status != 408;
+      final failedBefore = (e is ApiError || e is ApiTimeout) && job.attempts > 0;
+      if (!(refused || failedBefore) || !await _useBackup(job)) rethrow;
+    }
+  }
+
+  /// False when there is no backup, or it could not do it either.
+  Future<bool> _useBackup(JobClaim job) async {
+    final backup = sttBackup;
+    final call = _current(job);
+    if (backup == null || call == null || !call.hasAudio) return false;
+    final List<SttTurn> turns;
+    try {
+      turns = await backup.transcribe(call.audioPath!, keyterms: buildKeyterms(_m, UserProfile.load(_m)));
+    } catch (e) {
+      log.log(_tag, LogLevel.warn, 'backup speech-to-text failed: ${e is ApiError ? e.status : e.runtimeType}');
+      return false;
+    }
+    if (_current(job) == null) return true;
+    log.log(_tag, LogLevel.info, 'backup speech-to-text used');
+    _storeTranscript(job, call, turns);
+    return true;
   }
 
   // -------------------------------------------------------------------------

@@ -13,6 +13,7 @@ export 'src/ingest/pipeline.dart';
 export 'src/ingest/profile.dart';
 export 'src/ingest/recording_match.dart';
 export 'src/ingest/stt.dart';
+export 'src/ingest/stt_backup.dart';
 export 'src/llm/off_thread.dart' show OffThreadEmbeddings, FireworksFactory;
 export 'src/memory/ask_history.dart';
 export 'src/memory/daily_digest.dart';

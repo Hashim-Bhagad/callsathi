@@ -21,6 +21,10 @@
       "fireworks/qwen3-embedding-8b": "qwen/qwen3-embedding-8b"
     },
     "GATEWAY_DAILY_CAP": 1000,
+    // Turn a recording into text when Sarvam is down or out of credit, in this
+    // order. About $0.10 and $0.27 an hour on the same prepaid credit.
+    "STT_BACKUP_MODELS": ["microsoft/mai-transcribe-2.5", "elevenlabs/scribe-v2"],
+    "STT_BACKUP_DAILY_CAP": 30,
     // Answers chat only while Fireworks has no credit. Runs on the free daily
     // allowance of Workers AI; the cap also guards an account on the Paid plan.
     "BACKUP_CHAT_MODEL": "@cf/openai/gpt-oss-120b",

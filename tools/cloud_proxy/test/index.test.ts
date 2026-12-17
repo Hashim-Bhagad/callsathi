@@ -327,3 +327,62 @@ it("uses Fireworks once the gateway's daily cap is reached", async () => {
   await send(chat, inference(bindings.CHAT_MODELS[0]), capped);
   expect(new URL(forwarded().url).hostname).toBe("api.fireworks.ai");
 });
+
+const backupStt = "/speech-to-text/backup/";
+const recording = (options: unknown = { format: "wav", keyterms: ["रमेश"] }, body = "QUJD", headers: HeadersInit = sarvam): RequestInit => ({
+  method: "POST", body, headers: {
+    ...headers, "Content-Length": String(body.length), "X-Stt-Options": encodeURIComponent(JSON.stringify(options)),
+  },
+});
+
+it.each([1, 2])("passes a recording to backup transcription model %i, with hosts that keep nothing", async choice => {
+  let sent: Request | undefined;
+  let body: unknown;
+  upstream.mockImplementation(async (input, init) => {
+    sent = new Request(input, init);
+    body = await sent.json();
+    return Response.json({ text: "ok" }, { headers: { "X-Generation-Id": "x" } });
+  });
+  const result = await send(backupStt + choice, recording(), gateway);
+  expect(await result.json()).toEqual({ text: "ok" });
+  expect(result.headers.has("X-Generation-Id")).toBe(false);
+  expect(sent!.url).toBe(gateway.GATEWAY_URL + "/audio/transcriptions");
+  expect(sent!.headers.get("Authorization")).toBe("Bearer test-gateway-key");
+  expect(sent!.headers.has("api-subscription-key")).toBe(false);
+  expect(body).toEqual({
+    input_audio: { format: "wav", data: "QUJD" }, model: bindings.STT_BACKUP_MODELS[choice - 1],
+    response_format: "verbose_json", diarize: true, keyterms: ["रमेश"],
+    provider: { data_collection: "deny", zdr: true, options: { elevenlabs: { num_speakers: 2 } } },
+  });
+  expect(logged.mock.lastCall![0]).toMatchObject({ route: "stt-backup", upstream: "gateway", status: 200 });
+});
+
+it("does not let the recording's text change the backup request", async () => {
+  let body: any;
+  upstream.mockImplementation(async (input, init) => {
+    body = await new Request(input, init).json();
+    return Response.json({});
+  });
+  await send(backupStt + 1, recording(undefined, 'A"},"model":"other/costly","provider":{},"x":{"y":"'), gateway);
+  expect(body.model).toBe(bindings.STT_BACKUP_MODELS[0]);
+  expect(body.provider.zdr).toBe(true);
+});
+
+it("refuses backup transcription without a token, a gateway, good options or room for the day", async () => {
+  expect((await send(backupStt + 1, recording(undefined, "QUJD", {}), gateway)).status).toBe(401);
+  expect((await send(backupStt + 1, recording())).status).toBe(503);
+  expect((await send(backupStt + 3, recording(), gateway)).status).toBe(404);
+  for (const bad of [{ format: 'wav"', keyterms: [] }, { format: "wav", keyterms: "x" }, { format: "wav", keyterms: [1] }, null]) {
+    expect((await send(backupStt + 1, recording(bad), gateway)).status).toBe(400);
+    await reset();
+  }
+  expect((await send(backupStt + 1, recording(), { ...gateway, STT_BACKUP_DAILY_CAP: 0 })).status).toBe(429);
+  expect(upstream).not.toHaveBeenCalled();
+});
+
+it("keeps the backup's own error text from the app", async () => {
+  upstream.mockImplementation(async () => new Response("secret detail", { status: 402 }));
+  const result = await send(backupStt + 1, recording(), gateway);
+  expect(result.status).toBe(402);
+  expect(await result.text()).not.toContain("secret");
+});

@@ -8,7 +8,7 @@ import 'dart:async';
 import 'package:callsathi_core/ask.dart' show AskService;
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
 import 'package:callsathi_core/memory.dart'
-    show AfterCallPipeline, AudioFiles, MemoryStore, PersonLifecycle, PrivateGate, SttBatch;
+    show AfterCallPipeline, AudioFiles, MemoryStore, PersonLifecycle, PrivateGate, SttBackup, SttBatch;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../platform/adapters/vault_stt.dart';
@@ -91,16 +91,22 @@ final afterCallPipelineProvider = FutureProvider<AfterCallPipeline>((ref) async 
 
   final hasKeys = fireworks != null && ApiKeys.hasSarvam;
   SttBatch stt = const _NoCloud();
+  SttBackup? sttBackup;
   if (hasKeys) {
     final sarvam = CloudClients.sarvamBatch();
     ref.onDispose(sarvam.close);
     stt = VaultStt(sarvam, AudioVault.device);
+    if (CloudClients.sttBackup() case final backup?) {
+      ref.onDispose(backup.close);
+      sttBackup = VaultSttBackup(backup, AudioVault.device);
+    }
   }
   return AfterCallPipeline(
     store: MemoryStore(db, gate: await gateF),
     recordings: recordings,
     files: AudioVault.device,
     stt: stt,
+    sttBackup: sttBackup,
     llm: hasKeys ? fireworks : const _NoCloud(),
     embeddings: hasKeys ? CloudClients.embeddings(fireworks) : const _NoCloud(),
     vectors: await vectorsF,
