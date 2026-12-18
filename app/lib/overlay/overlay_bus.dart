@@ -22,6 +22,7 @@ class OverlayFrame {
     this.pitchMode = false,
     this.quickAnswer,
     this.shieldId,
+    this.stampVerdict = false,
   });
 
   final LiveCallView? view;
@@ -41,12 +42,18 @@ class OverlayFrame {
   /// Which OTP shield is up, as the Guard numbered it.
   final int? shieldId;
 
+  /// True only on the frame where this call first turned Likely scam: the
+  /// card stamps its verdict once. Any later frame drops it, so collapsing
+  /// and opening the card again does not replay it.
+  final bool stampVerdict;
+
   OverlayFrame copyWith({
     LiveCallView? view,
     bool? otpShield,
     bool? expanded,
     QuickAnswerView? quickAnswer,
     int? shieldId,
+    bool stampVerdict = false,
   }) => OverlayFrame(
     view: view ?? this.view,
     token: token,
@@ -56,6 +63,7 @@ class OverlayFrame {
     pitchMode: pitchMode,
     quickAnswer: quickAnswer ?? this.quickAnswer,
     shieldId: shieldId ?? this.shieldId,
+    stampVerdict: stampVerdict,
   );
 }
 
@@ -183,14 +191,18 @@ class OverlayController {
   String? _alerted;
 
   /// The first time a call turns Likely scam, the card opens by itself, so
-  /// the reasons and "Hang up and call back" are in view without a tap (the
-  /// Guard's sink buzzes the phone at the same moment). Once per call: a
-  /// User who closes the card again keeps it closed. Not over the OTP shield.
+  /// the reasons and "Hang up and call back" are in view without a tap, and
+  /// stamps its verdict once. The Guard's sink buzzes the phone at the same
+  /// moment; that is the one vibration (the widgets add none for it). Once
+  /// per call: a User who closes the card again keeps it closed. Not over
+  /// the OTP shield.
   void _alertOnScam(String? token) {
     final f = frame.value;
     if (token == null || _alerted == token || f.otpShield || f.view?.trust.level != TrustLevel.likelyScam) return;
     _alerted = token;
+    // setExpanded updates the frame before its first await.
     if (!f.expanded) unawaited(setExpanded(true));
+    frame.value = frame.value.copyWith(stampVerdict: true);
   }
 
   /// Pitch mode "Quick answer": shows "working" at once, then the Guard's answer.

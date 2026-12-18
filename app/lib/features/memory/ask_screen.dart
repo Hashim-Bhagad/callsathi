@@ -627,7 +627,8 @@ class NoteChip extends StatelessWidget {
       overflow: TextOverflow.ellipsis,
     ),
     tooltip: 'Open Note',
-    visualDensity: VisualDensity.compact,
+    // Standard density: compact shrank the touch area to 40 dp, under
+    // Android's 48 dp minimum (as CitationChip).
     onPressed: () => context.push(Routes.noteSection(source.noteSectionId)),
   );
 }

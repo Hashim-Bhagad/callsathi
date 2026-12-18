@@ -155,7 +155,7 @@ void main() {
       final row = find.ancestor(of: find.text(what), matching: find.byType(PromiseTile));
       await tester.ensureVisible(row);
       await tester.pumpAndSettle();
-      await tester.tap(find.descendant(of: row, matching: find.widgetWithText(OutlinedButton, 'Confirm')));
+      await tester.tap(find.descendant(of: row, matching: find.widgetWithText(OutlinedButton, 'Add to calendar')));
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(TextButton, 'Open calendar'));
       await tester.pumpAndSettle();

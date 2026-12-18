@@ -93,17 +93,76 @@ Color _meterColor(BuildContext context, TrustLevel level) =>
 
 bool _soundsSynthetic(TrustState s) => s.reasons.any((r) => r.code == 'ai_voice');
 
-/// One haptic when the level gets worse during a call: medium for Be careful,
-/// heavy for Likely scam. Never on first build, so collapsing or expanding the
-/// overlay does not buzz again.
+/// One haptic when the level rises to Be careful during a call. Never on
+/// first build, so collapsing or expanding the overlay does not buzz again.
+/// Likely scam gets none here: the Guard's sink vibrates the phone once for
+/// it (and for the OTP shield), so the User feels one vibration, not two.
 void _hapticOnRise(TrustLevel from, TrustLevel to) {
-  int rank(TrustLevel l) => switch (l) {
-    TrustLevel.likelyScam => 2,
-    TrustLevel.beCareful => 1,
-    _ => 0,
-  };
-  if (rank(to) <= rank(from)) return;
-  to == TrustLevel.likelyScam ? HapticFeedback.heavyImpact() : HapticFeedback.mediumImpact();
+  if (to == TrustLevel.beCareful && from.rank < TrustLevel.beCareful.rank) HapticFeedback.mediumImpact();
+}
+
+/// [n] equal steps from 0 to 1: the BRAND's stepped, LED-like motion.
+class _Steps extends Curve {
+  const _Steps(this.n);
+  final int n;
+
+  @override
+  double transformInternal(double t) => (t * n).floor() / n;
+}
+
+/// The verdict lands once, like a stamp: it starts a little large and
+/// settles in 4 steps. Plays when [play] is true as it is built, or when
+/// [play] turns true. Static under reduced motion.
+class _VerdictStamp extends StatefulWidget {
+  const _VerdictStamp({required this.play, required this.child});
+  final bool play;
+  final Widget child;
+
+  static const duration = Duration(milliseconds: 240);
+  static const from = 1.06;
+
+  @override
+  State<_VerdictStamp> createState() => _VerdictStampState();
+}
+
+class _VerdictStampState extends State<_VerdictStamp> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: _VerdictStamp.duration, value: 1);
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.play) _c.forward(from: 0);
+  }
+
+  @override
+  void didUpdateWidget(_VerdictStamp old) {
+    super.didUpdateWidget(old);
+    if (widget.play && !old.play) _c.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) return widget.child;
+    return AnimatedBuilder(
+      animation: _c,
+      child: widget.child,
+      builder: (context, child) {
+        final t = const _Steps(4).transform(_c.value);
+        return Transform.scale(
+          key: const Key('verdictStamp'),
+          scale: _VerdictStamp.from - (_VerdictStamp.from - 1) * t,
+          alignment: Alignment.topLeft,
+          child: child,
+        );
+      },
+    );
+  }
 }
 
 /// The past price to show, never beside a warning (the Guard holds it back
@@ -128,7 +187,7 @@ class OverlayPill extends StatefulWidget {
   final GestureDragUpdateCallback? onDragUpdate;
   final GestureDragEndCallback? onDragEnd;
 
-  /// Buzz once when the level rises to Be careful or Likely scam.
+  /// Buzz once when the level rises to Be careful.
   final bool haptics;
 
   static const quoteFor = Duration(seconds: 10);
@@ -266,9 +325,13 @@ class OverlayCard extends StatefulWidget {
     this.haptics = true,
     this.quickAnswer,
     this.onQuickAnswer,
+    this.stampVerdict = false,
   });
   final LiveCallView view;
   final VoidCallback? onCollapse;
+
+  /// The call just turned Likely scam: the verdict stamps in once.
+  final bool stampVerdict;
   final VoidCallback? onLiveCheck;
 
   /// Pitch mode "Quick answer" (null when pitch mode is off).
@@ -294,7 +357,7 @@ class OverlayCard extends StatefulWidget {
   /// Clock for the 30 s countdown (tests).
   final DateTime Function()? now;
 
-  /// Buzz once when the level rises to Be careful or Likely scam.
+  /// Buzz once when the level rises to Be careful.
   final bool haptics;
 
   @override
@@ -383,11 +446,14 @@ class _OverlayCardState extends State<OverlayCard> {
           ],
           // Before the answer the Caller brief leads; after it, the level does.
           // A warning with the speaker off carries the speaker_off reason.
-          TrustPanel(
-            s,
-            maxReasons: 3,
-            prominent: !showBrief,
-            speakerOff: !view.replay && s.reasons.any((r) => r.code == 'speaker_off'),
+          _VerdictStamp(
+            play: widget.stampVerdict,
+            child: TrustPanel(
+              s,
+              maxReasons: 3,
+              prominent: !showBrief,
+              speakerOff: !view.replay && s.reasons.any((r) => r.code == 'speaker_off'),
+            ),
           ),
           const SizedBox(height: Space.md),
           if (quote != null) ...[
@@ -424,8 +490,9 @@ class _OverlayCardState extends State<OverlayCard> {
           ],
           if (view.liveness == null) ...[
             // On Likely scam the call-back step is the action; a Live check cannot
-            // clear scam talk, so it steps down to outlined.
-            if (s.level == TrustLevel.likelyScam)
+            // clear scam talk, so it steps down to outlined. On Looks real it
+            // must not outshout the verdict either.
+            if (s.level == TrustLevel.likelyScam || s.level == TrustLevel.looksReal)
               OutlinedButton.icon(
                 onPressed: canHear ? widget.onLiveCheck : null,
                 icon: const Icon(Icons.sensors, size: 18),
@@ -1030,12 +1097,7 @@ class _LivenessPanelState extends State<LivenessPanel> {
         // FINAL_PLAN 6.4 step 3: Inconclusive also offers the call-back step.
         if (l.status == LivenessStatus.inconclusive && !widget.callBackShown) ...[
           const SizedBox(height: Space.sm),
-          InfoBanner(
-            key: const Key('livenessCallBack'),
-            icon: bannerIcon(TrustBannerKind.callBack),
-            text: 'Call back on the official number',
-            emphasis: true,
-          ),
+          const CallBackStep(key: Key('livenessCallBack'), text: 'Call back on the official number'),
         ],
         if (l.manual && pending && widget.onManual != null) ...[
           const SizedBox(height: Space.md),
@@ -1058,28 +1120,52 @@ class _LivenessPanelState extends State<LivenessPanel> {
 
 /// Full screen when an OTP SMS arrives during a risky call. The code itself
 /// is never shown, stored or forwarded. One heavy haptic when it appears.
+///
+/// Dismiss (button, Back or a key) works only after [armAfter]: a caller who
+/// says "quick, close that and read me the code" cannot rush the User past
+/// it. A stepped fill across the button shows the wait. With TalkBack on it
+/// is ready at once: reaching and double-tapping the button is already
+/// deliberate, and the warning is read out first.
 class OtpShield extends StatefulWidget {
   const OtpShield({super.key, required this.onDismiss, this.replay = false, this.haptics = true});
   final VoidCallback onDismiss;
   final bool replay;
   final bool haptics;
 
+  static const armAfter = Duration(milliseconds: 1200);
+
   @override
   State<OtpShield> createState() => _OtpShieldState();
 }
 
-class _OtpShieldState extends State<OtpShield> {
+class _OtpShieldState extends State<OtpShield> with SingleTickerProviderStateMixin {
+  /// Runs once from 0 to 1 over [OtpShield.armAfter]; Dismiss works at 1.
+  late final AnimationController _arming = AnimationController(vsync: this, duration: OtpShield.armAfter)
+    ..addStatusListener((status) {
+      if (status == AnimationStatus.completed && mounted) setState(() {});
+    })
+    ..forward();
+
   @override
   void initState() {
     super.initState();
     if (widget.haptics) HapticFeedback.heavyImpact();
   }
 
+  @override
+  void dispose() {
+    _arming.dispose();
+    super.dispose();
+  }
+
   bool _closing = false;
 
-  /// One dismiss per shield, from the button, Back or a hardware key.
+  bool get _armed => _arming.isCompleted || (MediaQuery.maybeAccessibleNavigationOf(context) ?? false);
+
+  /// One dismiss per shield, from the button, Back or a hardware key, and
+  /// only once it is armed.
   void _dismiss() {
-    if (_closing) return;
+    if (_closing || !_armed) return;
     _closing = true;
     widget.onDismiss();
   }
@@ -1187,16 +1273,39 @@ class _OtpShieldState extends State<OtpShield> {
                   const SizedBox(height: Space.lg),
                   ConstrainedBox(
                     constraints: const BoxConstraints(minHeight: 64),
-                    child: OutlinedButton(
-                      key: const Key('otpShieldDismiss'),
-                      style: OutlinedButton.styleFrom(
-                        side: const BorderSide(color: Palette.glassEdge),
-                        foregroundColor: Palette.paper,
-                        textStyle: t.titleMedium,
-                        padding: const EdgeInsets.symmetric(horizontal: Space.lg, vertical: Space.md),
-                      ),
-                      onPressed: _dismiss,
-                      child: const Text('Dismiss'),
+                    child: Stack(
+                      fit: StackFit.passthrough,
+                      children: [
+                        // The wait, filling left to right in 6 steps. Gone once
+                        // armed; under reduced motion the button simply turns on.
+                        if (!_armed && !(MediaQuery.maybeDisableAnimationsOf(context) ?? false))
+                          Positioned.fill(
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(Shape.radius),
+                              child: AnimatedBuilder(
+                                animation: _arming,
+                                builder: (context, _) => FractionallySizedBox(
+                                  key: const Key('otpShieldArming'),
+                                  alignment: Alignment.centerLeft,
+                                  widthFactor: const _Steps(6).transform(_arming.value),
+                                  child: const ColoredBox(color: Color(0x1FFF4D4D)), // red-500 at 12%
+                                ),
+                              ),
+                            ),
+                          ),
+                        OutlinedButton(
+                          key: const Key('otpShieldDismiss'),
+                          style: OutlinedButton.styleFrom(
+                            side: const BorderSide(color: Palette.glassEdge),
+                            foregroundColor: Palette.paper,
+                            disabledForegroundColor: Palette.grey500,
+                            textStyle: t.titleMedium,
+                            padding: const EdgeInsets.symmetric(horizontal: Space.lg, vertical: Space.md),
+                          ),
+                          onPressed: _armed ? _dismiss : null,
+                          child: const Text('Dismiss'),
+                        ),
+                      ],
                     ),
                   ),
                 ],

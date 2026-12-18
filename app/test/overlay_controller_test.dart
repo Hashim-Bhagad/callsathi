@@ -150,11 +150,17 @@ void main() {
     port.send(at('call-4', TrustLevel.likelyScam));
     await pumpEventQueue();
     expect(c.frame.value.expanded, isTrue);
+    expect(c.frame.value.stampVerdict, isTrue, reason: 'the verdict stamps in as the card opens');
     expect(resizes.last['height'], greaterThan(72));
     await c.setExpanded(false); // the User closes it
+    expect(c.frame.value.stampVerdict, isFalse, reason: 'the stamp plays once');
     port.send(at('call-4', TrustLevel.likelyScam));
     await pumpEventQueue();
     expect(c.frame.value.expanded, isFalse, reason: 'once per call');
+    expect(c.frame.value.stampVerdict, isFalse);
+    await c.setExpanded(true); // the User opens it again: no second stamp
+    expect(c.frame.value.stampVerdict, isFalse);
+    await c.setExpanded(false);
     port.send(at('call-5', TrustLevel.likelyScam));
     await pumpEventQueue();
     expect(c.frame.value.expanded, isTrue, reason: 'a new call alerts again');

@@ -250,7 +250,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
         controller: _scroll,
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
         children: [
-          _Header(call: c, showTrust: !risky && !unheard, callBack: !scam && !c.inProgress),
+          _Header(call: c, showTrust: !risky && !unheard, callBack: !scam && !c.inProgress, saveContact: !scam),
           const SizedBox(height: 16),
           // Next to "Save contact": what this Unsaved caller asked for.
           if (inquiry != null) ...[
@@ -324,7 +324,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
                         tilePadding: EdgeInsets.zero,
                         childrenPadding: EdgeInsets.zero,
                         title: Text('Possible Promises (${possible.length})', style: t.titleSmall),
-                        subtitle: Text('Not sure these were agreed. Confirm only if they were.', style: t.bodySmall),
+                        subtitle: Text('Not sure these were agreed. Keep only the ones that were.', style: t.bodySmall),
                         children: [
                           for (final p in possible) PromiseTile(promise: p, showCitation: false, markPossible: false),
                         ],
@@ -686,8 +686,12 @@ String speakerLabel(TurnRow turn, PersonRow person, List<TurnRow> turns) {
 }
 
 class _Header extends ConsumerWidget {
-  const _Header({required this.call, required this.showTrust, required this.callBack});
+  const _Header({required this.call, required this.showTrust, required this.callBack, required this.saveContact});
   final CallRow call;
+
+  /// Not on a Likely scam: a saved number would make its next call look
+  /// like a Saved contact. The Trust card's call-back step leads instead.
+  final bool saveContact;
 
   /// The Trust level at a glance when the Trust card sits further down.
   final bool showTrust;
@@ -747,7 +751,7 @@ class _Header extends ConsumerWidget {
                 icon: const Icon(Icons.call_outlined, size: 18),
                 label: const Text('Call back'),
               ),
-            if (!p.isSaved)
+            if (!p.isSaved && saveContact)
               OutlinedButton.icon(
                 onPressed: () => _saveContact(context, ref, p, call.e164, ref.read(callInquiryProvider(call.id))?.brief),
                 icon: const Icon(Icons.person_add_alt, size: 18),
@@ -1620,7 +1624,7 @@ class _ProofClips extends ConsumerWidget {
                         IconButton(
                           key: ValueKey('clipShare-${clip.id}'),
                           tooltip: 'Share',
-                          icon: const Icon(Icons.ios_share),
+                          icon: const Icon(Icons.share_outlined),
                           onPressed: clip.filePath == null
                               ? null
                               : () async {
