@@ -1,6 +1,8 @@
 /// The Ask agent loop (FINAL_PLAN 5.1): DeepSeek V4.1 Flash on Fireworks,
-/// temperature 0.2, tool calling, at most 4 tool rounds and 8 s, source
-/// cards with Retry at 6 s.
+/// temperature 0.2, tool calling, at most 4 tool rounds and 15 s, source
+/// cards with Retry at 6 s. Every model round trip goes through the
+/// credit gateway (about 1.2 to 1.5 s each from India, more with
+/// reasoning), so 8 s was too tight for a three-round answer.
 ///
 /// History rule: the assistant message is appended exactly as returned
 /// (`ChatResult.message`, including provider fields such as
@@ -27,7 +29,7 @@ class AgentBudget {
   const AgentBudget({
     this.maxToolRounds = 4,
     this.fallbackAfter = const Duration(seconds: 6),
-    this.hardLimit = const Duration(seconds: 8),
+    this.hardLimit = const Duration(seconds: 15),
   });
   final int maxToolRounds;
 
@@ -112,7 +114,7 @@ class AskRun {
   /// The 6 s fallback (if it fires), then the final answer.
   final Stream<AskAnswer> answers;
 
-  /// The final answer (by the 8 s limit).
+  /// The final answer (by [AgentBudget.hardLimit]).
   final Future<AskAnswer> answer;
 }
 
