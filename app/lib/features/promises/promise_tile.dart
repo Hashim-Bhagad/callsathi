@@ -172,12 +172,8 @@ class PromiseTile extends ConsumerWidget {
 
   /// An undated Task stays in the app: nothing leaves the phone, so one tap
   /// and an Undo instead of a re-check.
-  void _addToTasks(BuildContext context, WidgetRef ref) => _withUndo(
-    context,
-    ref,
-    'Added to your Tasks.',
-    (r) => r.confirmTask(promise.id, toCalendar: false),
-  );
+  void _addToTasks(BuildContext context, WidgetRef ref) =>
+      _withUndo(context, ref, 'Added to your Tasks.', (r) => r.confirmTask(promise.id, toCalendar: false));
 
   /// "Yes, this was agreed" on a Possible Promise or one whose side was
   /// unclear: it joins the firm ones. One the User owes then offers its
@@ -190,12 +186,8 @@ class PromiseTile extends ConsumerWidget {
   );
 
   /// "This was never agreed": cancelled, its draft Task removed.
-  void _notAgreed(BuildContext context, WidgetRef ref) => _withUndo(
-    context,
-    ref,
-    'Removed. It was not agreed.',
-    (r) => r.setPromiseStatus(promise.id, 'cancelled'),
-  );
+  void _notAgreed(BuildContext context, WidgetRef ref) =>
+      _withUndo(context, ref, 'Removed. It was not agreed.', (r) => r.setPromiseStatus(promise.id, 'cancelled'));
 
   void _markDone(BuildContext context, WidgetRef ref) {
     final actions = ref.read(memoryActionsProvider);
@@ -318,11 +310,13 @@ class PromiseTile extends ConsumerWidget {
                     runSpacing: 4,
                     children: [
                       if (unsettled) ...[
-                        PressScale(
-                          child: OutlinedButton(
-                            key: ValueKey('keep-${p.id}'),
-                            onPressed: () => _keep(context, ref),
-                            child: const Text('Keep'),
+                        CommitBurst(
+                          child: PressScale(
+                            child: OutlinedButton(
+                              key: ValueKey('keep-${p.id}'),
+                              onPressed: () => _keep(context, ref),
+                              child: const Text('Keep'),
+                            ),
                           ),
                         ),
                         PressScale(
@@ -335,21 +329,25 @@ class PromiseTile extends ConsumerWidget {
                           ),
                         ),
                       ] else if (p.dueAt != null)
-                        PressScale(
-                          child: OutlinedButton.icon(
-                            key: ValueKey('addToCalendar-${p.id}'),
-                            onPressed: () => _addToCalendar(context, ref),
-                            icon: const Icon(Icons.event_outlined, size: 18),
-                            label: const Text('Add to calendar'),
+                        CommitBurst(
+                          child: PressScale(
+                            child: OutlinedButton.icon(
+                              key: ValueKey('addToCalendar-${p.id}'),
+                              onPressed: () => _addToCalendar(context, ref),
+                              icon: const Icon(Icons.event_outlined, size: 18),
+                              label: const Text('Add to calendar'),
+                            ),
                           ),
                         )
                       else
-                        PressScale(
-                          child: OutlinedButton.icon(
-                            key: ValueKey('addToTasks-${p.id}'),
-                            onPressed: () => _addToTasks(context, ref),
-                            icon: const Icon(Icons.playlist_add, size: 18),
-                            label: const Text('Add to Tasks'),
+                        CommitBurst(
+                          child: PressScale(
+                            child: OutlinedButton.icon(
+                              key: ValueKey('addToTasks-${p.id}'),
+                              onPressed: () => _addToTasks(context, ref),
+                              icon: const Icon(Icons.playlist_add, size: 18),
+                              label: const Text('Add to Tasks'),
+                            ),
                           ),
                         ),
                     ],
@@ -363,12 +361,14 @@ class PromiseTile extends ConsumerWidget {
             // Its actions sit under the text: nothing to tick off yet.
             const SizedBox.shrink()
           else if (p.isOpen)
-            PressScale(
-              child: IconButton(
-                key: ValueKey('done-${p.id}'),
-                tooltip: 'Mark done',
-                icon: const Icon(Icons.check_circle_outline),
-                onPressed: () => _markDone(context, ref),
+            CommitBurst(
+              child: PressScale(
+                child: IconButton(
+                  key: ValueKey('done-${p.id}'),
+                  tooltip: 'Mark done',
+                  icon: const Icon(Icons.check_circle_outline),
+                  onPressed: () => _markDone(context, ref),
+                ),
               ),
             )
           else if (cancelled)

@@ -28,11 +28,20 @@ abstract final class Routes {
   static const memory = '/memory';
   static const people = '/memory/people';
   static String person(int id) => '/memory/people/$id';
-  static const notes = '/memory/notes';
+  /// The Notes tab: Pitch Notes, Pitch mode and other Notes.
+  static const notes = '/notes';
+
+  /// A Note section an Ask answer cited, opened over Ask so Back returns to
+  /// the answer. `/memory/notes` alone (older links) opens the same list.
   static String noteSection(int sectionId) => '/memory/notes?section=$sectionId';
   static const askHistory = '/memory/history';
   static String askConversation(String id) => '/memory/history/${Uri.encodeComponent(id)}';
   static const promises = '/promises';
+
+  /// Promises on one side ("You owe" or "Owed to you"), with [promiseId]'s
+  /// row pointed out (the home-screen widget's rows and counts).
+  static String promisesSide({required bool youOwe, int? promiseId}) =>
+      '/promises?side=${youOwe ? 'owe' : 'owed'}${promiseId == null ? '' : '&promise=$promiseId'}';
   static const settings = '/settings';
   static const onPhoneAi = '/settings/on-phone-ai';
   static const voiceModels = '/settings/on-phone-ai/voice-models';
@@ -122,7 +131,18 @@ final routerProvider = Provider<GoRouter>((ref) {
             ),
           ]),
           StatefulShellBranch(routes: [
-            GoRoute(path: Routes.promises, builder: (_, _) => const PromisesScreen()),
+            GoRoute(path: Routes.notes, builder: (_, _) => const NotesScreen(asTab: true)),
+          ]),
+          StatefulShellBranch(routes: [
+            GoRoute(
+              path: Routes.promises,
+              builder: (_, s) => PromisesScreen(
+                // A new link (a widget tap) starts the screen on its side again.
+                key: ValueKey('promises?${s.uri.query}'),
+                showOwedToYou: s.uri.queryParameters['side'] == 'owed',
+                focusPromiseId: int.tryParse(s.uri.queryParameters['promise'] ?? ''),
+              ),
+            ),
           ]),
         ],
       ),

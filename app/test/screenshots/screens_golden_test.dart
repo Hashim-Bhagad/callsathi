@@ -197,6 +197,13 @@ void main() {
     await _shoot('call_detail_business');
   });
 
+  testWidgets('Memory before a question', (tester) async {
+    await _pumpApp(tester);
+    await tester.tap(find.text('Memory'));
+    await tester.pumpAndSettle();
+    await _shoot('ask_empty');
+  });
+
   testWidgets('Ask with an answer', (tester) async {
     await _pumpApp(tester);
     await tester.tap(find.text('Memory'));
@@ -241,9 +248,20 @@ void main() {
   });
 
   testWidgets('Notes', (tester) async {
-    final c = await _pumpApp(tester);
-    await _go(tester, c, Routes.notes);
+    await _pumpApp(tester);
+    // Its own tab now.
+    await tester.tap(find.text('Notes'));
+    await tester.pumpAndSettle();
     await _shoot('notes');
+  });
+
+  testWidgets('Notes: a Pitch Note as it shows on a call', (tester) async {
+    await _pumpApp(tester);
+    await tester.tap(find.text('Notes'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('See it on a call').first);
+    await tester.pumpAndSettle();
+    await _shoot('notes_preview');
   });
 
   testWidgets('Settings', (tester) async {

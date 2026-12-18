@@ -44,7 +44,7 @@ void main() {
     await pumpApp(tester);
     await tester.tap(find.text('Memory'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('People'));
+    await tester.tap(find.byKey(const Key('askPeople')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('+91 90045 21132'));
     await tester.pumpAndSettle();
@@ -75,7 +75,7 @@ void main() {
     await pumpApp(tester, overrides: instant);
     await tester.tap(find.text('Memory'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('People'));
+    await tester.tap(find.byKey(const Key('askPeople')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Ramesh, tile supplier'));
     await tester.pumpAndSettle();

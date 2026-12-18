@@ -106,7 +106,7 @@ class AskAnswer {
 
 /// One Ask turn in progress.
 class AskRun {
-  AskRun._(this.steps, this.answers, this.answer);
+  AskRun._(this.steps, this.answers, this.answer, this._found);
 
   /// Every step, as it happens (also logged under [AgentStep.logTag]).
   final Stream<AgentStep> steps;
@@ -116,6 +116,13 @@ class AskRun {
 
   /// The final answer (by [AgentBudget.hardLimit]).
   final Future<AskAnswer> answer;
+
+  final List<PassageHit> Function() _found;
+
+  /// The moments the agent's tools have found so far (search hits, the
+  /// Passages of get_last_calls), still in Memory, in first-seen order. The
+  /// 6 s source cards show these; empty until a tool has returned some.
+  List<PassageHit> get found => _found();
 }
 
 class AskAgent {
@@ -152,8 +159,9 @@ class AskAgent {
     final done = Completer<AskAnswer>();
     final followUp = conversation?.isFollowUpAt(clock.nowMs()) ?? false;
     final person = personId ?? (followUp ? conversation!.personId : null);
-    unawaited(_Turn(this, question, person, steps, answers, done, conversation: conversation, followUp: followUp).run());
-    return AskRun._(steps.stream, answers.stream, done.future);
+    final turn = _Turn(this, question, person, steps, answers, done, conversation: conversation, followUp: followUp);
+    unawaited(turn.run());
+    return AskRun._(steps.stream, answers.stream, done.future, () => turn._liveHits(turn.ctx.hits));
   }
 }
 

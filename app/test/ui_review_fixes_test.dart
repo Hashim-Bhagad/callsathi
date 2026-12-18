@@ -139,14 +139,14 @@ void main() {
       await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
       final c = _containerOf(tester);
       expect(c.read(usingSampleProvider), isTrue);
-      c.read(routerProvider).push(Routes.notes);
+      c.read(routerProvider).go(Routes.notes);
       await tester.pumpAndSettle();
       // The sample Notes are tagged and cannot be edited.
       expect(find.text('Tile pitch'), findsOneWidget);
       expect(find.text('SAMPLE'), findsWidgets);
       expect(find.textContaining('Notes you write are saved in your own Memory'), findsOneWidget);
 
-      await tester.tap(find.byTooltip('New Note'));
+      await tester.tap(find.text('New Note'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const Key('noteBody')), 'Fitter charges ₹500 a day');
       await tester.tap(find.text('Pitch Note'));
@@ -176,7 +176,7 @@ void main() {
       final id = MemoryRepo(real).addNote(body: 'Old text', title: 'Rates');
       await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
       final c = _containerOf(tester);
-      c.read(routerProvider).push(Routes.notes);
+      c.read(routerProvider).go(Routes.notes);
       await tester.pumpAndSettle();
 
       await tester.tap(find.byKey(ValueKey('noteMenu-$id')));
@@ -307,11 +307,15 @@ void main() {
       }
     });
 
-    test('M13: the widget fits 3 lines by default and TalkBack hears every line', () {
+    test('M13: the widget fits its rows by default and TalkBack hears every row', () {
       final info = File('android/app/src/main/res/xml/promises_widget_info.xml').readAsStringSync();
       expect(info, contains('android:minHeight="180dp"'));
       final kt = File('android/app/src/main/kotlin/com/callsathi/app/widget/PromisesWidgetProvider.kt').readAsStringSync();
-      expect(kt, contains('listOf(counts) + visible'));
+      // Each row, count and line is its own tap target with its own words
+      // (who, what, when), so none hides another.
+      for (final words in ['R.string.widget_row_description', 'R.string.widget_count_description', 'R.string.widget_mark_done']) {
+        expect(kt, contains(words));
+      }
     });
 
     test('the call button fills in the number in the phone app and never calls by itself', () async {

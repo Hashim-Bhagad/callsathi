@@ -28,7 +28,7 @@ void main() {
     await pumpApp(tester);
     await tester.tap(find.text('Memory'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('People'));
+    await tester.tap(find.byKey(const Key('askPeople')));
     await tester.pumpAndSettle();
     expect(find.byType(PeopleScreen), findsOneWidget);
     await tester.tap(find.text('Ramesh, tile supplier'));
@@ -46,10 +46,12 @@ void main() {
 
     await tester.pageBack();
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Notes'));
+    // Notes is its own tab now.
+    await tester.tap(find.text('Notes'));
     await tester.pumpAndSettle();
     expect(find.byType(NotesScreen), findsOneWidget);
     expect(find.text('Tile pitch'), findsOneWidget);
+    expect(find.byKey(const Key('notesPitchModeSwitch')), findsOneWidget);
   });
 
   testWidgets('Settings, On-phone AI, and Debug behind a long-press', (tester) async {

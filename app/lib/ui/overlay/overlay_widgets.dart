@@ -472,44 +472,10 @@ class _OverlayCardState extends State<OverlayCard> {
               // Pin both sections to the top so a taller one doesn't shift the old one mid-fade.
               layoutBuilder: (current, previous) =>
                   Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
-              child: _Inset(
+              child: PitchSectionInset(
                 key: ValueKey(view.pitchSectionId),
-                child: Semantics(
-                  container: true,
-                  liveRegion: true,
-                  // Announce only the heading over a live call; the body stays readable on focus.
-                  label: [
-                    'From your pitch',
-                    if (view.pitchHeading != null && view.pitchHeading!.isNotEmpty) view.pitchHeading!,
-                  ].join(': '),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      ExcludeSemantics(child: Text('FROM YOUR PITCH', style: label)),
-                      if (view.pitchHeading != null && view.pitchHeading!.isNotEmpty) ...[
-                        const SizedBox(height: Space.xs),
-                        ExcludeSemantics(
-                          child: Text(
-                            view.pitchHeading!,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: t.titleSmall?.copyWith(color: Palette.paper),
-                          ),
-                        ),
-                      ],
-                      if (view.pitchBody != null) ...[
-                        const SizedBox(height: Space.xxs),
-                        // Three lines is a glance; the full Note is in Memory.
-                        Text(
-                          view.pitchBody!,
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: t.bodyMedium?.copyWith(color: Palette.paper),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
+                heading: view.pitchHeading,
+                body: view.pitchBody,
               ),
             ),
             const SizedBox(height: Space.md),
@@ -779,8 +745,65 @@ class _QuickAnswer extends StatelessWidget {
 }
 
 /// A recessed well inside the overlay card (ink-0 at 50%, hairline).
+/// The part of the User's Pitch Notes the card shows during a call: the
+/// section heading (or the Note title) and the first three lines of its text.
+/// The Notes screen uses it too, so a preview looks exactly like the call.
+class PitchSectionInset extends StatelessWidget {
+  const PitchSectionInset({super.key, this.heading, this.body});
+  final String? heading;
+  final String? body;
+
+  /// What the brain sends for a section: its first 240 characters.
+  static String excerpt(String body) => String.fromCharCodes(body.trim().runes.take(240));
+
+  /// Lines of [body] the card shows; the rest is cut with an ellipsis.
+  static const maxLines = 3;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = CsType.of(context).label;
+    final t = Theme.of(context).textTheme;
+    final h = heading != null && heading!.isNotEmpty ? heading : null;
+    return _Inset(
+      child: Semantics(
+        container: true,
+        liveRegion: true,
+        // Announce only the heading over a live call; the body stays readable on focus.
+        label: ['From your pitch', ?h].join(': '),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ExcludeSemantics(child: Text('FROM YOUR PITCH', style: label)),
+            if (h != null) ...[
+              const SizedBox(height: Space.xs),
+              ExcludeSemantics(
+                child: Text(
+                  h,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: t.titleSmall?.copyWith(color: Palette.paper),
+                ),
+              ),
+            ],
+            if (body != null) ...[
+              const SizedBox(height: Space.xxs),
+              // Three lines is a glance; the full Note is in Notes.
+              Text(
+                body!,
+                maxLines: maxLines,
+                overflow: TextOverflow.ellipsis,
+                style: t.bodyMedium?.copyWith(color: Palette.paper),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _Inset extends StatelessWidget {
-  const _Inset({super.key, required this.child, this.action});
+  const _Inset({required this.child, this.action});
   final Widget child;
 
   /// An optional 48 dp button pinned to the top right corner.

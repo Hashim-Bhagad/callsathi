@@ -209,7 +209,7 @@ void main() {
     addTearDown(db.close);
     final id = MemoryRepo(db).addNote(body: 'Rate ₹48 per sq ft', title: 'From the call', personId: 1, callId: 1);
     await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
-    _containerOf(tester).read(routerProvider).push(Routes.notes);
+    _containerOf(tester).read(routerProvider).go(Routes.notes);
     await tester.pumpAndSettle();
 
     await tester.tap(find.byKey(ValueKey('noteMenu-$id')));

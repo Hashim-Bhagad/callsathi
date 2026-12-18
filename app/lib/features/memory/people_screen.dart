@@ -54,6 +54,7 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
           const SizedBox(height: 12),
           if (all.isEmpty)
             const EmptyState(
+              sonar: true,
               icon: Icons.people_outline,
               title: 'No People yet',
               body: 'Everyone you talk to on a call shows up here, saved in your contacts or not.',
