@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart'
     show EnglishStatus, InquiryBrief, SkipPickResult, scamAfterCallWarning, speakerConfidenceThreshold;
-import 'package:callsathi_core/trust.dart' show ScamCategory;
+import 'package:callsathi_core/trust.dart' show ScamCategory, ScamTaxonomy;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -1158,7 +1158,7 @@ class _ScamSignRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(ScamCategory.fromCode(category)?.reasonText ?? 'Scam sign', style: t.bodyMedium),
+                Text(ScamTaxonomy.signText(category) ?? 'Scam sign', style: t.bodyMedium),
                 if (turn != null) Text('"${turn.text}"', style: t.bodySmall),
               ],
             ),

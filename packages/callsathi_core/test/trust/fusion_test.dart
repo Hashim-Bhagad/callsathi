@@ -193,6 +193,11 @@ void main() {
         'credential_request',
         'claimed_identity',
         'chips',
+        'scenario',
+        'ask',
+        'tactics',
+        'confidence',
+        'reason',
       ]);
       final user = jsonDecode(req.messages.last['content'] as String) as Map;
       expect(user['user_name'], 'Asha');

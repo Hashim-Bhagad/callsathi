@@ -12,6 +12,10 @@ import 'chunker.dart';
 
 /// Bump when the prompt, schema or validation changes: a change queues
 /// reprocess jobs that rebuild from stored turns.
+///
+/// Not bumped for the Dec 18 scam-story codes in [scamCategories]: the User
+/// chose not to pay to summarise old Calls again. New Calls get the new
+/// prompt; old Calls keep their signs (`fake_kyc` still reads fine).
 const int digestPromptVersion = 2;
 
 class DigestTurn {
@@ -149,7 +153,30 @@ class DigestOutput {
   final List<DigestScamSignal> scamSignals;
 }
 
-const scamCategories = ['credential_request', 'remote_access', 'digital_arrest', 'fake_kyc'];
+/// Scam signs the digest may report: an OTP, PIN or password request, or
+/// one of the scam stories of the live check (`ScamScenario`, same codes).
+const scamCategories = [
+  'credential_request',
+  'digital_arrest',
+  'courier_customs',
+  'kyc_bank',
+  'sim_swap',
+  'upi_collect',
+  'remote_access',
+  'malicious_apk_link',
+  'customer_care',
+  'job_task',
+  'investment_trading',
+  'utility_bill',
+  'loan_recovery',
+  'lottery_prize_refund',
+  'insurance_tax_refund',
+  'sextortion',
+  'family_emergency',
+];
+
+/// Codes an older prompt used, read as today's.
+const _legacyScamCategories = {'fake_kyc': 'kyc_bank'};
 
 /// The exact output contract as a strict JSON schema. `user_speaker_id` is
 /// limited to this Call's speaker ids plus "unknown", or to [userSpeakerId].
@@ -281,8 +308,18 @@ List<Map<String, dynamic>> buildDigestMessages(DigestInput input) {
         'give only the last one both sides agreed, never the earlier one. No guesses, no calculated sums, no thanks or '
         'greetings; answers that only put something off are not commitments. When nothing like a deal was said, keep the '
         'one-line form "As discussed: ...". When speakers are unknown, name neither side.',
-    'scam_signals: only OTP, PIN or password requests (credential_request), remote-access requests, arrest threats '
-        '(digital_arrest) or fake KYC, made by the Other party. Otherwise an empty list.',
+    'scam_signals: only when the Other party is running a phone scam, at the turn that shows it: credential_request '
+        '(asks for an OTP, PIN, CVV, card number or password), or the scam story: digital_arrest (police, CBI or court '
+        'threaten arrest), courier_customs (a parcel with drugs or held by customs), kyc_bank (KYC, bank account or card '
+        'to be blocked), sim_swap, upi_collect (approve a UPI request or scan a QR code to receive money), remote_access '
+        '(AnyDesk, TeamViewer or screen share), malicious_apk_link (install an app file or open a link), customer_care '
+        '(a helpline or refund desk that wants codes, apps or payment), job_task (a job or paid tasks that need a fee or '
+        'deposit), investment_trading (sure or very high returns), utility_bill (power, gas or phone cut tonight unless '
+        'you pay now), loan_recovery (threats to pay a loan), lottery_prize_refund (a prize or refund that needs a fee), '
+        'insurance_tax_refund (a policy, tax or GST refund that needs a fee), sextortion, family_emergency (someone close '
+        'needs money now to an unknown account). Normal calls are not signs: a bank warning not to share an OTP, a '
+        'recruiter setting an interview, a delivery doorstep code, payment for known goods or work, a planned power '
+        'outage notice. Otherwise an empty list.',
   ].join('\n');
   final body = {
     'turns': [
@@ -705,10 +742,10 @@ DigestOutput validateDigest(String? content, DigestInput input) {
   for (final (i, raw) in ((j['scam_signals'] as List?) ?? const []).indexed) {
     if (raw is! Map) continue;
     final t = turnOf(raw, 'turn_idx', 'scam_signals[$i]');
-    final cat = raw['category'];
-    if (cat is! String || !scamCategories.contains(cat)) {
-      errors.add('scam_signals[$i].category must be one of ${scamCategories.join(', ')}');
-    } else if (t != null) {
+    final raw0 = raw['category'];
+    final cat = raw0 is String ? (_legacyScamCategories[raw0] ?? raw0) : null;
+    // An unknown code is left out, never a reason to run the digest again.
+    if (cat != null && scamCategories.contains(cat) && t != null) {
       scam.add(DigestScamSignal(category: cat, turnIdx: t));
     }
   }
