@@ -238,6 +238,26 @@ final latestBriefProvider = Provider<(CallerBrief, CallRow)?>((ref) => ref.watch
 final inquiriesProvider = Provider<List<InquiryRow>>((ref) => ref.watch(memoryRepoProvider).inquiries());
 final newInquiryCountProvider = Provider<int>((ref) => ref.watch(memoryRepoProvider).newInquiryCount());
 final callInquiryProvider = Provider.family<InquiryRow?, int>((ref, callId) => ref.watch(memoryRepoProvider).inquiry(callId));
+final turnEnglishProvider = Provider.family<Map<int, String>, int>(
+  (ref, callId) => ref.watch(memoryRepoProvider).turnEnglish(callId),
+);
+
+/// Whether transcripts open in English (the default) or as spoken. One
+/// choice for the whole app, kept across restarts.
+final transcriptEnglishProvider = NotifierProvider<TranscriptEnglishPref, bool>(TranscriptEnglishPref.new);
+
+class TranscriptEnglishPref extends Notifier<bool> {
+  static const key = 'transcript_english';
+
+  @override
+  bool build() => ref.watch(sharedPrefsProvider).getBool(key) ?? true;
+
+  void set(bool english) {
+    if (english == state) return;
+    state = english;
+    unawaited(ref.read(sharedPrefsProvider).setBool(key, english));
+  }
+}
 
 /// Missed calls ranked by what is pending with each Person, not by time
 /// (SPEC story 86). Risky callers come last and are flagged.
