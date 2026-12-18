@@ -28,6 +28,7 @@ import 'call_sides.dart';
 import 'chunker.dart';
 import 'commit.dart';
 import 'digest.dart';
+import 'inquiry.dart';
 import 'profile.dart';
 import 'recording_match.dart';
 import 'stt.dart';
@@ -82,8 +83,10 @@ class AfterCallPipeline {
     this.files = const IoAudioFiles(),
     this.log = const NullLog(),
     this.digestModel = FireworksModels.deepseekFlash,
+    this.inquiryBriefs = false,
   }) : committer = IngestCommitter(store),
-       digestRunner = DigestRunner(llm, model: digestModel);
+       digestRunner = DigestRunner(llm, model: digestModel),
+       inquiryRunner = InquiryRunner(llm, model: digestModel);
 
   final MemoryStore store;
   final RecordingSource recordings;
@@ -102,6 +105,11 @@ class AfterCallPipeline {
   final String digestModel;
   final IngestCommitter committer;
   final DigestRunner digestRunner;
+
+  /// Whether an Unsaved person's first Calls get an inquiry brief after the
+  /// digest (one more small model call each). Off unless the app turns it on.
+  final bool inquiryBriefs;
+  final InquiryRunner inquiryRunner;
 
   static const _tag = 'CallSathiIngest';
   static const _sttPollEvery = Duration(seconds: 5);
@@ -427,6 +435,8 @@ class AfterCallPipeline {
           await _embedPerson(job);
         case JobKind.embedNote:
           await _embedNote(job);
+        case JobKind.inquiry:
+          await _inquiry(job);
         case JobKind.cleanup:
           await runCleanupJob(_jobs, job, files, log);
         default:
@@ -451,8 +461,11 @@ class AfterCallPipeline {
     }
   }
 
+  /// Steps whose failure leaves the Call readable: never marked failed.
+  static const _optional = {JobKind.embed, JobKind.inquiry};
+
   void _permanentFailure(JobClaim job, String error) => store.tx(() {
-    if (!_jobs.failPermanently(job, error) || job.kind == JobKind.embed) return;
+    if (!_jobs.failPermanently(job, error) || _optional.contains(job.kind)) return;
     _setJobState(job, IngestState.failed);
   });
 
@@ -465,7 +478,7 @@ class AfterCallPipeline {
       // The queue gave up (Jobs M3): the Call shows "Try again" instead of
       // a step that never ends. An embed failure leaves the Call readable.
       log.log(_tag, LogLevel.warn, '${job.kind} failed after ${JobQueue.maxAttempts} tries: ${e.runtimeType}');
-      if (job.kind != JobKind.embed) _setJobState(job, IngestState.failed);
+      if (!_optional.contains(job.kind)) _setJobState(job, IngestState.failed);
       return;
     }
     log.log(_tag, LogLevel.info, '${job.kind} will retry: ${e.runtimeType}');
@@ -889,6 +902,9 @@ class AfterCallPipeline {
             return false;
           }
           if (queueEmbed) _jobs.enqueue(JobKind.embed, callId: call.id, payload: {'rev': r});
+          if (inquiryBriefs && _inquiryEligible(store.calls.byId(call.id))) {
+            _jobs.enqueue(JobKind.inquiry, callId: call.id, payload: {'rev': r});
+          }
           return true;
         });
         if (ok && notify) {
@@ -912,6 +928,72 @@ class AfterCallPipeline {
         if (ok && notify) await _bestEffort('widget', () => store.promises.refreshWidget(widget));
         return false;
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Inquiry brief
+  // -------------------------------------------------------------------------
+
+  /// An Unsaved person's (never a Saved contact's, never a Private person's)
+  /// first [inquiryFirstCalls] answered Calls, not the Sample.
+  bool _inquiryEligible(CallRow? call) {
+    if (call == null || call.isSample || call.direction == CallDirection.missed) return false;
+    if (store.gate.isPrivate(call.e164)) return false;
+    final person = store.people.byId(call.personId);
+    if (person == null || person.isSavedContact || person.nameSource == 'saved') return false;
+    final earlier = _m.db.select(
+      "SELECT count(*) AS n FROM call WHERE person_id = ? AND direction <> 'missed' AND id <> ? "
+      'AND (started_at < ? OR (started_at = ? AND id < ?))',
+      [call.personId, call.id, call.startedAt, call.startedAt, call.id],
+    ).first['n'] as int;
+    return earlier < inquiryFirstCalls;
+  }
+
+  Future<void> _inquiry(JobClaim job) async {
+    final call = _current(job);
+    if (call == null) return;
+    await inquiryCall(call.id, rev: call.ingestRev, job: job);
+  }
+
+  /// Reads the inquiry brief for a digested Call and stores it, or clears a
+  /// card the User has not acted on when the Call is not an inquiry. Returns
+  /// true when a card was stored. [ApiError] and [ApiTimeout] propagate.
+  Future<bool> inquiryCall(int callId, {int? rev, JobClaim? job}) async {
+    final call = store.calls.byId(callId);
+    if (call == null || (rev != null && rev != call.ingestRev)) return false;
+    final r = call.ingestRev;
+    if (!_inquiryEligible(call)) return false;
+    final turns = store.calls.turns(call.id);
+    if (turns.isEmpty) return false;
+    final profile = UserProfile.load(_m);
+    final confident = (call.speakerConfidence ?? 0) >= speakerConfidenceThreshold;
+    final input = InquiryInput(
+      callStartMs: call.startedAt,
+      turns: [
+        for (final t in turns)
+          DigestTurn(idx: t.idx, speakerId: t.speakerId, startMs: t.tStartMs, endMs: t.tEndMs, text: t.textOriginal),
+      ],
+      userName: profile.name,
+      userBusiness: profile.business,
+      userSpeakerId: _m.getMeta(userSpeakersKey(call.id)) ??
+          (confident && call.userSpeakerId != 'unknown' ? call.userSpeakerId : null),
+    );
+    final brief = await inquiryRunner.run(
+      input,
+      beforeRequest: () {
+        if (job != null && _current(job) == null) throw _ObsoleteJob();
+      },
+    );
+    return store.tx(() {
+      // Marked Private, saved or erased while the model answered: nothing.
+      if (!_finish(job, call.id, r) || !_inquiryEligible(store.calls.byId(call.id))) return false;
+      if (brief == null) {
+        store.inquiries.clear(call.id);
+        return false;
+      }
+      store.inquiries.save(call.id, brief, procVersion: inquiryRunner.version);
+      return true;
+    });
   }
 
   Future<void> _bestEffort(String effect, Future<void> Function() run) async {

@@ -19,12 +19,15 @@ abstract final class JobKind {
   static const embedNote = 'embed_note';
   static const cleanup = 'cleanup';
 
+  /// The inquiry brief for an Unsaved person's early Call, after its digest.
+  static const inquiry = 'inquiry';
+
   /// Jobs that need the network. They are not attempted while offline.
-  static const remote = {sttSubmit, sttPoll, digest, embed, embedPerson, embedNote};
+  static const remote = {sttSubmit, sttPoll, digest, embed, embedPerson, embedNote, inquiry};
 
   /// Jobs that work on a Call's audio or on what was made from it. Without
   /// the recording opt-in only Notes and Person edits are embedded (Jobs L5).
-  static const fromCallAudio = {findRecording, sttSubmit, sttPoll, digest, embed};
+  static const fromCallAudio = {findRecording, sttSubmit, sttPoll, digest, embed, inquiry};
 }
 
 /// The payload and token returned by the same atomic claim. A previous
