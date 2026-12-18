@@ -124,10 +124,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Pitch Notes'), findsOneWidget);
-    expect(find.text('Other Notes'), findsOneWidget);
     expect(find.textContaining('2 parts'), findsOneWidget);
     expect(find.text('Rates'), findsOneWidget);
     expect(find.text('Delivery'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Other Notes'), 300, scrollable: find.byType(Scrollable).first);
+    await tester.scrollUntilVisible(find.text('See it on a call'), -300, scrollable: find.byType(Scrollable).first);
 
     await tester.tap(find.text('See it on a call'));
     await tester.pumpAndSettle();
@@ -154,6 +155,7 @@ void main() {
     expect(tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value, isTrue);
     expect(find.textContaining('Start a line with #'), findsOneWidget);
     await tester.enterText(find.byKey(const Key('noteBody')), '# Rates\nFitter charges ₹500 a day');
+    await tester.pump();
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
     expect(real.db.select("SELECT kind FROM note WHERE body LIKE '%Fitter%'").single['kind'], 'pitch');

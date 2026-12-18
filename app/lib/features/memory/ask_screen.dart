@@ -24,7 +24,7 @@ import 'ask_controller.dart';
 import 'ask_source_quote.dart';
 
 /// Memory's own places, named in words: start over, People, and Past
-/// questions. One row that scrolls sideways, so large text never squeezes it.
+/// questions.
 class _MemoryShortcuts extends StatelessWidget {
   const _MemoryShortcuts({required this.canStartOver, required this.onNewQuestion});
 
@@ -32,35 +32,51 @@ class _MemoryShortcuts extends StatelessWidget {
   final bool canStartOver;
   final VoidCallback onNewQuestion;
 
+  /// Quieter than the composer and the answer: 40 dp to the eye, the full
+  /// 48 dp to the finger.
+  static final _style = OutlinedButton.styleFrom(
+    minimumSize: const Size(0, 40),
+    tapTargetSize: MaterialTapTargetSize.padded,
+    padding: const EdgeInsets.fromLTRB(Space.sm, 0, Space.md, 0),
+    // Not compact: that would shrink the padded target below 48 dp.
+  );
+
   @override
-  Widget build(BuildContext context) => SingleChildScrollView(
-    scrollDirection: Axis.horizontal,
-    padding: const EdgeInsets.fromLTRB(Space.md, 0, Space.md, Space.xs),
-    child: Row(
-      children: [
-        if (canStartOver) ...[
-          FilledButton.tonalIcon(
-            key: const Key('askNewConversation'),
-            onPressed: onNewQuestion,
-            icon: const Icon(Icons.add, size: 18),
-            label: const Text('New question'),
+  Widget build(BuildContext context) => Padding(
+    // The outlines sit a little outside the text edge so all three fit one
+    // line on a 412 dp phone; their labels line up with the content.
+    padding: const EdgeInsets.symmetric(horizontal: Space.sm),
+    child: SizedBox(
+      width: double.infinity,
+      // Wraps rather than scrolls, so no place hides past the edge on a
+      // narrow phone or at large text. The 48 dp targets give the line gap.
+      child: Wrap(
+        spacing: Space.sm,
+        children: [
+          if (canStartOver)
+            OutlinedButton.icon(
+              key: const Key('askNewConversation'),
+              style: _style,
+              onPressed: onNewQuestion,
+              icon: const Icon(Icons.add, size: 18, color: Palette.amber500),
+              label: const Text('New question'),
+            ),
+          OutlinedButton.icon(
+            key: const Key('askPeople'),
+            style: _style,
+            onPressed: () => context.push(Routes.people),
+            icon: const Icon(Icons.people_outline, size: 18),
+            label: const Text('People'),
           ),
-          const SizedBox(width: Space.sm),
+          OutlinedButton.icon(
+            key: const Key('askHistory'),
+            style: _style,
+            onPressed: () => context.push(Routes.askHistory),
+            icon: const Icon(Icons.history, size: 18),
+            label: const Text('Past questions'),
+          ),
         ],
-        OutlinedButton.icon(
-          key: const Key('askPeople'),
-          onPressed: () => context.push(Routes.people),
-          icon: const Icon(Icons.people_outline, size: 18),
-          label: const Text('People'),
-        ),
-        const SizedBox(width: Space.sm),
-        OutlinedButton.icon(
-          key: const Key('askHistory'),
-          onPressed: () => context.push(Routes.askHistory),
-          icon: const Icon(Icons.history, size: 18),
-          label: const Text('Past questions'),
-        ),
-      ],
+      ),
     ),
   );
 }

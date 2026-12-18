@@ -736,7 +736,7 @@ class PitchSectionInset extends StatelessWidget {
 }
 
 class _Inset extends StatelessWidget {
-  const _Inset({super.key, required this.child, this.action});
+  const _Inset({required this.child, this.action});
   final Widget child;
 
   /// An optional 48 dp button pinned to the top right corner.

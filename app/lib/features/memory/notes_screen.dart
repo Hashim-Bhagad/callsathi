@@ -170,11 +170,21 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
       ),
       floatingActionButton: notes.isEmpty
           ? null
-          : FloatingActionButton.extended(
-              key: const Key('notesNew'),
-              onPressed: _add,
-              icon: const Icon(Icons.add),
-              label: const Text('New Note'),
+          : Padding(
+              // As a tab the page runs under the glass bar, which pads the
+              // body but not the system inset the button already clears.
+              padding: EdgeInsets.only(
+                bottom: widget.asTab
+                    ? (MediaQuery.paddingOf(context).bottom - MediaQuery.viewPaddingOf(context).bottom)
+                        .clamp(0.0, double.infinity)
+                    : 0,
+              ),
+              child: FloatingActionButton.extended(
+                key: const Key('notesNew'),
+                onPressed: _add,
+                icon: const Icon(Icons.add),
+                label: const Text('New Note'),
+              ),
             ),
       body: notes.isEmpty
           ? EmptyState(
@@ -250,8 +260,8 @@ class _PitchModeCard extends ConsumerWidget {
         title: Text(on ? 'Pitch mode is on' : 'Pitch mode is off'),
         subtitle: Text(
           on
-              ? 'During a call, the part of your Pitch Notes that fits what they say shows on your screen. Call audio goes to Sarvam for live text while the call lasts.'
-              : 'Turn it on to see the part of your Pitch Notes that fits what they say during a call. Call audio then goes to Sarvam for live text while the call lasts.',
+              ? 'The part that fits what they say shows during a call. Call audio goes to Sarvam for live text while the call lasts.'
+              : 'Turn on to see the part that fits what they say during a call. Call audio then goes to Sarvam for live text while the call lasts.',
         ),
         onChanged: (v) => ref.read(profileProvider.notifier).setPitchMode(v),
       ),
@@ -370,6 +380,8 @@ class _NoteCard extends StatelessWidget {
 /// overlay draws, cut to the same 240 characters and three lines.
 Future<void> showPitchPreview(BuildContext context, NoteRow note) => showModalBottomSheet<void>(
   context: context,
+  // Over the bottom bar, so nothing hides behind it.
+  useRootNavigator: true,
   isScrollControlled: true,
   useSafeArea: true,
   showDragHandle: true,

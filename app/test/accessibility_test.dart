@@ -190,8 +190,13 @@ void main() {
         }
         at('Pitch Note preview');
         await _go(tester, Routes.notes);
-        await tester.tap(find.text('See it on a call').first);
+        // Further down at this size.
+        await tester.scrollUntilVisible(find.text('See it on a call'), 300, scrollable: find.byType(Scrollable).first);
+        await tester.ensureVisible(find.text('See it on a call'));
         await tester.pumpAndSettle();
+        await tester.tap(find.text('See it on a call'));
+        await tester.pumpAndSettle();
+        expect(find.text('On a call'), findsOneWidget);
         await scrollThrough(tester);
       });
       expect(errors, isEmpty, reason: errors.join('\n'));
