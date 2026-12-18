@@ -12,6 +12,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart' show HapticFeedback, KeyUpEvent, LogicalKeyboardKey;
 
+import 'package:callsathi_core/brain.dart' show AssistAnswer, LiveAssist, LiveAssistKind, ResearchField, ResearchSuggestion;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -326,8 +327,23 @@ class OverlayCard extends StatefulWidget {
     this.quickAnswer,
     this.onQuickAnswer,
     this.stampVerdict = false,
+    this.assist,
+    this.changedQuote,
+    this.onAssistSource,
+    this.onResearch,
+    this.onAssistDismiss,
   });
   final LiveCallView view;
+
+  /// The automatic Quick answer slot (in-call assist): a local answer or
+  /// "Look this up?". A tapped Quick answer wins over it.
+  final LiveAssist? assist;
+
+  /// The prior quote when the price just said is a verified change.
+  final LastQuote? changedQuote;
+  final ValueChanged<AssistAnswer>? onAssistSource;
+  final ValueChanged<ResearchSuggestion>? onResearch;
+  final VoidCallback? onAssistDismiss;
   final VoidCallback? onCollapse;
 
   /// The call just turned Likely scam: the verdict stamps in once.
@@ -397,6 +413,8 @@ class _OverlayCardState extends State<OverlayCard> {
     final canStreamSaved =
         widget.onCheckWhatTheySay != null && view.otherPartyName != null && !view.streaming && !view.replay;
     final voiceDoubt = s.reasons.any((r) => _voiceDoubt.contains(r.code));
+    // One automatic slot: never on a risky call, and a tapped answer wins.
+    final assist = widget.quickAnswer == null && s.level.rank < TrustLevel.beCareful.rank ? widget.assist : null;
     return OverlaySurface(
       padding: const EdgeInsets.fromLTRB(Space.lg, Space.xs, Space.lg, Space.lg),
       // The card edge carries the level only when it is loud.
@@ -458,12 +476,21 @@ class _OverlayCardState extends State<OverlayCard> {
           const SizedBox(height: Space.md),
           if (quote != null) ...[
             // A replay's past calls are not in the app's Memory.
-            _LastTime(quote: quote, onSeeCall: view.replay ? null : widget.onSeeCall),
+            _LastTime(quote: quote, changed: quote == widget.changedQuote, onSeeCall: view.replay ? null : widget.onSeeCall),
             const SizedBox(height: Space.md),
           ],
           // Pitch mode: the section of the User's pitch Notes that fits what
           // the caller just said. Swaps with a short cross-fade.
-          if (view.pitchSectionId != null) ...[
+          if (assist != null) ...[
+            AssistInset(
+              assist: assist,
+              onOpenSource: view.replay ? null : widget.onAssistSource,
+              onResearch: widget.onResearch,
+              onDismiss: widget.onAssistDismiss,
+            ),
+            const SizedBox(height: Space.md),
+          ],
+          if (view.pitchSectionId != null && assist == null) ...[
             AnimatedSwitcher(
               // A short fade, no movement; instant under reduced motion.
               duration: (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ? Duration.zero : Motion.quick,
@@ -625,8 +652,11 @@ class _OverlayCardState extends State<OverlayCard> {
 /// What this Person last quoted for what was just priced. Words only: on
 /// speaker, the Other party would hear a clip.
 class _LastTime extends StatelessWidget {
-  const _LastTime({required this.quote, this.onSeeCall});
+  const _LastTime({required this.quote, this.onSeeCall, this.changed = false});
   final LastQuote quote;
+
+  /// The new price differs for the same item, unit and grade.
+  final bool changed;
   final ValueChanged<LastQuote>? onSeeCall;
 
   @override
@@ -638,7 +668,14 @@ class _LastTime extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ExcludeSemantics(
-            child: Text(quote.same ? 'SAME AS LAST TIME' : 'LAST TIME', style: CsType.of(context).label),
+            child: Text(
+              quote.same
+                  ? 'SAME AS LAST TIME'
+                  : changed
+                  ? 'RATE CHANGED'
+                  : 'LAST TIME',
+              style: CsType.of(context).label,
+            ),
           ),
           const SizedBox(height: Space.xs),
           // Announce only the price over a live call; the line is read on focus.
@@ -1312,6 +1349,113 @@ class _OtpShieldState extends State<OtpShield> with SingleTickerProviderStateMix
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The automatic item in the Quick answer slot: a local answer from Memory
+/// with its tappable, dated source, or "Look this up?" for a rate someone
+/// said they would check. Two short lines; the full record is in the app.
+class AssistInset extends StatelessWidget {
+  const AssistInset({super.key, required this.assist, this.onOpenSource, this.onResearch, this.onDismiss});
+  final LiveAssist assist;
+  final ValueChanged<AssistAnswer>? onOpenSource;
+  final ValueChanged<ResearchSuggestion>? onResearch;
+  final VoidCallback? onDismiss;
+
+  /// "Needs grade, unit and city", or null when nothing is missing.
+  static String? needs(ResearchSuggestion r) {
+    final words = [
+      for (final f in [ResearchField.grade, ResearchField.unit, ResearchField.location])
+        if (r.missing.contains(f)) f == ResearchField.location ? 'city' : f.name,
+    ];
+    if (words.isEmpty) return null;
+    final list = words.length == 1 ? words.single : '${words.sublist(0, words.length - 1).join(', ')} and ${words.last}';
+    return 'Needs $list';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final label = CsType.of(context).label;
+    final body = t.bodyMedium?.copyWith(color: Palette.paper);
+    final answer = assist.kind == LiveAssistKind.answer ? assist.answer : null;
+    final research = assist.kind == LiveAssistKind.research ? assist.research : null;
+    final heading = research != null
+        ? 'LOOK THIS UP?'
+        : assist.possible
+        ? 'POSSIBLE QUESTION'
+        : 'QUICK ANSWER';
+    final source = answer == null ? null : '${assist.replay ? 'Replay · ' : ''}${answer.label}';
+    final canOpen = answer?.callId != null && onOpenSource != null;
+    return _Inset(
+      action: onDismiss == null
+          ? null
+          : IconButton(
+              key: const Key('assistDismiss'),
+              tooltip: 'Hide',
+              icon: const Icon(Icons.close, size: 18),
+              onPressed: onDismiss,
+            ),
+      child: Semantics(
+        container: true,
+        liveRegion: true,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ExcludeSemantics(child: Text(heading, style: label)),
+            const SizedBox(height: Space.xs),
+            if (answer != null) ...[
+              Text(answer.text, maxLines: 2, overflow: TextOverflow.ellipsis, style: body),
+              if (answer.detail != null) ...[
+                const SizedBox(height: Space.xxs),
+                Text(answer.detail!, maxLines: 1, overflow: TextOverflow.ellipsis, style: body),
+              ],
+              if (canOpen)
+                TextButton(
+                  key: const Key('assistSource'),
+                  style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, Shape.minTouch)),
+                  onPressed: () => onOpenSource!(answer),
+                  child: Text(source!, maxLines: 1, overflow: TextOverflow.ellipsis),
+                )
+              else ...[
+                const SizedBox(height: Space.xxs),
+                Text(
+                  source!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
+                ),
+              ],
+            ],
+            if (research != null) ...[
+              Text(
+                [
+                  '${research.item} rate',
+                  ?research.grade,
+                  ?research.location,
+                ].join(' · '),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: body,
+              ),
+              if (needs(research) case final n?) ...[
+                const SizedBox(height: Space.xxs),
+                Text(n, maxLines: 1, style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500)),
+              ],
+              if (onResearch != null) ...[
+                const SizedBox(height: Space.sm),
+                OutlinedButton.icon(
+                  key: const Key('assistResearch'),
+                  onPressed: () => onResearch!(research),
+                  icon: const Icon(Icons.travel_explore, size: 18),
+                  label: const Text('Look this up'),
+                ),
+              ],
+            ],
+          ],
         ),
       ),
     );

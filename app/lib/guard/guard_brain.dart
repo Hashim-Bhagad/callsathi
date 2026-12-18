@@ -68,6 +68,40 @@ class GuardBrain implements CaptureControl {
     // Covers provisional calls, reconciliation, trust events and every
     // ingestion commit. The replay database has no listener.
     _commits = pipeline.store.m.db.commits.listen((_) => _changed());
+    // In-call assist: the slot goes to the overlay (only while it is shown),
+    // research suggestions to the app's Research module (builder 3).
+    _assistSub = _brain.assists.listen((a) {
+      if (_disposed) return;
+      sendToOverlay?.call({OverlayMsg.type: OverlayMsg.assist, 'token': a.token, 'assist': a.toJson()});
+    });
+    _researchSub = _brain.researchSuggestions.listen((r) {
+      if (_disposed) return;
+      _suggestions[r.id] = r;
+      while (_suggestions.length > _maxSuggestions) {
+        _suggestions.remove(_suggestions.keys.first);
+      }
+      _sendResearch(ResearchSuggestion.messageType, r);
+    });
+  }
+
+  late final StreamSubscription<LiveAssist> _assistSub;
+  late final StreamSubscription<ResearchSuggestion> _researchSub;
+
+  /// This Guard's recent research suggestions, by id, for "Look this up".
+  final _suggestions = <String, ResearchSuggestion>{};
+  static const _maxSuggestions = 10;
+
+  /// Local research suggestions (contract: callsathi_core brain/assist.dart).
+  /// The same values reach the main isolate as
+  /// `{type: ResearchSuggestion.messageType, suggestion: toJson()}`.
+  Stream<ResearchSuggestion> get researchSuggestions => _brain.researchSuggestions;
+
+  void _sendResearch(String type, ResearchSuggestion r) {
+    try {
+      sendToApp({GuardMsg.type: type, 'suggestion': r.toJson()});
+    } catch (_) {
+      // The app is closed: Today picks it up when builder 3 stores it.
+    }
   }
 
   final Future<GuardSettings> Function() readSettings;
@@ -415,6 +449,15 @@ class GuardBrain implements CaptureControl {
         _brain.onCommand(CheckWhatTheyAreSaying(token));
       case OverlayActions.quickAnswer:
         unawaited(quickAnswer(token));
+      case OverlayActions.research:
+        final data = msg['data'];
+        final id = data is Map ? data['id'] : null;
+        final s = id is String ? _suggestions[id] : null;
+        // Only for the call that said it, and never a Private one (the
+        // brain stops streaming those before a suggestion exists).
+        if (s != null && s.callToken == token && _brain.token == token) {
+          _sendResearch(ResearchSuggestion.openMessageType, s);
+        }
       case OverlayActions.saveChip:
         final data = msg['data'];
         if (data is Map) saveChip(token, data.cast<String, Object?>());
@@ -495,9 +538,21 @@ class GuardBrain implements CaptureControl {
       sendToOverlay?.call({OverlayMsg.type: OverlayMsg.quickAnswer, 'token': token, 'answer': v.toJson()});
     }
 
+    // The local Memory answer: shown offline, and kept when Ask is slow,
+    // fails or finds nothing.
+    QuickAnswerView? local() {
+      final hit = _brain.localAnswerFor(token);
+      if (hit == null) return null;
+      return QuickAnswerView(
+        QuickAnswerState.answered,
+        text: [hit.text, ?hit.detail].join('\n'),
+        source: hit.label,
+      );
+    }
+
     final query = _brain.quickAnswerQuery(token);
     if (query == null || !_brain.connectivity.isOnline) {
-      send(const QuickAnswerView(QuickAnswerState.unavailable));
+      send(local() ?? const QuickAnswerView(QuickAnswerState.unavailable));
       return;
     }
     _quickAnswering = token;
@@ -507,11 +562,11 @@ class GuardBrain implements CaptureControl {
       send(
         a.outcome == AskOutcome.answered
             ? QuickAnswerView(QuickAnswerState.answered, text: a.text, source: a.citations.firstOrNull?.label)
-            : const QuickAnswerView(QuickAnswerState.notFound),
+            : local() ?? const QuickAnswerView(QuickAnswerState.notFound),
       );
     } catch (_) {
       log.log('Guard', LogLevel.warn, 'Quick answer unavailable');
-      send(const QuickAnswerView(QuickAnswerState.unavailable));
+      send(local() ?? const QuickAnswerView(QuickAnswerState.unavailable));
     } finally {
       if (_quickAnswering == token) _quickAnswering = null;
     }
@@ -522,6 +577,8 @@ class GuardBrain implements CaptureControl {
     _disposed = true;
     _cancelNotice?.call();
     await _commits.cancel();
+    await _assistSub.cancel();
+    await _researchSub.cancel();
     try {
       await _brain.dispose();
       await _settingsRead;

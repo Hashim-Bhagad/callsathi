@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:isolate';
 import 'dart:ui';
 
+import 'package:callsathi_core/brain.dart' show LiveAssist, LiveAssistKind, ResearchSuggestion;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show WidgetsBinding, WidgetsBindingObserver;
@@ -23,6 +24,9 @@ class OverlayFrame {
     this.quickAnswer,
     this.shieldId,
     this.stampVerdict = false,
+    this.assist,
+    this.changedQuote,
+    this.assistSequence = 0,
   });
 
   final LiveCallView? view;
@@ -47,6 +51,37 @@ class OverlayFrame {
   /// and opening the card again does not replay it.
   final bool stampVerdict;
 
+  /// The automatic item in the Quick answer slot (a local answer or "Look
+  /// this up?"), for this call. A tapped Quick answer wins over it.
+  final LiveAssist? assist;
+
+  /// The prior quote when the price just said is a verified change.
+  final LastQuote? changedQuote;
+
+  /// The newest assist sequence applied for this call; older ones are late.
+  final int assistSequence;
+
+  /// The same frame with the assist slot or the changed quote replaced.
+  OverlayFrame withAssist({
+    required int sequence,
+    LiveAssist? assist,
+    bool keepAssist = false,
+    LastQuote? changedQuote,
+    bool keepQuote = true,
+  }) => OverlayFrame(
+    view: view,
+    token: token,
+    challengeId: challengeId,
+    otpShield: otpShield,
+    expanded: expanded,
+    pitchMode: pitchMode,
+    quickAnswer: quickAnswer,
+    shieldId: shieldId,
+    assist: keepAssist ? this.assist : assist,
+    changedQuote: keepQuote ? this.changedQuote : changedQuote,
+    assistSequence: sequence,
+  );
+
   OverlayFrame copyWith({
     LiveCallView? view,
     bool? otpShield,
@@ -64,6 +99,9 @@ class OverlayFrame {
     quickAnswer: quickAnswer ?? this.quickAnswer,
     shieldId: shieldId ?? this.shieldId,
     stampVerdict: stampVerdict,
+    assist: assist,
+    changedQuote: changedQuote,
+    assistSequence: assistSequence,
   );
 }
 
@@ -159,6 +197,9 @@ class OverlayController {
               pitchMode: msg['pitchMode'] == true,
               quickAnswer: same ? frame.value.quickAnswer : null,
               shieldId: frame.value.shieldId,
+              assist: same ? frame.value.assist : null,
+              changedQuote: same ? frame.value.changedQuote : null,
+              assistSequence: same ? frame.value.assistSequence : 0,
             );
             _alertOnScam(token);
           } on Object {
@@ -184,7 +225,42 @@ class OverlayController {
         if (answer != null && msg['token'] == frame.value.token && frame.value.token != null) {
           frame.value = frame.value.copyWith(quickAnswer: answer);
         }
+      case OverlayMsg.assist:
+        _onAssist(msg);
     }
+  }
+
+  /// Only for the call on screen, and never an older one than shown.
+  void _onAssist(Map<String, Object?> msg) {
+    final f = frame.value;
+    final a = LiveAssist.fromJson(msg['assist']);
+    if (a == null || f.token == null || a.token != f.token || msg['token'] != f.token) return;
+    if (a.sequence <= f.assistSequence) return;
+    frame.value = switch (a.kind) {
+      LiveAssistKind.answer || LiveAssistKind.research => f.withAssist(sequence: a.sequence, assist: a),
+      LiveAssistKind.clear => f.withAssist(sequence: a.sequence),
+      LiveAssistKind.quote => f.withAssist(
+        sequence: a.sequence,
+        keepAssist: true,
+        keepQuote: false,
+        changedQuote: a.changedQuote,
+      ),
+    };
+  }
+
+  /// The User hides the automatic item; the Pitch highlight comes back.
+  void dismissAssist() {
+    final f = frame.value;
+    if (f.assist == null) return;
+    frame.value = f.withAssist(sequence: f.assistSequence);
+  }
+
+  /// "Look this up": the Guard hands the suggestion to the app's Research form.
+  void openResearch(ResearchSuggestion s) {
+    final f = frame.value;
+    if (f.token == null) return;
+    sendAction(OverlayActions.research, {'id': s.id}, f);
+    dismissAssist();
   }
 
   /// The call the Likely scam alert already went off for.
