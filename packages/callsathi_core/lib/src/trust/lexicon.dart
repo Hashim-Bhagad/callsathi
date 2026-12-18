@@ -9,18 +9,29 @@ import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
 
-/// Scam-talk categories. [code] is the `TrustReason.code`.
+/// Scam-talk categories. [code] is the `TrustReason.code`; codes are stored
+/// (`trust_event.value`), so an existing code never changes. A scam type that
+/// is weak alone and strong in a clear combination has two categories: the
+/// strong one and its weak sibling (a strong hit hides its sibling's weak
+/// hit in the same segment).
 enum ScamCategory {
   credentialRequest('credential_request', true, 'Asked for your OTP, PIN or password'),
   digitalArrest('digital_arrest', true, 'Threatened you with arrest'),
   remoteAccess('remote_access', true, 'Asked for remote access to your phone'),
   fakeKyc('fake_kyc', true, 'Said your KYC will expire or be blocked'),
   collectRequest('collect_request', true, 'Asked you to scan or approve a request to get money'),
+  appInstall('app_install', true, 'Asked you to install an app'),
+  jobFee('job_fee', true, 'Offered a job for a fee'),
+  guaranteedReturns('guaranteed_returns', true, 'Promised guaranteed returns'),
+  powerCut('power_cut', true, 'Threatened to cut your electricity'),
   urgency('urgency', false, 'Rushed you'),
   secrecy('secrecy', false, 'Asked you to keep it secret'),
   authority('authority', false, 'Claimed to be an official'),
   accountBlock('account_block', false, 'Threatened to block your account'),
-  moneyRequest('money_request', false, 'Asked for money');
+  moneyRequest('money_request', false, 'Asked for money'),
+  jobOffer('job_offer', false, 'Offered work from home or paid tasks'),
+  investmentTip('investment_tip', false, 'Offered trading tips or big returns'),
+  powerBill('power_bill', false, 'Warned about your electricity bill');
 
   const ScamCategory(this.code, this.strong, this.reasonText);
   final String code;
@@ -217,9 +228,215 @@ abstract final class ScamLexicon {
     'share your screen',
     'share screen',
     'screenshare',
+    'anyviewer',
+    'any viewer',
+    'splashtop',
+    'chrome remote desktop',
+    'helpwire',
+    'remote support',
+    'remote access',
+    'remote desktop',
     'एनीडेस्क',
+    'एनीव्यूअर',
+    'टीमव्यूअर',
     'स्क्रीन शेयर',
+    'रिमोट एक्सेस',
+    'रिमोट सपोर्ट',
     'ஸ்கிரீன் ஷேர்',
+  ];
+
+  // App install: an install verb and an app, APK or link in one segment.
+  // "I downloaded the app" never matches: "downloaded" is another word.
+
+  static const installVerbs = <String>['install', 'download', 'इंस्टॉल', 'इंस्टाल', 'डाउनलोड'];
+
+  static const installObjects = <String>[
+    'app',
+    'apps',
+    'application',
+    'apk',
+    'apk file',
+    'link',
+    'ऐप',
+    'एप्प',
+    'एपीके',
+    'लिंक',
+  ];
+
+  /// An APK is also sent or opened ("APK bhej raha hoon, kholo").
+  static const apkTerms = <String>['apk', 'apk file', 'एपीके'];
+
+  static const apkVerbs = <String>[
+    'send',
+    'sending',
+    'sent',
+    'open',
+    'bhej',
+    'bhejo',
+    'bhej raha',
+    'bheja',
+    'kholo',
+    'khol',
+    'भेज',
+    'खोल',
+  ];
+
+  // Job or task for a fee: a job or task word and a fee, deposit or "pay
+  // first" in one segment, unless the fee is denied ("no registration fee").
+
+  static const jobFeeTerms = <String>[
+    'joining fee',
+    'joining fees',
+    'joining charge',
+    'joining charges',
+    'joining ke liye fees',
+    'joining ke liye fee',
+    'जॉइनिंग फीस',
+    'ज्वाइनिंग फीस',
+    'जॉइनिंग के लिए फीस',
+    'ज्वाइनिंग के लिए फीस',
+  ];
+
+  static const jobTerms = <String>[
+    'job',
+    'jobs',
+    'internship',
+    'naukri',
+    'naukari',
+    'task',
+    'tasks',
+    'offer letter',
+    'hiring',
+    'vacancy',
+    'placement',
+    'work from home',
+    'part-time',
+    'part time',
+    'नौकरी',
+    'जॉब',
+    'इंटर्नशिप',
+    'टास्क',
+  ];
+
+  static const feeTerms = <String>[
+    'fee',
+    'fees',
+    'registration fee',
+    'registration charge',
+    'registration charges',
+    'processing fee',
+    'training fee',
+    'security deposit',
+    'refundable deposit',
+    'deposit',
+    'pay first',
+    'pay karo',
+    'pay kijiye',
+    'pay karna hoga',
+    'pay karna padega',
+    'jama karo',
+    'jama karna',
+    'फीस',
+    'शुल्क',
+    'डिपॉजिट',
+    'जमा कर',
+    'जमा करो',
+    'जमा करना',
+  ];
+
+  /// Words that deny a fee next to it: "no fee", "koi fee nahi".
+  static const _negationsBefore = <String>{'no', 'not', 'without', 'zero', 'koi', 'bina', 'कोई', 'बिना'};
+  static const _negationsAfter = <String>{'nahi', 'nahin', 'nhi', 'नहीं', 'नही'};
+
+  // Investment: a returns promise with an investment word in one segment.
+
+  static const returnsPromises = <String>[
+    'guaranteed returns',
+    'guaranteed return',
+    'guaranteed profit',
+    'assured returns',
+    'fixed returns',
+    'double your money',
+    'money will double',
+    'paisa double',
+    'paise double',
+    'pakka profit',
+    'गारंटीड रिटर्न',
+    'गारंटी रिटर्न',
+    'निश्चित रिटर्न',
+    'पैसा डबल',
+    'पैसे डबल',
+  ];
+
+  static const investmentTerms = <String>[
+    'invest',
+    'investment',
+    'investing',
+    'trading',
+    'stock',
+    'stocks',
+    'shares',
+    'share market',
+    'crypto',
+    'bitcoin',
+    'ipo',
+    'paise lagao',
+    'paisa lagao',
+    'whatsapp group',
+    'telegram group',
+    'निवेश',
+    'इन्वेस्ट',
+    'ट्रेडिंग',
+    'शेयर बाजार',
+    'शेयर मार्केट',
+    'क्रिप्टो',
+  ];
+
+  // Electricity: a disconnection threat with "call this number", "pay now"
+  // or "tonight" in one segment.
+
+  static const powerCutThreats = <String>[
+    'bijli kat jayegi',
+    'bijli kat jaayegi',
+    'bijli kaat di jayegi',
+    'bijli cut ho jayegi',
+    'bijli connection cut',
+    'light kat jayegi',
+    'light cut ho jayegi',
+    'light connection cut',
+    'electricity will be disconnected',
+    'electricity will be cut',
+    'electricity connection will be cut',
+    'electricity connection will be disconnected',
+    'power will be disconnected',
+    'power will be cut',
+    'power supply will be cut',
+    'बिजली कट जा',
+    'बिजली काट दी',
+    'बिजली काट देंगे',
+    'बिजली कनेक्शन कट',
+    'बिजली का कनेक्शन कट',
+    'लाइट कट जा',
+  ];
+
+  static const powerCutActions = <String>[
+    'call this number',
+    'call on this number',
+    'call this no',
+    'is number pe call',
+    'is number par call',
+    'is number pe phone',
+    'is number par phone',
+    'pay now',
+    'pay immediately',
+    'pay karo',
+    'tonight',
+    'today night',
+    'aaj raat',
+    'इस नंबर पर कॉल',
+    'इस नंबर पे कॉल',
+    'आज रात',
+    'अभी भुगतान',
   ];
 
   static const kycTerms = <String>['kyc', 'केवाईसी', 'கேஒய்சி'];
@@ -362,6 +579,54 @@ abstract final class ScamLexicon {
       'பரிமாற்றம்',
       'பணம் அனுப்பு',
     ],
+    // Weak alone: real recruiters call people about work from home too.
+    ScamCategory.jobOffer: [
+      'part-time job',
+      'part time job',
+      'work from home',
+      'daily payout',
+      'daily payment',
+      'per task',
+      'telegram task',
+      'like and subscribe',
+      'rate the hotel',
+      'hotel rating task',
+      'prepaid task',
+      'ghar baithe kamaye',
+      'ghar baithe kamaiye',
+      'ghar baithe kamao',
+      'ghar baithe paise',
+      'ghar baithe earning',
+      'घर बैठे कमाएं',
+      'घर बैठे कमाए',
+      'घर बैठे कमाओ',
+      'घर बैठे पैसे',
+      'पार्ट टाइम जॉब',
+      'वर्क फ्रॉम होम',
+    ],
+    ScamCategory.investmentTip: [
+      ...returnsPromises,
+      'trading tips',
+      'stock tips',
+      'stock tips group',
+      'share market tips',
+      'crypto investment',
+      'ट्रेडिंग टिप्स',
+      'शेयर टिप्स',
+    ],
+    ScamCategory.powerBill: [
+      ...powerCutThreats,
+      'bill update',
+      'bill not updated',
+      'बिल अपडेट',
+    ],
+  };
+
+  /// A strong hit hides the weak hit of its own kind in the same segment.
+  static const _weakSibling = <ScamCategory, ScamCategory>{
+    ScamCategory.jobFee: ScamCategory.jobOffer,
+    ScamCategory.guaranteedReturns: ScamCategory.investmentTip,
+    ScamCategory.powerCut: ScamCategory.powerBill,
   };
 
   static final _tokenRe = RegExp(r'[\p{L}\p{M}\p{N}]+', unicode: true);
@@ -392,6 +657,17 @@ abstract final class ScamLexicon {
   static final _compiledKycThreats = _CompiledTerms(kycThreats);
   static final _compiledCollect = _CompiledTerms(collectTerms);
   static final _compiledReceiveMoney = _CompiledTerms(receiveMoneyTerms);
+  static final _compiledInstallVerbs = _CompiledTerms(installVerbs);
+  static final _compiledInstallObjects = _CompiledTerms(installObjects);
+  static final _compiledApk = _CompiledTerms(apkTerms);
+  static final _compiledApkVerbs = _CompiledTerms(apkVerbs);
+  static final _compiledJobFee = _CompiledTerms(jobFeeTerms);
+  static final _compiledJob = _CompiledTerms(jobTerms);
+  static final _compiledFee = _CompiledTerms(feeTerms);
+  static final _compiledReturns = _CompiledTerms(returnsPromises);
+  static final _compiledInvestment = _CompiledTerms(investmentTerms);
+  static final _compiledPowerThreats = _CompiledTerms(powerCutThreats);
+  static final _compiledPowerActions = _CompiledTerms(powerCutActions);
   static final List<(ScamCategory, _CompiledTerms)> _compiledWeak = [
     for (final e in weakTerms.entries) (e.key, _CompiledTerms(e.value)),
   ];
@@ -478,9 +754,38 @@ abstract final class ScamLexicon {
     _pair(text, textAscii, _compiledKyc, _compiledKycThreats, (a, b) => add(ScamCategory.fakeKyc, a, b));
     _pair(text, textAscii, _compiledCollect, _compiledReceiveMoney, (a, b) => add(ScamCategory.collectRequest, a, b));
 
+    // A named remote-access app already says it better than "install an app".
+    if (!hits.containsKey(ScamCategory.remoteAccess)) {
+      void onInstall(_Span a, _Span b) => add(ScamCategory.appInstall, a, b);
+      _pair(text, textAscii, _compiledInstallVerbs, _compiledInstallObjects, onInstall);
+      if (!hits.containsKey(ScamCategory.appInstall)) {
+        _pair(text, textAscii, _compiledApk, _compiledApkVerbs, onInstall);
+      }
+    }
+
+    final jobFee = _compiledJobFee.find(text, textAscii).where((s) => !_feeDenied(text, tokens, s)).toList();
+    if (jobFee.isNotEmpty) {
+      add(ScamCategory.jobFee, jobFee.first);
+    } else {
+      _pairSpans(
+        _compiledJob.find(text, textAscii),
+        [
+          for (final s in _compiledFee.find(text, textAscii))
+            if (!_feeDenied(text, tokens, s)) s,
+        ],
+        (a, b) => add(ScamCategory.jobFee, a, b),
+      );
+    }
+
+    _pair(text, textAscii, _compiledReturns, _compiledInvestment, (a, b) => add(ScamCategory.guaranteedReturns, a, b));
+    _pair(text, textAscii, _compiledPowerThreats, _compiledPowerActions, (a, b) => add(ScamCategory.powerCut, a, b));
+
     for (final (cat, compiled) in _compiledWeak) {
       final found = compiled.find(text, textAscii);
       if (found.isNotEmpty) add(cat, found.first);
+    }
+    for (final e in _weakSibling.entries) {
+      if (hits.containsKey(e.key)) hits.remove(e.value);
     }
 
     final out = hits.values.toList()..sort((a, b) => a.category.index.compareTo(b.category.index));
@@ -496,7 +801,13 @@ abstract final class ScamLexicon {
   ) {
     final a = first.find(text, textAscii);
     if (a.isEmpty) return;
-    final bAll = second.find(text, textAscii);
+    _pairSpans(a, second.find(text, textAscii), onPair);
+  }
+
+  /// The first span of [b] that does not overlap a span of [a], paired with
+  /// the first span of [a].
+  static void _pairSpans(List<_Span> a, List<_Span> bAll, void Function(_Span, _Span) onPair) {
+    if (a.isEmpty) return;
     for (final s in bAll) {
       var overlaps = false;
       for (final x in a) {
@@ -510,6 +821,21 @@ abstract final class ScamLexicon {
         return;
       }
     }
+  }
+
+  /// "no registration fee", "bina deposit", "koi fees nahi", "फीस नहीं":
+  /// a negation within two tokens of the fee.
+  static bool _feeDenied(String text, List<_Token> tokens, _Span s) {
+    final first = tokens.indexWhere((t) => t.end > s.start);
+    final last = tokens.lastIndexWhere((t) => t.start < s.end);
+    if (first < 0 || last < 0) return false;
+    for (var i = math.max(0, first - 2); i < first; i++) {
+      if (_negationsBefore.contains(tokens[i].lower)) return true;
+    }
+    for (var i = last + 1; i <= math.min(tokens.length - 1, last + 2); i++) {
+      if (_negationsAfter.contains(tokens[i].lower)) return true;
+    }
+    return false;
   }
 
   static List<_Token> _tokens(String text, bool textAscii) => [

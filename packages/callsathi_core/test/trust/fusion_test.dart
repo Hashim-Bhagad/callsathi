@@ -148,6 +148,48 @@ void main() {
       expect(h.state.banner, TrustBanner.callBack);
     });
 
+    // Tier 2's category list does not name these, so an answer leaves them
+    // unconfirmed (Be careful), never cancelled.
+    test('app install, job fee, guaranteed returns and power cut are strong hits', () async {
+      for (final (line, code, text) in [
+        ('download this APK I am sending', 'app_install', 'Asked you to install an app'),
+        ('pay the registration fee for the internship', 'job_fee', 'Offered a job for a fee'),
+        ('invest 10000 and get guaranteed returns', 'guaranteed_returns', 'Promised guaranteed returns'),
+        ('bijli kat jayegi, is number pe call karo', 'power_cut', 'Threatened to cut your electricity'),
+      ]) {
+        final h = Harness();
+        h.llm.enqueueJson(Harness.answer());
+        h.windows(humanLogit, 3);
+        h.say(line);
+        await pumpEventQueue();
+        expect(h.level, TrustLevel.beCareful, reason: line);
+        final r = h.state.reasons.first;
+        expect((r.code, r.text, r.strong), (code, text, true), reason: line);
+        expect(ScamCategory.fromCode(code)?.reasonText, text);
+      }
+    });
+
+    test('two of the new strong hits in separate segments count as confirmed on a timeout', () async {
+      final h = Harness();
+      h.llm.responder = (_) => Completer<ChatResult>().future;
+      h.windows(humanLogit, 3);
+      h.say('part time job hai, registration fee 500 jama karo');
+      h.say('yeh app download karo');
+      h.advance(const Duration(seconds: 5));
+      expect(h.level, TrustLevel.likelyScam);
+      expect(h.codes, containsAll(['job_fee', 'app_install']));
+    });
+
+    test('work from home alone is one weak sign; with a bill update, two give Be careful', () {
+      final h = Harness();
+      h.windows(humanLogit, 3);
+      h.say('we have a work from home role');
+      expect(h.level, TrustLevel.looksReal);
+      h.say('aapka bijli bill update nahi hua');
+      expect(h.level, TrustLevel.beCareful, reason: 'two weak categories');
+      expect(h.codes, containsAll(['job_offer', 'power_bill']));
+    });
+
     test('voice unsure plus a money request', () {
       final h = Harness();
       h.windows(unsureLogit, 5);
