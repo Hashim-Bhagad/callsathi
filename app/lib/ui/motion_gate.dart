@@ -40,10 +40,23 @@ class PowerSave extends Notifier<bool> {
       if (ref.mounted) state = on;
     }
 
-    final life = AppLifecycleListener(onResume: read);
-    ref.onDispose(life.dispose);
+    // A plain observer, not an AppLifecycleListener: the listener asserts on
+    // state jumps (paused straight to resumed) that tests and some OEMs send.
+    final life = _OnResume(read);
+    WidgetsBinding.instance.addObserver(life);
+    ref.onDispose(() => WidgetsBinding.instance.removeObserver(life));
     read();
     return false;
+  }
+}
+
+class _OnResume with WidgetsBindingObserver {
+  _OnResume(this.onResume);
+  final Future<void> Function() onResume;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) onResume();
   }
 }
 
