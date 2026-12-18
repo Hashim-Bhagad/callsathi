@@ -11,6 +11,7 @@ import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart' show isNpuProvider;
 import '../../ui/model_check_card.dart';
+import '../onboarding/voice_model_download.dart' show VoiceModelDownloadStatus;
 import 'voice_models.dart';
 
 /// Chooses the VectorIndex first, so `VectorIndexStatus.current` (what the
@@ -54,6 +55,8 @@ class OnPhoneAiScreen extends ConsumerWidget {
           children: [
             _ActiveModel(f.modelId),
             const SizedBox(height: 12),
+            // The bigger model's background download, while there is one to show.
+            const VoiceModelDownloadStatus(key: Key('onPhoneAiDownload'), bottomGap: 12),
             SectionCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,

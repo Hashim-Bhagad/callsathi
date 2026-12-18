@@ -1,5 +1,10 @@
-/// First run, in the FINAL_PLAN 7 order: hero and consent, You, Private
-/// people, permissions, dialer recording check, Emergency contact, model check.
+/// First run: hero and consent (the call-audio choice), You, permissions,
+/// Private people (right after Contacts is allowed), dialer recording check,
+/// Emergency contact, the voice check on this phone.
+///
+/// Without call audio the dialer recording and Emergency contact steps are
+/// skipped (both only work with it), and nothing that serves call audio
+/// (Microphone, Accessibility, Audio files) is asked for.
 library;
 
 import 'package:callsathi_core/callsathi_core.dart';
@@ -20,11 +25,19 @@ import '../../ui/pixel_voice_bars.dart';
 import '../../ui/trust.dart' show InfoBanner;
 import '../memory/ask_controller.dart' show askControllerProvider, askPersonProvider;
 import '../settings/permissions_list.dart';
+import '../settings/voice_models.dart' show voiceModelName, formatCheckTime;
+import 'voice_model_download.dart';
 
 class OnboardingScreen extends ConsumerStatefulWidget {
   const OnboardingScreen({super.key});
 
   static const stepCount = 7;
+
+  /// Step indexes.
+  static const hero = 0, you = 1, permissions = 2, private = 3, recording = 4, emergency = 5, model = 6;
+
+  /// Steps that only matter with call audio.
+  static const callAudioSteps = {recording, emergency};
 
   @override
   ConsumerState<OnboardingScreen> createState() => _OnboardingScreenState();
@@ -46,8 +59,24 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     ref.read(profileProvider.notifier).setOnboardingStep(to);
   }
 
-  void _next() => _go(_step + 1);
-  void _back() => _go(_step - 1);
+  bool _shown(int step) =>
+      ref.read(profileProvider).recordingOptIn || !OnboardingScreen.callAudioSteps.contains(step);
+
+  void _next() {
+    var to = _step + 1;
+    while (to < OnboardingScreen.stepCount - 1 && !_shown(to)) {
+      to++;
+    }
+    _go(to);
+  }
+
+  void _back() {
+    var to = _step - 1;
+    while (to > 0 && !_shown(to)) {
+      to--;
+    }
+    _go(to);
+  }
 
   Future<void> _finish({bool protectionOff = false}) async {
     final messenger = ScaffoldMessenger.of(context);
@@ -69,12 +98,19 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     final steps = <Widget>[
       _HeroStep(onNext: _next),
       _YouStep(onNext: _next),
-      _PrivateStep(onNext: _next),
       _PermissionsStep(onNext: _next),
+      _PrivateStep(onNext: _next),
       _RecordingStep(onNext: _next),
       _EmergencyStep(onNext: _next),
       _ModelStep(onDone: _finish),
     ];
+    // The progress cells count only the steps this User goes through.
+    final optIn = ref.watch(profileProvider).recordingOptIn;
+    final visible = [
+      for (var i = 0; i < OnboardingScreen.stepCount; i++)
+        if (optIn || !OnboardingScreen.callAudioSteps.contains(i)) i,
+    ];
+    final position = visible.indexOf(_step);
     return PopScope(
       canPop: _step == 0,
       onPopInvokedWithResult: (didPop, _) {
@@ -96,7 +132,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: _StepCells(current: _step, total: OnboardingScreen.stepCount),
+                      child: _StepCells(current: position < 0 ? _step : position, total: visible.length),
                     ),
                   ],
                 ),
@@ -105,7 +141,12 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                 child: IndexedStack(
                   index: _step,
                   children: [
-                    for (final (i, step) in steps.indexed) _opened.contains(i) ? step : const SizedBox.shrink(),
+                    // The hero keeps nothing worth saving, and its bars animate:
+                    // it is built only while it shows, so nothing ticks offstage.
+                    for (final (i, step) in steps.indexed)
+                      _opened.contains(i) && (i != OnboardingScreen.hero || _step == OnboardingScreen.hero)
+                          ? step
+                          : const SizedBox.shrink(),
                   ],
                 ),
               ),
@@ -226,9 +267,8 @@ class _HeroStep extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = Theme.of(context).textTheme;
     final hero = CsType.of(context).hero;
-    final optIn = ref.watch(profileProvider).recordingOptIn;
     const points = <(IconData, String)>[
-      (Icons.toggle_on_outlined, 'Recording is your choice. CallSathi uses call audio only if you turn it on below.'),
+      (Icons.toggle_on_outlined, 'Call audio is your choice. You pick below, and you can change it any time.'),
       (Icons.graphic_eq, 'Audio goes to Sarvam to become text. Backups: Microsoft, ElevenLabs.'),
       (Icons.notes, "Transcript text goes to online AI hosts that say they don't store it."),
       (Icons.lock_outline, 'Your Memory stays encrypted on this phone.'),
@@ -266,27 +306,98 @@ class _HeroStep extends ConsumerWidget {
                         ],
                       ),
                     ),
-                  const SizedBox(height: 12),
-                  Card(
-                    child: SwitchListTile(
-                      value: optIn,
-                      onChanged: (v) => ref.read(profileProvider.notifier).setRecordingOptIn(v),
-                      title: const Text('Use call audio'),
-                      subtitle: const Text(
-                        'Checks voices during calls and keeps what was said in Memory. Off until you turn it on.',
-                      ),
-                    ),
-                  ),
                 ],
               ),
             ],
           ),
         ),
-        Padding(
+        // The choice itself: two equal buttons, each saying what it means.
+        // No switch and no default, so the User picks (DPDP: free consent).
+        Container(
+          decoration: const BoxDecoration(
+            border: Border(top: BorderSide(color: Palette.separator)),
+          ),
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-          child: PrimaryAction(label: 'I agree, continue', onPressed: onNext),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Picking one means you agree to the points above.',
+                style: t.bodySmall,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: Space.md),
+              ConsentChoice(
+                key: const Key('consentUseAudio'),
+                filled: true,
+                label: 'Use call audio',
+                outcome: 'Checks voices during calls and keeps what was said in Memory.',
+                onPressed: () => _choose(ref, true),
+              ),
+              const SizedBox(height: Space.sm),
+              ConsentChoice(
+                key: const Key('consentNoAudio'),
+                filled: false,
+                label: "Don't use call audio",
+                outcome: 'No voice checks. Memory keeps only who called and when.',
+                onPressed: () => _choose(ref, false),
+              ),
+            ],
+          ),
         ),
       ],
+    );
+  }
+
+  Future<void> _choose(WidgetRef ref, bool useAudio) async {
+    await ref.read(profileProvider.notifier).setRecordingOptIn(useAudio);
+    onNext();
+  }
+}
+
+/// One of the two call-audio choices: same size, filled or outlined, with
+/// the outcome inside the button so the two read as equals.
+class ConsentChoice extends StatelessWidget {
+  const ConsentChoice({
+    super.key,
+    required this.filled,
+    required this.label,
+    required this.outcome,
+    required this.onPressed,
+  });
+  final bool filled;
+  final String label;
+  final String outcome;
+  final VoidCallback onPressed;
+
+  static const height = 68.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final fg = filled ? Palette.amberInk : Palette.paper;
+    final child = Padding(
+      padding: const EdgeInsets.symmetric(vertical: Space.sm),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(label, style: t.labelLarge?.copyWith(color: fg), textAlign: TextAlign.center),
+          const SizedBox(height: 2),
+          Text(
+            outcome,
+            style: t.bodySmall?.copyWith(color: filled ? fg.withValues(alpha: 0.85) : Palette.grey500),
+            textAlign: TextAlign.center,
+          ),
+        ],
+      ),
+    );
+    const size = Size.fromHeight(height);
+    return PressScale(
+      enabled: true,
+      child: filled
+          ? FilledButton(style: FilledButton.styleFrom(minimumSize: size), onPressed: onPressed, child: child)
+          : OutlinedButton(style: OutlinedButton.styleFrom(minimumSize: size), onPressed: onPressed, child: child),
     );
   }
 }
@@ -666,22 +777,30 @@ class _PrivateStep extends StatelessWidget {
 
 // ---------------------------------------------------------------- 4. Permissions
 
-class _PermissionsStep extends StatelessWidget {
+class _PermissionsStep extends ConsumerWidget {
   const _PermissionsStep({required this.onNext});
   final VoidCallback onNext;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final optIn = ref.watch(profileProvider).recordingOptIn;
     return _StepScaffold(
       title: 'Permissions',
       intro:
-          'Each row says why CallSathi needs it and shows its live status. Tap a row to allow it. '
-          'You can fix any of these later in Settings.',
+          'Each row says what it unlocks. Allow what you want; '
+          'you can change any of them later in Settings.',
       primaryLabel: 'Continue',
       onPrimary: onNext,
-      // Sending SMS is asked only on the Emergency contact step.
-      children: const [
-        PermissionsList(exclude: {PermissionItem.smsSend}),
+      // Sending SMS is asked only on the Emergency contact step. Without call
+      // audio, the rows that serve only call audio are left out.
+      children: [
+        PermissionsList(
+          // A new list when the choice changes, so asked rows start fresh.
+          key: ValueKey(optIn),
+          exclude: const {PermissionItem.smsSend},
+          callAudio: optIn,
+          onboarding: true,
+        ),
       ],
     );
   }
@@ -737,78 +856,61 @@ class _RecordingStepState extends ConsumerState<_RecordingStep> {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final folder = ref.watch(profileProvider).recordingFolder;
-    final optIn = ref.watch(profileProvider).recordingOptIn;
     final found = _result?.newestFileName;
+    // Shown only with call audio (the first step's choice); without it the
+    // flow skips this step.
     return _StepScaffold(
       title: 'Dialer recordings',
-      intro: optIn ? "Your dialer's own recording has both voices clearly. CallSathi reads it after each call." : "Your dialer's own recording has both voices clearly. CallSathi reads it after each call once you turn this on.",
+      intro: "Your dialer's own recording has both voices clearly. CallSathi reads it after each call.",
       primaryLabel: 'Continue',
       onPrimary: widget.onNext,
       children: [
-        // The same switch as the first screen, where it matters: off, Memory
-        // keeps only call details, so the steps below would do nothing.
         Card(
-          child: SwitchListTile(
-            value: optIn,
-            onChanged: (v) => ref.read(profileProvider.notifier).setRecordingOptIn(v),
-            title: const Text('Use call audio'),
-            subtitle: Text(
-              optIn
-                  ? 'On. Call audio goes to Sarvam to be turned into text.'
-                  : 'Off. No voice checks, and Memory keeps only who called and when.',
-            ),
+          child: Column(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.settings_phone_outlined),
+                title: const Text('Turn on auto-record in your dialer'),
+                subtitle: const Text('Opens the dialer setting if your phone has one'),
+                trailing: const Icon(Icons.open_in_new, size: 18),
+                onTap: () => ref.read(platformApiProvider).openDialerRecordingSettings(),
+              ),
+              const Divider(),
+              ListTile(
+                leading: const Icon(Icons.search),
+                title: const Text('Find my newest recording'),
+                subtitle: _busy ? const Text('Looking in your recordings') : null,
+                trailing: _busy
+                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : null,
+                onTap: _busy ? null : _find,
+              ),
+              const Divider(),
+              ListTile(
+                leading: const Icon(Icons.folder_open_outlined),
+                title: const Text('Pick the recordings folder'),
+                subtitle: folder == null
+                    ? const Text('Only if the search finds nothing')
+                    : Text(recordingFolderLabel(folder), style: t.bodySmall),
+                onTap: _pick,
+              ),
+            ],
           ),
         ),
-        // Off, there is nothing to set up: the dialer steps show once it is on.
-        if (optIn) ...[
-          const SizedBox(height: 12),
-          Card(
-            child: Column(
-              children: [
-                ListTile(
-                  leading: const Icon(Icons.settings_phone_outlined),
-                  title: const Text('Turn on auto-record in your dialer'),
-                  subtitle: const Text('Opens the dialer setting if your phone has one'),
-                  trailing: const Icon(Icons.open_in_new, size: 18),
-                  onTap: () => ref.read(platformApiProvider).openDialerRecordingSettings(),
-                ),
-                const Divider(),
-                ListTile(
-                  leading: const Icon(Icons.search),
-                  title: const Text('Find my newest recording'),
-                  subtitle: _busy ? const Text('Looking in your recordings') : null,
-                  trailing: _busy
-                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                      : null,
-                  onTap: _busy ? null : _find,
-                ),
-                const Divider(),
-                ListTile(
-                  leading: const Icon(Icons.folder_open_outlined),
-                  title: const Text('Pick the recordings folder'),
-                  subtitle: folder == null
-                      ? const Text('Only if the search finds nothing')
-                      : Text(recordingFolderLabel(folder), style: t.bodySmall),
-                  onTap: _pick,
-                ),
-              ],
-            ),
+        const SizedBox(height: 16),
+        if (found != null)
+          InfoBanner(
+            icon: Icons.check_circle_outline,
+            iconColor: Palette.mint400,
+            text:
+                'Found: $found'
+                '${_result!.newestCreatedAtMs == null ? '' : ' (${formatWhen(_result!.newestCreatedAtMs!)})'}',
+          )
+        else if (_result != null)
+          InfoBanner(
+            icon: Icons.info_outline,
+            text: _result!.error ?? 'No recording found yet. Make a short test call, or pick the folder.',
           ),
-          const SizedBox(height: 16),
-          if (found != null)
-            InfoBanner(
-              icon: Icons.check_circle_outline,
-              iconColor: Palette.mint400,
-              text:
-                  'Found: $found'
-                  '${_result!.newestCreatedAtMs == null ? '' : ' (${formatWhen(_result!.newestCreatedAtMs!)})'}',
-            )
-          else if (_result != null)
-            InfoBanner(
-              icon: Icons.info_outline,
-              text: _result!.error ?? 'No recording found yet. Make a short test call, or pick the folder.',
-            ),
-        ],
       ],
     );
   }
@@ -997,23 +1099,43 @@ class _ModelStep extends ConsumerStatefulWidget {
 class _ModelStepState extends ConsumerState<_ModelStep> {
   ModelCheckResult? _result;
   bool _running = false;
-  ModelDownloadProgress? _download;
   bool _starting = false;
   String? _startError;
 
   /// The last start failed for want of the Microphone, so the fix is one tap away.
   bool _needsMic = false;
 
-  Future<void> _run({bool allowMobileData = false}) async {
-    setState(() => (_running = true, _download = null));
-    final r = await runModelCheckSafely(
-      ref.read(platformApiProvider),
-      allowMobileData: allowMobileData,
-      onDownloadProgress: (p) {
-        if (mounted) setState(() => _download = p);
-      },
-    );
-    if (mounted) setState(() => (_result = r, _running = false, _download = null));
+  @override
+  void initState() {
+    super.initState();
+    // Runs by itself on arrival: about a second on the bundled VoiceGuard Lite.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _run();
+    });
+  }
+
+  /// One window on the model already on the phone, no download. The bigger
+  /// model then downloads in the background (Wi-Fi rule kept), only with call
+  /// audio: without it no voice is checked, so it would be 356 MB for nothing.
+  Future<void> _run() async {
+    if (_running) return;
+    setState(() => _running = true);
+    ModelCheckResult r;
+    try {
+      r = await ref.read(platformApiProvider).runQuickModelCheck();
+    } on Object catch (e) {
+      r = ModelCheckResult(
+        modelId: 'aasist-l-indic-v0.1',
+        executionProvider: 'none',
+        msPerWindow: 0,
+        error: 'The check stopped (${e.runtimeType}).',
+      );
+    }
+    if (!mounted) return;
+    setState(() => (_result = r, _running = false));
+    if (ref.read(profileProvider).recordingOptIn) {
+      ref.read(voiceModelDownloadProvider.notifier).start();
+    }
   }
 
   Future<void> _start() async {
@@ -1097,14 +1219,20 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
   @override
   Widget build(BuildContext context) {
     final r = _result;
+    final t = Theme.of(context).textTheme;
+    final optIn = ref.watch(profileProvider).recordingOptIn;
     return _StepScaffold(
-      title: 'Model check',
-      intro: 'Runs one VoiceGuard window on this phone, so you can see the on-phone AI really works.',
-      primaryLabel: 'Start call protection',
-      // Not while a check or download is still running.
-      onPrimary: r == null || _running || _starting ? null : _start,
+      title: 'Voice check',
+      intro: optIn
+          ? 'CallSathi checks voices on this phone, not online. It runs one check now, so you can see it works.'
+          : 'CallSathi checks voices on this phone, not online. It runs one check now. '
+                'Calls are checked only once you turn on call audio in Settings.',
+      // Without call audio nothing needs the Microphone, so protection is not
+      // started (it would ask for it): the User goes straight to their calls.
+      primaryLabel: optIn ? 'Start call protection' : 'Go to my calls',
+      onPrimary: r == null || _running || _starting ? null : (optIn ? _start : () => widget.onDone()),
       busy: _starting,
-      hint: _running ? 'Wait for the model check to finish.' : 'Run the model check first.',
+      hint: 'Wait for the check to finish.',
       secondary: _startError == null
           ? null
           : TextButton(
@@ -1113,32 +1241,51 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
               child: const Text('Finish without call protection'),
             ),
       children: [
-        OutlinedButton.icon(
-          onPressed: _running ? null : _run,
-          icon: _running
-              ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
-              : const Icon(Icons.play_arrow),
-          label: Text(_running ? 'Checking' : (r == null ? 'Run model check' : 'Run again')),
-        ),
         if (_running) ...[
-          const SizedBox(height: Space.xl),
           // The loader is the logo being built: meter, shield, mark.
           const Center(child: PixelMorph(key: Key('modelCheckMorph'), size: 72, loop: true)),
-        ],
-        if (_running && _download != null) ...[
           const SizedBox(height: Space.md),
-          LinearProgressIndicator(key: const Key('modelDownloadBar'), value: _download!.fraction),
-          const SizedBox(height: Space.xs),
-          Text(modelDownloadLabel(_download!), style: Theme.of(context).textTheme.bodySmall),
+          Semantics(
+            liveRegion: true,
+            child: Row(
+              key: const Key('modelChecking'),
+              children: [
+                Expanded(child: Text('Checking one window of sound on this phone', style: t.bodyMedium)),
+              ],
+            ),
+          ),
         ],
-        const SizedBox(height: Space.xl),
-        if (r != null)
+        if (r != null && !_running) ...[
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              r.error == null
+                  ? 'Voice check works on this phone: ${formatCheckTime(r.msPerWindow)} a check '
+                        'with ${voiceModelName(r.modelId)}.'
+                  : "The voice check didn't run on this phone.",
+              key: const Key('modelCheckSummary'),
+              style: t.titleSmall,
+            ),
+          ),
+          const SizedBox(height: Space.md),
           ModelCheckResultCard(
             result: r,
-            again: 'Run again',
-            failedHint: 'Run it again. If it still fails, protection can start, but the voice check will not run.',
-            onUseMobileData: _running ? null : () => _run(allowMobileData: true),
+            again: 'Check again',
+            failedHint: optIn
+                ? 'Tap Check again. If it still fails, protection can start, but the voice check will not run.'
+                : 'Tap Check again.',
           ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              key: const Key('modelCheckAgain'),
+              onPressed: _run,
+              icon: const Icon(Icons.refresh, size: 18),
+              label: const Text('Check again'),
+            ),
+          ),
+        ],
+        if (optIn) ...[const SizedBox(height: Space.sm), const VoiceModelDownloadStatus()],
         if (_startError != null) ...[
           const SizedBox(height: Space.md),
           Semantics(
