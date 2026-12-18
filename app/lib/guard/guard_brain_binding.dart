@@ -100,7 +100,7 @@ Future<GuardBrain> createGuardBrain({
         await prefs.reload();
         return guardSettings(prefs, db);
       },
-      pcm: GuardPcmSource(prefs),
+      pcm: GuardPcmSource(prefs, log: log),
       speaker: SpeakerWatch(),
       sendToApp: sendToApp,
       log: log,

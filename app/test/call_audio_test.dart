@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:callsathi/guard/call_audio.dart';
+import 'package:callsathi_core/testing.dart' show MemoryLog;
 import 'package:callsathi/guard/mic_capture.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -84,8 +85,8 @@ void main() {
       expect(caller, [1, 2, 3]);
     });
 
-    test('swapped: the Other party is on the right', () {
-      final f = CallAudioPcmSource(swapped: true).split(stereo([(1, 10)]));
+    test('forced right: the Other party is on the right', () {
+      final f = CallAudioPcmSource(side: CallerSide.right).split(stereo([(1, 10)]));
       expect(samples(f.caller), [10]);
       expect(samples(f.mix), [11]);
     });
@@ -97,7 +98,40 @@ void main() {
       expect((source.heard, source.heardCaller), (true, false));
       source.split(stereo([(1, 0)]));
       expect(source.heardCaller, isTrue);
-      expect((CallAudioPcmSource(swapped: true)..split(stereo([(0, 1)]))).heardCaller, isTrue);
+      expect((CallAudioPcmSource(side: CallerSide.right)..split(stereo([(0, 1)]))).heardCaller, isTrue);
+    });
+  });
+
+  group('the Debug side setting', () {
+    Future<SharedPreferences> prefsWith(Map<String, Object> values) async {
+      SharedPreferences.setMockInitialValues(values);
+      return SharedPreferences.getInstance();
+    }
+
+    test('unset is auto', () async {
+      expect(CallAudio.side(await prefsWith({})), CallerSide.auto);
+    });
+
+    test('the old swap switch still forces right until a side is chosen', () async {
+      final prefs = await prefsWith({CallAudio.swapPrefKey: true});
+      expect(CallAudio.side(prefs), CallerSide.right);
+      expect(CallAudio.side(await prefsWith({CallAudio.swapPrefKey: false})), CallerSide.auto);
+      await CallAudio.setSide(prefs, CallerSide.auto);
+      expect(CallAudio.side(prefs), CallerSide.auto);
+      expect(prefs.containsKey(CallAudio.swapPrefKey), isFalse);
+    });
+
+    test('a chosen side wins, and an unknown word is auto', () async {
+      for (final side in CallerSide.values) {
+        expect(CallAudio.side(await prefsWith({CallAudio.sidePrefKey: side.name, CallAudio.swapPrefKey: true})), side);
+      }
+      expect(CallAudio.side(await prefsWith({CallAudio.sidePrefKey: 'middle'})), CallerSide.auto);
+    });
+
+    test('auto starts from the learned side once two calls agree', () async {
+      expect(CallAudio.learnedSide(await prefsWith({})), CallerSide.left);
+      expect(CallAudio.learnedSide(await prefsWith({CallAudio.sideVotesPrefKey: 1})), CallerSide.left);
+      expect(CallAudio.learnedSide(await prefsWith({CallAudio.sideVotesPrefKey: 2})), CallerSide.right);
     });
   });
 
@@ -107,6 +141,7 @@ void main() {
     late GuardPcmSource guard;
     late Map<String, String> status;
     late MockStreamHandlerEventSink sink;
+    late MemoryLog log;
     late int opens, closes, micTakesOver, releases;
     Completer<void>? checking, releasing;
 
@@ -114,7 +149,8 @@ void main() {
       SharedPreferences.setMockInitialValues({CallAudio.prefKey: on});
       prefs = await SharedPreferences.getInstance();
       mic = _Mic();
-      guard = GuardPcmSource(prefs, plugin: mic);
+      log = MemoryLog();
+      guard = GuardPcmSource(prefs, plugin: mic, log: log);
       status = {'state': 'ready', 'via': 'shizuku'};
       opens = closes = micTakesOver = releases = 0;
       checking = releasing = null;
@@ -192,10 +228,50 @@ void main() {
       await pumpEventQueue();
       expect(samples(got.single.caller).first, 100);
       expect(samples(got.single.mix).first, 107);
-      expect(guard.activeLabel, 'Call audio (adb)');
+      expect(guard.activeLabel, 'Call audio (adb), Other party on the left (auto)');
       await guard.stop();
       expect((mic.starts, opens, closes), (0, 1, 1));
       expect(guard.activeLabel, isNull);
+    });
+
+    test('caller on the right: auto follows it, logs numbers once, and learns the side', () async {
+      await setUpWith(on: true);
+      var sides = 0;
+      final got = <PcmFrame>[];
+      final stream = await guard.startCall(
+        silence: const Duration(seconds: 6),
+        onMic: () => micTakesOver++,
+        onSide: () => sides++,
+      );
+      stream.listen(got.add);
+      await pumpEventQueue();
+      // 40 s: the right side talks in syllables, the left is a quiet room.
+      int right(int i, int j) => (i * 1600 + j) % 3840 < 2560 ? ((j % 73) - 36) * 90 : (j % 9) - 4;
+      for (var i = 0; i < 400; i++) {
+        sink.success(stereo([for (var j = 0; j < 1600; j++) ((j * 31 % 41) - 20, right(i, j))]));
+      }
+      await pumpEventQueue();
+      expect(sides, 1);
+      expect(guard.activeLabel, 'Call audio (Shizuku), Other party on the right (auto)');
+      expect(samples(got.last.caller), [for (var j = 0; j < 1600; j++) right(399, j)]);
+      expect(log.lines, isEmpty);
+      await guard.stop();
+      expect(log.lines.single, startsWith('[CallAudio] info: call audio: Other party right (auto, start left, 1 moves)'));
+      expect(log.lines.single, isNot(contains(RegExp(r'\+?\d{10}'))));
+      expect(prefs.getInt(CallAudio.sideVotesPrefKey), 1);
+    });
+
+    test('a forced side is used and logged as forced', () async {
+      await setUpWith(on: true);
+      await prefs.setString(CallAudio.sidePrefKey, 'right');
+      final got = await listen();
+      sink.success(stereo([(5, 9)]));
+      await pumpEventQueue();
+      expect(samples(got.single.caller), [9]);
+      expect(guard.activeLabel, 'Call audio (Shizuku), Other party on the right (set in Debug)');
+      await guard.stop();
+      expect(log.lines.single, contains('Other party right (forced'));
+      expect(prefs.getInt(CallAudio.sideVotesPrefKey), isNull);
     });
 
     test('opening fails: the mic takes over the same stream', () async {

@@ -207,6 +207,9 @@ class GuardBrain implements CaptureControl {
                 watchSpeaker();
                 _reportMic();
               },
+              onSide: () {
+                if (_capture == id && current()) _reportMic();
+              },
             )
           : (await source.start()).map<PcmFrame>((bytes) => (mix: bytes, caller: null));
       _capture = id;
