@@ -56,6 +56,15 @@ This is an emergency backup. Tried on made-up calls on Dec 16, 2026:
 - Other Fireworks errors (429, 5xx) are passed on, because the app already retries them.
 - `BACKUP_DAILY_CAP` limits backup requests. On the Workers Paid plan it also limits cost. An empty `BACKUP_CHAT_MODEL` turns the backup off.
 
+## Research search
+
+`POST /research/search` takes one structured public price question (item, size, grade, city, unit) from the app and asks [Tavily](https://docs.tavily.com/documentation/api-reference/endpoint/search) once: Basic depth, up to 5 results, India first, page text on, generated answer and automatic settings off. The Worker builds the query itself from checked fields, so no call text or personal detail can be sent, and no URL from the app is ever fetched. It returns at most 5 sources of 20 short price or date lines each, with links cleaned of tracking parameters. The app decides which prices count. The contract is at the top of `packages/callsathi_core/lib/src/research/evidence.dart`.
+
+- The route is off (503) until the secret `TAVILY_API_KEY` is set: `npx wrangler secret put TAVILY_API_KEY`.
+- `TAVILY_DAILY_CAP` allows 20 requests per UTC day across all clients, retries included, about 600 a month inside Tavily's 1,000 free credits. Zero pauses it.
+- If Tavily refuses the key or the plan is used up (401, 403, 432, 433), search stays off until the next UTC day.
+- Nothing is cached or logged beyond route, status, latency and provider. To stop it, run `npx wrangler secret delete TAVILY_API_KEY`.
+
 ## Build the APK
 
 In `app/`, copy `dart_defines.example.json` to the ignored `dart_defines.json`. Set `CLOUD_BASE_URL` to the Worker's HTTPS origin, without a path. Put the **same single app token** in both `FIREWORKS_API_KEY` and `SARVAM_API_KEY`. Never put provider keys in the public APK. An empty origin selects the providers directly. Empty key fields turn cloud features off.

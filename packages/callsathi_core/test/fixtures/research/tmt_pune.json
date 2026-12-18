@@ -1,0 +1,84 @@
+{
+  "_note": "Synthetic. Example domains only, no real seller or price. Contract v1 of POST /research/search, see lib/src/research/evidence.dart.",
+  "request": {
+    "v": 1,
+    "kind": "price",
+    "category": "steel",
+    "item": "TMT bar",
+    "size": "10 mm",
+    "grade": "Fe500",
+    "city": "Pune",
+    "unit": "kg"
+  },
+  "response": {
+    "v": 1,
+    "status": "ok",
+    "query": "TMT bar 10 mm Fe500 price in Pune INR per kg",
+    "checkedAt": "2026-12-19T04:30:00.000Z",
+    "sources": [
+      {
+        "url": "https://pune-steel-rates.example/tmt-bar-price-pune",
+        "publisher": "pune-steel-rates.example",
+        "title": "TMT Bar Price in Pune Today",
+        "publishedDate": null,
+        "passages": [
+          "Rates updated on 18 Dec 2026",
+          "8 mm Fe500 TMT ₹64/kg plus GST | 10 mm Fe500 TMT ₹62/kg plus GST | 12 mm Fe500 TMT ₹61/kg plus GST"
+        ]
+      },
+      {
+        "url": "https://deccan-traders.example/price-list",
+        "publisher": "deccan-traders.example",
+        "title": "Deccan Traders steel price list",
+        "publishedDate": null,
+        "passages": [
+          "Price list as on 17/12/2026",
+          "TMT bar Fe500 10mm, Pune depot: Rs. 58,900 per tonne + GST",
+          "TMT bar Fe500 10mm, Pune depot: Rs 59.50/kg + GST"
+        ]
+      },
+      {
+        "url": "https://mahasteel-dealers.example/pune",
+        "publisher": "mahasteel-dealers.example",
+        "title": "Fe500 TMT rates, Pune",
+        "publishedDate": "2026-12-15",
+        "passages": [
+          "Pune: 10 mm Fe 500 TMT bar at ₹63 per kg, GST extra, delivery charged separately"
+        ]
+      },
+      {
+        "url": "https://pune-steel-rates.example/blog/weekly-steel-update",
+        "publisher": "pune-steel-rates.example",
+        "title": "Weekly steel update, Pune",
+        "publishedDate": "2026-12-12",
+        "passages": [
+          "10 mm Fe500 TMT ₹60/kg plus GST"
+        ]
+      },
+      {
+        "url": "https://bulk-mart.example/tmt-bars",
+        "publisher": "bulk-mart.example",
+        "title": "TMT bars Pune",
+        "publishedDate": null,
+        "passages": [
+          "Starting at ₹52/kg for 10 mm Fe500 TMT in Pune"
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "query": "TMT bar 10 mm Fe500 price in Pune INR per kg",
+    "strength": "strong",
+    "publishers": 3,
+    "low": { "amount": "₹59.50", "publisher": "deccan-traders.example", "effectiveDate": "2026-12-17" },
+    "high": { "amount": "₹63", "publisher": "mahasteel-dealers.example", "effectiveDate": "2026-12-15" },
+    "rejected": {
+      "unitMismatch": 1,
+      "sizeMismatch": 2,
+      "duplicatePublisher": 1,
+      "startingAt": 1
+    },
+    "summary": "₹59.50 to ₹63 per kg from 3 sources",
+    "draft": "I found ₹59.50 to ₹63 per kg in Pune for Fe500 TMT bar 10 mm. Can you confirm GST and delivery?\n\nSources (3):\n- deccan-traders.example, 17 Dec 2026: https://deccan-traders.example/price-list\n- pune-steel-rates.example, 18 Dec 2026: https://pune-steel-rates.example/tmt-bar-price-pune\n- mahasteel-dealers.example, 15 Dec 2026: https://mahasteel-dealers.example/pune"
+  }
+}
