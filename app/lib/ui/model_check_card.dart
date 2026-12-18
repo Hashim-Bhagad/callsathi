@@ -5,6 +5,7 @@ library;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../features/settings/voice_models.dart' show voiceModelName, formatCheckTime;
 import '../platform/platform_api.dart';
 import '../theme/theme.dart';
 import '../theme/tokens.dart';
@@ -64,8 +65,9 @@ String modelDownloadProblem(String raw, {required String again}) {
 /// The model a check ran on while the download waited or failed: AASIST-L,
 /// or (say on a phone that already had int8 while the NPU model waited) the
 /// model that was on the phone.
-String _usedModel(ModelCheckResult r) =>
-    r.modelId == 'aasist-l-indic-v0.1' ? 'the smaller built-in model (AASIST-L)' : 'the model already on the phone';
+String _usedModel(ModelCheckResult r) => r.modelId == 'aasist-l-indic-v0.1'
+    ? 'VoiceGuard Lite, which comes inside the app'
+    : '${voiceModelName(r.modelId)}, already on the phone';
 
 /// What one model check found: passed with its speed, or failed, plus any
 /// download that failed or waits for Wi-Fi.
@@ -118,7 +120,7 @@ class ModelCheckResultCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 12),
-            _Fact('Model', r.modelId),
+            _Fact('Model', voiceModelName(r.modelId)),
             _Fact('Provider', r.executionProvider),
             if (r.sha256 case final h? when h.isNotEmpty) _Fact('SHA-256', h.length > 16 ? '${h.substring(0, 16)}…' : h),
             const SizedBox(height: 8),
@@ -126,8 +128,8 @@ class ModelCheckResultCard extends StatelessWidget {
             if (r.xlsrTooSlowMs != null) ...[
               const SizedBox(height: Space.sm),
               Text(
-                'XLS-R took ${r.xlsrTooSlowMs} ms a window on this phone, over the 4 s limit, '
-                'so CallSathi uses AASIST-L.',
+                'VoiceGuard XLS-R took ${formatCheckTime(r.xlsrTooSlowMs!)} a window on this phone, '
+                'over the 4 s limit, so CallSathi uses VoiceGuard Lite.',
                 key: const Key('modelXlsrTooSlow'),
                 style: t.bodySmall,
               ),

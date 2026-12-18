@@ -117,7 +117,10 @@ void main() {
     addTearDown(db.close);
     final (_, api) = await pumpApp(tester, onboarded: false, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
     api.statuses[PermissionItem.contacts] = PermissionStatusView.granted;
-    await _tap(tester, find.widgetWithText(FilledButton, 'I agree, continue'));
+    await _tap(tester, find.byKey(const Key('consentUseAudio')));
+    await _tap(tester, find.widgetWithText(FilledButton, 'Continue'));
+    // Permissions come first, so Private people follows Contacts.
+    expect(find.text('Permissions'), findsOneWidget);
     await _tap(tester, find.widgetWithText(FilledButton, 'Continue'));
     expect(find.text('Private people'), findsOneWidget);
     await _tap(tester, find.widgetWithText(CheckboxListTile, 'Mehta ji'));
@@ -168,7 +171,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.textContaining('The OTP shield is off'), findsOneWidget);
+    // A plain grey line on the row, not a warning banner (amber is never a warning).
+    expect(find.text('Without it, the OTP shield stays off.'), findsOneWidget);
+    expect(find.byKey(const Key('otpShieldOff')), findsNothing);
     expect(find.text('Send SMS'), findsNothing);
   });
 

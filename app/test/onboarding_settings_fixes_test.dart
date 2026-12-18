@@ -95,16 +95,16 @@ Future<void> _tapText(WidgetTester tester, String text) async {
 void main() {
   group('C1 onboarding step 7 has a way forward when protection does not start', () {
     testWidgets('without the Microphone: Allow Microphone starts it and finishes onboarding', (tester) async {
-      final (prefs, api) = await _pump(tester, prefs: {ProfileKeys.onboardingStep: 6}, api: _MicApi());
-      expect(find.text('Model check'), findsOneWidget, reason: 'M6: reopens on the step it was on');
-      await tester.tap(find.text('Run model check'));
-      await tester.pumpAndSettle();
+      final (prefs, api) = await _pump(tester, prefs: {ProfileKeys.onboardingStep: 6, ProfileKeys.recordingOptIn: true}, api: _MicApi());
+      expect(find.text('Voice check'), findsOneWidget, reason: 'M6: reopens on the step it was on');
       await _tapFilled(tester, 'Start call protection');
       expect(find.byKey(const Key('protectionStartError')), findsOneWidget);
       expect(find.textContaining('Microphone is not allowed'), findsOneWidget);
       expect(find.byKey(const Key('finishWithoutProtection')), findsOneWidget);
       expect(prefs.getBool(ProfileKeys.onboarded), isNull);
 
+      await tester.ensureVisible(find.byKey(const Key('allowMicrophone')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('allowMicrophone')));
       await tester.pumpAndSettle();
       expect(api.running, isTrue);
@@ -114,9 +114,7 @@ void main() {
     });
 
     testWidgets('Finish without call protection ends onboarding, says so, and keeps it off', (tester) async {
-      final (prefs, api) = await _pump(tester, prefs: {ProfileKeys.onboardingStep: 6}, api: _MicApi());
-      await tester.tap(find.text('Run model check'));
-      await tester.pumpAndSettle();
+      final (prefs, api) = await _pump(tester, prefs: {ProfileKeys.onboardingStep: 6, ProfileKeys.recordingOptIn: true}, api: _MicApi());
       await _tapFilled(tester, 'Start call protection');
       await tester.tap(find.byKey(const Key('finishWithoutProtection')));
       await tester.pumpAndSettle();
@@ -157,10 +155,10 @@ void main() {
     });
 
     testWidgets('Onboarding: Continue without Contacts saves nothing, so starred stay pre-ticked', (tester) async {
-      final (prefs, _) = await _pump(tester, prefs: {ProfileKeys.onboardingStep: 2});
+      final (prefs, _) = await _pump(tester, prefs: {ProfileKeys.onboardingStep: 3, ProfileKeys.recordingOptIn: true});
       expect(find.text('Allow Contacts to pick them'), findsOneWidget);
       await _tapFilled(tester, 'Continue');
-      expect(find.text('Permissions'), findsOneWidget);
+      expect(find.text('Dialer recordings'), findsOneWidget);
       expect(prefs.containsKey(ProfileKeys.privateKeys), isFalse);
 
       // Back, allow Contacts: the starred contact is still ticked for them.
@@ -353,7 +351,10 @@ void main() {
       await tester.tap(find.byTooltip('Back'));
       await tester.pumpAndSettle();
       expect(prefs.getInt(ProfileKeys.onboardingStep), 0);
-      await _tapFilled(tester, 'I agree, continue');
+      final use = find.byKey(const Key('consentUseAudio'));
+      await tester.ensureVisible(use);
+      await tester.tap(use);
+      await tester.pumpAndSettle();
       expect(find.text('Asad'), findsOneWidget, reason: 'the draft survives Back');
     });
 
@@ -406,6 +407,8 @@ void main() {
       await _openSettings(tester);
       await dragUntilFound(tester, find.text('Recordings/Call'), find.byType(Scrollable).first);
       expect(find.text('Recordings/Call'), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const Key('resetRecordingFolder')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('resetRecordingFolder')));
       await tester.pumpAndSettle();
       expect(api.folderClears, 1);

@@ -16,16 +16,20 @@ Future<void> _tapAction(WidgetTester tester, String label) async {
   await tester.pumpAndSettle();
 }
 
-/// Walks onboarding to step 7 (Model check), skipping the optional steps.
+/// Walks onboarding (with call audio) to step 7, the voice check, skipping
+/// the optional steps. The check runs by itself on arrival.
 Future<void> _toModelStep(WidgetTester tester) async {
-  await _tapAction(tester, 'I agree, continue');
+  final use = find.byKey(const Key('consentUseAudio'));
+  await tester.ensureVisible(use);
+  await tester.tap(use);
+  await tester.pumpAndSettle();
   await _tapAction(tester, 'Continue');
   await _tapAction(tester, 'Continue');
   await _tapAction(tester, 'Continue');
   await _tapAction(tester, 'Continue');
   await tester.tap(find.text('Skip for now'));
   await tester.pumpAndSettle();
-  expect(find.text('Model check'), findsOneWidget);
+  expect(find.text('Voice check'), findsOneWidget);
 }
 
 /// A platform whose model check downloads XLS-R first and waits on [finish].
@@ -46,26 +50,50 @@ class _DownloadingApi extends FakePlatformApi {
   }
 }
 
-/// A phone on mobile data: the download waits for Wi-Fi until the User
-/// allows mobile data. Records each run's [allowMobileData].
+/// A phone on mobile data: the background download waits for Wi-Fi until
+/// the User allows mobile data ([FakePlatformApi.downloads] records each
+/// try). Once downloaded, the check runs on XLS-R.
 class _MobileDataApi extends FakePlatformApi {
-  final runs = <bool>[];
+  _MobileDataApi({this.megabytes = 356});
+  final int megabytes;
+
+  @override
+  Future<ModelCheckResult> runQuickModelCheck() async {
+    quickChecks++;
+    return const ModelCheckResult(modelId: 'aasist-l-indic-v0.1', executionProvider: 'CPU', msPerWindow: 42);
+  }
+
+  @override
+  Future<ModelFetchResult> downloadVoiceModel({
+    void Function(ModelDownloadProgress progress)? onProgress,
+    bool allowMobileData = false,
+  }) async {
+    downloads.add(allowMobileData);
+    return ModelFetchResult(megabytes: megabytes, needsWifi: !allowMobileData);
+  }
 
   @override
   Future<ModelCheckResult> runModelCheck({
     void Function(ModelDownloadProgress progress)? onDownloadProgress,
     bool allowMobileData = false,
-  }) async {
-    runs.add(allowMobileData);
-    if (!allowMobileData) {
-      return const ModelCheckResult(
-        modelId: 'aasist-l-indic-v0.1',
-        executionProvider: 'CPU',
-        msPerWindow: 42,
-        downloadNeedsWifi: true,
-      );
-    }
-    return const ModelCheckResult(modelId: 'xlsr-aasist-indic-v0.1-int8', executionProvider: 'CPU', msPerWindow: 610);
+  }) async => const ModelCheckResult(modelId: 'xlsr-aasist-indic-v0.1-int8', executionProvider: 'CPU', msPerWindow: 610);
+}
+
+/// The background download sends progress, then ends as [finish] says.
+class _SlowDownloadApi extends FakePlatformApi {
+  final finish = Completer<ModelFetchResult>();
+  void Function(ModelDownloadProgress)? progress;
+
+  @override
+  Future<ModelFetchResult> downloadVoiceModel({
+    void Function(ModelDownloadProgress progress)? onProgress,
+    bool allowMobileData = false,
+  }) {
+    downloads.add(allowMobileData);
+    progress = onProgress;
+    // The first bytes' report: a bar that knows its size (and stands still).
+    onProgress?.call(const ModelDownloadProgress(receivedBytes: 0, totalBytes: 356000000));
+    return finish.future;
   }
 }
 
@@ -82,7 +110,10 @@ class _SlowXlsrFactsApi extends FakePlatformApi {
 void main() {
   testWidgets('Business terms field keeps focus after Enter, so two terms in a row give two chips', (tester) async {
     await pumpApp(tester, onboarded: false);
-    await _tapAction(tester, 'I agree, continue');
+    final use = find.byKey(const Key('consentUseAudio'));
+    await tester.ensureVisible(use);
+    await tester.tap(use);
+    await tester.pumpAndSettle();
     expect(find.text('About you'), findsOneWidget);
 
     final field = find.byKey(const Key('termField'));
@@ -105,76 +136,106 @@ void main() {
     expect(focused(), isTrue);
   });
 
-  testWidgets('Model check shows download progress in MB, then says when the download failed', (tester) async {
-    final api = _DownloadingApi(
-      const ModelCheckResult(
-        modelId: 'aasist-l-indic-v0.1',
-        executionProvider: 'CPU',
-        msPerWindow: 42,
-        downloadError: 'Connection closed',
-      ),
-    );
+  testWidgets('The check runs by itself; the bigger model downloads in the background with progress in MB', (
+    tester,
+  ) async {
+    final api = _SlowDownloadApi();
     await pumpApp(tester, onboarded: false, platform: api);
     await _toModelStep(tester);
 
-    await tester.tap(find.text('Run model check'));
-    await tester.pump();
-    expect(find.byKey(const Key('modelDownloadBar')), findsNothing, reason: 'no bar before any bytes arrive');
+    expect(api.quickChecks, 1, reason: 'no tap needed');
+    expect(find.text('Voice check works on this phone: 42 ms a check with VoiceGuard Lite.'), findsOneWidget);
+    expect(api.downloads, [false]);
+    // The download never blocks the way on.
+    final start = find.widgetWithText(FilledButton, 'Start call protection');
+    expect(tester.widget<FilledButton>(start).onPressed, isNotNull);
+    expect(find.text('Getting the bigger voice model'), findsOneWidget);
 
     api.progress!(const ModelDownloadProgress(receivedBytes: 120000000, totalBytes: 356000000));
     await tester.pump();
-    final bar = tester.widget<LinearProgressIndicator>(find.byKey(const Key('modelDownloadBar')));
+    final bar = tester.widget<LinearProgressIndicator>(find.byKey(const Key('voiceModelDownloadBar')));
     expect(bar.value, closeTo(120 / 356, 1e-9));
-    expect(find.text('Downloading the voice model: 120 of 356 MB'), findsOneWidget);
+    expect(find.textContaining('Downloading the voice model: 120 of 356 MB'), findsOneWidget);
 
-    api.finish.complete();
+    api.finish.complete(const ModelFetchResult(megabytes: 356, error: 'Connection closed'));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('modelDownloadBar')), findsNothing);
+    expect(find.byKey(const Key('voiceModelDownloadBar')), findsNothing);
+    expect(find.text("The bigger voice model didn't download"), findsOneWidget);
     expect(
-      find.text(
-        "The full voice model didn't download, so this check used the smaller built-in model (AASIST-L). "
-        'Check your internet connection, then tap Run again.',
-      ),
+      find.text('Check your internet connection, then tap Try again. Calls are still checked meanwhile.'),
       findsOneWidget,
     );
     expect(find.textContaining('Connection closed'), findsNothing, reason: 'never the raw download error');
-    expect(find.text('Run again'), findsOneWidget);
-    expect(find.text('42'), findsOneWidget);
+    expect(find.byKey(const Key('voiceModelTryAgain')), findsOneWidget);
     expectNoFakeWord(tester);
+
+    // It goes on after onboarding.
+    await _tapAction(tester, 'Start call protection');
+    expect(api.running, isTrue);
   });
 
-  testWidgets('Off Wi-Fi the 356 MB model waits, and mobile data is used only after a tap', (tester) async {
+  testWidgets('Off Wi-Fi the bigger model waits, tries again on return, and uses mobile data only after a tap', (
+    tester,
+  ) async {
     final api = _MobileDataApi();
     await pumpApp(tester, onboarded: false, platform: api);
     await _toModelStep(tester);
-    await tester.tap(find.text('Run model check'));
-    await tester.pumpAndSettle();
 
-    expect(api.runs, [false], reason: 'the first check never uses mobile data');
-    expect(
-      find.text(
-        'The full voice model is 356 MB, so it downloads on Wi-Fi. '
-        'Until then, this check used the smaller built-in model (AASIST-L). '
-        'Connect to Wi-Fi and tap Run again, or use mobile data now.',
-      ),
-      findsOneWidget,
-    );
+    expect(api.downloads, [false], reason: 'the first try never uses mobile data');
+    expect(find.text('The bigger voice model waits for Wi-Fi'), findsOneWidget);
+    expect(find.textContaining('It is big (356 MB), so it downloads on Wi-Fi.'), findsOneWidget);
     expect(find.byKey(const Key('modelDownloadFailed')), findsNothing, reason: 'waiting is not a failure');
 
-    final mobile = find.byKey(const Key('modelUseMobileData'));
+    // Back in the app (Wi-Fi may be on now): it tries again, still Wi-Fi only.
+    for (final st in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(st);
+    }
+    await tester.pumpAndSettle();
+    expect(api.downloads, [false, false]);
+
+    final mobile = find.byKey(const Key('voiceModelUseMobileData'));
     expect(find.descendant(of: mobile, matching: find.text('Use mobile data (356 MB)')), findsOneWidget);
     await tester.ensureVisible(mobile);
     await tester.tap(mobile);
     await tester.pumpAndSettle();
 
-    expect(api.runs, [false, true]);
-    expect(find.byKey(const Key('modelNeedsWifi')), findsNothing);
-    expect(find.byKey(const Key('modelUseMobileData')), findsNothing);
-    expect(find.text('610'), findsOneWidget);
+    expect(api.downloads, [false, false, true]);
+    expect(find.byKey(const Key('voiceModelUseMobileData')), findsNothing);
+    expect(find.text('VoiceGuard XLS-R is ready'), findsOneWidget);
     expectNoFakeWord(tester);
   });
 
-  testWidgets('On a phone that gets the NPU model, the Wi-Fi copy shows its 645 MB', (tester) async {
+  testWidgets('On a phone that gets the NPU model, the Wi-Fi wait shows its 645 MB', (tester) async {
+    await pumpApp(tester, onboarded: false, platform: _MobileDataApi(megabytes: 645));
+    await _toModelStep(tester);
+    final mobile = find.byKey(const Key('voiceModelUseMobileData'));
+    expect(find.descendant(of: mobile, matching: find.text('Use mobile data (645 MB)')), findsOneWidget);
+  });
+
+  testWidgets('Without call audio nothing is downloaded', (tester) async {
+    final api = _MobileDataApi();
+    await pumpApp(tester, onboarded: false, platform: api);
+    final skip = find.byKey(const Key('consentNoAudio'));
+    await tester.ensureVisible(skip);
+    await tester.tap(skip);
+    await tester.pumpAndSettle();
+    await _tapAction(tester, 'Continue');
+    await _tapAction(tester, 'Continue');
+    await _tapAction(tester, 'Continue');
+    expect(find.text('Voice check'), findsOneWidget);
+    expect(api.quickChecks, 1);
+    expect(api.downloads, isEmpty);
+    expect(find.byKey(const Key('voiceModelDownload')), findsNothing);
+  });
+
+  testWidgets('On a phone that gets the NPU model, the check card Wi-Fi copy shows its 645 MB', (tester) async {
     final api = _DownloadingApi(
       const ModelCheckResult(
         modelId: 'aasist-l-indic-v0.1',
@@ -186,7 +247,6 @@ void main() {
     )..finish.complete();
     await pumpApp(tester, onboarded: false, platform: api);
     await _toModelStep(tester);
-    await tester.tap(find.text('Run model check'));
     await tester.pumpAndSettle();
     expect(find.textContaining('The full voice model is 645 MB, so it downloads on Wi-Fi.'), findsOneWidget);
     final mobile = find.byKey(const Key('modelUseMobileData'));
@@ -207,10 +267,9 @@ void main() {
     )..finish.complete();
     await pumpApp(tester, onboarded: false, platform: api);
     await _toModelStep(tester);
-    await tester.tap(find.text('Run model check'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('this check used the model already on the phone'), findsOneWidget);
-    expect(find.textContaining('AASIST-L'), findsNothing);
+    expect(find.textContaining('this check used VoiceGuard XLS-R, already on the phone'), findsOneWidget);
+    expect(find.textContaining('this check used VoiceGuard Lite'), findsNothing);
   });
 
   // Recheck M5.
@@ -225,12 +284,11 @@ void main() {
     )..finish.complete();
     await pumpApp(tester, onboarded: false, platform: api);
     await _toModelStep(tester);
-    await tester.tap(find.text('Run model check'));
     await tester.pumpAndSettle();
     expect(
       find.text(
-        "The full voice model didn't download, so this check used the smaller built-in model (AASIST-L). "
-        'It needs 795 MB free, and the phone has 400 MB. Free up space, then tap Run again.',
+        "The full voice model didn't download, so this check used VoiceGuard Lite, which comes inside the app. "
+        'It needs 795 MB free, and the phone has 400 MB. Free up space, then tap Check again.',
       ),
       findsOneWidget,
     );
@@ -250,16 +308,15 @@ void main() {
     )..finish.complete();
     await pumpApp(tester, onboarded: false, platform: api);
     await _toModelStep(tester);
-    await tester.tap(find.text('Run model check'));
     await tester.pumpAndSettle();
     expect(find.text('MODEL CHECK FAILED'), findsOneWidget);
     expect(find.text("The voice model didn't run on this phone."), findsOneWidget);
     expect(
-      find.text('The voice model download also failed. Check your internet connection, then tap Run again.'),
+      find.text('The voice model download also failed. Check your internet connection, then tap Check again.'),
       findsOneWidget,
     );
     expect(find.textContaining('this check used'), findsNothing);
-    expect(find.textContaining('AASIST-L'), findsNothing);
+    expect(find.textContaining('VoiceGuard Lite, which'), findsNothing);
     expect(find.textContaining('HTTP'), findsNothing);
     expect(find.textContaining('403'), findsNothing);
     expect(find.textContaining('OrtException'), findsNothing);
@@ -307,12 +364,11 @@ void main() {
     )..finish.complete();
     await pumpApp(tester, onboarded: false, platform: api);
     await _toModelStep(tester);
-    await tester.tap(find.text('Run model check'));
     await tester.pumpAndSettle();
     expect(
       find.text(
         'The full voice model is 356 MB, so it downloads on Wi-Fi. '
-        'Connect to Wi-Fi and tap Run again, or use mobile data now.',
+        'Connect to Wi-Fi and tap Check again, or use mobile data now.',
       ),
       findsOneWidget,
     );
@@ -325,7 +381,6 @@ void main() {
     )..finish.complete();
     await pumpApp(tester, onboarded: false, platform: api);
     await _toModelStep(tester);
-    await tester.tap(find.text('Run model check'));
     await tester.pumpAndSettle();
     expect(find.text('Runs on the NPU.'), findsOneWidget);
     expect(find.text('64'), findsOneWidget);
@@ -342,10 +397,11 @@ void main() {
     )..finish.complete();
     await pumpApp(tester, onboarded: false, platform: api);
     await _toModelStep(tester);
-    await tester.tap(find.text('Run model check'));
     await tester.pumpAndSettle();
     expect(
-      find.text('XLS-R took 5210 ms a window on this phone, over the 4 s limit, so CallSathi uses AASIST-L.'),
+      find.text(
+        'VoiceGuard XLS-R took 5.2 s a window on this phone, over the 4 s limit, so CallSathi uses VoiceGuard Lite.',
+      ),
       findsOneWidget,
     );
     expect(find.byKey(const Key('modelDownloadFailed')), findsNothing);
