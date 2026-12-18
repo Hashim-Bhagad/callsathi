@@ -236,6 +236,7 @@ extension _Live on CallBrain {
         if(_settings.pitchMode && matcher!=null && matcher.hasPitch) {
           _matchPitch(a,matcher,epoch,e.text);
         }
+        _assistFinal(a,epoch,e.text);
       }),onError:(Object _)=>status(false)));
       unawaited(socket.start(languageCode:_settings.languageCode,keyterms:_settings.keyterms)
           .catchError((Object _)=>status(false)));
@@ -260,14 +261,27 @@ extension _Live on CallBrain {
     try {
       final matcher=live.quotes??=QuoteMatcher(live.store.m,callId:live.ref.call.id,
           personId:live.store.memory.calls.byId(live.ref.call.id)!.personId);
-      final check=matcher.onFinalSegment(e.text,earlier:[
+      final earlier=[
         for(final (start,end,text) in live.finals)
           if(end>=e.endS-QuoteMatcher.topicSeconds && (start,end,text)!=(e.startS,e.endS,e.text)) text,
-      ]);
+      ];
+      final check=matcher.onFinalSegment(e.text,earlier:earlier);
+      if(!check.priced) return;
+      // Another grade or size ("Fe550" against "Fe500") is another thing.
+      var quote=check.quote;
+      final change=quote==null ? null : quoteChange(quote,e.text,earlier:earlier);
+      if(change==QuoteChangeKind.otherGrade) quote=null;
       // A price for something else takes the old comparison down.
-      if(!check.priced || check.quote==live.lastQuote) return;
-      live.lastQuote=check.quote;
+      if(quote==live.lastQuote) return;
+      live.lastQuote=quote;
       _present(a);
+      // The verified difference: same Person, item, unit and grade, another
+      // rate. Words only, and the Trust level never moves for it.
+      final changed=change==QuoteChangeKind.changed ? quote : null;
+      if(changed!=live.changedQuote) {
+        live.changedQuote=changed;
+        _emitAssist(a,LiveAssistKind.quote,changedQuote:changed);
+      }
     } catch (err) {
       // Never suppress the call for this. The type only: no amounts or words.
       log.log('Guard',LogLevel.warn,'last quote unavailable: ${err.runtimeType}');
@@ -297,6 +311,7 @@ extension _Live on CallBrain {
     live.streamEpoch++;
     live.connected=false;
     live.finals.clear();
+    _dropAssist(live);
     for(final sub in live.socketSubs) {
       unawaited(_safe(sub.cancel));
     }
@@ -304,6 +319,173 @@ extension _Live on CallBrain {
     final socket=live.socket;
     live.socket=null;
     if(socket!=null) unawaited(_safe(socket.stop));
+  }
+
+  /// A final segment for the Quick answer slot and research suggestions.
+  /// Never a lookup here: it runs [CallBrain.assistDebounceMs] later, once
+  /// the turn has settled, inside the reducer.
+  void _assistFinal(Attempt a,int epoch,String text) {
+    final live=a.live!, said=text.trim();
+    if(said.isEmpty) return;
+    final now=_elapsed;
+    live.assistFinals.removeWhere((f)=>now-f.atMs>CallBrain.assistWindowMs);
+    // The same words again (a repeated final) change nothing.
+    if(live.assistFinals.lastOrNull?.text==said) return;
+    live.assistFinals.add((atMs:now,text:said));
+    while(live.assistFinals.length>2) {
+      live.assistFinals.removeAt(0);
+    }
+    final sequence=++live.assistSequence;
+    live.assistTimer?.call();
+    live.assistTimer=scheduler.schedule(const Duration(milliseconds:CallBrain.assistDebounceMs),()=>_dispatch((){
+      if(a!=_current || live.streamEpoch!=epoch || sequence!=live.assistSequence || !live.connected) return;
+      live.assistTimer=null;
+      if(!_active(a)) return;
+      _runAssist(a,sequence);
+    }));
+  }
+
+  void _runAssist(Attempt a,int sequence) {
+    final live=a.live!;
+    final finals=live.assistFinals;
+    if(finals.isEmpty) return;
+    // Research first: a lookup offer is rarely a question too.
+    final research=detectResearch(finals.last.text,earlier:finals.length>1 ? finals.first.text : null,
+        names:_assistNames(a));
+    if(research!=null) _suggestResearch(a,research);
+    final question=_assistQuestion(live);
+    if(question==null) return;
+    final answer=_assistLookup(a,question);
+    // Nothing local: stay quiet. A tap still asks.
+    if(answer==null || !_active(a) || sequence!=live.assistSequence) return;
+    if(live.assistShown==answer.key) return;
+    _showAssist(a,answer.key,LiveAssistKind.answer,answer:answer);
+  }
+
+  /// The question in the last two finals of the window, at most
+  /// [CallBrain.quickAnswerMaxChars] of its latest words. With
+  /// [requireQuestion] false (the manual tap), whatever was said last.
+  String? _assistQuestion(LiveSession live,{bool requireQuestion=true}) {
+    final now=_elapsed;
+    final recent=[for(final f in live.assistFinals) if(now-f.atMs<=CallBrain.assistWindowMs) f.text];
+    if(recent.isEmpty) return null;
+    if(requireQuestion && !isAssistQuestion(recent.last)) return null;
+    var question=recent.join(' ').trim();
+    if(question.length>CallBrain.quickAnswerMaxChars) {
+      question=question.substring(question.length-CallBrain.quickAnswerMaxChars);
+    }
+    return question.isEmpty ? null : question;
+  }
+
+  List<String> _assistNames(Attempt a) {
+    final live=a.live!;
+    try {
+      return _lookupFor(a)?.nameWords ?? const [];
+    } catch (_) {
+      return [?live.contact?.displayName];
+    }
+  }
+
+  AssistLookup? _lookupFor(Attempt a) {
+    final live=a.live!;
+    final call=live.store.memory.calls.byId(live.ref.call.id);
+    if(call==null) return null;
+    // Approved Pitch Note sections only with pitch mode on; never turned on
+    // just for this.
+    final pitch=_settings.pitchMode && !a.replay ? live.pitch?.sections ?? const <PitchSection>[] : const <PitchSection>[];
+    final current=live.assistLookup;
+    if(current!=null && current.personId==call.personId && identical(current.pitch,pitch) &&
+        live.assistLookupRevision==_memoryRevision) {
+      return current;
+    }
+    live.assistLookupRevision=_memoryRevision;
+    return live.assistLookup=AssistLookup(live.store.m,personId:call.personId,callId:call.id,pitch:pitch);
+  }
+
+  /// The same Person's Memory, by question and Memory revision, for
+  /// [CallBrain.assistCacheMs]. One synchronous read: never two at once.
+  AssistAnswer? _assistLookup(Attempt a,String question) {
+    final live=a.live!;
+    try {
+      final lookup=_lookupFor(a);
+      if(lookup==null) return null;
+      final key='${lookup.personId}|$_memoryRevision|${question.toLowerCase().replaceAll(RegExp(r'\s+'),' ')}';
+      final now=_elapsed;
+      live.assistCache.removeWhere((_,v)=>now-v.atMs>CallBrain.assistCacheMs);
+      final cached=live.assistCache[key];
+      if(cached!=null) return cached.answer;
+      final answer=lookup.answer(question);
+      live.assistCache[key]=(atMs:now,answer:answer);
+      return answer;
+    } catch (e) {
+      // The type only: never the question or a row.
+      log.log('Guard',LogLevel.warn,'quick answer lookup unavailable: ${e.runtimeType}');
+      return null;
+    }
+  }
+
+  void _suggestResearch(Attempt a,ResearchDraft d) {
+    final live=a.live!;
+    final key=[d.item,d.grade,d.location,d.unit].join('|').toLowerCase();
+    if(live.researchKeys.contains(key) || live.researchKeys.length>=CallBrain.maxResearchPerCall) return;
+    live.researchKeys.add(key);
+    final s=ResearchSuggestion(id:newAssistId(),sequence:++_researchSequence,callToken:live.ref.token,kind:d.kind,
+        detectedAtMs:_wall.nowMs(),offer:d.offer,item:d.item,grade:d.grade,location:d.location,unit:d.unit,
+        replay:a.replay);
+    log.log('Guard',LogLevel.debug,'research suggestion ${s.sequence}');
+    _research.add(s);
+    // The slot asks "Look this up?" unless an answer is showing.
+    if(live.assistShown==null) _showAssist(a,s.id,LiveAssistKind.research,research:s);
+  }
+
+  /// Puts one thing in the slot and hides it after [CallBrain.assistShowMs].
+  void _showAssist(Attempt a,String key,LiveAssistKind kind,{AssistAnswer? answer,ResearchSuggestion? research}) {
+    final live=a.live!;
+    live.assistShown=key;
+    live.assistExpiry?.call();
+    _emitAssist(a,kind,answer:answer,research:research);
+    final token=live.ref.token;
+    live.assistExpiry=scheduler.schedule(const Duration(milliseconds:CallBrain.assistShowMs),()=>_dispatch((){
+      if(a!=_current || live.ref.token!=token || live.assistShown!=key) return;
+      live.assistExpiry=null;
+      live.assistShown=null;
+      if(_allowed(a)) _emitAssist(a,LiveAssistKind.clear);
+    }));
+  }
+
+  void _emitAssist(Attempt a,LiveAssistKind kind,{AssistAnswer? answer,ResearchSuggestion? research,LastQuote? changedQuote}) {
+    if(_disposed) return;
+    final live=a.live!;
+    _assists.add(LiveAssist(token:live.ref.token,sequence:++live.assistSequence,kind:kind,answer:answer,
+        research:research,changedQuote:changedQuote,replay:a.replay));
+  }
+
+  /// Privacy change: forget cached answers and empty the slot.
+  void _clearAssist(Attempt a,LiveSession live) {
+    live.assistCache.clear();
+    live.assistLookup=null;
+    if(live.assistShown==null) return;
+    live.assistShown=null;
+    live.assistExpiry?.call();
+    live.assistExpiry=null;
+    if(!live.stopped) _emitAssist(a,LiveAssistKind.clear);
+  }
+
+  /// Speaker loss, offline, privacy, call switch or end: pending work stops
+  /// and the slot empties. The cached answers stay with the session only.
+  void _dropAssist(LiveSession live) {
+    live.assistTimer?.call();
+    live.assistTimer=null;
+    live.assistExpiry?.call();
+    live.assistExpiry=null;
+    live.assistFinals.clear();
+    live.assistSequence++;
+    final shown=live.assistShown!=null, changed=live.changedQuote!=null;
+    live.assistShown=null;
+    live.changedQuote=null;
+    if((shown || changed) && !_disposed) {
+      _assists.add(LiveAssist(token:live.ref.token,sequence:++live.assistSequence,kind:LiveAssistKind.clear));
+    }
   }
 
   void _present(Attempt a) {
