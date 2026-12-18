@@ -637,14 +637,14 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
     event(c7, 9000, 'voice', 'ai', ai.toJson());
     event(c7, 9500, 'level', 'be_careful');
 
-    // A new inquiry, yesterday: an Unsaved interior designer sent by Mehta ji.
+    // A new inquiry, yesterday: an Unsaved interior designer who found the User on Instagram.
     final vikram = person(
       name: 'Vikram',
       source: 'inferred',
       evidence: 'self_intro',
       role: 'interior designer',
       org: 'Kapoor Interiors',
-      profile: 'Vikram from Kapoor Interiors asked about tile flooring for a 3BHK flat.',
+      profile: 'Vikram from Kapoor Interiors asked about floor tiling for a 3BHK flat.',
       phones: ['+919812345605'],
     );
     final c9 = call(
@@ -655,8 +655,8 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
       started: at(1, 17, 20),
       durationS: 96,
       summary: [
-        'Vikram from Kapoor Interiors called. Mehta ji gave him your number.',
-        'He wants vitrified tile flooring for a 3BHK flat, about 1,400 sq ft, up to ₹2.5 lakh.',
+        'Vikram from Kapoor Interiors called. He found you on Instagram.',
+        'He wants floor tiling for a 3BHK flat, about 1,400 sq ft, up to ₹2.5 lakh.',
         'You said you would send a quote on WhatsApp by tomorrow.',
       ],
       recap: 'Thanks for calling, Vikram. I will send the quote for the 3BHK flooring on WhatsApp by tomorrow.',
@@ -664,8 +664,8 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
     turns(c9, [
       ('other', 1200, 6800, 'Hello, aap tiles ka kaam karte ho na? Main Vikram bol raha hoon, Kapoor Interiors se.'),
       ('user', 7000, 8200, 'Haan ji, boliye.'),
-      ('other', 8400, 14000, 'Mehta ji ne aapka number diya. Unka bathroom aapne kiya tha, unko bahut accha laga.'),
-      ('other', 14200, 22500, 'Mujhe ek 3BHK flat ke liye flooring chahiye, around 1400 square feet, vitrified tiles.'),
+      ('other', 8400, 14000, 'Instagram pe aapka page dekha, aapka kaam bahut accha laga.'),
+      ('other', 14200, 22500, 'Mujhe ek 3BHK flat ke liye flooring chahiye, around 1400 square feet.'),
       ('user', 22700, 25000, 'Ho jayega. Budget kya soch rahe ho?'),
       ('other', 25200, 34000, 'Material aur labour milake 2.5 lakh tak. Aur mahine ke end tak kaam khatam hona chahiye.'),
       ('user', 34200, 39000, 'Theek hai, main kal tak WhatsApp pe quote bhej deta hoon.'),
@@ -678,20 +678,20 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
       0,
       0,
       7,
-      'Vikram from Kapoor Interiors, sent by Mehta ji, wants vitrified tile flooring for a 3BHK flat of about '
+      'Vikram from Kapoor Interiors, who found you on Instagram, wants floor tiling for a 3BHK flat of about '
           '1,400 sq ft, up to 2.5 lakh for material and labour, done by the end of the month. You will send a '
           'quote on WhatsApp by tomorrow.',
-      'inquiry new client flooring 3bhk vitrified tiles quote whatsapp budget lakh mehta referral kapoor interiors',
+      'inquiry new client flooring 3bhk quote whatsapp budget lakh instagram kapoor interiors',
     );
     x.execute(
       "INSERT INTO inquiry(call_id, brief_json, state, proc_version, created_at, updated_at) VALUES (?, ?, 'new', 'sample', ?, ?)",
       [
         c9,
         jsonEncode({
-          'want': {'text': 'Vitrified tile flooring for a 3BHK flat, about 1,400 sq ft', 'turn_idx': 3},
+          'want': {'text': 'Floor tiling for a 3BHK flat, about 1,400 sq ft', 'turn_idx': 3},
           'budget': {'text': 'Up to ₹2.5 lakh for material and labour', 'turn_idx': 5},
           'timing': {'text': 'Work finished by the end of the month', 'turn_idx': 5},
-          'source': {'text': 'Mehta ji gave your number', 'turn_idx': 2},
+          'source': {'text': 'Found you on Instagram', 'turn_idx': 2},
           'next_step': {'text': 'You send a quote on WhatsApp by tomorrow', 'turn_idx': 6},
           'caller_name': {'text': 'Vikram', 'turn_idx': 0},
           'company': {'text': 'Kapoor Interiors', 'turn_idx': 0},

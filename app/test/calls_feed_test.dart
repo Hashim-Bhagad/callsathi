@@ -65,11 +65,17 @@ void main() {
 
   testWidgets('Risky and Pinned filters', (tester) async {
     await pumpApp(tester);
+    await tester.ensureVisible(find.text('Risky'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Risky'));
     await tester.pumpAndSettle();
     expect(find.text('Looks real'), findsNothing);
     expect(find.text('Likely scam'), findsOneWidget);
     expect(find.text('Be careful'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Pinned'));
+
+    await tester.pumpAndSettle();
 
     await tester.tap(find.text('Pinned'));
     await tester.pumpAndSettle();
@@ -87,6 +93,8 @@ void main() {
 
   testWidgets('scam call detail: reasons with quotes, call-back step, timeline, mistake toggle', (tester) async {
     await pumpApp(tester);
+    await tester.ensureVisible(find.text('Risky'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Risky'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Likely scam'));
@@ -143,6 +151,8 @@ void main() {
     tester,
   ) async {
     final (_, api) = await pumpApp(tester);
+    await tester.ensureVisible(find.text('Pinned'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Pinned'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Ramesh, tile supplier'));
