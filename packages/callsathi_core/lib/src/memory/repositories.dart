@@ -750,12 +750,15 @@ String userSpeakersKey(int callId) => 'user_speaker_by_user:$callId';
 String callSidesKey(int callId) => 'call_sides:$callId';
 
 /// Drops what `meta` keeps for one Call: a reused id must not inherit it.
-void deleteCallMeta(MemoryDatabase m, int callId) => m.db.execute('DELETE FROM meta WHERE key IN (?, ?, ?, ?)', [
-  ProofClipRepository.clipPinKey(callId),
-  userSpeakersKey(callId),
-  callSidesKey(callId),
-  liveTranscriptKey(callId),
-]);
+void deleteCallMeta(MemoryDatabase m, int callId) {
+  final keys = [
+    ProofClipRepository.clipPinKey(callId),
+    userSpeakersKey(callId),
+    callSidesKey(callId),
+    liveTranscriptKey(callId),
+  ];
+  m.db.execute('DELETE FROM meta WHERE key IN (${List.filled(keys.length, '?').join(', ')})', keys);
+}
 
 class TaskRepository {
   TaskRepository._(this._s);
