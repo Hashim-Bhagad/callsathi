@@ -21,6 +21,7 @@ import '../../ui/pixel_voice_bars.dart';
 import '../promises/promise_tile.dart';
 import '../shell.dart';
 import 'ask_controller.dart';
+import 'ask_source_quote.dart';
 
 class AskScreen extends ConsumerStatefulWidget {
   const AskScreen({super.key, this.personId});
@@ -382,7 +383,7 @@ class AskTurnView extends ConsumerWidget {
           else if (turn.fallback != null)
             _FallbackView(
               sources: turn.fallback!,
-              onRetry: () => ref.read(askControllerProvider.notifier).retry(turn.id),
+              onRetry: readOnly ? null : () => ref.read(askControllerProvider.notifier).retry(turn.id),
             ),
         ],
       ),
@@ -608,14 +609,7 @@ class _OptionCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(citation.label, style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.amber500)),
-                  const SizedBox(height: 4),
-                  Text(
-                    '"${citation.quote}"',
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodyMedium,
-                  ),
+                  SourceQuote(citation: citation, maxLines: 3),
                 ],
               ),
             ),
@@ -641,14 +635,7 @@ class _SourceCard extends StatelessWidget {
     child: SectionCard(
       padding: const EdgeInsets.all(12),
       onTap: () => context.push(Routes.call(citation.callId, atMs: citation.tStartMs)),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(citation.label, style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.amber500)),
-          const SizedBox(height: 4),
-          Text('"${citation.quote}"', style: Theme.of(context).textTheme.bodyMedium),
-        ],
-      ),
+      child: SourceQuote(citation: citation),
     ),
   );
 }
@@ -656,7 +643,7 @@ class _SourceCard extends StatelessWidget {
 class _FallbackView extends StatelessWidget {
   const _FallbackView({required this.sources, required this.onRetry});
   final List<Citation> sources;
-  final VoidCallback onRetry;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
@@ -672,7 +659,8 @@ class _FallbackView extends StatelessWidget {
         ),
         const SizedBox(height: 10),
         for (final c in sources) _SourceCard(citation: c),
-        OutlinedButton.icon(onPressed: onRetry, icon: const Icon(Icons.refresh, size: 18), label: const Text('Retry')),
+        if (onRetry != null)
+          OutlinedButton.icon(onPressed: onRetry, icon: const Icon(Icons.refresh, size: 18), label: const Text('Retry')),
       ],
     );
   }

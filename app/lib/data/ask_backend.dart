@@ -35,6 +35,11 @@ class Citation {
   final String quote;
 
   String get label => citationLabel(personName, callStartedAtMs, tStartMs);
+
+  /// "Call with Raju · 3 Dec · 02:14": the head of a source card. The quote
+  /// can hold both sides of the call, so the card names the call, not who
+  /// said it.
+  String get callLabel => 'Call with $label';
 }
 
 /// The follow-up a tapped option sends back to the agent ("Which one do you

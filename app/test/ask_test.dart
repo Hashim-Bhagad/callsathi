@@ -163,6 +163,8 @@ void main() {
     expect(find.textContaining('taking longer than usual'), findsOneWidget);
     expect(find.text('Retry'), findsOneWidget);
     expect(find.textContaining('Ramesh ·'), findsWidgets);
+    // Headed by the call: a Passage holds both sides of it.
+    expect(find.textContaining('Call with Ramesh ·'), findsWidgets);
   });
 
   group('Try questions fit the Memory they ask', () {
