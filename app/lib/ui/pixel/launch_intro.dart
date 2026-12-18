@@ -1,12 +1,17 @@
-/// The launch moment, once per cold start, after the native splash: the
-/// pixel grid listens (a live meter), checks (a shield) and lands on the
-/// CallSathi mark. Then the black breaks into cells that clear outward from
-/// the centre, so the app underneath arrives through the same pixels. About
-/// 2.4 s; any tap skips it. Reduced motion and screen readers never see it.
+/// The launch moment after the native splash, on a cold start only.
 ///
-/// Shown only when [enabled], which only `main()` sets (see
-/// `launchIntroProvider`), so widget tests never meet it. The app builds and
-/// loads underneath the whole time.
+/// - [LaunchIntroMode.full], the very first launch (into onboarding): the
+///   pixel grid listens (a live meter), checks (a shield) and lands on the
+///   CallSathi mark, then the black breaks into cells that clear outward
+///   from the centre. About 2.4 s; any tap skips it.
+/// - [LaunchIntroMode.short], every later cold start: the mark, then the
+///   same dissolve, faster. Under 700 ms; a tap skips it too.
+/// - Never on a warm resume (the app is already built), a notification or
+///   widget tap, an overlay link, with battery saver on, or during a call
+///   (see [LaunchIntro.coldStartMode] and the motion gate).
+///
+/// Only `main()` sets the mode (see `launchIntroProvider`), so widget tests
+/// never meet it. The app builds and loads underneath the whole time.
 library;
 
 import 'dart:async';
@@ -14,22 +19,58 @@ import 'dart:math' as math;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../data/providers.dart' show ProfileKeys;
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import 'pixel_morph.dart';
 import 'pixel_motion.dart';
 
-/// True only on the real start path (`main()`), so tests never see the intro.
-final launchIntroProvider = Provider<bool>((_) => false);
+enum LaunchIntroMode { none, short, full }
+
+/// Set only on the real start path (`main()`), so tests never see the intro.
+final launchIntroProvider = Provider<LaunchIntroMode>((_) => LaunchIntroMode.none);
 
 class LaunchIntro extends StatefulWidget {
-  const LaunchIntro({super.key, required this.enabled, required this.child});
-  final bool enabled;
+  const LaunchIntro({super.key, required this.mode, required this.child, this.onFullShown});
+  final LaunchIntroMode mode;
   final Widget child;
+
+  /// The full intro started: the caller stores [seenKey], so it is never
+  /// played at full length again.
+  final VoidCallback? onFullShown;
 
   /// Played in this process already: a rebuilt app never shows it twice.
   static bool played = false;
+
+  /// Settings key: the full intro has been shown once on this phone.
+  static const seenKey = 'launch_intro_seen';
+
+  /// The short intro, from first frame to the app, at most this long.
+  static const shortBudget = Duration(milliseconds: 700);
+
+  /// Which intro a cold start gets. [linked]: opened by a notification,
+  /// widget or overlay link. [powerSave] reads battery saver (false when it
+  /// cannot). A call under way, reduced motion and a screen reader are
+  /// checked again on the first frame (the motion gate).
+  static Future<LaunchIntroMode> coldStartMode(
+    SharedPreferences prefs, {
+    required bool linked,
+    required Future<bool> Function() powerSave,
+  }) async {
+    if (linked) return LaunchIntroMode.none;
+    bool saver;
+    try {
+      saver = await powerSave();
+    } on Exception {
+      saver = false;
+    }
+    if (saver) return LaunchIntroMode.none;
+    final seen = prefs.getBool(seenKey) ?? false;
+    final onboarded = prefs.getBool(ProfileKeys.onboarded) ?? false;
+    return !seen && !onboarded ? LaunchIntroMode.full : LaunchIntroMode.short;
+  }
 
   @override
   State<LaunchIntro> createState() => _LaunchIntroState();
@@ -42,18 +83,41 @@ class _LaunchIntroState extends State<LaunchIntro> {
   MorphPhase _phase = MorphPhase.wave;
   Timer? _safety;
   bool _decided = false;
+  bool _full = false;
+
+  /// The short intro holds the mark this long before it dissolves.
+  static const _shortHold = Duration(milliseconds: 100);
+
+  /// The short dissolve runs this much faster than the full one (0.6 s).
+  static const _shortSpeed = 1.3;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_decided) return;
+    if (_decided) {
+      // The gate closed while the card was up (a call came in, battery
+      // saver came on): the app, at once.
+      if (_stage == _Stage.card && PixelMotion.still(context)) {
+        _safety?.cancel();
+        _stage = _Stage.gone;
+      }
+      return;
+    }
     _decided = true;
-    if (!widget.enabled || LaunchIntro.played || PixelMotion.still(context)) return;
+    if (widget.mode == LaunchIntroMode.none || LaunchIntro.played || PixelMotion.still(context)) return;
     LaunchIntro.played = true;
+    _full = widget.mode == LaunchIntroMode.full;
     _stage = _Stage.card;
-    // If frames never come (the app went to the background at once), the
-    // card still goes.
-    _safety = Timer(const Duration(milliseconds: 3200), _finish);
+    if (_full) {
+      _phase = MorphPhase.wave;
+      widget.onFullShown?.call();
+      // If frames never come (the app went to the background at once), the
+      // card still goes.
+      _safety = Timer(const Duration(milliseconds: 3200), _finish);
+    } else {
+      _phase = MorphPhase.mark;
+      _safety = Timer(_shortHold, _finish);
+    }
   }
 
   void _finish() {
@@ -84,7 +148,13 @@ class _LaunchIntroState extends State<LaunchIntro> {
       fit: StackFit.expand,
       children: [
         widget.child,
-        if (!card) Positioned.fill(child: _Dissolve(onEnd: () => setState(() => _stage = _Stage.gone))),
+        if (!card)
+          Positioned.fill(
+            child: _Dissolve(
+              speed: _full ? 1 : _shortSpeed,
+              onEnd: () => setState(() => _stage = _Stage.gone),
+            ),
+          ),
         IgnorePointer(
           ignoring: !card,
           child: AnimatedOpacity(
@@ -102,7 +172,9 @@ class _LaunchIntroState extends State<LaunchIntro> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        PixelMorph(size: 132, onPhase: (p) => setState(() => _phase = p), onDone: _finish),
+                        _full
+                            ? PixelMorph(size: 132, onPhase: (p) => setState(() => _phase = p), onDone: _finish)
+                            : const PixelMorph(size: 132, still: true),
                         const SizedBox(height: Space.xxxl),
                         SizedBox(
                           height: 28,
@@ -137,8 +209,11 @@ class _LaunchIntroState extends State<LaunchIntro> {
 /// The black breaking into 44 dp cells that clear outward from the centre;
 /// the front of the wave lights a thin amber cell before it clears.
 class _Dissolve extends StatefulWidget {
-  const _Dissolve({required this.onEnd});
+  const _Dissolve({required this.onEnd, this.speed = 1});
   final VoidCallback onEnd;
+
+  /// Faster than 1 for the short intro.
+  final double speed;
 
   @override
   State<_Dissolve> createState() => _DissolveState();
@@ -177,8 +252,8 @@ class _DissolveState extends State<_Dissolve> with SingleTickerProviderStateMixi
 
   @override
   bool advance(double dt) {
-    _t += wallDt;
-    // The last cell clears at most 0.58 s in.
+    _t += wallDt * widget.speed;
+    // The last cell clears at most 0.58 s in (at speed 1).
     if (_t > 0.6 && !_ended) {
       _ended = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {

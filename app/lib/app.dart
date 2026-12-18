@@ -8,6 +8,7 @@ import 'platform/deep_links.dart';
 import 'platform/platform_api.dart';
 import 'router/router.dart';
 import 'theme/theme.dart';
+import 'ui/motion_gate.dart';
 import 'ui/pixel/launch_intro.dart';
 import 'ui/pixel/tap_burst.dart';
 
@@ -61,10 +62,17 @@ class _CallSathiAppState extends ConsumerState<CallSathiApp> {
       darkTheme: theme,
       themeMode: ThemeMode.dark,
       routerConfig: ref.watch(routerProvider),
-      // Above every route and dialog: the tap burst, and once per cold start
-      // the launch intro (only main() turns it on).
-      builder: (context, child) => TapBurst(
-        child: LaunchIntro(enabled: ref.watch(launchIntroProvider), child: child ?? const SizedBox.shrink()),
+      // Above every route and dialog: the motion gate every pixel effect
+      // reads, the burst of a commitment tap, and on a cold start the launch
+      // intro (only main() turns it on).
+      builder: (context, child) => MotionGate(
+        child: TapBurst(
+          child: LaunchIntro(
+            mode: ref.watch(launchIntroProvider),
+            onFullShown: () => unawaited(ref.read(sharedPrefsProvider).setBool(LaunchIntro.seenKey, true)),
+            child: child ?? const SizedBox.shrink(),
+          ),
+        ),
       ),
     );
   }

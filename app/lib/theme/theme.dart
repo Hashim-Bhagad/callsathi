@@ -185,8 +185,10 @@ ThemeData buildCallSathiTheme() {
     canvasColor: Palette.ink0,
     fontFamily: Fonts.text,
     textTheme: textTheme,
+    // No ripple; a held row or card shows the pressed colour instead, so
+    // every tap still answers (rows never scale, BRAND "Touch").
     splashFactory: NoSplash.splashFactory,
-    highlightColor: Colors.white.withValues(alpha: 0.04),
+    highlightColor: Palette.pressed,
     hoverColor: Colors.white.withValues(alpha: 0.04),
     focusColor: Palette.amber500.withValues(alpha: 0.16),
     materialTapTargetSize: MaterialTapTargetSize.padded,

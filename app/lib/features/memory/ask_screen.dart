@@ -286,11 +286,13 @@ class _AskScreenState extends ConsumerState<AskScreen> {
                             if (empty && voice) return _VoiceButton(onQuestion: (q) => _ask(q, byVoice: true));
                             return PressScale(
                               enabled: !empty,
-                              child: IconButton.filled(
-                                key: const Key('askSend'),
-                                tooltip: 'Ask',
-                                icon: const Icon(Icons.arrow_upward),
-                                onPressed: empty ? null : () => _ask(_ctrl.text),
+                              child: CommitBurst(
+                                child: IconButton.filled(
+                                  key: const Key('askSend'),
+                                  tooltip: 'Ask',
+                                  icon: const Icon(Icons.arrow_upward),
+                                  onPressed: empty ? null : () => _ask(_ctrl.text),
+                                ),
                               ),
                             );
                           },
@@ -821,9 +823,11 @@ class _DraftCardState extends ConsumerState<DraftCard> {
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
             ListenableBuilder(
               listenable: ctrl,
-              builder: (_, _) => TextButton(
-                onPressed: ctrl.text.trim().isEmpty ? null : () => Navigator.pop(ctx, ctrl.text.trim()),
-                child: const Text('Save'),
+              builder: (_, _) => CommitBurst(
+                child: TextButton(
+                  onPressed: ctrl.text.trim().isEmpty ? null : () => Navigator.pop(ctx, ctrl.text.trim()),
+                  child: const Text('Save'),
+                ),
               ),
             ),
           ],
@@ -988,7 +992,7 @@ class _DraftCardState extends ConsumerState<DraftCard> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                OutlinedButton(onPressed: _confirm, child: const Text('Confirm')),
+                CommitBurst(child: OutlinedButton(onPressed: _confirm, child: const Text('Confirm'))),
                 if (_isMessage && _body != null)
                   TextButton.icon(
                     key: const Key('draftEdit'),

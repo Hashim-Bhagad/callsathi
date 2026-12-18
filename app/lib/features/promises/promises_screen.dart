@@ -103,6 +103,7 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
           const SizedBox(height: 8),
           if (list.isEmpty && check.isEmpty)
             EmptyState(
+              sonar: true,
               icon: Icons.handshake_outlined,
               title: _side == _Side.youOwe ? 'You owe nothing right now' : 'Nobody owes you anything right now',
               body: 'Promises from your calls show up here, next due first.',

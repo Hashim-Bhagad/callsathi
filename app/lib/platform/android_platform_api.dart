@@ -294,6 +294,24 @@ class AndroidPlatformApi implements PlatformApi {
   @override
   Future<bool?> protectionWanted() => _prefs.getBool(GuardService.wantedPrefKey);
 
+  /// MainActivity answers `isPowerSaveMode` (app engine only).
+  static const _deviceChannel = MethodChannel('callsathi/device');
+
+  @override
+  Future<bool> isPowerSaveMode() => readPowerSaveMode();
+
+  /// [isPowerSaveMode] before the app is built (the launch intro decides
+  /// before the first frame).
+  static Future<bool> readPowerSaveMode() async {
+    try {
+      return await _deviceChannel.invokeMethod<bool>('isPowerSaveMode') ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Contacts and recordings
   // ---------------------------------------------------------------------------

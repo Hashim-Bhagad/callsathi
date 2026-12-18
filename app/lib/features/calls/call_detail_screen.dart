@@ -984,8 +984,15 @@ class _TrustSection extends ConsumerWidget {
         children: [
           const Eyebrow('Trust check'),
           const SizedBox(height: 10),
-          if (VerdictStamp.stamps(c.trustState.level)) ...[
-            VerdictStamp(level: c.trustState.level, seed: c.id, levels: c.trustState.meter, rigid: (maxVoice ?? 0) >= 0.5),
+          // Only where the voice check ran: the stamp is the heard audio.
+          if (maxVoice != null && VerdictStamp.stamps(c.trustState.level)) ...[
+            VerdictStamp(
+              level: c.trustState.level,
+              seed: c.id,
+              callId: c.id,
+              levels: c.trustState.meter,
+              rigid: maxVoice >= 0.5,
+            ),
             const SizedBox(height: 12),
           ],
           // After the call there is nothing to hang up: the call-back step
@@ -1577,9 +1584,11 @@ class _Recap extends ConsumerWidget {
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
             ListenableBuilder(
               listenable: ctrl,
-              builder: (_, _) => TextButton(
-                onPressed: ctrl.text.trim().isEmpty ? null : () => Navigator.pop(ctx, _normaliseLines(ctrl.text).trim()),
-                child: const Text('Save'),
+              builder: (_, _) => CommitBurst(
+                child: TextButton(
+                  onPressed: ctrl.text.trim().isEmpty ? null : () => Navigator.pop(ctx, _normaliseLines(ctrl.text).trim()),
+                  child: const Text('Save'),
+                ),
               ),
             ),
           ],

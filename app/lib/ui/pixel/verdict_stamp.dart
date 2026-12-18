@@ -2,11 +2,15 @@
 /// When the Trust check comes into view, the line fills from the left
 /// behind a read head (amber as it arrives, the hot amber once heard), then
 /// the verdict colour spreads back from the head across everything heard.
-/// About 1.3 s, then it stops. A person's voice is drawn irregular; when the
-/// voice check found an AI-made voice it keeps one beat.
+/// About 1.3 s, then it stops, once per call: seen again (the User comes
+/// back to the call) it is drawn stamped and still. No haptic: the call is
+/// over, so there is nothing to act on. A person's voice is drawn irregular;
+/// when the voice check found an AI-made voice it keeps one beat. Shown only
+/// where a voice check ran (Call detail decides).
 ///
 /// Decorative: the Trust panel beside it says the verdict in words, so this
-/// is left out of semantics. Reduced motion draws the stamped line still.
+/// is left out of semantics. Under the motion gate it draws the stamped line
+/// still.
 library;
 
 import 'dart:math' as math;
@@ -20,13 +24,30 @@ import '../../theme/tokens.dart';
 import 'pixel_motion.dart';
 
 class VerdictStamp extends StatefulWidget {
-  const VerdictStamp({super.key, required this.level, this.seed = 0, this.rigid = false, this.levels = const []});
+  const VerdictStamp({
+    super.key,
+    required this.level,
+    this.seed = 0,
+    this.callId,
+    this.rigid = false,
+    this.levels = const [],
+  });
 
   /// Only a verdict is stamped (Looks real, Be careful, Likely scam).
   final TrustLevel level;
 
   /// Picks the shape of the line, so one call always draws the same.
   final int seed;
+
+  /// The call it belongs to: it plays once per call while the app runs.
+  final int? callId;
+
+  /// Calls whose stamp has played.
+  static final _played = <int>{};
+
+  /// Forgets which calls have played (tests).
+  @visibleForTesting
+  static void resetPlayed() => _played.clear();
 
   /// An AI-made voice: one steady beat.
   final bool rigid;
@@ -58,10 +79,13 @@ class VerdictStampState extends State<VerdictStamp> with SingleTickerProviderSta
   /// The line has been stamped and holds.
   bool get done => _still || _t >= fillSeconds + stampSeconds;
 
+  /// Played for this call before: drawn stamped, no animation.
+  bool get _seen => widget.callId != null && VerdictStamp._played.contains(widget.callId) && !_started;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _still = PixelMotion.still(context);
+    _still = PixelMotion.still(context) || _seen;
     if (_still) {
       sleep();
       _detach();
@@ -92,20 +116,23 @@ class VerdictStampState extends State<VerdictStamp> with SingleTickerProviderSta
   void _startWhenSeen() {
     if (!mounted || _started || _still || !VerdictStamp.stamps(widget.level)) return;
     if (_onScreen()) {
-      _started = true;
-      _detach();
-      wake();
+      _start();
       return;
     }
     if (_scroll == null) {
       _scroll = Scrollable.maybeOf(context)?.position;
       _scroll?.addListener(_onScroll);
       // Not in a scroll view and not on screen: play anyway.
-      if (_scroll == null) {
-        _started = true;
-        wake();
-      }
+      if (_scroll == null) _start();
     }
+  }
+
+  void _start() {
+    _started = true;
+    final id = widget.callId;
+    if (id != null) VerdictStamp._played.add(id);
+    _detach();
+    wake();
   }
 
   bool _onScreen() {

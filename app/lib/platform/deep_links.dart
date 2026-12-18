@@ -20,6 +20,10 @@ class DeepLinks {
   /// Locations to navigate to while the app is running.
   static Stream<String> get stream => _controller.stream;
 
+  /// The app was opened by a notification or widget tap (cold start), and
+  /// [takeInitial] has not read it yet. The launch intro stays away then.
+  static bool get launchedByLink => _initial != null;
+
   /// The location the app was launched with (cold start), read once.
   static String? takeInitial() {
     final v = _initial;
