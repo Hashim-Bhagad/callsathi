@@ -227,6 +227,13 @@ extension _Live on CallBrain {
             live.liveText.add(e.text.trim());
             live.liveTextChars += e.text.length + 1;
           }
+          // Only what still fits: a long segment is cut to the room left.
+          final kept = fitLiveText(e.text.trim(), maxLiveTranscriptChars - live.liveLineChars);
+          if (kept.isNotEmpty) {
+            live.liveLines.add(LiveLine(startMs:((live.offset+e.startS)*1000).round(),
+                endMs:((live.offset+e.endS)*1000).round(),text:kept));
+            live.liveLineChars += kept.length;
+          }
         }
         live.finals.removeWhere((x)=>x.$2<e.endS-90);
         trust.addTranscript(TranscriptEvent(text:e.text,isFinal:true,startS:live.offset+e.startS,

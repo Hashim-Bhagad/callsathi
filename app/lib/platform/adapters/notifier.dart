@@ -58,8 +58,9 @@ class LocalNotifier implements Notifier {
   /// in the group.
   static const callsGroupKey = 'com.callsathi.app.CALLS';
 
-  /// Call notifications use `callId * 10 + 1` (recap) and `+ 2` (scam
-  /// warning), never a multiple of 10.
+  /// Call notifications use `callId * 10 + 1` (recap), `+ 2` (scam
+  /// warning) and `+ 3` (failure notice), never a multiple of 10
+  /// ([CallNotificationSpec.idsFor]).
   static const callsSummaryId = 4300;
 
   /// The 8 pm digest (see `daily_digest_job.dart`).
@@ -74,7 +75,11 @@ class LocalNotifier implements Notifier {
   Future<void> show(NotificationSpec spec) async {
     final call = spec is CallNotificationSpec ? spec : null;
     final scam = call?.kind == CallNotificationKind.scamWarning;
+    final failed = call?.kind == CallNotificationKind.failed;
     await LocalNotifications.init();
+    // A recap or warning for the Call means its processing went through
+    // after all: an older failure notice for it is out of date.
+    if (call != null && !failed) await cancelFailed(call.callId);
     await LocalNotifications.plugin.show(
       id: spec.id,
       title: spec.title,
@@ -100,7 +105,9 @@ class LocalNotifier implements Notifier {
                 icon: 'ic_stat_guard',
                 // Recaps name people and quote the call.
                 visibility: NotificationVisibility.secret,
-                groupKey: callsGroupKey,
+                // A failure notice is not a call that is ready: it stays out
+                // of the "calls ready" group.
+                groupKey: failed ? null : callsGroupKey,
                 // A backlog processed long after the calls: no sound per call.
                 silent: call?.late ?? false,
               ),
@@ -119,7 +126,7 @@ class LocalNotifier implements Notifier {
     try {
       await LocalNotifications.init();
       for (final id in [
-        for (final callId in callIds) ...[callId * 10 + 1, callId * 10 + 2],
+        for (final callId in callIds) ...CallNotificationSpec.idsFor(callId),
         digestId,
       ]) {
         try {
@@ -134,6 +141,17 @@ class LocalNotifier implements Notifier {
     await syncCallsSummary();
   }
 
+  /// Takes [callId]'s failure notice off the screen: the Call was tried
+  /// again, or went through. Best effort.
+  static Future<void> cancelFailed(int callId) async {
+    try {
+      await LocalNotifications.init();
+      await LocalNotifications.plugin.cancel(id: CallNotificationSpec.failedId(callId));
+    } on Object {
+      // Already dismissed, or no plugin (tests).
+    }
+  }
+
   /// Posts, updates or removes the calls summary to match the recaps still
   /// showing. Runs after each post, after a tap and on app open and resume.
   /// Counts calls, not notifications. Android removes a group's calls along
@@ -145,7 +163,12 @@ class LocalNotifier implements Notifier {
       final active = await LocalNotifications.plugin.getActiveNotifications();
       final calls = {
         for (final n in active)
-          if (n.groupKey == callsGroupKey && n.id != null && n.id != callsSummaryId) n.id! ~/ 10,
+          // Recaps and other ready notices; never a failure notice.
+          if (n.groupKey == callsGroupKey &&
+              n.id != null &&
+              n.id != callsSummaryId &&
+              n.id! % 10 != CallNotificationSpec.failedId(0))
+            n.id! ~/ 10,
       }.length;
       final summary = active.where((n) => n.id == callsSummaryId).firstOrNull;
       if (calls == 0) {

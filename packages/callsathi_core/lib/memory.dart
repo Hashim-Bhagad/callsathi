@@ -9,6 +9,7 @@ export 'src/ingest/chunker.dart';
 export 'src/ingest/commit.dart' show callTitle, speakerConfidenceThreshold;
 export 'src/ingest/digest.dart';
 export 'src/ingest/inquiry.dart';
+export 'src/ingest/live_transcript.dart';
 export 'src/ingest/missed_calls.dart';
 export 'src/ingest/pipeline.dart';
 export 'src/ingest/profile.dart';

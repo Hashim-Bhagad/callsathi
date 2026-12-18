@@ -497,6 +497,10 @@ class IngestLabel extends StatelessWidget {
   const IngestLabel({super.key, required this.state});
   final IngestState state;
 
+  /// The state's words. The digest step reads "Summarizing": the words are
+  /// already text by then.
+  static String textFor(IngestState s) => s == IngestState.digesting ? 'Summarizing' : s.label;
+
   static IconData iconFor(IngestState s) => switch (s) {
     IngestState.needsRecordingPick => Icons.touch_app_outlined,
     IngestState.queuedOffline => Icons.cloud_off_outlined,
@@ -526,7 +530,7 @@ class IngestLabel extends StatelessWidget {
         const SizedBox(width: 4),
         Flexible(
           child: Text(
-            state.label,
+            textFor(state),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(color: color),
