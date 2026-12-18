@@ -102,7 +102,7 @@ class GuardBrain implements CaptureControl {
     try {
       sendToApp({GuardMsg.type: type, 'suggestion': r.toJson()});
     } catch (_) {
-      // The app is closed: Today picks it up when builder 3 stores it.
+      // The app engine is gone: this one is not kept (in-memory slice).
     }
   }
 
@@ -446,6 +446,20 @@ class GuardBrain implements CaptureControl {
     }
   }
 
+  /// "Look this up" on the overlay: sends `researchOpen` to the app and
+  /// returns the suggestion, or null when it is not one this Guard made for
+  /// the live call it was tapped on. Never a Private call: the brain stops
+  /// streaming those before a suggestion exists.
+  ResearchSuggestion? openResearch(Map<String, Object?> msg) {
+    final token = msg['token'];
+    final data = msg['data'];
+    final id = data is Map ? data['id'] : null;
+    final s = id is String ? _suggestions[id] : null;
+    if (s == null || token is! String || s.callToken != token || _brain.token != token) return null;
+    _sendResearch(ResearchSuggestion.openMessageType, s);
+    return s;
+  }
+
   void onAction(Map<String, Object?> msg) {
     final token = msg['token'];
     if (token is! String || token.isEmpty) return;
@@ -460,14 +474,7 @@ class GuardBrain implements CaptureControl {
       case OverlayActions.quickAnswer:
         unawaited(quickAnswer(token));
       case OverlayActions.research:
-        final data = msg['data'];
-        final id = data is Map ? data['id'] : null;
-        final s = id is String ? _suggestions[id] : null;
-        // Only for the call that said it, and never a Private one (the
-        // brain stops streaming those before a suggestion exists).
-        if (s != null && s.callToken == token && _brain.token == token) {
-          _sendResearch(ResearchSuggestion.openMessageType, s);
-        }
+        openResearch(msg);
       case OverlayActions.saveChip:
         final data = msg['data'];
         if (data is Map) saveChip(token, data.cast<String, Object?>());

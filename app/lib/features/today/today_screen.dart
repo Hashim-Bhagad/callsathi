@@ -14,12 +14,15 @@ import '../../data/clock.dart';
 import '../../data/memory_repo.dart';
 import '../../data/providers.dart';
 import '../../platform/platform_api.dart';
+import '../../research/handoff.dart' show ResearchSuggestionsList;
+import '../../research/research_action.dart' show ResearchAction;
 import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/trust.dart';
+import '../calendar/calendar_flow.dart' show addCallbackToCalendar;
 
 /// The app's wall clock as the core's [Clock] port.
 class _AppClock implements Clock {
@@ -113,18 +116,27 @@ class TodayScreen extends ConsumerWidget {
     final rows = ref.watch(todayCallbacksProvider);
     return Scaffold(
       appBar: AppBar(title: const Text('Call back today')),
-      body: rows.isEmpty
-          ? const EmptyState(
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(8, 4, 8, 40),
+        children: [
+          // Research: how many searches, the plus opens the form, and any
+          // "Look this up?" said on a call today (never a replay).
+          const ResearchAction.row(),
+          const ResearchSuggestionsList(),
+          const Divider(indent: 16, endIndent: 16),
+          if (rows.isEmpty)
+            const EmptyState(
               icon: Icons.phone_callback_outlined,
               title: 'Nobody to call back today',
               body: 'Callbacks you set, Promises due today, new inquiries and missed calls show up here.',
             )
-          : ListView.separated(
-              padding: const EdgeInsets.fromLTRB(8, 4, 8, 40),
-              itemCount: rows.length,
-              separatorBuilder: (_, _) => const Divider(indent: 16, endIndent: 16),
-              itemBuilder: (_, i) => TodayRowTile(row: rows[i]),
-            ),
+          else
+            for (final (i, row) in rows.indexed) ...[
+              if (i > 0) const Divider(indent: 16, endIndent: 16),
+              TodayRowTile(row: row),
+            ],
+        ],
+      ),
     );
   }
 }
@@ -214,6 +226,13 @@ class TodayRowTile extends ConsumerWidget {
                     ),
                   ),
                 ),
+                if (it.kind == CallbackKind.callback && it.dueAt != null)
+                  IconButton(
+                    key: Key('todayCalendar-${row.personId}'),
+                    tooltip: 'Add call back to calendar',
+                    icon: const Icon(Icons.event_outlined, color: Palette.grey500),
+                    onPressed: () => addCallbackToCalendar(context, ref, personId: row.personId, atMs: it.dueAt!),
+                  ),
                 if (row.canDial)
                   IconButton(
                     key: Key('todayCall-${row.personId}'),
@@ -473,6 +492,13 @@ class CallBackTodayAction extends ConsumerWidget {
           Expanded(child: Text('Call back ${_when(mark.dueAt)}', style: t.bodyLarge)),
           TextButton(onPressed: () => _pick(context, ref), child: const Text('Change')),
           TextButton(onPressed: () => context.push(Routes.today), child: const Text('Today')),
+          // Optional, one tap: the same time on the phone's calendar.
+          IconButton(
+            key: const Key('callBackCalendar'),
+            tooltip: 'Add call back to calendar',
+            icon: const Icon(Icons.event_outlined),
+            onPressed: () => addCallbackToCalendar(context, ref, personId: mark.personId, atMs: mark.dueAt),
+          ),
         ],
       ),
     );

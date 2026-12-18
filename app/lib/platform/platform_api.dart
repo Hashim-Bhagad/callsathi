@@ -315,6 +315,10 @@ abstract interface class PlatformApi {
   /// One event each time the Guard wrote to Memory (`memoryChanged`). The
   /// app re-reads its providers on each event.
   Stream<void> get memoryChanged;
+
+  /// Every message the Guard sent to the app engine (`{type: ...}`), e.g.
+  /// the in-call research suggestions (`researchSuggestion`, `researchOpen`).
+  Stream<Map<String, Object?>> get guardMessages;
 }
 
 /// Container extension a Proof clip keeps, so it is cut without re-encoding:
@@ -649,4 +653,10 @@ class FakePlatformApi implements PlatformApi {
 
   @override
   Stream<void> get memoryChanged => memoryChangedController.stream;
+
+  final StreamController<Map<String, Object?>> guardMessagesController =
+      StreamController<Map<String, Object?>>.broadcast();
+
+  @override
+  Stream<Map<String, Object?>> get guardMessages => guardMessagesController.stream;
 }

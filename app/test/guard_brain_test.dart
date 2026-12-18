@@ -9,6 +9,7 @@ import 'package:callsathi/guard/mic_capture.dart';
 import 'package:callsathi/guard/sms_listener.dart';
 import 'package:callsathi/guard/speaker_watch.dart';
 import 'package:callsathi/overlay/overlay_protocol.dart';
+import 'package:callsathi/research/handoff.dart' show prefillFromSuggestion, researchOpenLink, suggestionFromLink;
 import 'package:callsathi_core/brain.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart';
@@ -810,6 +811,15 @@ void main() {
       expect(opened(), isEmpty);
       h.guard.onAction({'action': OverlayActions.research, 'token': token, 'data': {'id': s.id}});
       expect(ResearchSuggestion.fromJson(opened().single['suggestion'])?.id, s.id);
+
+      // What the task handler launches the app with: only for this call's own
+      // suggestion, carrying its typed fields to the same form.
+      expect(h.guard.openResearch({'token': 'another-call', 'data': {'id': s.id}}), isNull);
+      final open = h.guard.openResearch({'token': token, 'data': {'id': s.id}})!;
+      final link = researchOpenLink(open);
+      expect(link, isNot(contains('check')));
+      final prefill = prefillFromSuggestion(suggestionFromLink(Uri.parse(link))!);
+      expect((prefill.item, prefill.city, prefill.words), ('TMT', 'Pune', null));
     });
 
     test('a question gets a local answer on the overlay, with no model call', () async {
