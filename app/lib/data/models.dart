@@ -126,8 +126,9 @@ class CallRow {
   final int speakerOnS;
   final String? modelId;
 
-  /// Scam signs found in the transcript after the call (credential_request,
-  /// remote_access, digital_arrest, fake_kyc), each at its turn.
+  /// Scam signs found in the transcript after the call (credential_request
+  /// or a scam story code such as job_task; older Calls may hold fake_kyc),
+  /// each at its turn.
   final List<({String category, int turnIdx})> scamSignals;
 
   TrustState get trustState => TrustState(level: trustLevel, reasons: reasons);

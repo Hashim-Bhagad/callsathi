@@ -169,15 +169,28 @@ void main() {
       }
     });
 
-    test('two of the new strong hits in separate segments count as confirmed on a timeout', () async {
+    test('on a timeout a job fee is not promoted: job fee + app install stay Be careful', () async {
+      // job_fee is kept out of ScamTaxonomy.fallbackCodes (broad scenario
+      // words need the confirmer), so only narrow codes promote offline.
       final h = Harness();
       h.llm.responder = (_) => Completer<ChatResult>().future;
       h.windows(humanLogit, 3);
       h.say('part time job hai, registration fee 500 jama karo');
       h.say('yeh app download karo');
       h.advance(const Duration(seconds: 5));
-      expect(h.level, TrustLevel.likelyScam);
+      expect(h.level, TrustLevel.beCareful);
       expect(h.codes, containsAll(['job_fee', 'app_install']));
+    });
+
+    test('on a timeout two narrow new hits in separate segments count as confirmed', () async {
+      final h = Harness();
+      h.llm.responder = (_) => Completer<ChatResult>().future;
+      h.windows(humanLogit, 3);
+      h.say('yeh app download karo');
+      h.say('ab anydesk kholo');
+      h.advance(const Duration(seconds: 5));
+      expect(h.level, TrustLevel.likelyScam);
+      expect(h.codes, containsAll(['app_install', 'remote_access']));
     });
 
     test('work from home alone is one weak sign; with a bill update, two give Be careful', () {
@@ -235,6 +248,11 @@ void main() {
         'credential_request',
         'claimed_identity',
         'chips',
+        'scenario',
+        'ask',
+        'tactics',
+        'confidence',
+        'reason',
       ]);
       final user = jsonDecode(req.messages.last['content'] as String) as Map;
       expect(user['user_name'], 'Asha');

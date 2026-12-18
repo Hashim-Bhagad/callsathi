@@ -9,6 +9,7 @@ import 'package:meta/meta.dart';
 import '../dto/dtos.dart';
 import '../dto/enums.dart';
 import 'lexicon.dart';
+import 'scenario.dart';
 
 /// Reason texts shown to the User. Never the word "fake", no em dashes.
 abstract final class TrustReasons {
@@ -78,6 +79,8 @@ class FusionInput {
     this.confirmedCredential,
     this.livenessFailed = false,
     this.livenessPassed = false,
+    this.asks = const [],
+    this.tactics = const {},
   });
 
   final PartyKind party;
@@ -119,6 +122,13 @@ class FusionInput {
   final bool livenessFailed;
   final bool livenessPassed;
 
+  /// What tier 2 says the Other party asked the User to do (never an ask
+  /// only the User made), one report per ask.
+  final List<AskEvidence> asks;
+
+  /// Pressure tactics tier 2 attributed to the Other party, with quotes.
+  final Map<ScamTactic, TrustReason> tactics;
+
   /// Saved contacts and offline calls: only the voice rows apply.
   bool get talkCounts => party == PartyKind.unsavedPerson && online;
 }
@@ -156,6 +166,19 @@ abstract final class TrustFusion {
         likely.addAll([urgency, secrecy, i.confirmedMoney!]);
       }
 
+      // What the caller wants the User to do. A dangerous ask the Other
+      // party made, with a quote and medium or high confidence, is Likely
+      // scam; an uncertain one (low confidence, no quote, a story we do not
+      // know) is Be careful, so an unknown scam still warns.
+      for (final e in i.asks) {
+        if (likelyAsk(e, i.tactics.keys)) {
+          likely.add(e.toReason(strong: true));
+        } else {
+          careful.add(e.toReason(strong: false));
+        }
+      }
+      if (i.tactics.length >= 2 || (i.tactics.isNotEmpty && i.asks.isNotEmpty)) careful.addAll(i.tactics.values);
+
       careful.addAll(i.unconfirmedStrong);
       if (i.weak.length >= 2) careful.addAll(i.weak.values);
       final money = i.confirmedMoney ?? i.weak[ScamCategory.moneyRequest];
@@ -190,6 +213,19 @@ abstract final class TrustFusion {
     return const FusionResult(TrustLevel.checking, []);
   }
 
+  /// A dangerous ask by the Other party gives Likely scam when it is
+  /// attributed (said by the Other party, quote found), the model is at
+  /// least medium sure, and either the ask is one legitimate callers do not
+  /// make (codes, control of the phone, approving a collect request), the
+  /// story is a known scam, or it is a payment demand with a threat or
+  /// secrecy (coercive).
+  static bool likelyAsk(AskEvidence e, Iterable<ScamTactic> tactics) {
+    if (!e.attributed || !e.confidence.atLeastMedium) return false;
+    if (e.ask.alwaysDangerous || e.scenario != ScamScenario.unknown) return true;
+    final coercive = tactics.contains(ScamTactic.threat) || tactics.contains(ScamTactic.secrecyIsolation);
+    return e.ask.isMoney && coercive;
+  }
+
   /// Any scam talk fusion can see. Saved contacts and offline calls use the
   /// voice rows only, so their talk is not counted here either.
   static bool _anySignal(FusionInput i) =>
@@ -199,7 +235,9 @@ abstract final class TrustFusion {
           i.weak.isNotEmpty ||
           i.confirmedWeak.isNotEmpty ||
           i.confirmedMoney != null ||
-          i.confirmedCredential != null);
+          i.confirmedCredential != null ||
+          i.asks.isNotEmpty ||
+          i.tactics.isNotEmpty);
 
   /// Strong reasons first; one reason per (code, quote).
   static List<TrustReason> _merge(List<TrustReason> rs) {
