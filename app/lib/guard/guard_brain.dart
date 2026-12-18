@@ -5,6 +5,7 @@ import 'package:callsathi_core/ask.dart' show AgentBudget, AskOutcome, AskServic
 import 'package:callsathi_core/brain.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart' show AfterCallPipeline, PersonLifecycle, RetentionResult;
+import 'package:callsathi_core/trust.dart' show VoiceSource;
 
 import '../overlay/overlay_protocol.dart';
 import '../platform/audio_vault.dart';
@@ -242,7 +243,14 @@ class GuardBrain implements CaptureControl {
         (frame) {
           final at = stamp();
           if (!current() || _capture != id || !_settings.recordingAllowed) return;
-          _brain.onPcm(frame.mix, caller: frame.caller, token: token, audioEpoch: audioEpoch, capturedAtMs: at);
+          _brain.onPcm(
+            frame.mix,
+            caller: frame.caller,
+            token: token,
+            audioEpoch: audioEpoch,
+            capturedAtMs: at,
+            source: voiceSourceOf(source),
+          );
         },
         onError: (Object e) {
           log.log('Guard', LogLevel.warn, 'Microphone stream failed');
@@ -536,3 +544,8 @@ class GuardBrain implements CaptureControl {
     }
   }
 }
+
+/// Where [pcm]'s sound comes from right now: call audio while the helper
+/// feeds it, else the mic (which, with the speaker on, hears the loudspeaker).
+VoiceSource voiceSourceOf(PcmSource pcm) =>
+    pcm is GuardPcmSource && pcm.usesCallAudio ? VoiceSource.callAudio : VoiceSource.mic;

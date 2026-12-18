@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:callsathi_core/trust.dart' show ModelThresholds, VoiceSource;
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -12,6 +13,7 @@ import '../../data/providers.dart';
 import '../../guard/guard_service.dart' show GuardService;
 import '../../guard/call_audio.dart' show CallAudio;
 import '../../guard/mic_capture.dart' show MicInput;
+import '../../guard/voice_policy.dart';
 import '../../platform/accessibility_channel.dart';
 import '../../platform/adapters/npu_voiceguard_engine.dart';
 import '../../platform/adapters/overlay_sink.dart' show OverlayPath;
@@ -25,6 +27,11 @@ import '../../ui/trust.dart';
 import '../settings/on_phone_ai_screen.dart';
 
 final _activeMicProvider = StreamProvider.autoDispose<String?>((ref) => GuardService.watchMic());
+
+/// The model packs' calibration files ([PackCalibration]).
+final packCalibrationProvider = FutureProvider.autoDispose<Map<String, ModelThresholds>>(
+  (ref) => PackCalibration.load(),
+);
 
 final _activeOverlayProvider = StreamProvider.autoDispose<String?>((ref) => GuardService.watchOverlay());
 final _overlayConnectedProvider = FutureProvider.autoDispose<bool>((ref) {
@@ -150,6 +157,11 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
     final modelId = facts?.modelId ?? 'aasist-l-indic-v0.1';
     final realRepo = ref.watch(realMemoryRepoProvider);
     final saved = realRepo.policyOverrides()[modelId];
+    final inUse = effectiveTrustPolicy(
+      realRepo.memory,
+      packs: ref.watch(packCalibrationProvider).value ?? const {},
+    ).forModel(modelId);
+    final callSource = voiceSourceOfLabel(activeMic);
     final range = _thresholds ?? _savedRange(saved);
     final bins = histogram(scores);
     final t = Theme.of(context).textTheme;
@@ -335,6 +347,8 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
                   ],
                 ),
                 Text('Stored in Memory meta "${MemoryRepo.policyOverrideKey}", per model id.', style: t.bodySmall),
+                const SizedBox(height: 12),
+                _SourceThresholds(thresholds: inUse, current: callSource, style: mono),
               ],
             ),
           ),
@@ -628,6 +642,48 @@ class _NpuDebugCardState extends State<NpuDebugCard> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Read-only: the thresholds and weight each capture source uses now, for
+/// the model in use, with the current call's source marked.
+class _SourceThresholds extends StatelessWidget {
+  const _SourceThresholds({required this.thresholds, required this.current, required this.style});
+
+  final ModelThresholds thresholds;
+  final VoiceSource? current;
+  final TextStyle style;
+
+  static String _f(double v) => v.toStringAsFixed(2);
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return Column(
+      key: const Key('sourceThresholds'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          current == null ? 'In use by source. No call now.' : 'In use by source. This call: ${voiceSourceName(current!)}.',
+          style: t.bodySmall,
+        ),
+        const SizedBox(height: 4),
+        for (final s in VoiceSource.values)
+          Builder(
+            builder: (context) {
+              final v = thresholds.forSource(s);
+              return Text(
+                '${voiceSourceName(s).padRight(10)} T_lo ${_f(v.tLo)}  T_hi ${_f(v.tHi)}  '
+                'c ${_f(v.offset)}  w ${_f(v.spectraWeight)}',
+                key: Key('sourceThresholds.${s.wire}'),
+                style: s == current ? style.copyWith(fontWeight: FontWeight.w700) : style,
+              );
+            },
+          ),
+        const SizedBox(height: 4),
+        Text('w weighs the two halves when the model gives both.', style: t.bodySmall),
+      ],
     );
   }
 }

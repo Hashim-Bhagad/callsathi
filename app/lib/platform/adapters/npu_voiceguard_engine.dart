@@ -30,6 +30,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/trust.dart' show PairVoiceGuardEngine, VoiceLogits;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -406,7 +407,7 @@ class NpuPlan {
 typedef NpuEngineFactory = VoiceGuardEngine Function(File modelOnnx, String sha256);
 
 /// NPU first, CPU otherwise. See the library comment.
-class VoiceGuardChooser implements VoiceGuardEngine {
+class VoiceGuardChooser implements PairVoiceGuardEngine {
   VoiceGuardChooser({
     required this.createCpu,
     required this.createNpu,
@@ -531,7 +532,12 @@ class VoiceGuardChooser implements VoiceGuardEngine {
   /// running. A window over [slowWindowMs] (after the warm-up) keeps its NPU
   /// score, and the CPU takes over from the next window.
   @override
-  Future<double> infer(Float32List window) async {
+  Future<double> infer(Float32List window) async => (await inferPair(window)).logit;
+
+  /// [infer] with the pair's halves when the CPU engine's pack gives them.
+  /// The NPU model has one output.
+  @override
+  Future<VoiceLogits> inferPair(Float32List window) async {
     var inner = _inner;
     if (inner == null) throw StateError('VoiceGuard is not loaded');
     if (_cpuSwitchDue && inner is NpuVoiceGuardEngine) {
@@ -539,10 +545,10 @@ class VoiceGuardChooser implements VoiceGuardEngine {
       await _slowToCpu(inner);
       inner = _inner!;
     }
-    if (inner is! NpuVoiceGuardEngine) return inner.infer(window);
-    final double logit;
+    if (inner is! NpuVoiceGuardEngine) return PairVoiceGuardEngine.run(inner, window);
+    final VoiceLogits logit;
     try {
-      logit = await inner.infer(window);
+      logit = await PairVoiceGuardEngine.run(inner, window);
     } on ArgumentError {
       rethrow;
     } on NpuFailure catch (e) {
@@ -583,7 +589,7 @@ class VoiceGuardChooser implements VoiceGuardEngine {
   /// The NPU failed: swaps in the CPU engine and scores [window] on it. If
   /// the CPU model does not load either, the error goes to the caller, and
   /// the CPU engine stays current so the next [load] tries it again.
-  Future<double> _toCpu(NpuVoiceGuardEngine npu, Float32List window, {required bool hung}) async {
+  Future<VoiceLogits> _toCpu(NpuVoiceGuardEngine npu, Float32List window, {required bool hung}) async {
     if (hung) {
       // The host's worker may still be inside the hung call: never wait on it.
       unawaited(npu.unload().catchError((Object _) {}));
@@ -597,7 +603,7 @@ class VoiceGuardChooser implements VoiceGuardEngine {
     final cpu = createCpu();
     _inner = cpu;
     await cpu.load();
-    return cpu.infer(window);
+    return PairVoiceGuardEngine.run(cpu, window);
   }
 
   Future<void> _npuFailed(String error, {required bool remember}) async {

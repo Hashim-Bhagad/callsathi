@@ -1,13 +1,14 @@
+import 'dart:io' show Directory;
+
 import 'package:callsathi_core/ask.dart' show chooseVectorIndex;
 import 'package:callsathi_core/brain.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart';
-import 'package:callsathi_core/trust.dart' show ModelThresholds, TrustPolicy;
+import 'package:callsathi_core/trust.dart' show ModelThresholds;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/api_keys.dart';
 import '../data/cloud_clients.dart';
-import '../data/memory_repo.dart' show MemoryRepo;
 import '../data/providers.dart' show ProfileKeys, sarvamLanguageCode;
 import '../platform/adapters/call_log_source.dart';
 import '../platform/adapters/connectivity.dart';
@@ -26,6 +27,7 @@ import '../platform/storage.dart';
 import 'guard_brain.dart';
 import 'mic_capture.dart';
 import 'speaker_watch.dart';
+import 'voice_policy.dart';
 
 /// Construct all resources in the Guard engine. Failure to load encrypted
 /// Memory or its privacy key must leave the mic completely unbound.
@@ -61,6 +63,15 @@ Future<GuardBrain> createGuardBrain({
     final stt = batch = CloudClients.sarvamBatch();
     final sttBackup = backup = CloudClients.sttBackup();
     final llm = ApiKeys.hasFireworks ? client : _UnavailableLlm();
+    var packDirs = const <Directory>[];
+    try {
+      packDirs = await PackCalibration.dirs();
+    } on Object catch (e) {
+      // No pack calibration: the seeds and the Debug override still apply.
+      log.log('VoiceGuard', LogLevel.warn, 'could not find the model folders (${e.runtimeType})');
+    }
+    Map<String, ModelThresholds> packs() =>
+        PackCalibration.read(packDirs, onWarning: (m) => log.log('VoiceGuard', LogLevel.warn, m));
     RealtimeTranscriber realtime() {
       if (!ApiKeys.hasSarvam) throw StateError('Transcription unavailable');
       return CloudClients.sarvamRealtime(clock: store.clock, log: log);
@@ -94,11 +105,13 @@ Future<GuardBrain> createGuardBrain({
       sms: TelephonySmsGateway(log: log),
       overlay: overlay,
       connectivity: connectivity,
-      settings: guardSettings(prefs, db),
+      settings: guardSettings(prefs, db, packs: packs()),
       readSettings: () async {
         // The app writes the legacy SharedPreferences store in its engine.
         await prefs.reload();
-        return guardSettings(prefs, db);
+        // Read again each time, so a calibration file pushed with the model
+        // applies from the next call.
+        return guardSettings(prefs, db, packs: packs());
       },
       pcm: GuardPcmSource(prefs),
       speaker: SpeakerWatch(),
@@ -115,7 +128,12 @@ Future<GuardBrain> createGuardBrain({
   }
 }
 
-GuardSettings guardSettings(SharedPreferences prefs, MemoryDatabase db) {
+/// [packs]: the model packs' calibration ([PackCalibration]).
+GuardSettings guardSettings(
+  SharedPreferences prefs,
+  MemoryDatabase db, {
+  Map<String, ModelThresholds> packs = const {},
+}) {
   final language = sarvamLanguageCode(prefs.getString(ProfileKeys.language) ?? '');
   final profile = UserProfile(
     name: prefs.getString(ProfileKeys.name),
@@ -130,7 +148,7 @@ GuardSettings guardSettings(SharedPreferences prefs, MemoryDatabase db) {
       languageCode: profile.languageCode,
       livenessLanguage: language.split('-').first,
       keyterms: buildKeyterms(db, profile),
-      policy: _policy(db),
+      policy: effectiveTrustPolicy(db, packs: packs),
       allowSavedOptIn: true,
       // Tier 2 every 20 s (FINAL_PLAN 6.2). TrustSession runs it only on a
       // streamed call with an Unsaved person; its replies also fill the chips.
@@ -139,40 +157,6 @@ GuardSettings guardSettings(SharedPreferences prefs, MemoryDatabase db) {
       liveCheckAllCalls: prefs.getBool(ProfileKeys.liveCheckAllCalls) ?? false,
     ),
   );
-}
-
-TrustPolicy _policy(MemoryDatabase db) {
-  var policy = TrustPolicy.seed;
-  try {
-    policy = TrustPolicy.decode(db.getMeta(TrustPolicy.metaKey));
-  } on FormatException {
-    // A bad stored policy: the seeds, and the Debug overrides still apply.
-  } on TypeError {
-    // The same.
-  }
-  final Map<String, Object?> overrides;
-  try {
-    overrides = MemoryRepo(db).policyOverrides();
-  } on FormatException {
-    return policy;
-  } on TypeError {
-    return policy;
-  }
-  // Ignore a malformed or out-of-range pair without dropping later models.
-  for (final entry in overrides.entries) {
-    if (entry.value case {'t_lo': num lo, 't_hi': num hi} when lo.isFinite && hi.isFinite) {
-      try {
-        policy = policy.withModel(entry.key, ModelThresholds.fromJson({
-          't_lo': lo,
-          't_hi': hi,
-          'c': policy.forModel(entry.key).offset,
-        }));
-      } on FormatException {
-        // An old override at 0 or 1: keep this model's fitted policy.
-      }
-    }
-  }
-  return policy;
 }
 
 /// Leave remote work queued without either key. Recording discovery and

@@ -11,6 +11,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/trust.dart' show PairVoiceGuardEngine, VoiceLogits;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../model_files.dart';
@@ -61,7 +62,7 @@ class PrefsSlowModelMemory implements SlowModelMemory {
 
 typedef EngineFactory = VoiceGuardEngine Function({required bool skipXlsr});
 
-class SlowModelSwitch implements VoiceGuardEngine {
+class SlowModelSwitch implements PairVoiceGuardEngine {
   SlowModelSwitch({
     required EngineFactory create,
     required this.memory,
@@ -143,11 +144,14 @@ class SlowModelSwitch implements VoiceGuardEngine {
     _warm = false;
   }
 
+  @override
+  Future<double> infer(Float32List window) async => (await inferPair(window)).logit;
+
   /// The first window after a load warms the session and is not measured.
   @override
-  Future<double> infer(Float32List window) async {
+  Future<VoiceLogits> inferPair(Float32List window) async {
     final start = clock.nowMs();
-    final logit = await _inner.infer(window);
+    final logit = await PairVoiceGuardEngine.run(_inner, window);
     final ms = clock.nowMs() - start;
     final measured = _warm;
     _warm = true;

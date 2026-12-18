@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/trust.dart' show PairVoiceGuardEngine, VoiceLogits;
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -16,7 +17,7 @@ import '../model_files.dart';
 /// when the standard AAR (CPU only) is in the APK. The NPU itself runs
 /// through `NpuVoiceGuardEngine` (`npu_voiceguard_engine.dart`), because the
 /// plugin's QNN option cannot pick the HTP backend.
-class OnnxVoiceGuardEngine implements VoiceGuardEngine {
+class OnnxVoiceGuardEngine implements PairVoiceGuardEngine {
   OnnxVoiceGuardEngine({
     OnnxRuntime? runtime,
     SharedPreferencesAsync? prefs,
@@ -84,7 +85,13 @@ class OnnxVoiceGuardEngine implements VoiceGuardEngine {
   }
 
   @override
-  Future<double> infer(Float32List window) async {
+  Future<double> infer(Float32List window) async => (await inferPair(window)).logit;
+
+  /// The pair's halves come from outputs named `spectra_logit` and
+  /// `w2v_logit` when its pack has them (see [pickLogits]); a single-output
+  /// model reads exactly as before.
+  @override
+  Future<VoiceLogits> inferPair(Float32List window) async {
     final session = _session;
     if (session == null) throw StateError('VoiceGuard is not loaded');
     if (window.length != windowSamples) throw ArgumentError('window must be $windowSamples samples');
@@ -93,19 +100,40 @@ class OnnxVoiceGuardEngine implements VoiceGuardEngine {
     Map<String, OrtValue> outputs = const {};
     try {
       outputs = await session.run({session.inputNames.first: input});
-      final out = outputs[session.outputNames.first] ?? outputs.values.first;
-      final values = await out.asFlattenedList();
-      final logit = (values.first as num).toDouble();
+      final values = <String, double>{};
+      for (final e in outputs.entries) {
+        final list = await e.value.asFlattenedList();
+        values[e.key] = (list.first as num).toDouble();
+      }
+      final out = pickLogits(session.outputNames, values);
       sw.stop();
       lastMs = sw.elapsedMilliseconds;
       await _countWindow();
-      return logit;
+      return out;
     } finally {
       await input.dispose();
       for (final v in outputs.values) {
         await v.dispose();
       }
     }
+  }
+
+  /// One window's logits from the model's outputs ([values]: each output's
+  /// first value, by name). Halves only when both named outputs are there.
+  /// The joined logit is the `logit` output, else the first output that is
+  /// not a half (for a single-output model, its only output, as before),
+  /// else the plain average of the halves.
+  static VoiceLogits pickLogits(List<String> outputNames, Map<String, double> values) {
+    final spectra = values[PairVoiceGuardEngine.spectraOutput];
+    final w2v = values[PairVoiceGuardEngine.w2vOutput];
+    if (spectra == null || w2v == null) {
+      final joined = (outputNames.isEmpty ? null : values[outputNames.first]) ?? values.values.first;
+      return (logit: joined, spectra: null, w2v: null);
+    }
+    const halves = {PairVoiceGuardEngine.spectraOutput, PairVoiceGuardEngine.w2vOutput};
+    final other = outputNames.where((n) => !halves.contains(n) && values.containsKey(n)).firstOrNull;
+    final joined = values[PairVoiceGuardEngine.joinedOutput] ?? values[other] ?? (spectra + w2v) / 2;
+    return (logit: joined, spectra: spectra, w2v: w2v);
   }
 
   @override

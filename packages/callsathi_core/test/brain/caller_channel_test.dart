@@ -3,6 +3,7 @@
 import 'dart:typed_data';
 
 import 'package:callsathi_core/memory.dart';
+import 'package:callsathi_core/trust.dart' show VoiceSource;
 import 'package:test/test.dart';
 import 'script.dart';
 
@@ -11,9 +12,10 @@ void main() {
   setUp(() async {h=Script(); await h.init();});
   tearDown(()=>h.close());
 
-  Future<void> feed(Uint8List mix,Uint8List? caller) async {
+  Future<void> feed(Uint8List mix,Uint8List? caller,{VoiceSource source=VoiceSource.other}) async {
     for(var i=0;i<4;i++) {
-      h.brain.onPcm(mix,caller:caller,token:h.brain.token!,audioEpoch:h.brain.audioEpoch!,capturedAtMs:h.now);
+      h.brain.onPcm(mix,caller:caller,token:h.brain.token!,audioEpoch:h.brain.audioEpoch!,capturedAtMs:h.now,
+          source:source);
       await flush();
       await h.advance(2000);
     }
@@ -62,5 +64,20 @@ void main() {
     h.hang();
     await flush();
     expect(h.store.m.getMeta(callSidesKey(h.ended.single.callId)),isNull);
+  });
+
+  test('each voice row keeps where its sound came from',() async {
+    await h.active();
+    await feed(speechPcm,speechPcm,source:VoiceSource.callAudio);
+    final rows=h.store.trustEvents.forCall(1).where((e)=>e.kind=='voice').toList();
+    expect(rows,isNotEmpty);
+    expect(rows.map((e)=>e.detail?['source']).toSet(),{'call_audio'});
+  });
+
+  test('without a source the rows say other',() async {
+    await h.active();
+    await feed(speechPcm,null);
+    final rows=h.store.trustEvents.forCall(1).where((e)=>e.kind=='voice').toList();
+    expect(rows.map((e)=>e.detail?['source']).toSet(),{'other'});
   });
 }
