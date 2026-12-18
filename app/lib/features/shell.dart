@@ -14,6 +14,7 @@ import '../theme/tokens.dart';
 import '../ui/pixel/pixel_field.dart';
 import '../ui/pixel/scroll_meter.dart';
 import 'settings/permissions_list.dart';
+import 'settings/settings_screen.dart' show protectionRunningProvider;
 
 /// Bottom navigation Calls · Memory · Promises on real glass (the only
 /// in-app blur). Refreshes Memory on resume and restarts call protection
@@ -131,7 +132,10 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
       final api = ref.read(platformApiProvider);
       final wanted = await api.protectionWanted();
       if (wanted == false) return;
-      if (await api.startProtection()) {
+      final started = await api.startProtection();
+      // The status strip on Calls reads the Guard's state again.
+      if (mounted) ref.invalidate(protectionRunningProvider);
+      if (started) {
         _micNoticeShown = false;
         return;
       }
