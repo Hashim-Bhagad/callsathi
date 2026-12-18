@@ -1,0 +1,118 @@
+// Today (the Callback queue): the card on Calls, the list with why and a call
+// button, the outcome sheet, and "Call back today" on Call detail.
+import 'dart:convert';
+
+import 'package:callsathi/data/clock.dart';
+import 'package:callsathi/data/providers.dart';
+import 'package:callsathi/features/calls/call_detail_screen.dart';
+import 'package:callsathi/features/today/today_screen.dart';
+import 'package:callsathi/router/router.dart';
+import 'package:callsathi_core/callsathi_core.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'helpers.dart';
+
+// Sat 19 Dec 2026, 11:00 IST.
+final _now = DateTime.utc(2026, 12, 19, 5, 30);
+final _nowMs = _now.millisecondsSinceEpoch;
+
+/// An Unsaved person who asked for a kitchen quote two hours ago (call 1),
+/// and a saved Person with an earlier call and no reason to call back (call 2).
+MemoryDatabase _memory() {
+  final db = MemoryDatabase.inMemory();
+  db.db.execute("INSERT INTO person(id, display_name, name_source, updated_at) VALUES (1, NULL, 'inferred', 0)");
+  db.db.execute("INSERT INTO person_phone(e164, person_id) VALUES ('+919800000002', 1)");
+  db.db.execute(
+    "INSERT INTO person(id, display_name, name_source, contact_lookup_key, updated_at) VALUES (2, 'Ramesh Tiles', 'saved', 'lk:r', 0)",
+  );
+  db.db.execute("INSERT INTO person_phone(e164, person_id) VALUES ('+919820011111', 2)");
+  for (final (id, person, e164, ago) in [(1, 1, '+919800000002', 7200000), (2, 2, '+919820011111', 86400000)]) {
+    db.db.execute(
+      'INSERT INTO call(id, person_id, source_key, e164, direction, started_at, ended_at, duration_s, ingest_state) '
+      "VALUES (?, ?, ?, ?, 'in', ?, ?, 60, 'indexed')",
+      [id, person, 'k$id', e164, _nowMs - ago, _nowMs - ago + 60000],
+    );
+  }
+  db.db.execute(
+    'INSERT INTO turn(call_id, idx, speaker_id, speaker, t_start_ms, t_end_ms, text_original) VALUES '
+    "(1, 0, '1', 'other', 0, 4000, 'Kitchen ka quote chahiye, kitna lagega?')",
+  );
+  db.db.execute(
+    'INSERT INTO inquiry(call_id, brief_json, proc_version, created_at, updated_at) VALUES (1, ?, ?, 0, 0)',
+    [
+      jsonEncode({
+        'want': {'text': 'A quote for a kitchen', 'turn_idx': 0},
+      }),
+      'inquiry:v1@test',
+    ],
+  );
+  return db;
+}
+
+void main() {
+  setUp(() => pinAppClock(() => _now.toLocal()));
+  tearDown(() => pinAppClock(null));
+
+  testWidgets('the card on Calls opens Today: why, the call button, then Done takes the row off', (tester) async {
+    final db = _memory();
+    addTearDown(db.close);
+    final (_, api) = await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+
+    final card = find.byKey(const Key('todayCard'));
+    expect(card, findsOneWidget);
+    expect(find.text('1 to call back today'), findsOneWidget);
+    await tester.tap(card);
+    await tester.pumpAndSettle();
+    expect(find.byType(TodayScreen), findsOneWidget);
+
+    expect(find.byKey(const Key('today-1')), findsOneWidget);
+    expect(find.byKey(const Key('today-2')), findsNothing);
+    expect(find.text('Asked about a quote for a kitchen today. Not called back yet'), findsOneWidget);
+    expectNoFakeWord(tester);
+
+    await tester.tap(find.byKey(const Key('todayCall-1')));
+    await tester.pump();
+    expect(api.dialed, ['+919800000002']);
+
+    // The outcome sheet: the source line, then Done.
+    await tester.tap(find.byKey(const Key('today-1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('todaySheet')), findsOneWidget);
+    expect(find.text('Open call line'), findsOneWidget);
+    expect(find.byKey(const Key('outcomeNotLead')), findsOneWidget);
+    expectNoFakeWord(tester);
+    await tester.tap(find.byKey(const Key('outcomeDone')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('today-1')), findsNothing);
+    expect(find.text('Nobody to call back today'), findsOneWidget);
+    expect(db.db.select('SELECT state FROM inquiry WHERE call_id = 1').first['state'], 'followed_up');
+  });
+
+  testWidgets('"Call back today" on a Call puts the Person on Today with the reason', (tester) async {
+    final db = _memory();
+    addTearDown(db.close);
+    await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+
+    final container = ProviderScope.containerOf(tester.element(find.byType(MaterialApp).first));
+    container.read(routerProvider).push('/calls/2');
+    await tester.pumpAndSettle();
+    expect(find.byType(CallDetailScreen), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('callBackToday')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('callBackSet')), findsOneWidget);
+    expect(find.textContaining('Added to Today'), findsOneWidget);
+    expectNoFakeWord(tester);
+
+    final rows = container.read(todayCallbacksProvider);
+    expect(rows.map((r) => r.personId), containsAll([1, 2]));
+    final ramesh = rows.firstWhere((r) => r.personId == 2);
+    expect(ramesh.primary.callId, 2);
+    expect(ramesh.primary.reason, startsWith("Call yesterday, you said you'd call back today at "));
+    expect(ramesh.canDial, isTrue);
+  });
+}

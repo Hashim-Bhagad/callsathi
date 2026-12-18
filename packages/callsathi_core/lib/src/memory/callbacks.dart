@@ -117,7 +117,7 @@ class CallbackItem {
   final int? promiseId;
   final bool isReplay;
 
-  /// "Asked about a quote for 200 tiles on 18 Dec, you said you'd call back today at 4:00 pm"
+  /// "Asked about a quote for 200 tiles on 18 Dec, you said you'd call back today at 16:00"
   final String reason;
 
   /// 0 overdue, 1 due later today, 2 New inquiry, 3 missed call, 4 risky missed call.
@@ -398,18 +398,18 @@ String _onDay(int ms, int dayStart) {
   return 'on ${formatDay(ms)}';
 }
 
-/// "today", "today at 4:00 pm", "yesterday" or "on 17 Dec". A time at the
+/// "today", "today at 16:00", "yesterday" or "on 17 Dec". A time at the
 /// very end of the day is a Promise with only a day: no time is said.
 String _dueWhen(int due, int dayStart, int dayEnd) {
   if (due < dayStart) return _onDay(due, dayStart);
   final w = istWallClock(due);
   final dayOnly = w.hour == 23 && w.minute == 59;
   final day = due > dayEnd ? 'on ${formatDayWithWeekday(due)}' : 'today';
-  return dayOnly ? day : '$day at ${formatClock(due)}';
+  return dayOnly ? day : '$day at ${formatIstClock(due)}';
 }
 
-/// "4:00 pm", in IST.
-String formatClock(int ms) => DateFormat('h:mm a', 'en_US').format(istWallClock(ms)).toLowerCase();
+/// "16:00", in IST: the 24-hour clock the app's screens use.
+String formatIstClock(int ms) => DateFormat('HH:mm', 'en_US').format(istWallClock(ms));
 
 /// Lower-cases the first letter of an ordinary word ("A quote" -> "a quote"),
 /// never of a name or an acronym ("GST bill", "iPhone" stay).

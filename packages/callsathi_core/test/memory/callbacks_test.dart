@@ -80,7 +80,7 @@ void main() {
     expect(row.overdue, isFalse);
     expect(row.primary.tStartMs, 9000, reason: 'the agreed next step is the source line');
     expect(row.primary.reason,
-        "Asked about a quote for 200 boxes of floor tiles on 17 Dec, you said you'd call back today at 4:00 pm");
+        "Asked about a quote for 200 boxes of floor tiles on 17 Dec, you said you'd call back today at 16:00");
 
     b.clock.now = istMs(2026, 12, 19, 17);
     row = b.today().single;
@@ -106,7 +106,7 @@ void main() {
     expect(row.primary.reason, 'Asked about a quote for 200 boxes of floor tiles yesterday. '
         'You promised: Send the price list, overdue since 19 Dec');
     expect(row.items.map((i) => i.kind), [CallbackKind.promise, CallbackKind.callback]);
-    expect(row.items[1].reason, contains("you said you'd call back today at 10:00 am"));
+    expect(row.items[1].reason, contains("you said you'd call back today at 10:00"));
   });
 
   test('after the call: "Tomorrow" marks the inquiry Followed up', () {
@@ -147,7 +147,7 @@ void main() {
     // The callback time was set after the missed call: it answers for it.
     final row = b.today().single;
     expect(row.items.map((i) => i.kind), [CallbackKind.callback, CallbackKind.promise]);
-    expect(row.primary.reason, contains("you said you'd call back today at 12:00 pm"));
+    expect(row.primary.reason, contains("you said you'd call back today at 12:00"));
 
     b.clock.advance(const Duration(minutes: 5));
     b.repo.done(p, callId: c);
@@ -204,7 +204,7 @@ void main() {
     final rows = b.today();
     expect(rows.map((r) => r.personId), [owes, later, lead, missed, scam]);
     expect(rows[0].items.map((i) => i.kind), [CallbackKind.promise, CallbackKind.missed]);
-    expect(rows[1].primary.reason, "Call yesterday, you said you'd call back today at 6:00 pm");
+    expect(rows[1].primary.reason, "Call yesterday, you said you'd call back today at 18:00");
     expect(rows[3].primary.reason, 'Called once');
     expect(rows[4].risky, isTrue);
     expect(rows[4].canDial, isFalse, reason: 'no one-tap call back to a Likely scam number');
