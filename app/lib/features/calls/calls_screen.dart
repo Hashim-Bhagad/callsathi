@@ -14,6 +14,7 @@ import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
+import '../../research/research_action.dart' show ResearchAction;
 import '../../ui/format.dart';
 import '../../ui/pixel/pixel_morph.dart';
 import '../../ui/trust.dart';
@@ -128,6 +129,8 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
           const SettingsAction(),
           const SizedBox(width: 4),
         ],
+        // Research: the one standalone entry until Today and Ask host it.
+        actions: const [ResearchAction(), SettingsAction(), SizedBox(width: 4)],
       ),
       body: RefreshIndicator(
         color: Palette.amber500,

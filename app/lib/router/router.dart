@@ -22,6 +22,8 @@ import '../features/settings/on_phone_ai_screen.dart';
 import '../features/settings/settings_screen.dart';
 import '../features/settings/voice_models_screen.dart';
 import '../features/shell.dart';
+import '../research/research_action.dart' show researchRoute;
+import '../research/research_screen.dart';
 import '../ui/common.dart';
 
 abstract final class Routes {
@@ -192,6 +194,7 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(path: Routes.debug, builder: (_, _) => const DebugScreen()),
       GoRoute(path: Routes.callBack, builder: (_, _) => const CallBackScreen()),
+      GoRoute(path: researchRoute, builder: (_, _) => const ResearchScreen()),
     ],
   );
   ref.onDispose(router.dispose);
