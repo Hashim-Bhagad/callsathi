@@ -16,6 +16,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:callsathi_core/trust.dart' show voicePairModelId;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 
@@ -31,6 +32,18 @@ class ModelFile {
 abstract final class ModelFiles {
   static const xlsrId = 'xlsr-aasist-indic-v0.1-int8';
   static const aasistId = 'aasist-l-indic-v0.1';
+
+  /// Two models in one file: Spectra-AASIST and w2v-BERT (int8), and the
+  /// average of their scores. Test builds only: it is pushed over adb to the
+  /// same folders as XLS-R, and is never downloaded.
+  static const pairId = voicePairModelId;
+
+  /// The pinned hash of the pair (override with
+  /// `--dart-define=PAIR_SHA256=<hex>`).
+  static const expectedPairSha256 = String.fromEnvironment(
+    'PAIR_SHA256',
+    defaultValue: '3088db91e74ec9b76b555afad9a6d45e8d9299e4f51acfed02d22d101275ea69',
+  );
   static const aasistAsset = 'assets/models/$aasistId.onnx';
 
   /// The pinned hash of the int8 file on Hugging Face (override with
@@ -103,6 +116,20 @@ abstract final class ModelFiles {
   /// Where a downloaded XLS-R goes (app-private).
   static Future<File> xlsrDownloadTarget() async => File('${(await modelsDir()).path}/$xlsrId.onnx');
 
+  /// The pair on the phone (and matching its pinned hash), or null.
+  static Future<File?> findPair({void Function(String)? onWarning, List<Directory>? dirs}) async {
+    for (final dir in dirs ?? [await modelsDir(), await externalModelsDir()].nonNulls) {
+      final f = File('${dir.path}/$pairId.onnx');
+      if (!f.existsSync()) continue;
+      if (await sha256Of(f.path) == expectedPairSha256.toLowerCase()) return f;
+      onWarning?.call('the pair file does not match its pinned hash; not using it');
+    }
+    return null;
+  }
+
+  /// The big CPU model that runs on this phone: the pair, else XLS-R.
+  static Future<File?> findBig() async => await findPair() ?? await findXlsr();
+
   /// The first XLS-R file on the phone (and matching the pinned hash), or null.
   static Future<File?> findXlsr({void Function(String)? onWarning}) async {
     for (final dir in [await modelsDir(), await externalModelsDir()]) {
@@ -121,9 +148,11 @@ abstract final class ModelFiles {
     return null;
   }
 
-  /// XLS-R if present (and matching the pinned hash), else AASIST-L.
-  /// [skipXlsr]: XLS-R was measured too slow on this phone (FINAL_PLAN 8).
+  /// The pair if it was pushed, else XLS-R if present (both matching their
+  /// pinned hashes), else AASIST-L. [skipXlsr]: the big model was measured too slow on this phone (FINAL_PLAN 8).
   static Future<ModelFile> resolve({void Function(String)? onWarning, bool skipXlsr = false}) async {
+    final pair = skipXlsr ? null : await findPair(onWarning: onWarning);
+    if (pair != null) return ModelFile(modelId: pairId, path: pair.path, isWeakFallback: false);
     final f = skipXlsr ? null : await findXlsr(onWarning: onWarning);
     if (f != null) return ModelFile(modelId: xlsrId, path: f.path, isWeakFallback: false);
     return ModelFile(modelId: aasistId, path: await _copyAasist(), isWeakFallback: true);
