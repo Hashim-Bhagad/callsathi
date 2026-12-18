@@ -172,6 +172,9 @@ void main() {
           Routes.promises,
           Routes.settings,
           Routes.onPhoneAi,
+          Routes.voiceModels,
+          Routes.voiceModel('xlsr-aasist-indic-v0.1-int8'),
+          Routes.voiceModel('voiceguard-pair-v0.2-int8'),
         ]) {
           at(route);
           await _go(tester, route);

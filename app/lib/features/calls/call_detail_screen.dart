@@ -23,6 +23,7 @@ import '../../ui/format.dart';
 import '../../ui/trust.dart';
 import '../inquiries/inquiries_screen.dart' show InquiryCard;
 import '../promises/promise_tile.dart';
+import '../settings/voice_models.dart' show voiceModelName;
 import 'calls_screen.dart' show IngestLabel;
 
 class CallDetailScreen extends ConsumerStatefulWidget {
@@ -1007,11 +1008,11 @@ class _TrustSection extends ConsumerWidget {
           if (voice.isNotEmpty) ...[
             const SizedBox(height: 10),
             Text(
-              'Voice checked in ${voice.length} ${voice.length == 1 ? 'part' : 'parts'} of the call'
-              '${c.modelId == null ? '' : ' by ${c.modelId}'}. '
+              'Voice checked in ${voice.length} ${voice.length == 1 ? 'part' : 'parts'} of the call. '
               'Highest AI-voice reading ${maxVoice!.toStringAsFixed(2)} out of 1.',
               style: t.bodySmall,
             ),
+            if (c.modelId case final id?) _CheckedBy(id),
           ],
           if (timeline.isNotEmpty) ...[
             const SizedBox(height: 14),
@@ -1036,6 +1037,48 @@ class _TrustSection extends ConsumerWidget {
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+/// "Checked by VoiceGuard Lite": the model that scored this call's voice,
+/// by its readable name (the raw id when the app does not know it). Opens
+/// the Voice models screen on that model.
+class _CheckedBy extends StatelessWidget {
+  const _CheckedBy(this.modelId);
+  final String modelId;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return InkWell(
+      key: const Key('checkedBy'),
+      onTap: () => context.push(Routes.voiceModel(modelId)),
+      borderRadius: BorderRadius.circular(Shape.radiusSmall),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: Shape.minTouch),
+        child: Row(
+          children: [
+            const Icon(Icons.graphic_eq, size: 16, color: Palette.grey500),
+            const SizedBox(width: Space.sm),
+            Expanded(
+              child: Text.rich(
+                TextSpan(
+                  children: [
+                    const TextSpan(text: 'Checked by '),
+                    TextSpan(
+                      text: voiceModelName(modelId),
+                      style: const TextStyle(color: Palette.paper, fontWeight: FontWeight.w500),
+                    ),
+                  ],
+                ),
+                style: t.bodySmall,
+              ),
+            ),
+            const Icon(Icons.chevron_right, size: 18, color: Palette.grey500),
+          ],
+        ),
       ),
     );
   }
