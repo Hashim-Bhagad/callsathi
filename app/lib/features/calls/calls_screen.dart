@@ -117,7 +117,16 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const CallSathiLogo(size: 24, withWordmark: true),
-        actions: const [SettingsAction(), SizedBox(width: 4)],
+        actions: [
+          IconButton(
+            key: const Key('compareQuotes'),
+            tooltip: 'Compare quotes',
+            icon: const Icon(Icons.compare_arrows),
+            onPressed: () => context.push(Routes.pickQuotes()),
+          ),
+          const SettingsAction(),
+          const SizedBox(width: 4),
+        ],
       ),
       body: RefreshIndicator(
         color: Palette.amber500,

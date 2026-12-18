@@ -237,11 +237,15 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
                   _swap(c);
                 case 'person':
                   context.push(Routes.person(c.person.id));
+                case 'compare':
+                  context.push(Routes.pickQuotes(withCall: c.id));
               }
             },
             itemBuilder: (_) => [
               if (detail.turns.isNotEmpty) const PopupMenuItem(value: 'swap', child: Text('Swap speakers')),
               const PopupMenuItem(value: 'person', child: Text('Open Person')),
+              if (c.direction != CallDirection.missed && !c.inProgress)
+                const PopupMenuItem(value: 'compare', child: Text('Compare quotes')),
             ],
           ),
         ],
