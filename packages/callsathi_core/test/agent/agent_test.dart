@@ -456,6 +456,46 @@ void main() {
       expect(h.llm.requests, hasLength(1));
     });
 
+    test('Stop: the run ends at once, no late answer, and nothing is recorded for a follow-up', () async {
+      h = Harness();
+      // The model would answer after 2 s; the User stops after the first step.
+      h.llm.enqueueDelayedText(const Duration(seconds: 2), 'Ramesh quoted 12,000 [[p:${h.demo.pTileQuote}]].');
+      final convo = AskConversation();
+      final run = h.service.ask('What did the tile guy quote?', conversation: convo);
+      final answers = <AskAnswer>[];
+      final closed = Completer<void>();
+      run.answers.listen(answers.add, onDone: closed.complete);
+      final steps = run.steps.toList();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final sw = Stopwatch()..start();
+      run.cancel();
+      await expectLater(run.answer, throwsA(isA<AskCancelled>()));
+      expect(sw.elapsedMilliseconds, lessThan(500));
+      await closed.future;
+      await steps;
+      // Past the model's reply: still nothing.
+      await Future<void>.delayed(const Duration(milliseconds: 2500));
+      expect(answers, isEmpty);
+      expect(convo.exchanges, isEmpty);
+      expect(h.log.lines.where((l) => l.contains('stopped by the User')), hasLength(1));
+      run.cancel(); // A second Stop is harmless.
+    }, timeout: const Timeout(Duration(seconds: 15)));
+
+    test('Stop after the answer changes nothing', () async {
+      h = Harness();
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'search_calls', 'args': {'query': 'tile quote'}}
+        ])
+        ..enqueueText('Ramesh quoted 12,000 [[p:${h.demo.pTileQuote}]].');
+      final convo = AskConversation();
+      final run = h.service.ask('What did the tile guy quote?', conversation: convo);
+      final a = await run.answer;
+      run.cancel();
+      expect(a.outcome, AskOutcome.answered);
+      expect(convo.exchanges, hasLength(1));
+    });
+
     test('a short budget scales the same way', () async {
       h = Harness(
           budget: const AgentBudget(fallbackAfter: Duration(milliseconds: 60), hardLimit: Duration(milliseconds: 120)));
