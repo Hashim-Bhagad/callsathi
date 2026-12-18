@@ -2,7 +2,10 @@
 /// output (SPEC "Ingestion > Digest"), validated in Dart.
 library;
 
+import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import '../dto/enums.dart';
 import '../llm/fireworks.dart';
@@ -234,8 +237,21 @@ Map<String, dynamic> digestJsonSchema(List<String> speakerIds, {String? userSpea
   });
 }
 
-/// The prompt from FINAL_PLAN "Prompt outlines".
-List<Map<String, dynamic>> buildDigestMessages(DigestInput input) {
+/// Where a part of a long Call sits in it ([DigestRunner] digests a long
+/// Call in parts).
+class DigestPart {
+  const DigestPart({required this.number, required this.of, required this.startMs, required this.endMs});
+
+  /// 1-based.
+  final int number;
+  final int of;
+  final int startMs;
+  final int endMs;
+}
+
+/// The prompt from FINAL_PLAN "Prompt outlines". With [part], the turns are
+/// one part of a longer Call and the prompt says so.
+List<Map<String, dynamic>> buildDigestMessages(DigestInput input, {DigestPart? part}) {
   final who = input.personName == null
       ? 'an unsaved person'
       : '${input.personName}${input.personRole == null ? '' : ' (${input.personRole})'}'
@@ -249,6 +265,10 @@ List<Map<String, dynamic>> buildDigestMessages(DigestInput input) {
     'One phone call between $user and $who. Call date: ${formatPromptDate(input.callStartMs)}. '
         'Direction: ${input.direction == CallDirection.outgoing ? 'out' : 'in'}. '
         'Input: speaker-labelled turns in mixed Hindi, Marathi, Tamil and English, grouped into Passages.',
+    if (part != null)
+      'This is part ${part.number} of ${part.of} of a longer call, from minute ${part.startMs ~/ 60000} to minute '
+          '${(part.endMs + 59999) ~/ 60000}. Work only from these turns. summary_en covers this part only. List only the '
+          'Promises, entities and scam signals made in this part.',
     if (input.userSpeakerId case final String id)
       'Speaker id "$id" is the User and every other id is the Other party. Answer that id with speaker_confidence 1.'
     else
@@ -743,34 +763,237 @@ class DigestRejected extends DigestResult {
   final List<String> errors;
 }
 
+
+/// How one try of a digest is cut up and which model answers it.
+class DigestPlan {
+  const DigestPlan({required this.model, required this.partChars, required this.partMs});
+  final String model;
+
+  /// Most transcript characters in one request.
+  final int partChars;
+
+  /// Most call time in one request.
+  final int partMs;
+
+  @override
+  String toString() => 'DigestPlan(${FireworksModels.short(model)}, $partChars chars, ${partMs ~/ 1000} s)';
+}
+
+/// The digest: one request for a short Call; a long Call in parts of about
+/// [partMs] / [partChars], at most [parallel] at a time, merged into one
+/// [DigestOutput] that passes the same checks (every Passage once, every
+/// turn idx real, numbers kept). Each request has a timeout sized to its part.
+///
+/// When a part times out, it is tried once more at once, cut in half, on the
+/// other model ([fallbackModel]). When the whole digest timed out before
+/// ([run]'s `timeouts`), it starts with smaller parts, and every other try
+/// starts on the other model, so a retry is never the same oversized request.
 class DigestRunner {
-  DigestRunner(this.llm, {this.model = FireworksModels.deepseekFlash, this.timeout = const Duration(seconds: 90)});
+  DigestRunner(
+    this.llm, {
+    this.model = FireworksModels.deepseekFlash,
+    this.fallbackModel = FireworksModels.glmFlash,
+    this.timeout,
+    this.partChars = 2500,
+    this.partMs = 4 * 60 * 1000,
+    this.parallel = 3,
+    this.log = const NullLog(),
+  });
   final LlmClient llm;
   final String model;
-  final Duration timeout;
 
-  /// One call; on a validation failure one retry with the error text.
-  /// [ApiError] and [ApiTimeout] propagate (the job queue retries them).
-  Future<DigestResult> run(DigestInput input, {void Function()? beforeRequest}) async {
-    final messages = buildDigestMessages(input);
+  /// Answers a part the first model timed out on. Null: the same model.
+  final String? fallbackModel;
+
+  /// A fixed timeout for every request. Null: sized to the request ([timeoutFor]).
+  final Duration? timeout;
+  final int partChars;
+  final int partMs;
+  final int parallel;
+  final Log log;
+
+  static const _tag = 'CallSathiDigest';
+
+  /// Parts never get smaller than this, however many timeouts.
+  static const minPartChars = 700;
+  static const minPartMs = 60 * 1000;
+
+  /// The plan for a try after [timeouts] earlier timeouts of the same digest.
+  DigestPlan planFor(int timeouts) {
+    final shrink = timeouts.clamp(0, 4);
+    return DigestPlan(
+      model: shrink.isOdd ? (fallbackModel ?? model) : model,
+      partChars: math.max(minPartChars, partChars >> shrink),
+      partMs: math.max(minPartMs, partMs >> shrink),
+    );
+  }
+
+  /// About 20 s plus 30 s per 1,000 characters, from 30 s to 2 minutes.
+  Duration timeoutFor(int chars) =>
+      timeout ?? Duration(seconds: (20 + chars * 30 ~/ 1000).clamp(30, 120));
+
+  static int _chars(Iterable<DigestTurn> turns) => turns.fold(0, (n, t) => n + t.text.length);
+
+  /// The Passages of [input], in runs that each fit [plan]. A Passage is
+  /// never split, so one longer than the plan stands alone.
+  static List<List<Chunk>> split(DigestInput input, DigestPlan plan) {
+    final byIdx = {for (final t in input.turns) t.idx: t};
+    int charsOf(Chunk c) => [
+          for (var i = c.turnFrom; i <= c.turnTo; i++) byIdx[i]?.text.length ?? 0,
+        ].fold(0, (a, b) => a + b);
+    final parts = <List<Chunk>>[];
+    var current = <Chunk>[];
+    var chars = 0;
+    for (final c in input.chunks) {
+      final n = charsOf(c);
+      if (current.isNotEmpty && (chars + n > plan.partChars || c.endMs - current.first.startMs > plan.partMs)) {
+        parts.add(current);
+        current = [];
+        chars = 0;
+      }
+      current.add(c);
+      chars += n;
+    }
+    if (current.isNotEmpty) parts.add(current);
+    return parts;
+  }
+
+  /// [input] cut to [chunks]: their turns only, and the same Call details.
+  static DigestInput partOf(DigestInput input, List<Chunk> chunks) {
+    final from = chunks.first.turnFrom, to = chunks.last.turnTo;
+    return DigestInput(
+      callStartMs: input.callStartMs,
+      direction: input.direction,
+      turns: [for (final t in input.turns) if (t.idx >= from && t.idx <= to) t],
+      chunks: chunks,
+      userName: input.userName,
+      userBusiness: input.userBusiness,
+      personName: input.personName,
+      personRole: input.personRole,
+      isSavedContact: input.isSavedContact,
+      userSpeakerId: input.userSpeakerId,
+    );
+  }
+
+  /// [timeouts]: how often this digest timed out before (from the job), so
+  /// this try starts smaller. [ApiError] and [ApiTimeout] propagate (the job
+  /// queue retries them).
+  Future<DigestResult> run(DigestInput input, {void Function()? beforeRequest, int timeouts = 0}) async {
+    final plan = planFor(timeouts);
+    final watch = Stopwatch()..start();
+    final chunks = split(input, plan);
+    if (chunks.length <= 1) {
+      final r = await _ask(input, plan.model, beforeRequest: beforeRequest, label: 'whole');
+      log.log(_tag, LogLevel.info, 'digest ${r is DigestOk ? 'done' : 'rejected'}: one request, '
+          '${_chars(input.turns)} chars, ${_secs(watch)} s');
+      return r;
+    }
+    final slots = _Slots(parallel);
+    var stopped = false;
+    final total = chunks.length;
+    log.log(_tag, LogLevel.info, 'digest in $total parts, $plan, try ${timeouts + 1}');
+
+    // One part, and once more in halves on the other model if it times out
+    // or its answer fails the checks twice.
+    Future<List<(DigestInput, DigestOutput)>> part(DigestInput p, String label, String useModel, {bool again = false}) async {
+      await slots.take();
+      Object? failure;
+      try {
+        if (stopped) throw _Stopped();
+        final r = await _ask(p, useModel, beforeRequest: beforeRequest, label: label, part: _info(p, label, total));
+        if (r is DigestOk) return [(p, r.output)];
+        failure = DigestInvalid((r as DigestRejected).errors);
+      } on ApiTimeout catch (e) {
+        failure = e;
+      } on ApiError catch (e) {
+        if (!e.retryable) rethrow;
+        failure = e;
+      } finally {
+        slots.give();
+      }
+      if (again || stopped) throw failure;
+      final other = fallbackModel ?? model;
+      log.log(_tag, LogLevel.info, 'digest part $label: ${failure.runtimeType}, trying it in halves on '
+          '${FireworksModels.short(other)}');
+      if (p.chunks.length < 2) return part(p, '$label*', other, again: true);
+      final half = p.chunks.length ~/ 2;
+      final halves = await Future.wait([
+        part(partOf(input, p.chunks.sublist(0, half)), '${label}a', other, again: true),
+        part(partOf(input, p.chunks.sublist(half)), '${label}b', other, again: true),
+      ]);
+      return [...halves[0], ...halves[1]];
+    }
+
+    final List<List<(DigestInput, DigestOutput)>> done;
+    try {
+      done = await Future.wait([
+        for (final (i, c) in chunks.indexed) part(partOf(input, c), '${i + 1}', plan.model),
+      ], eagerError: true);
+    } on DigestInvalid catch (e) {
+      stopped = true;
+      log.log(_tag, LogLevel.info, 'digest rejected: a part failed the checks, ${_secs(watch)} s');
+      return DigestRejected(e.errors);
+    } catch (_) {
+      stopped = true;
+      log.log(_tag, LogLevel.info, 'digest stopped after ${_secs(watch)} s');
+      rethrow;
+    }
+    final outs = [for (final d in done) ...d];
+    final merged = await _merge(input, outs, beforeRequest: beforeRequest);
+    log.log(_tag, LogLevel.info, 'digest done: ${outs.length} parts, ${_chars(input.turns)} chars, ${_secs(watch)} s');
+    return DigestOk(merged);
+  }
+
+  DigestPart _info(DigestInput p, String label, int total) => DigestPart(
+        number: int.tryParse(label.replaceAll(RegExp(r'\D'), '')) ?? 1,
+        of: total,
+        startMs: p.turns.first.startMs,
+        endMs: p.turns.last.endMs,
+      );
+
+  static String _secs(Stopwatch w) => (w.elapsedMilliseconds / 1000).toStringAsFixed(1);
+
+  /// One request; on a validation failure one retry with the error text.
+  Future<DigestResult> _ask(
+    DigestInput input,
+    String useModel, {
+    void Function()? beforeRequest,
+    required String label,
+    DigestPart? part,
+  }) async {
+    final messages = buildDigestMessages(input, part: part);
     final schema = digestJsonSchema(input.speakerIds, userSpeakerId: input.userSpeakerId);
+    final chars = _chars(input.turns);
+    final limit = timeoutFor(chars);
     List<String>? lastErrors;
     for (var attempt = 0; attempt < 2; attempt++) {
       // Validation can request a second response after ownership changed.
       beforeRequest?.call();
-      final res = await llm.chat(
-        model: model,
-        messages: messages,
-        jsonSchema: schema,
-        schemaName: 'call_digest',
-        temperature: 0.1,
-        reasoningEffort: 'low',
-        timeout: timeout,
-      );
+      final watch = Stopwatch()..start();
+      final ChatResult res;
       try {
-        return DigestOk(validateDigest(res.content, input));
+        res = await llm.chat(
+          model: useModel,
+          messages: messages,
+          jsonSchema: schema,
+          schemaName: 'call_digest',
+          temperature: 0.1,
+          reasoningEffort: 'low',
+          timeout: limit,
+        );
+      } on Object catch (e) {
+        log.log(_tag, LogLevel.info, 'digest part $label: ${e is ApiError ? 'ApiError ${e.status}' : e.runtimeType} after '
+            '${_secs(watch)} s ($chars chars, limit ${limit.inSeconds} s, ${FireworksModels.short(useModel)})');
+        rethrow;
+      }
+      try {
+        final out = validateDigest(res.content, input);
+        log.log(_tag, LogLevel.info, 'digest part $label: ok in ${_secs(watch)} s ($chars chars, '
+            '${FireworksModels.short(useModel)})');
+        return DigestOk(out);
       } on DigestInvalid catch (e) {
         lastErrors = e.errors;
+        log.log(_tag, LogLevel.info, 'digest part $label: ${e.errors.length} problems after ${_secs(watch)} s');
         messages
           ..add(res.message)
           ..add({
@@ -780,5 +1003,189 @@ class DigestRunner {
       }
     }
     return DigestRejected(lastErrors ?? const []);
+  }
+
+  // -------------------------------------------------------------------------
+  // Merging the parts
+  // -------------------------------------------------------------------------
+
+  /// The parts as one digest of the whole Call. Passages, entities and scam
+  /// signals add up. The User's speaker id is the one the parts agree on, or
+  /// unknown when two parts name different ids with some confidence (a
+  /// wrong side tells the wrong person they owe money). A Promise said
+  /// again in a later part is kept once. The three summary lines and the
+  /// recap come from one small request over the parts' own; if it fails,
+  /// from the parts directly.
+  Future<DigestOutput> _merge(
+    DigestInput input,
+    List<(DigestInput, DigestOutput)> parts, {
+    void Function()? beforeRequest,
+  }) async {
+    final outs = [for (final p in parts) p.$2];
+    final (speaker, confidence) = mergeSpeaker(input, outs);
+    final twoSpeakers = input.speakerIds.length == 2;
+    final promises = <DigestPromise>[];
+    for (final out in outs) {
+      // A part that took the other id for the User has every side swapped.
+      final flip = twoSpeakers &&
+          speaker != 'unknown' &&
+          out.userSpeakerId != 'unknown' &&
+          out.userSpeakerId != speaker;
+      for (final p in out.promises) {
+        final q = flip ? p.withOwedBy(p.owedBy == OwedBy.user ? OwedBy.other : OwedBy.user) : p;
+        if (!promises.any((e) => _samePromise(e, q))) promises.add(q);
+      }
+    }
+    final entities = [for (final o in outs) ...o.entities];
+    final turnText = {for (final t in input.turns) t.idx: t.text};
+    // The surest Other party that says something; else the first given.
+    DigestOtherParty? other;
+    for (final o in outs) {
+      final c = o.otherParty;
+      if (c == null) continue;
+      bool says(DigestOtherParty x) => x.nameSaid != null || x.role != null || x.org != null;
+      if (other == null || (says(c) && (!says(other) || c.confidence > other.confidence))) other = c;
+    }
+    var summary = <String>[];
+    String? recap;
+    try {
+      beforeRequest?.call();
+      (summary, recap) = await _mergeSummary(input, outs, speaker);
+    } on Object catch (e) {
+      if (e is! ApiError && e is! ApiTimeout && e is! DigestInvalid) rethrow;
+      log.log(_tag, LogLevel.info, 'digest merge: ${e.runtimeType}; joined the parts instead');
+    }
+    if (summary.length != 3) {
+      summary = [
+        outs.first.summary.first,
+        _cap(outs.map((o) => o.summary.length > 1 ? o.summary[1] : '').where((s) => s.isNotEmpty).join(' ')),
+        outs.last.summary.last,
+      ];
+      recap = [for (final o in outs) ?o.recapDraft].join('\n');
+    }
+    final passages = [for (final o in outs) ...o.passages]..sort((a, b) => a.id.compareTo(b.id));
+    return DigestOutput(
+      userSpeakerId: speaker,
+      speakerConfidence: speaker == 'unknown' ? 0 : confidence,
+      summary: summary,
+      passages: passages,
+      entities: entities,
+      promises: promises,
+      otherParty: other,
+      recapDraft: _validateRecap(recap, input, turnText, entities, promises),
+      scamSignals: [for (final o in outs) ...o.scamSignals],
+    );
+  }
+
+  static String _cap(String s) {
+    if (s.length <= 280) return s;
+    final cut = s.lastIndexOf(' ', 279);
+    return '${s.substring(0, cut > 100 ? cut : 279)}…';
+  }
+
+  /// The User's speaker id over all parts, and its confidence.
+  static (String, double) mergeSpeaker(DigestInput input, List<DigestOutput> outs) {
+    if (input.userSpeakerId case final String id) return (id, 1);
+    final best = <String, double>{};
+    for (final o in outs) {
+      if (o.userSpeakerId == 'unknown') continue;
+      best[o.userSpeakerId] = math.max(best[o.userSpeakerId] ?? 0, o.speakerConfidence);
+    }
+    if (best.isEmpty) return ('unknown', 0);
+    final ranked = best.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    if (ranked.length > 1 && ranked[1].value >= 0.5) return ('unknown', 0);
+    return (ranked.first.key, ranked.first.value);
+  }
+
+  static String _norm(String s) => s.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ').trim();
+
+  static bool _samePromise(DigestPromise a, DigestPromise b) {
+    if (a.owedBy != b.owedBy) return false;
+    if (a.amountPaise != null && a.amountPaise == b.amountPaise && a.dueDate == b.dueDate) return true;
+    return _norm(a.what) == _norm(b.what);
+  }
+
+  /// Three lines and a recap for the whole Call, from the parts' own.
+  Future<(List<String>, String?)> _mergeSummary(DigestInput input, List<DigestOutput> outs, String speaker) async {
+    final system = [
+      'You join the notes of consecutive parts of one phone call into notes for the whole call.',
+      'summary_en: exactly three lines for the whole call: who, what, next.',
+      'recap_draft: one recap for the whole call in the same form as the parts\' ("As discussed:" then one line per '
+          'detail, at most 7 lines). When a price, quantity or day changed between parts, give only the last one. '
+          'Never add a detail or a number that is not in the parts. null when no part has a recap.',
+      if (speaker == 'unknown') 'It is not known which side is the User: name neither side, write "one side" and "the other side".',
+    ].join('\n');
+    final body = {
+      'parts': [
+        for (final o in outs) {'summary_en': o.summary, 'recap_draft': o.recapDraft},
+      ],
+    };
+    final chars = jsonEncode(body).length;
+    final res = await llm.chat(
+      model: model,
+      messages: [
+        {'role': 'system', 'content': system},
+        {'role': 'user', 'content': jsonEncode(body)},
+      ],
+      jsonSchema: _mergeSchema,
+      schemaName: 'call_digest_merge',
+      temperature: 0.1,
+      reasoningEffort: 'low',
+      timeout: timeoutFor(chars),
+    );
+    final Map<String, dynamic> j;
+    try {
+      j = decodeJsonContent(res.content);
+    } catch (_) {
+      throw DigestInvalid(['the merge answer is not valid JSON']);
+    }
+    final summary = [for (final s in (j['summary_en'] as List?) ?? const []) if (s is String && s.trim().isNotEmpty) s.trim()];
+    if (summary.length != 3) throw DigestInvalid(['summary_en must have exactly 3 lines']);
+    final recap = j['recap_draft'];
+    return (summary, recap is String ? recap : null);
+  }
+
+  static const Map<String, dynamic> _mergeSchema = {
+    'type': 'object',
+    'additionalProperties': false,
+    'required': ['summary_en', 'recap_draft'],
+    'properties': {
+      'summary_en': {
+        'type': 'array',
+        'items': {'type': 'string'},
+        'minItems': 3,
+        'maxItems': 3,
+      },
+      'recap_draft': {
+        'type': ['string', 'null'],
+      },
+    },
+  };
+}
+
+class _Stopped implements Exception {}
+
+/// At most [n] requests at a time.
+class _Slots {
+  _Slots(this._free);
+  int _free;
+  final _waiting = Queue<Completer<void>>();
+
+  Future<void> take() {
+    if (_free > 0) {
+      _free--;
+      return Future.value();
+    }
+    final c = Completer<void>();
+    _waiting.add(c);
+    return c.future;
+  }
+
+  void give() {
+    if (_waiting.isNotEmpty) {
+      _waiting.removeFirst().complete();
+    } else {
+      _free++;
+    }
   }
 }

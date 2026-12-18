@@ -173,6 +173,8 @@ RecordingPickHooks recordingPickHooks(Ref ref) => RecordingPickHooks(
   onSkip: (callId) async => (await ref.read(afterCallPipelineProvider.future)).skipPick(callId, waitForQueue: false),
   tryAgain: (callId) async {
     final pipeline = await ref.read(afterCallPipelineProvider.future);
+    // A Call waiting to try a step again runs it now ("Try again now").
+    if (await pipeline.retryNow(callId)) return true;
     if (!pipeline.retryFailed(callId)) return false;
     // The Guard's drain also picks the job up; one shared run either way.
     unawaited(pipeline.drain().then((_) {}, onError: (Object _) {}));

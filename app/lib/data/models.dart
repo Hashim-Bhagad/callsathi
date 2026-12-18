@@ -379,6 +379,8 @@ class CallDetail {
     required this.promises,
     required this.events,
     required this.proofClips,
+    this.liveLines = const [],
+    this.retry,
   });
   final CallRow call;
   final List<TurnRow> turns;
@@ -386,6 +388,34 @@ class CallDetail {
   final List<PromiseRow> promises;
   final List<TrustEventRow> events;
   final List<ProofClipRow> proofClips;
+
+  /// The live text heard during a streamed call, shown until the batch
+  /// transcript ([turns]) replaces it.
+  final List<LiveTextLine> liveLines;
+
+  /// A step of this call failed and is waiting to try again; null otherwise.
+  final RetryInfo? retry;
+}
+
+/// One line of a call's live text, in ms from the start of talk.
+class LiveTextLine {
+  const LiveTextLine({required this.startMs, required this.text});
+  final int startMs;
+  final String text;
+}
+
+/// A call's after-call step that failed and waits to run again.
+class RetryInfo {
+  const RetryInfo({required this.tries, required this.nextRunAt, required this.parked});
+
+  /// Failed tries so far.
+  final int tries;
+
+  /// When it runs again on its own (ms since epoch); meaningless when [parked].
+  final int nextRunAt;
+
+  /// Waiting for the network to come back, not for a time.
+  final bool parked;
 }
 
 class PersonDetail {

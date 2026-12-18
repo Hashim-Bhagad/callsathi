@@ -283,6 +283,10 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
               onTryAgain: c.ingestState == IngestState.failed && (c.hasAudio || detail.turns.isNotEmpty)
                   ? () => _tryAgain(c)
                   : null,
+              retry: c.ingestState == IngestState.failed ? null : detail.retry,
+              onTryNow: c.ingestState != IngestState.failed && detail.retry != null && !detail.retry!.parked
+                  ? () => _tryAgain(c)
+                  : null,
             ),
             gap,
           ],
@@ -368,6 +372,19 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
                     ),
                 ],
               ),
+            ),
+            gap,
+          ],
+          if (detail.turns.isEmpty && detail.liveLines.isNotEmpty) ...[
+            _LiveText(
+              lines: detail.liveLines,
+              cleanerComing: const {
+                IngestState.awaitingRecording,
+                IngestState.needsRecordingPick,
+                IngestState.queuedOffline,
+                IngestState.transcribing,
+                IngestState.digesting,
+              }.contains(c.ingestState),
             ),
             gap,
           ],
@@ -863,8 +880,16 @@ class _StatusCard extends StatelessWidget {
     this.audioOff = false,
     this.noCloudKeys = false,
     this.busy = false,
+    this.retry,
+    this.onTryNow,
   });
   final IngestState state;
+
+  /// A step failed and waits to run again: the card says so.
+  final RetryInfo? retry;
+
+  /// "Try again now" while [retry] waits for its time.
+  final VoidCallback? onTryNow;
 
   /// The pick or the retry is running: its button waits, with a spinner.
   final bool busy;
@@ -891,9 +916,17 @@ class _StatusCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     // The title is the state's name, the same words as on the Calls list.
-    final title = inProgress ? 'On a call now' : state.label;
+    final waiting = retry;
+    final retrying = !inProgress && waiting != null && !waiting.parked && state != IngestState.queuedOffline;
+    final title = inProgress
+        ? 'On a call now'
+        : retrying
+        ? 'Trying again'
+        : IngestLabel.textFor(state);
     final body = inProgress
         ? 'This page fills in after the call.'
+        : retrying
+        ? 'It is taking longer than usual. CallSathi tries again on its own at ${formatClock(waiting.nextRunAt)}.'
         : switch (state) {
             IngestState.awaitingRecording => 'Your dialer saves it after the call. It is picked up on its own.',
             IngestState.needsRecordingPick =>
@@ -976,6 +1009,65 @@ class _StatusCard extends StatelessWidget {
               ),
             ),
           ],
+          if (retrying && onTryNow != null) ...[
+            const SizedBox(height: 12),
+            Padding(
+              padding: const EdgeInsets.only(left: 30),
+              child: OutlinedButton.icon(
+                key: const Key('tryNow'),
+                onPressed: busy ? null : onTryNow,
+                icon: busy ? const _ButtonSpinner() : const Icon(Icons.refresh, size: 18),
+                label: const Text('Try again now'),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// The live text heard during a streamed call, until the batch transcript
+/// (with who said what) replaces it. Labelled as live text: it has no
+/// speakers and may mishear.
+class _LiveText extends StatelessWidget {
+  const _LiveText({required this.lines, required this.cleanerComing});
+  final List<LiveTextLine> lines;
+
+  /// The batch transcript is still on its way.
+  final bool cleanerComing;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return SectionCard(
+      key: const Key('liveText'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Eyebrow('Transcript', trailing: Tag('Live text')),
+          const SizedBox(height: 6),
+          Text(
+            cleanerComing
+                ? 'Live text. A cleaner version is on its way.'
+                : 'Live text, heard during the call. It may have mistakes.',
+            style: t.bodySmall,
+          ),
+          const SizedBox(height: 10),
+          for (final l in lines)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: 44,
+                    child: Text(formatOffset(l.startMs), style: CsType.of(context).label),
+                  ),
+                  Expanded(child: Text(l.text, style: t.bodyMedium)),
+                ],
+              ),
+            ),
         ],
       ),
     );

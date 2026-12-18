@@ -28,6 +28,29 @@ abstract final class JobKind {
   /// Jobs that work on a Call's audio or on what was made from it. Without
   /// the recording opt-in only Notes and Person edits are embedded (Jobs L5).
   static const fromCallAudio = {findRecording, sttSubmit, sttPoll, digest, embed, inquiry};
+
+  /// Jobs that ask a language model. They run in a lane of their own
+  /// ([JobLane.model]), so a slow digest never holds up a recording search,
+  /// a speech-to-text upload or a status poll.
+  static const modelLane = {digest, embed, embedPerson, embedNote, inquiry};
+}
+
+/// The after-call queue runs in lanes, side by side. Each lane runs its own
+/// jobs one at a time; the lanes never wait for each other.
+enum JobLane {
+  /// The recording search, speech-to-text and file cleanup.
+  audio,
+
+  /// The digest, the inquiry brief and embeddings ([JobKind.modelLane]).
+  model;
+
+  static JobLane of(String kind) => JobKind.modelLane.contains(kind) ? model : audio;
+
+  /// The kinds a drain of this lane leaves to the other lanes.
+  Set<String> get otherKinds => this == model ? const {} : JobKind.modelLane;
+
+  /// True when [kind] runs in this lane.
+  bool runs(String kind) => of(kind) == this;
 }
 
 /// The payload and token returned by the same atomic claim. A previous
@@ -43,9 +66,16 @@ class JobQueue {
   final MemoryDatabase _m;
   final Clock _clock;
 
-  /// Retries after the 1st, 2nd and 3rd failure. After the 4th failure a remote job
-  /// waits for a Connectivity change ([unparkAll]).
-  static const retryDelays = [Duration(seconds: 30), Duration(minutes: 2), Duration(minutes: 10)];
+  /// Retries after the 1st to 4th failure; later failures wait the last
+  /// delay. The first tries come fast: most failures are a slow or busy
+  /// server, not a dead network. A remote job that keeps failing while
+  /// offline waits for a Connectivity change instead ([unparkAll]).
+  static const retryDelays = [
+    Duration(seconds: 10),
+    Duration(seconds: 30),
+    Duration(minutes: 2),
+    Duration(minutes: 10),
+  ];
 
   /// `next_run_at` of a job waiting for a Connectivity change. The time it
   /// was parked goes in its payload as `parked_at`.
@@ -73,24 +103,27 @@ class JobQueue {
     return rows.isEmpty ? null : JobRow.fromRow(rows.first);
   }
 
-  /// Queued jobs due now, oldest first.
-  List<JobRow> due({Set<String>? skipKinds}) {
+  /// Queued jobs due now, oldest first. With [lane], only that lane's jobs.
+  List<JobRow> due({Set<String>? skipKinds, JobLane? lane}) {
     final rows = _m.db.select(
         "SELECT * FROM job WHERE state = 'queued' AND next_run_at <= ? ORDER BY next_run_at, id", [_clock.nowMs()]);
     return [
       for (final r in rows)
-        if (skipKinds == null || !skipKinds.contains(r['kind'])) JobRow.fromRow(r)
+        if ((skipKinds == null || !skipKinds.contains(r['kind'])) && (lane == null || lane.runs(r['kind'] as String)))
+          JobRow.fromRow(r)
     ];
   }
 
   /// The earliest `next_run_at` of a queued, unparked job (for scheduling a
   /// wake-up). Pass the kinds the drain skips (remote ones while offline):
   /// a job it never claims stays due and would wake it on every tick (Jobs M4).
-  int? nextRunAt({Set<String>? skipKinds}) {
-    final skip = skipKinds?.toList() ?? const <String>[];
+  int? nextRunAt({Set<String>? skipKinds, JobLane? lane}) {
+    final skip = {...?skipKinds, ...?lane?.otherKinds}.toList();
+    final only = lane == JobLane.model ? JobKind.modelLane.toList() : const <String>[];
+    final inLane = only.isEmpty ? '' : ' AND kind IN (${List.filled(only.length, '?').join(', ')})';
     final notIn = skip.isEmpty ? '' : ' AND kind NOT IN (${List.filled(skip.length, '?').join(', ')})';
-    final v = _m.db.select("SELECT min(next_run_at) AS t FROM job WHERE state = 'queued' AND next_run_at < ?$notIn",
-        [parkedAt, ...skip]).first['t'];
+    final v = _m.db.select("SELECT min(next_run_at) AS t FROM job WHERE state = 'queued' AND next_run_at < ?$notIn$inLane",
+        [parkedAt, ...skip, ...only]).first['t'];
     return v as int?;
   }
 
@@ -136,9 +169,11 @@ class JobQueue {
 
   /// Local jobs (file cleanup, the recording search) keep retrying at the
   /// longest delay, even offline: no Connectivity change would wake them.
-  /// After [maxAttempts] failures the job fails for good ([isLastAttempt]);
-  /// the caller marks its Call.
-  bool fail(JobClaim job, String error, {Map<String, Object?>? payload}) {
+  /// A remote job does too with [keepTrying] (the phone is online, so the
+  /// failure was the server's and no Connectivity change will come); without
+  /// it, it waits for one. After [maxAttempts] failures the job fails for good
+  /// ([isLastAttempt]); the caller marks its Call.
+  bool fail(JobClaim job, String error, {Map<String, Object?>? payload, bool keepTrying = false}) {
     final p = payload == null ? null : jsonEncode(payload);
     if (isLastAttempt(job)) {
       return _update(job,
@@ -147,7 +182,7 @@ class JobQueue {
     }
     final delay = job.attempts < retryDelays.length
         ? retryDelays[job.attempts]
-        : !JobKind.remote.contains(job.kind) ? retryDelays.last : null;
+        : keepTrying || !JobKind.remote.contains(job.kind) ? retryDelays.last : null;
     if (delay == null) {
       return _update(job,
           "state = 'queued', $_release, attempts = attempts + 1, next_run_at = ?, last_error = ?, "
@@ -207,6 +242,26 @@ class JobQueue {
       );
       return _m.db.updatedRows;
     });
+  }
+
+  /// "Try again now": every queued job of a Call, waiting or parked, is due
+  /// now. Returns how many.
+  int runNow(int callId) {
+    const where = "call_id = ? AND state = 'queued' AND next_run_at > ?";
+    final now = _clock.nowMs();
+    if (_m.db.select('SELECT 1 FROM job WHERE $where LIMIT 1', [callId, now]).isEmpty) return 0;
+    _m.db.execute('UPDATE job SET next_run_at = ? WHERE $where', [now, callId, now]);
+    return _m.db.updatedRows;
+  }
+
+  /// The queued job of [callId] that failed before and waits to run again,
+  /// if any: the Call shows "Trying again" with when.
+  JobRow? retrying(int callId) {
+    final rows = _m.db.select(
+      "SELECT * FROM job WHERE call_id = ? AND state = 'queued' AND attempts > 0 ORDER BY id DESC LIMIT 1",
+      [callId],
+    );
+    return rows.isEmpty ? null : JobRow.fromRow(rows.first);
   }
 
   int cancelForCall(int callId) {

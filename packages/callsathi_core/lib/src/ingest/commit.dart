@@ -17,6 +17,7 @@ import '../memory/values.dart';
 import 'call_sides.dart';
 import 'chunker.dart';
 import 'digest.dart';
+import 'live_transcript.dart';
 import 'stt.dart';
 
 /// Below this, speakers are stored as unknown and Promises need review.
@@ -41,6 +42,8 @@ class IngestCommitter {
     // New turns have new speaker ids: a "Swap speakers" on the old ones no
     // longer applies.
     db.execute('DELETE FROM meta WHERE key = ?', [userSpeakersKey(callId)]);
+    // The batch transcript replaces the live text.
+    db.execute('DELETE FROM meta WHERE key = ?', [liveTranscriptKey(callId)]);
     final named = sides?.name(turns);
     if (named != null) turns = named;
     if (turns.isNotEmpty) {

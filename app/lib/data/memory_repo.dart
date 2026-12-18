@@ -14,7 +14,16 @@ import 'dart:typed_data';
 import 'package:callsathi_core/ask.dart' show BlobScanIndex, likeSearch, passageLikeColumns, personLikeColumns;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart'
-    show DeletionResult, InquiryRow, InquiryState, MemoryStore, PersonLifecycle, PrivateGate, privatePersonCandidates;
+    show
+        DeletionResult,
+        InquiryRow,
+        InquiryState,
+        JobQueue,
+        MemoryStore,
+        PersonLifecycle,
+        PrivateGate,
+        privatePersonCandidates,
+        readLiveTranscript;
 
 import '../platform/audio_vault.dart';
 import 'clock.dart';
@@ -328,6 +337,12 @@ class MemoryRepo {
           cutting: r['file_path'] == null && _cutting.contains(r['id'] as int),
         ),
     ];
+    // A failed step waiting to run again (the newest), for "Trying again".
+    final waiting = memory.db.select(
+      "SELECT attempts, next_run_at FROM job WHERE call_id = ? AND state = 'queued' AND attempts > 0 "
+      'ORDER BY id DESC LIMIT 1',
+      [id],
+    );
     return CallDetail(
       call: c,
       turns: turns,
@@ -335,6 +350,17 @@ class MemoryRepo {
       promises: promises(callId: id, includeClosed: true),
       events: events,
       proofClips: clips,
+      // Only until the batch transcript is in.
+      liveLines: turns.isNotEmpty
+          ? const []
+          : [for (final l in readLiveTranscript(memory, id)) LiveTextLine(startMs: l.startMs, text: l.text)],
+      retry: waiting.isEmpty
+          ? null
+          : RetryInfo(
+              tries: waiting.first['attempts'] as int,
+              nextRunAt: waiting.first['next_run_at'] as int,
+              parked: (waiting.first['next_run_at'] as int) >= JobQueue.parkedAt,
+            ),
     );
   }
 

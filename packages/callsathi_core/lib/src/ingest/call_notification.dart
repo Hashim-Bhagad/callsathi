@@ -10,6 +10,10 @@ enum CallNotificationKind {
   /// "Scam signs on a call". A safety alert: it stays visible on the lock
   /// screen, so its text holds no name, number, amount or words from the call.
   scamWarning,
+
+  /// "A call summary didn't finish": processing stopped for good after its
+  /// retries. Fixed text with no name or words from the call.
+  failed,
 }
 
 /// A recap posted this long after its call ended is part of a backlog
@@ -32,6 +36,18 @@ final class CallNotificationSpec extends NotificationSpec {
         id: callId * 10 + 2,
         title: replay ? 'REPLAY · Scam signs on a call' : 'Scam signs on a call',
         body: scamAfterCallWarning,
+        deepLink: '/calls/$callId',
+      );
+
+  /// The after-call steps gave up on a Call: the User can try again from
+  /// the Call. Fixed text only, so it is safe on a lock screen.
+  CallNotificationSpec.failed({required int callId})
+    : kind = CallNotificationKind.failed,
+      late = false,
+      super(
+        id: callId * 10 + 3,
+        title: "A call summary didn't finish",
+        body: 'Open the call and tap Try again.',
         deepLink: '/calls/$callId',
       );
 

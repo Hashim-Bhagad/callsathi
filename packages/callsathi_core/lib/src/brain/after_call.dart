@@ -114,7 +114,7 @@ extension _AfterCall on CallBrain {
     var committed=false;
     try {
       committed=live.store.finish(live.ref,record,talk,path,sides:live.sides,ambiguous:ambiguous,
-          audioDeclined:live.audioDeclined);
+          audioDeclined:live.audioDeclined,liveLines:live.streamed ? live.liveLines : const []);
       if(committed && !_disposed) {
         if(path!=null) _queuedCaptures.add(path);
         _ended.add(result);

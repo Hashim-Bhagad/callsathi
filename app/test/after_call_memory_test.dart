@@ -7,7 +7,7 @@ import 'package:callsathi/features/promises/promise_tile.dart' show PromiseTile;
 import 'package:callsathi/platform/platform_api.dart';
 import 'package:callsathi/router/router.dart';
 import 'package:callsathi_core/ask.dart' show ConfirmCheck;
-import 'package:callsathi_core/memory.dart' show SkipPickResult;
+import 'package:callsathi_core/memory.dart' show LiveLine, SkipPickResult, writeLiveTranscript;
 import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -77,6 +77,62 @@ void main() {
     await _openCall(tester, c, empty);
     expect(find.byKey(const Key('tryAgain')), findsNothing);
     expect(find.text("Processing didn't finish, and there is no audio left to try again."), findsOneWidget);
+  });
+
+  testWidgets('a call whose summary is retrying says so, offers Try again now, and shows its live text', (tester) async {
+    final tried = <int>[];
+    await pumpApp(
+      tester,
+      overrides: [
+        recordingPickHooksProvider.overrideWithValue(
+          RecordingPickHooks(
+            tryAgain: (id) async {
+              tried.add(id);
+              return true;
+            },
+          ),
+        ),
+      ],
+    );
+    final c = _container(tester);
+    final memory = c.read(memoryRepoProvider).memory;
+    final id = _callId(c, SampleKeys.rameshPending);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    memory.db.execute("UPDATE call SET ingest_state = 'digesting' WHERE id = ?", [id]);
+    memory.db.execute(
+      "INSERT INTO job(kind, call_id, state, attempts, next_run_at, payload_json, created_at) "
+      "VALUES ('digest', ?, 'queued', 1, ?, '{}', ?)",
+      [id, now + 60000, now],
+    );
+    writeLiveTranscript(memory, id, const [
+      LiveLine(startMs: 2000, endMs: 5000, text: 'Ramesh bol raha hoon'),
+      LiveLine(startMs: 65000, endMs: 68000, text: 'kal tak bhej dunga'),
+    ]);
+    await _openCall(tester, c, id);
+
+    expect(find.text('Trying again'), findsOneWidget);
+    expect(find.textContaining('tries again on its own'), findsOneWidget);
+    expect(find.byKey(const Key('liveText')), findsOneWidget);
+    expect(find.text('Live text. A cleaner version is on its way.'), findsOneWidget);
+    expect(find.text('kal tak bhej dunga'), findsOneWidget);
+    expect(find.text('01:05'), findsOneWidget);
+    expectNoFakeWord(tester);
+
+    await tester.ensureVisible(find.byKey(const Key('tryNow')));
+    await tester.tap(find.byKey(const Key('tryNow')));
+    await tester.pumpAndSettle();
+    expect(tried, [id]);
+
+    // Once the batch transcript is in, the live text goes.
+    memory.db.execute(
+      "INSERT INTO turn(call_id, idx, speaker_id, speaker, t_start_ms, t_end_ms, text_original) VALUES (?, 0, '0', 'user', 0, 3000, 'Namaste')",
+      [id],
+    );
+    memory.db.execute("UPDATE job SET state = 'done' WHERE call_id = ?", [id]);
+    await _openCall(tester, c, id);
+    expect(find.byKey(const Key('liveText')), findsNothing);
+    expect(find.text('Trying again'), findsNothing);
+    expect(find.text('Summarizing'), findsOneWidget);
   });
 
   testWidgets('a call waiting for a pick offers No recording, which skips the pick through the core', (tester) async {
