@@ -217,6 +217,9 @@ void main() {
     await pumpApp(tester, overrides: [askBackendProvider.overrideWithValue(backend)]);
     backend.hit = _sampleHit(_container(tester));
     await _ask(tester, 'Ramesh kab deliver karega?');
+    // Source cards show English first; the words as said are one tap away.
+    await tester.tap(find.text('Show original'));
+    await tester.pumpAndSettle();
     expect(find.text('"Friday tak"'), findsOneWidget);
     final retry = find.widgetWithText(OutlinedButton, 'Retry');
     expect(retry, findsOneWidget);
