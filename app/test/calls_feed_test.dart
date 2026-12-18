@@ -175,21 +175,20 @@ void main() {
     expect(find.widgetWithText(OutlinedButton, 'Confirm'), findsNothing);
     expect(api.running, isTrue, reason: 'protection restarts while the app is visible');
 
-    // Transcript: original by default, English on toggle.
-    await tester.scrollUntilVisible(
-      find.text('20 boxes ka total 12,000 rupaye padega, loading free.'),
-      200,
-      scrollable: scroll,
-    );
-    // The same line is quoted above the transcript too: bring the toggle itself into view.
-    await tester.ensureVisible(find.text('English'));
+    // Transcript: English by default (a Sample call shows its own English
+    // rewrite and is never sent), the words as said on Original.
+    await tester.scrollUntilVisible(find.textContaining('English rewrite'), 200, scrollable: scroll);
     await tester.pumpAndSettle();
+    expect(find.text('20 boxes ka total 12,000 rupaye padega, loading free.'), findsNothing);
+    await tester.ensureVisible(find.text('Original'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Original'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('English rewrite'), findsNothing);
+    expect(find.text('20 boxes ka total 12,000 rupaye padega, loading free.'), findsWidgets);
     await tester.tap(find.text('English'));
     await tester.pumpAndSettle();
     expect(find.textContaining('English rewrite'), findsOneWidget);
-    expect(find.text('20 boxes ka total 12,000 rupaye padega, loading free.'), findsNothing);
-    await tester.tap(find.text('Original'));
-    await tester.pumpAndSettle();
 
     // Swap speakers from the menu: the advance becomes owed to the User.
     await tester.tap(find.byTooltip('More'));

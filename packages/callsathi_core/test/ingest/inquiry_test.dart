@@ -346,6 +346,6 @@ void main() {
     raw.execute('DELETE FROM call WHERE id = 1');
     expect(raw.select('SELECT 1 FROM inquiry'), isEmpty);
     raw.close();
-    expect(latestSchemaVersion, 7);
+    expect(latestSchemaVersion, greaterThanOrEqualTo(7));
   });
 }

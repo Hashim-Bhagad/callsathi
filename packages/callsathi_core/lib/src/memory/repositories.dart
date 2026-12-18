@@ -17,6 +17,7 @@ import 'models.dart';
 import 'people.dart';
 import 'private_gate.dart';
 import 'tasks.dart';
+import 'turn_english.dart';
 import 'tx.dart';
 import 'values.dart';
 
@@ -40,6 +41,7 @@ class MemoryStore {
   late final TrustEventRepository trustEvents = TrustEventRepository._(this);
   late final ProofClipRepository proofClips = ProofClipRepository._(this);
   late final InquiryRepository inquiries = InquiryRepository(m, clock);
+  late final TurnEnglishRepository turnsEn = TurnEnglishRepository(m, clock);
 
   T tx<T>(T Function() body) => inTx(m, body);
 }

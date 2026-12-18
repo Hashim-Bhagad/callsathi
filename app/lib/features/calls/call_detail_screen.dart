@@ -2,13 +2,14 @@ import 'dart:async';
 
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart'
-    show InquiryBrief, SkipPickResult, scamAfterCallWarning, speakerConfidenceThreshold;
+    show EnglishStatus, InquiryBrief, SkipPickResult, scamAfterCallWarning, speakerConfidenceThreshold;
 import 'package:callsathi_core/trust.dart' show ScamCategory;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/core_services.dart' show ensureEnglishProvider;
 import '../../data/memory_repo.dart' show MemoryRepo;
 import '../../data/models.dart';
 import '../../data/providers.dart';
@@ -45,7 +46,10 @@ class CallDetailScreen extends ConsumerStatefulWidget {
 enum _TranscriptView { original, english }
 
 class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
-  _TranscriptView _view = _TranscriptView.original;
+  /// The English transcript run for this Call: null until it is asked for,
+  /// then how it ended. "Try again" sets it back to null.
+  EnglishStatus? _english;
+  bool _translating = false;
   final _player = CallAudioController();
   final _focusKey = GlobalKey();
   final _scroll = ScrollController();
@@ -148,6 +152,23 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
     _snack('Speakers swapped. Promises follow the new labels.', undo: () => actions.run((r) => r.swapSpeakers(c.id)));
   }
 
+  /// Makes the English lines once, the first time this Call is read in
+  /// English. The original lines show meanwhile.
+  Future<void> _translate(int callId) async {
+    EnglishStatus status;
+    try {
+      status = await ref.read(ensureEnglishProvider)(callId);
+    } on Object {
+      status = EnglishStatus.failed;
+    }
+    if (!mounted) return;
+    ref.invalidate(turnEnglishProvider(callId));
+    setState(() {
+      _translating = false;
+      _english = status;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final detail = ref.watch(callDetailProvider(widget.callId));
@@ -177,6 +198,18 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
     final trust = _TrustSection(detail: detail);
     // Never on a likely scam: a scammer asking for a quote is not a lead.
     final inquiry = scam ? null : ref.watch(callInquiryProvider(c.id));
+    final inEnglish = ref.watch(transcriptEnglishProvider);
+    // A Sample Call shows its own English (the Passage rewrites) and is
+    // never sent; a real Call gets one English line per turn, made once.
+    final english = c.isSample ? const <int, String>{} : ref.watch(turnEnglishProvider(c.id));
+    if (inEnglish &&
+        !c.isSample &&
+        !_translating &&
+        _english == null &&
+        detail.turns.any((turn) => !english.containsKey(turn.idx))) {
+      _translating = true;
+      Future.microtask(() => _translate(c.id));
+    }
     const gap = SizedBox(height: 12);
 
     return Scaffold(
@@ -340,8 +373,12 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
           if (detail.turns.isNotEmpty) ...[
             _Transcript(
               detail: detail,
-              view: _view,
-              onView: (v) => setState(() => _view = v),
+              view: inEnglish ? _TranscriptView.english : _TranscriptView.original,
+              onView: (v) => ref.read(transcriptEnglishProvider.notifier).set(v == _TranscriptView.english),
+              english: english,
+              translating: _translating,
+              englishFailed: _english == EnglishStatus.failed || _english == EnglishStatus.offline,
+              onRetryEnglish: () => setState(() => _english = null),
               focusMs: widget.seekToMs,
               focusKey: _focusKey,
               onTapTurn: c.hasAudio ? (turn) => _player.seekTo(turn.tStartMs + 1000) : null,
@@ -1246,6 +1283,10 @@ class _Transcript extends StatelessWidget {
     required this.detail,
     required this.view,
     required this.onView,
+    required this.english,
+    required this.translating,
+    required this.englishFailed,
+    required this.onRetryEnglish,
     required this.focusMs,
     required this.focusKey,
     required this.onTapTurn,
@@ -1255,6 +1296,16 @@ class _Transcript extends StatelessWidget {
   final CallDetail detail;
   final _TranscriptView view;
   final ValueChanged<_TranscriptView> onView;
+
+  /// The English line of each turn, by idx (empty for a Sample Call).
+  final Map<int, String> english;
+
+  /// The English lines are being made: the original shows meanwhile.
+  final bool translating;
+
+  /// They could not be made (offline, or the AI failed).
+  final bool englishFailed;
+  final VoidCallback onRetryEnglish;
   final int? focusMs;
   final GlobalKey focusKey;
   final ValueChanged<TurnRow>? onTapTurn;
@@ -1268,7 +1319,10 @@ class _Transcript extends StatelessWidget {
     // Below 0.7 the speakers are stored as unknown (SPEC, FINAL_PLAN 4.1).
     final lowConfidence = (detail.call.speakerConfidence ?? 1) < speakerConfidenceThreshold;
     final focus = focusTurn(detail.turns, focusMs);
-    final hasEnglish = detail.passages.any((p) => p.rewriteEn != null);
+    final inEnglish = view == _TranscriptView.english;
+    // A Sample Call's own English: its Passage rewrites. It is never sent.
+    final sampleEnglish = inEnglish && detail.call.isSample && detail.passages.any((p) => p.rewriteEn != null);
+    bool holdsFocus(PassageRow p) => focus != null && focus.idx >= p.turnFrom && focus.idx <= p.turnTo;
 
     return SectionCard(
       child: Column(
@@ -1286,9 +1340,9 @@ class _Transcript extends StatelessWidget {
                 const Eyebrow('Transcript'),
                 SegmentedButton<_TranscriptView>(
                   showSelectedIcon: false,
-                  segments: [
-                    const ButtonSegment(value: _TranscriptView.original, label: Text('Original')),
-                    ButtonSegment(value: _TranscriptView.english, label: const Text('English'), enabled: hasEnglish),
+                  segments: const [
+                    ButtonSegment(value: _TranscriptView.english, label: Text('English')),
+                    ButtonSegment(value: _TranscriptView.original, label: Text('Original')),
                   ],
                   selected: {view},
                   onSelectionChanged: (s) => onView(s.first),
@@ -1305,7 +1359,11 @@ class _Transcript extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 12),
-          if (view == _TranscriptView.original) ...[
+          if (!sampleEnglish) ...[
+            if (inEnglish) ...[
+              Text('English, for reading. Quotes always come from the original.', style: t.bodySmall),
+              const SizedBox(height: 6),
+            ],
             Row(
               children: [
                 const Icon(Icons.touch_app_outlined, size: 14, color: Palette.grey500),
@@ -1321,24 +1379,49 @@ class _Transcript extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 8),
+            if (inEnglish && translating) ...[
+              Row(
+                children: [
+                  const Icon(Icons.translate, size: 14, color: Palette.grey500),
+                  const SizedBox(width: 6),
+                  Expanded(child: Text('Translating. The original shows until then.', style: t.bodySmall)),
+                ],
+              ),
+              const SizedBox(height: 8),
+            ] else if (inEnglish && englishFailed) ...[
+              InfoBanner(
+                icon: Icons.cloud_off_outlined,
+                text: 'English not available right now.',
+                action: TextButton(onPressed: onRetryEnglish, child: const Text('Try again')),
+              ),
+              const SizedBox(height: 8),
+            ],
             for (final turn in detail.turns)
               _TurnLine(
                 key: identical(turn, focus) ? focusKey : null,
                 speaker: speakerLabel(turn, detail.call.person, detail.turns),
                 isUser: turn.speaker == 'user',
                 time: formatOffset(turn.tStartMs),
-                text: turn.text,
+                text: inEnglish ? english[turn.idx] ?? turn.text : turn.text,
                 focused: identical(turn, focus),
                 onTap: onTapTurn == null ? null : () => onTapTurn!(turn),
                 onLongPress: () => onLongPressTurn(turn),
               ),
           ] else ...[
-            Text('English rewrite, for reading. Quotes always come from the original.', style: t.bodySmall),
+            Text('English rewrite of this sample, for reading. Quotes always come from the original.', style: t.bodySmall),
             const SizedBox(height: 10),
             for (final p in detail.passages)
               if (p.rewriteEn != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
+                // The Passage holding a cited turn is the one scrolled to and marked.
+                Container(
+                  key: holdsFocus(p) ? focusKey : null,
+                  margin: const EdgeInsets.only(bottom: 10),
+                  decoration: holdsFocus(p)
+                      ? const BoxDecoration(
+                          border: Border(left: BorderSide(color: Palette.amber500, width: 2)),
+                        )
+                      : null,
+                  padding: const EdgeInsets.only(left: 6),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
