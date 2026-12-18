@@ -346,7 +346,7 @@ class IngestCommitter {
     final stored = store.promises.forCall(c.id);
     final settled = stored.where(_settled).toList();
     final settledKeys = {for (final p in settled) p.extractionKey};
-    final said = _saidOnce(out.promises, c.startedAt);
+    final said = promisesSaidOnce(out.promises, c.startedAt);
 
     // One row per extraction key; two commitments in one turn by one side merge.
     final merged = <String, DigestPromise>{};
@@ -505,27 +505,6 @@ String callTitle(PersonRow person, CallRow call) {
   return 'Call with $name ($tags), ${formatLongDate(call.startedAt)}, $dir';
 }
 
-/// [promises] with one said again in the same call kept once: the same side,
-/// words, amount and due time. Anything that differs stays a second Promise,
-/// and so do two times on one day that were not understood ("kal subah",
-/// "kal shaam").
-Iterable<DigestPromise> _saidOnce(Iterable<DigestPromise> promises, int callStartMs) {
-  final once = <(OwedBy, String, int?, int?, String?), DigestPromise>{};
-  for (final p in promises) {
-    final phrase = p.duePhrase;
-    final key = (
-      p.owedBy,
-      _normWhat(p.what),
-      p.amountPaise,
-      resolveDueAtMs(phrase, p.dueDate, callStartMs),
-      phrase == null || dueTimeOfDayMinutes(phrase) != null ? null : _normWhat(phrase),
-    );
-    final first = once[key];
-    if (first == null || p.confidence > first.confidence) once[key] = p;
-  }
-  return once.values;
-}
-
 /// Whether the User already decided on this Promise: confirmed, done or
 /// cancelled.
 bool _settled(PromiseRow p) => p.userConfirmed || p.status != 'open';
@@ -548,5 +527,4 @@ bool _samePromise(PromiseRow q, DigestPromise p) {
   return a.intersection(b).length * 2 >= a.union(b).length;
 }
 
-/// A Promise's words with case, spaces and end punctuation set aside.
-String _normWhat(String s) => s.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').replaceAll(RegExp(r'[\s.!?,।]+$'), '').trim();
+String _normWhat(String s) => normPromiseWhat(s);

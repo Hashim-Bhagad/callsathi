@@ -159,9 +159,12 @@ class JobQueue {
   bool complete(JobClaim job) => _update(job,
       "state = 'done', last_error = NULL, $_release, payload_json = CASE WHEN kind = 'cleanup' THEN NULL ELSE payload_json END", []);
 
-  /// Runs the job again at [runAtMs] without counting a failure (e.g. polling).
+  /// Runs the job again at [runAtMs] without counting a failure (e.g.
+  /// polling). The step worked this time, so it no longer waits after a
+  /// failure: no "Trying again", and "Try again now" leaves its poll time
+  /// alone ([retrying], [runNow]).
   bool reschedule(JobClaim job, int runAtMs, {Map<String, Object?>? payload}) => _update(job,
-      "state = 'queued', $_release, next_run_at = ?, payload_json = COALESCE(?, payload_json)",
+      "state = 'queued', $_release, next_run_at = ?, last_error = NULL, payload_json = COALESCE(?, payload_json)",
       [runAtMs, payload == null ? null : jsonEncode(payload)]);
 
   bool updatePayload(JobClaim job, Map<String, Object?> payload) =>
@@ -244,21 +247,24 @@ class JobQueue {
     });
   }
 
-  /// "Try again now": every queued job of a Call, waiting or parked, is due
-  /// now. Returns how many.
+  /// "Try again now": every queued job of a Call that waits or is parked
+  /// after a failure is due now. A job that is only polling (a recording
+  /// still growing, speech-to-text still working) keeps its time, so the
+  /// size check still compares two reads some time apart. Returns how many.
   int runNow(int callId) {
-    const where = "call_id = ? AND state = 'queued' AND next_run_at > ?";
+    const where = "call_id = ? AND state = 'queued' AND next_run_at > ? AND last_error IS NOT NULL";
     final now = _clock.nowMs();
     if (_m.db.select('SELECT 1 FROM job WHERE $where LIMIT 1', [callId, now]).isEmpty) return 0;
     _m.db.execute('UPDATE job SET next_run_at = ? WHERE $where', [now, callId, now]);
     return _m.db.updatedRows;
   }
 
-  /// The queued job of [callId] that failed before and waits to run again,
-  /// if any: the Call shows "Trying again" with when.
+  /// The queued job of [callId] that failed on its last run and waits to run
+  /// again, if any: the Call shows "Trying again" with when. A job that
+  /// failed once and then polled fine is not retrying.
   JobRow? retrying(int callId) {
     final rows = _m.db.select(
-      "SELECT * FROM job WHERE call_id = ? AND state = 'queued' AND attempts > 0 ORDER BY id DESC LIMIT 1",
+      "SELECT * FROM job WHERE call_id = ? AND state = 'queued' AND last_error IS NOT NULL ORDER BY id DESC LIMIT 1",
       [callId],
     );
     return rows.isEmpty ? null : JobRow.fromRow(rows.first);

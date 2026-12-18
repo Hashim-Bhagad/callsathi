@@ -38,6 +38,7 @@ class DigestInput {
     this.personRole,
     this.isSavedContact = false,
     this.userSpeakerId,
+    this.callSpeakerIds,
   });
   final int callStartMs;
   final CallDirection direction;
@@ -53,8 +54,19 @@ class DigestInput {
   /// of the call or set with "Swap speakers", so the model need not guess.
   final String? userSpeakerId;
 
+  /// The speaker ids of the whole Call when this is one part of it, so a
+  /// part where only one side talks may still name either side (and the
+  /// known User id) as the User.
+  final List<String>? callSpeakerIds;
+
+  /// This Call's speaker ids, plus the known User id: the ids the schema
+  /// offers and validation accepts.
   List<String> get speakerIds {
-    final ids = <String>{for (final t in turns) if (t.speakerId != null) t.speakerId!}.toList()..sort();
+    final ids = <String>{
+      ...?callSpeakerIds,
+      for (final t in turns) if (t.speakerId != null) t.speakerId!,
+      ?userSpeakerId,
+    }.toList()..sort();
     return ids;
   }
 }
@@ -112,6 +124,41 @@ class DigestPromise {
         dueDate: dueDate,
         duePhrase: duePhrase,
       );
+
+  DigestPromise withConfidence(double value) => DigestPromise(
+        owedBy: owedBy,
+        what: what,
+        turnIdx: turnIdx,
+        confidence: value,
+        amountPaise: amountPaise,
+        dueDate: dueDate,
+        duePhrase: duePhrase,
+      );
+}
+
+/// A Promise's words with case, spaces and end punctuation set aside.
+String normPromiseWhat(String s) =>
+    s.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').replaceAll(RegExp(r'[\s.!?,।]+$'), '').trim();
+
+/// [promises] with one said again in the same call kept once: the same side,
+/// words, amount and due time; the surest copy stays. Anything that differs
+/// stays a second Promise, and so do two times on one day that were not
+/// understood ("kal subah", "kal shaam").
+Iterable<DigestPromise> promisesSaidOnce(Iterable<DigestPromise> promises, int callStartMs) {
+  final once = <(OwedBy, String, int?, int?, String?), DigestPromise>{};
+  for (final p in promises) {
+    final phrase = p.duePhrase;
+    final key = (
+      p.owedBy,
+      normPromiseWhat(p.what),
+      p.amountPaise,
+      resolveDueAtMs(phrase, p.dueDate, callStartMs),
+      phrase == null || dueTimeOfDayMinutes(phrase) != null ? null : normPromiseWhat(phrase),
+    );
+    final first = once[key];
+    if (first == null || p.confidence > first.confidence) once[key] = p;
+  }
+  return once.values;
 }
 
 class DigestOtherParty {
@@ -753,8 +800,12 @@ DigestOutput validateDigest(String? content, DigestInput input) {
 sealed class DigestResult {}
 
 class DigestOk extends DigestResult {
-  DigestOk(this.output);
+  DigestOk(this.output, {this.models = const {}});
   final DigestOutput output;
+
+  /// The models whose answers made [output]: more than one when a part was
+  /// tried again on the other model, or the merge ran on another.
+  final Set<String> models;
 }
 
 /// Both attempts failed validation: store transcripts only, "Needs reprocessing".
@@ -820,9 +871,11 @@ class DigestRunner {
 
   /// The plan for a try after [timeouts] earlier timeouts of the same digest.
   DigestPlan planFor(int timeouts) {
+    // The raw count picks the model, so tries keep alternating after the
+    // parts stop getting smaller.
     final shrink = timeouts.clamp(0, 4);
     return DigestPlan(
-      model: shrink.isOdd ? (fallbackModel ?? model) : model,
+      model: timeouts.isOdd ? (fallbackModel ?? model) : model,
       partChars: math.max(minPartChars, partChars >> shrink),
       partMs: math.max(minPartMs, partMs >> shrink),
     );
@@ -872,6 +925,7 @@ class DigestRunner {
       personRole: input.personRole,
       isSavedContact: input.isSavedContact,
       userSpeakerId: input.userSpeakerId,
+      callSpeakerIds: input.speakerIds,
     );
   }
 
@@ -884,6 +938,7 @@ class DigestRunner {
     final chunks = split(input, plan);
     if (chunks.length <= 1) {
       final r = await _ask(input, plan.model, beforeRequest: beforeRequest, label: 'whole');
+      // [DigestOk.models] is set by [_ask].
       log.log(_tag, LogLevel.info, 'digest ${r is DigestOk ? 'done' : 'rejected'}: one request, '
           '${_chars(input.turns)} chars, ${_secs(watch)} s');
       return r;
@@ -895,13 +950,14 @@ class DigestRunner {
 
     // One part, and once more in halves on the other model if it times out
     // or its answer fails the checks twice.
-    Future<List<(DigestInput, DigestOutput)>> part(DigestInput p, String label, String useModel, {bool again = false}) async {
+    Future<List<(DigestInput, DigestOutput, Set<String>)>> part(DigestInput p, String label, String useModel,
+        {bool again = false}) async {
       await slots.take();
       Object? failure;
       try {
         if (stopped) throw _Stopped();
         final r = await _ask(p, useModel, beforeRequest: beforeRequest, label: label, part: _info(p, label, total));
-        if (r is DigestOk) return [(p, r.output)];
+        if (r is DigestOk) return [(p, r.output, r.models)];
         failure = DigestInvalid((r as DigestRejected).errors);
       } on ApiTimeout catch (e) {
         failure = e;
@@ -924,7 +980,7 @@ class DigestRunner {
       return [...halves[0], ...halves[1]];
     }
 
-    final List<List<(DigestInput, DigestOutput)>> done;
+    final List<List<(DigestInput, DigestOutput, Set<String>)>> done;
     try {
       done = await Future.wait([
         for (final (i, c) in chunks.indexed) part(partOf(input, c), '${i + 1}', plan.model),
@@ -939,9 +995,10 @@ class DigestRunner {
       rethrow;
     }
     final outs = [for (final d in done) ...d];
-    final merged = await _merge(input, outs, beforeRequest: beforeRequest);
+    final models = {for (final o in outs) ...o.$3};
+    final merged = await _merge(input, [for (final o in outs) (o.$1, o.$2)], beforeRequest: beforeRequest, models: models);
     log.log(_tag, LogLevel.info, 'digest done: ${outs.length} parts, ${_chars(input.turns)} chars, ${_secs(watch)} s');
-    return DigestOk(merged);
+    return DigestOk(merged, models: models);
   }
 
   DigestPart _info(DigestInput p, String label, int total) => DigestPart(
@@ -990,7 +1047,7 @@ class DigestRunner {
         final out = validateDigest(res.content, input);
         log.log(_tag, LogLevel.info, 'digest part $label: ok in ${_secs(watch)} s ($chars chars, '
             '${FireworksModels.short(useModel)})');
-        return DigestOk(out);
+        return DigestOk(out, models: {useModel});
       } on DigestInvalid catch (e) {
         lastErrors = e.errors;
         log.log(_tag, LogLevel.info, 'digest part $label: ${e.errors.length} problems after ${_secs(watch)} s');
@@ -1012,30 +1069,41 @@ class DigestRunner {
   /// The parts as one digest of the whole Call. Passages, entities and scam
   /// signals add up. The User's speaker id is the one the parts agree on, or
   /// unknown when two parts name different ids with some confidence (a
-  /// wrong side tells the wrong person they owe money). A Promise said
-  /// again in a later part is kept once. The three summary lines and the
-  /// recap come from one small request over the parts' own; if it fails,
-  /// from the parts directly.
+  /// wrong side tells the wrong person they owe money). A part that did not
+  /// know the sides only guessed who owes its Promises, so they stay
+  /// Possible Promises for the User to check. A Promise said again in a
+  /// later part is kept once, by the same rule as the commit
+  /// ([promisesSaidOnce]). The three summary lines come from one small
+  /// request over the parts' own, and so does the recap; if that request
+  /// fails, the summary is joined from the parts and there is no recap (a
+  /// joined recap can keep an early price and drop the final agreement).
+  /// [models] gets the merge request's model when its answer is used.
   Future<DigestOutput> _merge(
     DigestInput input,
     List<(DigestInput, DigestOutput)> parts, {
     void Function()? beforeRequest,
+    Set<String>? models,
   }) async {
     final outs = [for (final p in parts) p.$2];
     final (speaker, confidence) = mergeSpeaker(input, outs);
     final twoSpeakers = input.speakerIds.length == 2;
-    final promises = <DigestPromise>[];
+    final all = <DigestPromise>[];
     for (final out in outs) {
       // A part that took the other id for the User has every side swapped.
       final flip = twoSpeakers &&
           speaker != 'unknown' &&
           out.userSpeakerId != 'unknown' &&
           out.userSpeakerId != speaker;
+      // A part that did not know the sides guessed owed_by: the merged
+      // speaker must not make that guess look sure.
+      final guessed = speaker != 'unknown' && out.userSpeakerId == 'unknown';
       for (final p in out.promises) {
-        final q = flip ? p.withOwedBy(p.owedBy == OwedBy.user ? OwedBy.other : OwedBy.user) : p;
-        if (!promises.any((e) => _samePromise(e, q))) promises.add(q);
+        var q = flip ? p.withOwedBy(p.owedBy == OwedBy.user ? OwedBy.other : OwedBy.user) : p;
+        if (guessed && q.confidence > unsupportedPromiseConfidence) q = q.withConfidence(unsupportedPromiseConfidence);
+        all.add(q);
       }
     }
+    final promises = promisesSaidOnce(all, input.callStartMs).toList();
     final entities = [for (final o in outs) ...o.entities];
     final turnText = {for (final t in input.turns) t.idx: t.text};
     // The surest Other party that says something; else the first given.
@@ -1051,9 +1119,10 @@ class DigestRunner {
     try {
       beforeRequest?.call();
       (summary, recap) = await _mergeSummary(input, outs, speaker);
+      models?.add(model);
     } on Object catch (e) {
       if (e is! ApiError && e is! ApiTimeout && e is! DigestInvalid) rethrow;
-      log.log(_tag, LogLevel.info, 'digest merge: ${e.runtimeType}; joined the parts instead');
+      log.log(_tag, LogLevel.info, 'digest merge: ${e.runtimeType}; joined the parts instead, no recap');
     }
     if (summary.length != 3) {
       summary = [
@@ -1061,7 +1130,7 @@ class DigestRunner {
         _cap(outs.map((o) => o.summary.length > 1 ? o.summary[1] : '').where((s) => s.isNotEmpty).join(' ')),
         outs.last.summary.last,
       ];
-      recap = [for (final o in outs) ?o.recapDraft].join('\n');
+      recap = null;
     }
     final passages = [for (final o in outs) ...o.passages]..sort((a, b) => a.id.compareTo(b.id));
     return DigestOutput(
@@ -1097,13 +1166,6 @@ class DigestRunner {
     return (ranked.first.key, ranked.first.value);
   }
 
-  static String _norm(String s) => s.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ').trim();
-
-  static bool _samePromise(DigestPromise a, DigestPromise b) {
-    if (a.owedBy != b.owedBy) return false;
-    if (a.amountPaise != null && a.amountPaise == b.amountPaise && a.dueDate == b.dueDate) return true;
-    return _norm(a.what) == _norm(b.what);
-  }
 
   /// Three lines and a recap for the whole Call, from the parts' own.
   Future<(List<String>, String?)> _mergeSummary(DigestInput input, List<DigestOutput> outs, String speaker) async {

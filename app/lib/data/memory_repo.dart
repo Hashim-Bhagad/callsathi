@@ -337,9 +337,10 @@ class MemoryRepo {
           cutting: r['file_path'] == null && _cutting.contains(r['id'] as int),
         ),
     ];
-    // A failed step waiting to run again (the newest), for "Trying again".
+    // A step that failed on its last run and waits to run again (the
+    // newest), for "Trying again" ([JobQueue.retrying]).
     final waiting = memory.db.select(
-      "SELECT attempts, next_run_at FROM job WHERE call_id = ? AND state = 'queued' AND attempts > 0 "
+      "SELECT attempts, next_run_at FROM job WHERE call_id = ? AND state = 'queued' AND last_error IS NOT NULL "
       'ORDER BY id DESC LIMIT 1',
       [id],
     );

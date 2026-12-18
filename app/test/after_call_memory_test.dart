@@ -1,6 +1,7 @@
 // After-call and Memory: "Try again" on a failed call, Promises that need a
 // check, editing an Ask message draft, sharing a Proof clip, voice scores.
 import 'package:callsathi/data/ask_backend.dart';
+import 'package:callsathi/data/core_services.dart' show recordingPickHooks;
 import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/data/sample_data.dart' show SampleKeys;
 import 'package:callsathi/features/promises/promise_tile.dart' show PromiseTile;
@@ -79,6 +80,50 @@ void main() {
     expect(find.text("Processing didn't finish, and there is no audio left to try again."), findsOneWidget);
   });
 
+  testWidgets('with call audio off, a failed or retrying call offers no Try again, and the hook refuses one', (tester) async {
+    final tried = <int>[];
+    await pumpApp(
+      tester,
+      overrides: [
+        recordingPickHooksProvider.overrideWithValue(
+          RecordingPickHooks(
+            tryAgain: (id) async {
+              tried.add(id);
+              return true;
+            },
+          ),
+        ),
+      ],
+    );
+    final c = _container(tester);
+    expect(c.read(profileProvider).recordingOptIn, isFalse);
+    final memory = c.read(memoryRepoProvider).memory;
+    // The User's own call (not a Sample), with words saved.
+    final failed = _callId(c, SampleKeys.ramesh);
+    memory.db.execute("UPDATE call SET ingest_state = 'failed', is_sample = 0 WHERE id = ?", [failed]);
+    await _openCall(tester, c, failed);
+    expect(find.byKey(const Key('tryAgain')), findsNothing);
+    expect(find.text("Processing didn't finish. Call audio is off in Settings, so it is not tried again."), findsOneWidget);
+    expectNoFakeWord(tester);
+
+    final waiting = _callId(c, SampleKeys.rameshPending);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    memory.db.execute("UPDATE call SET ingest_state = 'digesting', is_sample = 0 WHERE id = ?", [waiting]);
+    memory.db.execute(
+      "INSERT INTO job(kind, call_id, state, attempts, next_run_at, payload_json, created_at, last_error) "
+      "VALUES ('digest', ?, 'queued', 1, ?, '{}', ?, 'ApiTimeout')",
+      [waiting, now + 60000, now],
+    );
+    await _openCall(tester, c, waiting);
+    expect(find.byKey(const Key('tryNow')), findsNothing);
+    expect(tried, isEmpty);
+
+    // The real hook checks the setting at the moment of the tap, before it
+    // touches the queue.
+    final hooks = c.read(Provider((ref) => recordingPickHooks(ref)));
+    expect(await hooks.tryAgain!(failed), isFalse);
+  });
+
   testWidgets('a call whose summary is retrying says so, offers Try again now, and shows its live text', (tester) async {
     final tried = <int>[];
     await pumpApp(
@@ -100,8 +145,8 @@ void main() {
     final now = DateTime.now().millisecondsSinceEpoch;
     memory.db.execute("UPDATE call SET ingest_state = 'digesting' WHERE id = ?", [id]);
     memory.db.execute(
-      "INSERT INTO job(kind, call_id, state, attempts, next_run_at, payload_json, created_at) "
-      "VALUES ('digest', ?, 'queued', 1, ?, '{}', ?)",
+      "INSERT INTO job(kind, call_id, state, attempts, next_run_at, payload_json, created_at, last_error) "
+      "VALUES ('digest', ?, 'queued', 1, ?, '{}', ?, 'ApiTimeout')",
       [id, now + 60000, now],
     );
     writeLiveTranscript(memory, id, const [

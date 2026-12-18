@@ -29,9 +29,28 @@ class LiveLine {
 /// Most characters kept for one Call (a 30-minute call is about 30,000).
 const int maxLiveTranscriptChars = 120000;
 
-/// Stores [lines] as [callId]'s live text. Call inside a transaction.
+/// [text] cut to at most [room] characters (never half a surrogate pair);
+/// empty when there is no room.
+String fitLiveText(String text, int room) {
+  if (room <= 0) return '';
+  if (text.length <= room) return text;
+  var end = room;
+  final last = text.codeUnitAt(end - 1);
+  if (last >= 0xD800 && last <= 0xDBFF) end--;
+  return text.substring(0, end);
+}
+
+/// Stores [lines] as [callId]'s live text, at most [maxLiveTranscriptChars]
+/// characters of it. Call inside a transaction.
 void writeLiveTranscript(MemoryDatabase m, int callId, List<LiveLine> lines) {
-  final kept = [for (final l in lines) if (l.text.trim().isNotEmpty) l];
+  final kept = <LiveLine>[];
+  var room = maxLiveTranscriptChars;
+  for (final l in lines) {
+    final text = fitLiveText(l.text.trim(), room);
+    if (text.isEmpty) continue;
+    kept.add(text.length == l.text.length ? l : LiveLine(startMs: l.startMs, endMs: l.endMs, text: text));
+    room -= text.length;
+  }
   if (kept.isEmpty) return;
   m.setMeta(liveTranscriptKey(callId), jsonEncode([for (final l in kept) l.toJson()]));
 }
