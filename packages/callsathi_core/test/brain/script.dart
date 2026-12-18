@@ -50,6 +50,8 @@ class Script {
   late CallBrain brain;
   /// Set before [init] to turn on the live-text draft summary.
   LiveDraftSummarizer? liveDraft;
+  /// Set before [init] to read what the brain logs.
+  Log brainLog=const NullLog();
   final simSockets=<FakeRealtimeTranscriber>[];
   late final sandbox=ReplaySandbox(clock:wall,llm:llm,realtimeFactory:(){
     final s=FakeRealtimeTranscriber(clock:wall);
@@ -80,7 +82,7 @@ class Script {
           return s;
         },llm:llm,sms:gateway??sms,overlay:overlay,connectivity:network,
         settings:const BrainSettings(userName:'Asha',emergencyContactE164:'+919800000001',allowSavedOptIn:true),
-        replay:sandbox,afterCall:pipeline,liveDraft:liveDraft);
+        replay:sandbox,afterCall:pipeline,liveDraft:liveDraft,log:brainLog);
     brain.trustStates.listen(states.add);
     brain.liveViews.listen(views.add);
     brain.endedCalls.listen(ended.add);
