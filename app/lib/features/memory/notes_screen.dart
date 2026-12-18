@@ -1,3 +1,4 @@
+import 'package:callsathi_core/memory.dart' show splitNoteSections;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -8,7 +9,9 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
+import '../../ui/overlay/overlay_widgets.dart' show OverlaySurface, PitchSectionInset;
 import '../../ui/trust.dart' show InfoBanner;
+import '../shell.dart' show SettingsAction;
 
 /// The Notes list: the User's own Notes, always from real Memory, and while
 /// Memory has no calls yet, the labelled sample Notes after them.
@@ -25,10 +28,14 @@ final userNotesProvider = Provider<List<NoteRow>>((ref) {
 });
 
 class NotesScreen extends ConsumerStatefulWidget {
-  const NotesScreen({super.key, this.focusSectionId});
+  const NotesScreen({super.key, this.focusSectionId, this.asTab = false});
 
   /// A Note section an Ask answer cited: its Note is scrolled to and marked.
   final int? focusSectionId;
+
+  /// Shown as the Notes tab (with Settings in the app bar, as every tab has),
+  /// not pushed over Ask.
+  final bool asTab;
 
   @override
   ConsumerState<NotesScreen> createState() => _NotesScreenState();
@@ -86,11 +93,11 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
       );
   }
 
-  Future<void> _add() async {
+  Future<void> _add({bool pitch = false}) async {
     // Read before the dialog: the screen may be gone when it closes.
     final repo = ref.read(realMemoryRepoProvider);
     final actions = ref.read(memoryActionsProvider);
-    final draft = await showNoteEditor(context);
+    final draft = await showNoteEditor(context, pitch: pitch);
     if (draft == null) return;
     repo.addNote(title: draft.title, body: draft.body, kind: draft.pitch ? 'pitch' : 'general');
     actions.refresh();
@@ -134,89 +141,285 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
         ? null
         : ref.watch(memoryRepoProvider).noteIdForSection(widget.focusSectionId!);
     bool focused(NoteRow n) => n.id == focusId && n.isSample == sample;
-    final showsSample = notes.any((n) => n.isSample);
+    final pitch = [for (final n in notes) if (n.kind == 'pitch') n];
+    final other = [for (final n in notes) if (n.kind != 'pitch') n];
+
+    Widget card(NoteRow n) {
+      final isFocus = focused(n);
+      return Padding(
+        key: isFocus ? _focusKey : ValueKey('note-${n.isSample ? 's' : 'u'}${n.id}'),
+        padding: const EdgeInsets.only(bottom: Space.md),
+        child: _NoteCard(
+          note: n,
+          focused: isFocus,
+          onEdit: () => _edit(n),
+          onDelete: () => _delete(n),
+        ),
+      );
+    }
+
+    Widget heading(String text) => Padding(
+      padding: const EdgeInsets.fromLTRB(Space.xs, Space.xxl, Space.xs, Space.md),
+      child: Semantics(header: true, child: Text(text, style: t.titleMedium)),
+    );
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Notes')),
+      appBar: AppBar(
+        title: const Text('Notes'),
+        actions: widget.asTab ? const [SettingsAction(), SizedBox(width: 4)] : null,
+      ),
       floatingActionButton: notes.isEmpty
           ? null
-          : FloatingActionButton.extended(
-              tooltip: 'New Note',
-              onPressed: _add,
-              icon: const Icon(Icons.add),
-              label: const Text('New Note'),
+          : Padding(
+              // As a tab the page runs under the glass bar, which pads the
+              // body but not the system inset the button already clears.
+              padding: EdgeInsets.only(
+                bottom: widget.asTab
+                    ? (MediaQuery.paddingOf(context).bottom - MediaQuery.viewPaddingOf(context).bottom)
+                        .clamp(0.0, double.infinity)
+                    : 0,
+              ),
+              child: FloatingActionButton.extended(
+                key: const Key('notesNew'),
+                onPressed: _add,
+                icon: const Icon(Icons.add),
+                label: const Text('New Note'),
+              ),
             ),
       body: notes.isEmpty
           ? EmptyState(
               sonar: true,
               icon: Icons.sticky_note_2_outlined,
-              title: 'No Notes yet',
-              body: 'Notes are part of Memory, so Ask can find them. A Pitch Note can show during calls.',
-              action: PrimaryAction(label: 'Write a Note', icon: Icons.add, expand: false, onPressed: _add),
+              title: 'Write your pitch',
+              body:
+                  'Put your rates, offers and answers here. With Pitch mode on, the part that fits shows on your screen during a call. Ask can find every Note.',
+              action: PrimaryAction(
+                label: 'New Pitch Note',
+                icon: Icons.add,
+                expand: false,
+                onPressed: () => _add(pitch: true),
+              ),
             )
-          : ListView.builder(
+          : ListView(
               controller: _scroll,
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
-              itemCount: notes.length + (showsSample ? 1 : 0),
-              itemBuilder: (context, i) {
-                if (showsSample && i == 0) {
-                  return const Padding(
-                    padding: EdgeInsets.only(bottom: 12),
-                    child: InfoBanner(
-                      icon: Icons.science_outlined,
-                      text: 'Notes tagged Sample are examples. Notes you write are saved in your own Memory.',
-                    ),
-                  );
-                }
-                final n = notes[i - (showsSample ? 1 : 0)];
-                final isFocus = focused(n);
-                return Padding(
-                  key: isFocus ? _focusKey : ValueKey('note-${n.isSample ? 's' : 'u'}${n.id}'),
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: SectionCard(
-                    key: isFocus ? const Key('notesFocused') : null,
-                    color: isFocus ? Palette.ink2 : null,
+              padding: const EdgeInsets.fromLTRB(Space.lg, Space.xs, Space.lg, 112),
+              children: [
+                const _PitchModeCard(),
+                if (notes.any((n) => n.isSample)) ...[
+                  const SizedBox(height: Space.md),
+                  const InfoBanner(
+                    icon: Icons.science_outlined,
+                    text: 'Notes tagged Sample are examples. Notes you write are saved in your own Memory.',
+                  ),
+                ],
+                heading('Pitch Notes'),
+                if (pitch.isEmpty)
+                  SectionCard(
+                    key: const Key('notesNoPitch'),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Eyebrow(
-                                n.kind == 'pitch' ? 'Pitch Note' : 'Note',
-                                trailing: isFocus
-                                    ? const Tag('Cited in Ask', icon: Icons.format_quote, color: Palette.amber500)
-                                    : n.isSample
-                                    ? const Tag.sample()
-                                    : Text(formatDayMonth(n.updatedAt), style: CsType.of(context).label),
-                              ),
-                            ),
-                            if (!n.isSample)
-                              PopupMenuButton<String>(
-                                key: ValueKey('noteMenu-${n.id}'),
-                                tooltip: 'Note actions',
-                                icon: const Icon(Icons.more_vert, size: 20),
-                                onSelected: (v) => v == 'edit' ? _edit(n) : _delete(n),
-                                itemBuilder: (_) => const [
-                                  PopupMenuItem(value: 'edit', child: Text('Edit')),
-                                  PopupMenuItem(value: 'delete', child: Text('Delete')),
-                                ],
-                              ),
-                          ],
+                        Text(
+                          'No Pitch Notes yet. Write your rates and offers so they can show during a call.',
+                          style: t.bodyMedium,
                         ),
-                        const SizedBox(height: 6),
-                        if (n.title != null) Text(n.title!, style: t.titleSmall),
-                        const SizedBox(height: 4),
-                        Text(n.body, style: t.bodyMedium),
+                        const SizedBox(height: Space.sm),
+                        TextButton.icon(
+                          onPressed: () => _add(pitch: true),
+                          icon: const Icon(Icons.add, size: 18),
+                          label: const Text('New Pitch Note'),
+                        ),
                       ],
                     ),
                   ),
-                );
-              },
+                for (final n in pitch) card(n),
+                if (other.isNotEmpty) ...[
+                  heading('Other Notes'),
+                  for (final n in other) card(n),
+                ],
+              ],
             ),
     );
   }
 }
+
+/// Pitch mode, right where the Pitch Notes are: one switch, the same setting
+/// as in Settings, with the same line about where call audio goes.
+class _PitchModeCard extends ConsumerWidget {
+  const _PitchModeCard();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final on = ref.watch(profileProvider.select((p) => p.pitchMode));
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: SwitchListTile(
+        key: const Key('notesPitchModeSwitch'),
+        value: on,
+        contentPadding: const EdgeInsets.symmetric(horizontal: Space.lg, vertical: Space.xs),
+        secondary: Icon(Icons.record_voice_over_outlined, color: on ? Palette.amber500 : Palette.grey500),
+        title: Text(on ? 'Pitch mode is on' : 'Pitch mode is off'),
+        subtitle: Text(
+          on
+              ? 'The part that fits what they say shows during a call. Call audio goes to Sarvam for live text while the call lasts.'
+              : 'Turn on to see the part that fits what they say during a call. Call audio then goes to Sarvam for live text while the call lasts.',
+        ),
+        onChanged: (v) => ref.read(profileProvider.notifier).setPitchMode(v),
+      ),
+    );
+  }
+}
+
+/// One Note. A Pitch Note lists its parts one under another, as the call
+/// card shows them one at a time, with "See it on a call" to check the cut.
+class _NoteCard extends StatelessWidget {
+  const _NoteCard({required this.note, required this.focused, required this.onEdit, required this.onDelete});
+  final NoteRow note;
+  final bool focused;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final n = note;
+    final t = Theme.of(context).textTheme;
+    final label = CsType.of(context).label;
+    final isPitch = n.kind == 'pitch';
+    final parts = isPitch ? splitNoteSections(n.body) : const <({String? heading, String body})>[];
+    final meta = [
+      if (isPitch) '${parts.length} ${parts.length == 1 ? 'part' : 'parts'}',
+      if (n.kind == 'chip') 'Saved on a call',
+      if (!n.isSample) formatDayMonth(n.updatedAt),
+    ].join(' · ');
+    return SectionCard(
+      key: focused ? const Key('notesFocused') : null,
+      color: focused ? Palette.ink2 : null,
+      padding: const EdgeInsets.fromLTRB(Space.lg, Space.md, Space.xs, Space.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: Space.sm),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(n.title ?? (isPitch ? 'Pitch Note' : 'Note'), style: t.titleMedium),
+                      if (meta.isNotEmpty || n.isSample || focused) ...[
+                        const SizedBox(height: Space.xs),
+                        Wrap(
+                          spacing: Space.sm,
+                          runSpacing: Space.xs,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (focused) const Tag('Cited in Ask', icon: Icons.format_quote, color: Palette.amber500),
+                            if (n.isSample) const Tag.sample(),
+                            if (meta.isNotEmpty) Text(meta, style: label),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              if (!n.isSample)
+                PopupMenuButton<String>(
+                  key: ValueKey('noteMenu-${n.id}'),
+                  tooltip: 'Note actions',
+                  icon: const Icon(Icons.more_vert, size: 20),
+                  onSelected: (v) => v == 'edit' ? onEdit() : onDelete(),
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: 'edit', child: Text('Edit')),
+                    PopupMenuItem(value: 'delete', child: Text('Delete')),
+                  ],
+                ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: Space.md),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (!isPitch) ...[
+                  const SizedBox(height: Space.sm),
+                  Text(n.body, style: t.bodyMedium),
+                ] else ...[
+                  for (final (i, p) in parts.indexed) ...[
+                    if (i > 0) const Divider(height: Space.xxl),
+                    if (i == 0) const SizedBox(height: Space.md),
+                    if (p.heading != null && p.heading!.isNotEmpty) ...[
+                      Text(p.heading!, style: t.titleSmall),
+                      const SizedBox(height: Space.xxs),
+                    ],
+                    if (p.body.isNotEmpty) Text(p.body, style: t.bodyMedium),
+                  ],
+                  const SizedBox(height: Space.sm),
+                  Transform.translate(
+                    // Lines the label up with the text; the button keeps its 48 dp target.
+                    offset: const Offset(-Space.md, 0),
+                    child: TextButton.icon(
+                      key: ValueKey('notePreview-${n.isSample ? 's' : 'u'}${n.id}'),
+                      onPressed: () => showPitchPreview(context, n),
+                      icon: const Icon(Icons.visibility_outlined, size: 18),
+                      label: const Text('See it on a call'),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// How each part of a Pitch Note shows on the call card: the same widget the
+/// overlay draws, cut to the same 240 characters and three lines.
+Future<void> showPitchPreview(BuildContext context, NoteRow note) => showModalBottomSheet<void>(
+  context: context,
+  // Over the bottom bar, so nothing hides behind it.
+  useRootNavigator: true,
+  isScrollControlled: true,
+  useSafeArea: true,
+  showDragHandle: true,
+  builder: (ctx) {
+    final t = Theme.of(ctx).textTheme;
+    final parts = splitNoteSections(note.body);
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.7,
+      minChildSize: 0.4,
+      maxChildSize: 0.95,
+      builder: (ctx, scroll) => ListView(
+        controller: scroll,
+        padding: const EdgeInsets.fromLTRB(Space.lg, 0, Space.lg, Space.xxl),
+        children: [
+          Semantics(header: true, child: Text('On a call', style: t.titleLarge)),
+          const SizedBox(height: Space.sm),
+          Text(
+            'When they say something that fits, one part shows on your screen like this. Only 3 lines fit, so put the key words first.',
+            style: t.bodyMedium?.copyWith(color: Palette.grey500),
+          ),
+          const SizedBox(height: Space.lg),
+          for (final p in parts) ...[
+            OverlaySurface(
+              padding: const EdgeInsets.all(Space.md),
+              child: PitchSectionInset(
+                heading: (p.heading != null && p.heading!.isNotEmpty) ? p.heading : note.title,
+                body: p.body.isEmpty ? null : PitchSectionInset.excerpt(p.body),
+              ),
+            ),
+            const SizedBox(height: Space.md),
+          ],
+        ],
+      ),
+    );
+  },
+);
 
 /// What the Note editor returns: trimmed text, and the Pitch choice (a new
 /// Note only).
@@ -225,11 +428,11 @@ typedef NoteDraft = ({String? title, String body, bool pitch});
 /// The New Note / Edit Note dialog. It scrolls, so the 8-line body, the title
 /// and the Pitch choice stay reachable with the keyboard open or at large
 /// text sizes. Returns null on Cancel.
-Future<NoteDraft?> showNoteEditor(BuildContext context, {NoteRow? note}) async {
+Future<NoteDraft?> showNoteEditor(BuildContext context, {NoteRow? note, bool pitch = false}) async {
   final title = TextEditingController(text: note?.title ?? '');
   final body = TextEditingController(text: note?.body ?? '');
-  var pitch = note?.kind == 'pitch';
   final editing = note != null;
+  if (editing) pitch = note.kind == 'pitch';
   final ok = await showDialog<bool>(
     context: context,
     builder: (ctx) => DisposeWith(
@@ -255,7 +458,13 @@ Future<NoteDraft?> showNoteEditor(BuildContext context, {NoteRow? note}) async {
                 minLines: 3,
                 maxLines: 8,
                 textCapitalization: TextCapitalization.sentences,
-                decoration: const InputDecoration(labelText: 'Note', hintText: 'Tiles: 5% off on 50 boxes or more'),
+                decoration: InputDecoration(
+                  labelText: 'Note',
+                  hintText: 'Tiles: 5% off on 50 boxes or more',
+                  // The parts are what the call card shows, one at a time.
+                  helperText: pitch ? 'Start a line with # to name a part, like # Rates. One part shows at a time on a call.' : null,
+                  helperMaxLines: 3,
+                ),
               ),
               if (!editing)
                 CheckboxListTile(
@@ -263,7 +472,7 @@ Future<NoteDraft?> showNoteEditor(BuildContext context, {NoteRow? note}) async {
                   value: pitch,
                   onChanged: (v) => setState(() => pitch = v ?? false),
                   title: const Text('Pitch Note'),
-                  subtitle: const Text('Shown during calls when it fits'),
+                  subtitle: const Text('Shows during a call when it fits what they say'),
                 ),
             ],
           ),

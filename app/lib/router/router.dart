@@ -28,7 +28,11 @@ abstract final class Routes {
   static const memory = '/memory';
   static const people = '/memory/people';
   static String person(int id) => '/memory/people/$id';
-  static const notes = '/memory/notes';
+  /// The Notes tab: Pitch Notes, Pitch mode and other Notes.
+  static const notes = '/notes';
+
+  /// A Note section an Ask answer cited, opened over Ask so Back returns to
+  /// the answer. `/memory/notes` alone (older links) opens the same list.
   static String noteSection(int sectionId) => '/memory/notes?section=$sectionId';
   static const askHistory = '/memory/history';
   static String askConversation(String id) => '/memory/history/${Uri.encodeComponent(id)}';
@@ -125,6 +129,9 @@ final routerProvider = Provider<GoRouter>((ref) {
                 ),
               ],
             ),
+          ]),
+          StatefulShellBranch(routes: [
+            GoRoute(path: Routes.notes, builder: (_, _) => const NotesScreen(asTab: true)),
           ]),
           StatefulShellBranch(routes: [
             GoRoute(

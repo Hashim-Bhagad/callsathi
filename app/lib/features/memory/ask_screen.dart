@@ -24,6 +24,64 @@ import '../shell.dart';
 import 'ask_controller.dart';
 import 'ask_source_quote.dart';
 
+/// Memory's own places, named in words: start over, People, and Past
+/// questions.
+class _MemoryShortcuts extends StatelessWidget {
+  const _MemoryShortcuts({required this.canStartOver, required this.onNewQuestion});
+
+  /// A conversation (or a Person filter) is open, so there is something to clear.
+  final bool canStartOver;
+  final VoidCallback onNewQuestion;
+
+  /// Quieter than the composer and the answer: 40 dp to the eye, the full
+  /// 48 dp to the finger.
+  static final _style = OutlinedButton.styleFrom(
+    minimumSize: const Size(0, 40),
+    tapTargetSize: MaterialTapTargetSize.padded,
+    padding: const EdgeInsets.fromLTRB(Space.sm, 0, Space.md, 0),
+    // Not compact: that would shrink the padded target below 48 dp.
+  );
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    // The outlines sit a little outside the text edge so all three fit one
+    // line on a 412 dp phone; their labels line up with the content.
+    padding: const EdgeInsets.symmetric(horizontal: Space.sm),
+    child: SizedBox(
+      width: double.infinity,
+      // Wraps rather than scrolls, so no place hides past the edge on a
+      // narrow phone or at large text. The 48 dp targets give the line gap.
+      child: Wrap(
+        spacing: Space.sm,
+        children: [
+          if (canStartOver)
+            OutlinedButton.icon(
+              key: const Key('askNewConversation'),
+              style: _style,
+              onPressed: onNewQuestion,
+              icon: const Icon(Icons.add, size: 18, color: Palette.amber500),
+              label: const Text('New question'),
+            ),
+          OutlinedButton.icon(
+            key: const Key('askPeople'),
+            style: _style,
+            onPressed: () => context.push(Routes.people),
+            icon: const Icon(Icons.people_outline, size: 18),
+            label: const Text('People'),
+          ),
+          OutlinedButton.icon(
+            key: const Key('askHistory'),
+            style: _style,
+            onPressed: () => context.push(Routes.askHistory),
+            icon: const Icon(Icons.history, size: 18),
+            label: const Text('Past questions'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 class AskScreen extends ConsumerStatefulWidget {
   const AskScreen({super.key, this.personId});
 
@@ -158,39 +216,19 @@ class _AskScreenState extends ConsumerState<AskScreen> {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Memory'),
-          actions: [
-            if (turns.isNotEmpty || boundId != null)
-              IconButton(
-                key: const Key('askNewConversation'),
-                tooltip: 'New conversation',
-                icon: const Icon(Icons.edit_square),
-                onPressed: () {
-                  if (ref.read(voiceAskAvailableProvider)) unawaited(ref.read(voiceAskProvider).stopSpeaking());
-                  ref.read(askControllerProvider.notifier).newConversation();
-                },
-              ),
-            IconButton(
-              key: const Key('askHistory'),
-              tooltip: 'Past questions',
-              icon: const Icon(Icons.history),
-              onPressed: () => context.push(Routes.askHistory),
-            ),
-            IconButton(
-              tooltip: 'People',
-              icon: const Icon(Icons.people_outline),
-              onPressed: () => context.push(Routes.people),
-            ),
-            IconButton(
-              tooltip: 'Notes',
-              icon: const Icon(Icons.sticky_note_2_outlined),
-              onPressed: () => context.push(Routes.notes),
-            ),
-            const SettingsAction(),
-            const SizedBox(width: 4),
-          ],
+          // Settings sits where it does on every tab; Memory's own places
+          // are the labelled row below.
+          actions: const [SettingsAction(), SizedBox(width: 4)],
         ),
         body: Column(
           children: [
+            _MemoryShortcuts(
+              canStartOver: turns.isNotEmpty || boundId != null,
+              onNewQuestion: () {
+                if (ref.read(voiceAskAvailableProvider)) unawaited(ref.read(voiceAskProvider).stopSpeaking());
+                ref.read(askControllerProvider.notifier).newConversation();
+              },
+            ),
             Expanded(
               child: turns.isEmpty
                   ? ListView(
