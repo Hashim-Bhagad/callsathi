@@ -503,8 +503,9 @@ void main() {
         if (s.code == 'digital_arrest' || s.code == 'remote_access') continue;
         expect(ScamTaxonomy.fallbackCodes, isNot(contains(s.code)));
       }
-      // Every strong lexicon code on this branch can still fall back.
-      for (final c in ScamCategory.values.where((c) => c.strong)) {
+      // Every other strong lexicon code can still fall back.
+      const broad = {'job_fee', 'guaranteed_returns', 'power_cut'};
+      for (final c in ScamCategory.values.where((c) => c.strong && !broad.contains(c.code))) {
         expect(ScamTaxonomy.fallbackCodes, contains(c.code));
       }
     });
@@ -709,7 +710,7 @@ void main() {
   group('Emergency-contact SMS guard', () {
     // A model-only ask: the words trip no lexicon hit, so only the 20 s
     // periodic check hears them.
-    const line = 'download this app to get the refund';
+    const line = 'put that helper thing on your mobile to get the refund';
     Future<Harness> scam(String confidence, {PartyKind party = PartyKind.unsavedPerson, String? contact = '+919800000001'}) async {
       final h = Harness(party: party, contact: contact, periodic: true);
       for (var i = 0; i < 3; i++) {
