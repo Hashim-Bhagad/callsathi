@@ -202,7 +202,12 @@ class CallSathiLogo extends StatelessWidget {
     return Row(mainAxisSize: MainAxisSize.min, children: [
       mark,
       const SizedBox(width: 8),
-      Text('CallSathi', style: Theme.of(context).textTheme.titleLarge),
+      // At the largest font sizes the app bar actions leave little room:
+      // the word mark fades out rather than overflowing.
+      Flexible(
+        child: Text('CallSathi',
+            maxLines: 1, softWrap: false, overflow: TextOverflow.fade, style: Theme.of(context).textTheme.titleLarge),
+      ),
     ]);
   }
 }
