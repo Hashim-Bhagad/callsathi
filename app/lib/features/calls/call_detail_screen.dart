@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:callsathi_core/calendar.dart' show MeetingTime;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart'
     show EnglishStatus, InquiryBrief, SkipPickResult, scamAfterCallWarning, speakerConfidenceThreshold;
@@ -23,6 +24,8 @@ import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/pixel/verdict_stamp.dart';
 import '../../ui/trust.dart';
+import '../calendar/calendar_flow.dart' show suggestTimeFor;
+import '../calendar/meeting_times_card.dart';
 import '../inquiries/inquiries_screen.dart' show InquiryCard;
 import '../promises/promise_tile.dart';
 import '../settings/voice_models.dart' show voiceModelName;
@@ -203,6 +206,11 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
     // A Sample Call shows its own English (the Passage rewrites) and is
     // never sent; a real Call gets one English line per turn, made once.
     final english = c.isSample ? const <int, String>{} : ref.watch(turnEnglishProvider(c.id));
+    // Meeting times said on a real call, read on the phone. Never on a
+    // sample or a likely scam.
+    final meetings = c.isSample || scam
+        ? const <MeetingTime>[]
+        : upcomingMeetingTimes(detail.turns.map((t) => t.text), callStartedAt: c.startedAt);
     if (inEnglish &&
         !c.isSample &&
         !_translating &&
@@ -263,6 +271,17 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
                     }
                   : null,
             ),
+            // A new lead usually wants a visit or a call back: offer free times.
+            if (!c.isSample)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  key: const Key('inquirySuggestTime'),
+                  onPressed: () => suggestTimeFor(context, ref, e164: c.e164),
+                  icon: const Icon(Icons.event_available_outlined, size: 18),
+                  label: const Text('Suggest a time'),
+                ),
+              ),
             gap,
           ],
           // A risky call leads with why; every other call leads with what was said.
@@ -335,6 +354,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
             ),
             gap,
           ],
+          if (meetings.isNotEmpty) ...[MeetingTimesCard(callId: c.id, times: meetings), gap],
           if (c.recapDraft != null && c.recapDraft!.trim().isNotEmpty && !scam) ...[_Recap(call: c), gap],
           if (!risky && !unheard) ...[trust, gap],
           // With no audio, the status card above already says why; the Audio

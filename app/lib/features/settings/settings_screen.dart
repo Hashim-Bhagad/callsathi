@@ -14,6 +14,7 @@ import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
+import '../calendar/calendar_settings_tiles.dart';
 import '../memory/ask_controller.dart' show askControllerProvider;
 import '../onboarding/onboarding_screen.dart';
 import '../onboarding/voice_model_download.dart' show voiceModelDownloadProvider;
@@ -301,6 +302,7 @@ class SettingsScreen extends ConsumerWidget {
               onChanged: (v) => ref.read(dailyDigestSettingProvider.notifier).set(v),
             ),
           ]),
+          section('Calendar', const [CalendarTargetTile(), WorkHoursTile()]),
           section('Storage and retention', [
             ListTile(
               leading: const Icon(Icons.auto_delete_outlined),

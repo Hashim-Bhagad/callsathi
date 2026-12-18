@@ -36,7 +36,10 @@ class _CalendarImportScreenState extends ConsumerState<CalendarImportScreen> {
   Future<void> _add() async {
     setState(() => _busy = true);
     final sync = ref.read(calendarSyncProvider);
-    final ids = [for (final c in _items) if (_picked.contains(c.promiseId)) c.promiseId];
+    final ids = [
+      for (final c in _items)
+        if (_picked.contains(c.promiseId)) c.promiseId,
+    ];
     final r = await sync.addAll(ids);
     ref.read(memoryActionsProvider).refresh();
     if (!mounted) return;
@@ -70,12 +73,16 @@ class _CalendarImportScreenState extends ConsumerState<CalendarImportScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('Dated Promises and Tasks not on your calendar yet. Each is added once.', style: t.bodyMedium),
+                      Text(
+                        'Dated Promises and Tasks not on your calendar yet. Each is added once.',
+                        style: t.bodyMedium,
+                      ),
                       const SizedBox(height: 4),
                       FutureBuilder<DeviceCalendarInfo?>(
                         future: _target,
-                        builder: (context, snap) =>
-                            snap.data == null ? const SizedBox.shrink() : Text('Goes to ${snap.data!.name}', style: t.bodySmall),
+                        builder: (context, snap) => snap.data == null
+                            ? const SizedBox.shrink()
+                            : Text('Goes to ${snap.data!.name}', style: t.bodySmall),
                       ),
                       Text(calendarCloudNote, style: t.bodySmall),
                     ],
@@ -121,7 +128,9 @@ Future<void> openCalendarImport(BuildContext context, WidgetRef ref) async {
   if (!context.mounted) return;
   if (!ok) {
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Allow Calendar to add them all at once. You can still add each one from its Promise.')),
+      const SnackBar(
+        content: Text('Allow Calendar to add them all at once. You can still add each one from its Promise.'),
+      ),
     );
     return;
   }
@@ -171,7 +180,10 @@ class _CalendarPromisesStripState extends ConsumerState<CalendarPromisesStrip> {
     return FutureBuilder<List<CalendarChange>>(
       future: _changes,
       builder: (context, snap) {
-        final closed = [for (final c in snap.data ?? const <CalendarChange>[]) if (c.kind == CalendarChangeKind.closed) c];
+        final closed = [
+          for (final c in snap.data ?? const <CalendarChange>[])
+            if (c.kind == CalendarChangeKind.closed) c,
+        ];
         if (upcoming == 0 && closed.isEmpty) return const SizedBox.shrink();
         return Padding(
           padding: const EdgeInsets.only(top: 12),

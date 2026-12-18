@@ -6,6 +6,7 @@ library;
 
 import 'package:callsathi_core/calendar.dart';
 import 'package:callsathi_core/callsathi_core.dart' show Clock;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -25,7 +26,11 @@ class _AppClock implements Clock {
 /// Calendar links and settings always live in the User's own Memory, never
 /// in the sample.
 final calendarSyncProvider = Provider<CalendarSync>(
-  (ref) => CalendarSync(ref.watch(memoryDatabaseProvider), ref.watch(platformApiProvider).calendar, clock: const _AppClock()),
+  (ref) => CalendarSync(
+    ref.watch(memoryDatabaseProvider),
+    ref.watch(platformApiProvider).calendar,
+    clock: const _AppClock(),
+  ),
 );
 
 /// Said once in the confirm card and the bulk list.
@@ -50,7 +55,11 @@ Future<bool> ensureCalendarAccess(BuildContext context, DeviceCalendar calendar)
       content: const Text(calendarRationale),
       actions: [
         TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Not now')),
-        TextButton(key: const Key('calendarAllow'), onPressed: () => Navigator.pop(ctx, true), child: const Text('Allow')),
+        TextButton(
+          key: const Key('calendarAllow'),
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('Allow'),
+        ),
       ],
     ),
   );
@@ -156,7 +165,9 @@ class _CalendarConfirmDialogState extends State<CalendarConfirmDialog> {
             children: [
               const Icon(Icons.event_outlined, size: 18, color: Palette.grey500),
               const SizedBox(width: 8),
-              Expanded(child: Text(slotRangeLabel(_start, _end), key: const Key('calendarSlot'), style: mono)),
+              Expanded(
+                child: Text(slotRangeLabel(_start, _end), key: const Key('calendarSlot'), style: mono),
+              ),
               TextButton(onPressed: _pickTime, child: const Text('Change')),
             ],
           ),
@@ -182,7 +193,9 @@ class _CalendarConfirmDialogState extends State<CalendarConfirmDialog> {
                     color: c.free ? Palette.mint400 : Palette.paper,
                   ),
                   const SizedBox(width: 8),
-                  Expanded(child: Text(c.label, key: const Key('calendarFreeBusy'), style: t.bodyMedium)),
+                  Expanded(
+                    child: Text(c.label, key: const Key('calendarFreeBusy'), style: t.bodyMedium),
+                  ),
                 ],
               );
             },
@@ -219,9 +232,8 @@ class _CalendarConfirmDialogState extends State<CalendarConfirmDialog> {
           const SizedBox(height: 10),
           FutureBuilder<DeviceCalendarInfo?>(
             future: _target,
-            builder: (context, snap) => snap.data == null
-                ? const SizedBox.shrink()
-                : Text('Goes to ${snap.data!.name}', style: t.bodySmall),
+            builder: (context, snap) =>
+                snap.data == null ? const SizedBox.shrink() : Text('Goes to ${snap.data!.name}', style: t.bodySmall),
           ),
           const SizedBox(height: 4),
           Text(calendarCloudNote, style: t.bodySmall),
@@ -235,7 +247,8 @@ class _CalendarConfirmDialogState extends State<CalendarConfirmDialog> {
             key: const Key('calendarConfirm'),
             onPressed: _title.text.trim().isEmpty
                 ? null
-                : () => Navigator.pop<CalendarChoice>(context, (title: _title.text.trim(), startMs: _start, endMs: _end)),
+                : () =>
+                      Navigator.pop<CalendarChoice>(context, (title: _title.text.trim(), startMs: _start, endMs: _end)),
             child: const Text('Add'),
           ),
         ),
@@ -319,10 +332,67 @@ Future<CalendarAddStatus?> addCallbackToCalendar(
 
 /// The calendar app's own prefilled draft for [spec] (the fallback).
 Future<void> openDraftFor(WidgetRef ref, CalendarEventSpec spec) async {
-  await ref.read(platformApiProvider).openCalendarDraft(
-    title: spec.title,
-    start: DateTime.fromMillisecondsSinceEpoch(spec.startMs),
-    end: DateTime.fromMillisecondsSinceEpoch(spec.endMs),
-    description: spec.description,
+  await ref
+      .read(platformApiProvider)
+      .openCalendarDraft(
+        title: spec.title,
+        start: DateTime.fromMillisecondsSinceEpoch(spec.startMs),
+        end: DateTime.fromMillisecondsSinceEpoch(spec.endMs),
+        description: spec.description,
+      );
+}
+
+/// "Suggest a time": three free slots from the calendar and working hours,
+/// as one line ready to send ("I'm free Tue 11:00, Tue 16:30 or Wed 10:00.").
+/// With [e164] it can go straight to WhatsApp. Only times are shared, never
+/// what the User is busy with.
+Future<void> suggestTimeFor(BuildContext context, WidgetRef ref, {String? e164}) async {
+  final api = ref.read(platformApiProvider);
+  final messenger = ScaffoldMessenger.of(context);
+  if (!await ensureCalendarAccess(context, api.calendar)) {
+    messenger.showSnackBar(const SnackBar(content: Text('Allow Calendar so CallSathi can see when you are free.')));
+    return;
+  }
+  final line = freeTimesLine(await ref.read(calendarSyncProvider).suggestTimes());
+  if (!context.mounted) return;
+  if (line == null) {
+    messenger.showSnackBar(const SnackBar(content: Text('No free time in your working hours this week.')));
+    return;
+  }
+  final send = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Suggest a time'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SelectableText(line, key: const Key('suggestedTimes'), style: Theme.of(ctx).textTheme.bodyLarge),
+          const SizedBox(height: 10),
+          Text(
+            'From your calendar and working hours. Only the times are shared.',
+            style: Theme.of(ctx).textTheme.bodySmall,
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Copy')),
+        if (e164 != null)
+          TextButton(
+            key: const Key('suggestWhatsApp'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Send on WhatsApp'),
+          ),
+      ],
+    ),
   );
+  if (send == null) return;
+  if (send && e164 != null) {
+    if (!await api.openWhatsApp(e164: e164, text: line)) {
+      messenger.showSnackBar(const SnackBar(content: Text("Couldn't open WhatsApp.")));
+    }
+    return;
+  }
+  await Clipboard.setData(ClipboardData(text: line));
+  messenger.showSnackBar(const SnackBar(content: Text('Copied.')));
 }

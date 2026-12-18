@@ -22,7 +22,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../platform/adapters/vault_stt.dart';
 import '../platform/audio_vault.dart';
-import '../platform/platform_api.dart' show RecordingPickHooks;
+import '../platform/platform_api.dart' show RecordingPickHooks, platformApiProvider;
 import '../platform/providers.dart';
 import 'api_keys.dart';
 import 'cloud_clients.dart';
@@ -75,7 +75,18 @@ final askServiceProvider = FutureProvider<AskService>((ref) async {
   final connectivity = tryReadPort(ref, connectivityProvider);
   final log = ref.watch(logProvider);
   final index = await ref.watch(vectorIndexProvider.future);
-  return AskService(db: db, index: index, embeddings: fireworks, llm: fireworks, connectivity: connectivity, log: log);
+  // check_calendar and add_event's Free or Busy read the phone's calendar
+  // only when the User has allowed it; Ask never asks for the permission.
+  final calendar = ref.watch(platformApiProvider).calendar;
+  return AskService(
+    db: db,
+    index: index,
+    embeddings: fireworks,
+    llm: fireworks,
+    connectivity: connectivity,
+    log: log,
+    calendar: calendar,
+  );
 });
 
 // ------------------------------------------------------------ English transcript
