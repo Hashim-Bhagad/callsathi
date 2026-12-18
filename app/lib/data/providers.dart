@@ -289,6 +289,7 @@ class UserProfile {
     this.emergencyE164,
     this.recordingFolder,
     this.pitchMode = false,
+    this.liveCheckAllCalls = false,
   });
 
   final bool onboarded;
@@ -312,6 +313,9 @@ class UserProfile {
   /// Pitch mode (SPEC story 46): during a call, the best section of the
   /// User's pitch Notes is highlighted as the other party speaks.
   final bool pitchMode;
+
+  /// Check what is said live on every call, Saved contacts too.
+  final bool liveCheckAllCalls;
 
   static const maxTerms = 20;
 
@@ -353,6 +357,7 @@ abstract final class ProfileKeys {
   static const recordingFolder = 'recording_folder_uri';
   static const memoryMetaKey = 'user_profile';
   static const pitchMode = 'pitch_mode';
+  static const liveCheckAllCalls = 'live_check_all_calls';
 
   /// The onboarding step to reopen on, until onboarding finishes.
   static const onboardingStep = 'onboarding_step';
@@ -377,11 +382,18 @@ class ProfileNotifier extends Notifier<UserProfile> {
       emergencyE164: p.getString(ProfileKeys.emergencyE164),
       recordingFolder: p.getString(ProfileKeys.recordingFolder),
       pitchMode: p.getBool(ProfileKeys.pitchMode) ?? false,
+      liveCheckAllCalls: p.getBool(ProfileKeys.liveCheckAllCalls) ?? false,
     );
   }
 
   Future<void> setPitchMode(bool v) async {
     await _p.setBool(ProfileKeys.pitchMode, v);
+    ref.invalidateSelf();
+    GuardService.settingsChanged();
+  }
+
+  Future<void> setLiveCheckAllCalls(bool v) async {
+    await _p.setBool(ProfileKeys.liveCheckAllCalls, v);
     ref.invalidateSelf();
     GuardService.settingsChanged();
   }

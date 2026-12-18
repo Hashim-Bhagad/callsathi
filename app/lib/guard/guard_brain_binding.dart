@@ -136,6 +136,7 @@ GuardSettings guardSettings(SharedPreferences prefs, MemoryDatabase db) {
       // streamed call with an Unsaved person; its replies also fill the chips.
       periodicConfirm: true,
       pitchMode: prefs.getBool(ProfileKeys.pitchMode) ?? false,
+      liveCheckAllCalls: prefs.getBool(ProfileKeys.liveCheckAllCalls) ?? false,
     ),
   );
 }

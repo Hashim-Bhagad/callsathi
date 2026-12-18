@@ -307,6 +307,21 @@ void main() {
     expect(h.sockets,hasLength(1));
     expect(h.states.last.level,c);
   });
+
+  test('Check words on every call streams a Saved contact without a tap',() async {
+    h.contacts.contacts.add(saved);
+    await h.active();
+    expect(h.sockets,isEmpty);
+    h.hang();
+    await h.advance(1);
+    h.brain.onCommand(const SettingsChanged(BrainSettings(userName:'Asha',emergencyContactE164:'+919800000001',
+        allowSavedOptIn:true,liveCheckAllCalls:true)));
+    await flush();
+    await h.active();
+    expect(h.sockets,hasLength(1));
+    await h.confirm();
+    expect(h.states.last.level,r);
+  });
 }
 
 class _HeldContacts extends FakeContactsSource {
