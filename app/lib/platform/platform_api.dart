@@ -199,6 +199,11 @@ abstract interface class PlatformApi {
   /// by itself once the User turned it off.
   Future<bool?> protectionWanted();
 
+  // --- Device ---
+  /// Battery saver is on (PowerManager.isPowerSaveMode). False when it
+  /// cannot be read. The pixel effects hold still while it is on.
+  Future<bool> isPowerSaveMode();
+
   // --- Contacts (Private people picker) ---
   Future<List<SavedContactInfo>> savedContacts();
 
@@ -415,6 +420,12 @@ class FakePlatformApi implements PlatformApi {
 
   @override
   Future<bool?> protectionWanted() async => wanted;
+
+  /// Battery saver, for tests of the motion gate.
+  bool powerSave = false;
+
+  @override
+  Future<bool> isPowerSaveMode() async => powerSave;
 
   @override
   Stream<bool> get protectionRunning => Stream.value(running);

@@ -21,6 +21,7 @@ import '../../theme/tokens.dart';
 import '../../ui/call_audio_player.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
+import '../../ui/pixel/verdict_stamp.dart';
 import '../../ui/trust.dart';
 import '../inquiries/inquiries_screen.dart' show InquiryCard;
 import '../promises/promise_tile.dart';
@@ -921,11 +922,7 @@ class _StatusCard extends StatelessWidget {
             children: [
               Padding(
                 padding: const EdgeInsets.only(top: 2),
-                child: Icon(
-                  inProgress ? Icons.phone_in_talk_outlined : IngestLabel.iconFor(state),
-                  size: 18,
-                  color: color,
-                ),
+                child: IngestLabel.mark(state, inProgress: inProgress, color: color),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -1025,6 +1022,17 @@ class _TrustSection extends ConsumerWidget {
         children: [
           const Eyebrow('Trust check'),
           const SizedBox(height: 10),
+          // Only where the voice check ran: the stamp is the heard audio.
+          if (maxVoice != null && VerdictStamp.stamps(c.trustState.level)) ...[
+            VerdictStamp(
+              level: c.trustState.level,
+              seed: c.id,
+              callId: c.id,
+              levels: c.trustState.meter,
+              rigid: maxVoice >= 0.5,
+            ),
+            const SizedBox(height: 12),
+          ],
           // After the call there is nothing to hang up: the call-back step
           // says so, and goes once the User marked the result a mistake.
           TrustPanel(c.trustState, afterCall: !c.inProgress, hideCallBack: c.trustMistake),
@@ -1702,9 +1710,11 @@ class _Recap extends ConsumerWidget {
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
             ListenableBuilder(
               listenable: ctrl,
-              builder: (_, _) => TextButton(
-                onPressed: ctrl.text.trim().isEmpty ? null : () => Navigator.pop(ctx, _normaliseLines(ctrl.text).trim()),
-                child: const Text('Save'),
+              builder: (_, _) => CommitBurst(
+                child: TextButton(
+                  onPressed: ctrl.text.trim().isEmpty ? null : () => Navigator.pop(ctx, _normaliseLines(ctrl.text).trim()),
+                  child: const Text('Save'),
+                ),
               ),
             ),
           ],

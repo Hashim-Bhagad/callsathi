@@ -15,6 +15,7 @@ import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/model_check_card.dart';
+import '../../ui/pixel/pixel_morph.dart';
 import '../../ui/pixel_voice_bars.dart';
 import '../../ui/trust.dart' show InfoBanner;
 import '../memory/ask_controller.dart' show askControllerProvider, askPersonProvider;
@@ -1119,6 +1120,11 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
               : const Icon(Icons.play_arrow),
           label: Text(_running ? 'Checking' : (r == null ? 'Run model check' : 'Run again')),
         ),
+        if (_running) ...[
+          const SizedBox(height: Space.xl),
+          // The loader is the logo being built: meter, shield, mark.
+          const Center(child: PixelMorph(key: Key('modelCheckMorph'), size: 72, loop: true)),
+        ],
         if (_running && _download != null) ...[
           const SizedBox(height: Space.md),
           LinearProgressIndicator(key: const Key('modelDownloadBar'), value: _download!.fraction),
