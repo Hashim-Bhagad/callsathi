@@ -104,9 +104,17 @@ class AskAnswer {
   static const errorText = "Couldn't reach the AI. Here are keyword matches.";
 }
 
+/// [AskRun.answer] fails with this when the User stopped the run
+/// ([AskRun.cancel]).
+class AskCancelled implements Exception {
+  const AskCancelled();
+  @override
+  String toString() => 'AskCancelled';
+}
+
 /// One Ask turn in progress.
 class AskRun {
-  AskRun._(this.steps, this.answers, this.answer, this._found);
+  AskRun._(this.steps, this.answers, this.answer, this._found, this._cancel);
 
   /// Every step, as it happens (also logged under [AgentStep.logTag]).
   final Stream<AgentStep> steps;
@@ -123,6 +131,16 @@ class AskRun {
   /// Passages of get_last_calls), still in Memory, in first-seen order. The
   /// 6 s source cards show these; empty until a tool has returned some.
   List<PassageHit> get found => _found();
+
+  final void Function() _cancel;
+
+  /// The User pressed Stop: the run stops waiting for the model and its
+  /// tools at once, adds no more steps or answers, closes [steps] and
+  /// [answers], and [answer] fails with [AskCancelled]. Nothing of it is
+  /// recorded in the conversation, so the next question is not a follow-up
+  /// of this one. A model request already sent finishes on its own and is
+  /// ignored. No effect once the run has finished.
+  void cancel() => _cancel();
 }
 
 class AskAgent {
@@ -161,11 +179,13 @@ class AskAgent {
     final person = personId ?? (followUp ? conversation!.personId : null);
     final turn = _Turn(this, question, person, steps, answers, done, conversation: conversation, followUp: followUp);
     unawaited(turn.run());
-    return AskRun._(steps.stream, answers.stream, done.future, () => turn._liveHits(turn.ctx.hits));
+    return AskRun._(steps.stream, answers.stream, done.future, () => turn._liveHits(turn.ctx.hits), turn.cancel);
   }
 }
 
 class _HardLimit implements Exception {}
+
+class _Stopped implements Exception {}
 
 class _Turn {
   _Turn(this.a, this.question, this.personId, this.steps, this.answers, this.done,
@@ -219,6 +239,22 @@ class _Turn {
   var _i = 0;
   var _finished = false;
 
+  /// Completes when the User stops the run ([cancel]).
+  final _stop = Completer<void>();
+  bool get _stopped => _stop.isCompleted;
+
+  void cancel() {
+    if (_finished || _stopped) return;
+    _stop.complete();
+  }
+
+  /// [f], unless the User stops the run first: then [_Stopped]. The losing
+  /// future's result or error is ignored.
+  Future<T> _orStop<T>(Future<T> f) {
+    if (_stopped) throw _Stopped();
+    return Future.any<T>([f, _stop.future.then<T>((_) => throw _Stopped())]);
+  }
+
   void emit(AgentStepKind kind, String label, {String? tool, Map<String, Object?>? detail}) {
     final s = AgentStep(index: _i++, kind: kind, label: label, elapsedMs: sw.elapsedMilliseconds, tool: tool, detail: detail);
     trace.add(s);
@@ -243,6 +279,9 @@ class _Turn {
       } else {
         result = await _loop();
       }
+    } on _Stopped {
+      _end(timer);
+      return;
     } on _HardLimit {
       emit(AgentStepKind.fallback, 'Stopped at ${a.budget.hardLimit.inSeconds} s: showing top sources');
       result = await _sourcesAnswer(AskOutcome.fallback, AskAnswer.timedOutText, retry: true);
@@ -257,6 +296,10 @@ class _Turn {
           offline ? AskAnswer.offlineText : AskAnswer.errorText,
           offline: offline, retry: true);
     }
+    if (_stopped) {
+      _end(timer);
+      return;
+    }
     _finished = true;
     timer.cancel();
     final withSteps = _withSteps(result);
@@ -268,6 +311,18 @@ class _Turn {
     unawaited(answers.close());
     unawaited(steps.close());
     done.complete(withSteps);
+  }
+
+  /// The User stopped the run: nothing more is shown or recorded.
+  void _end(Timer timer) {
+    _finished = true;
+    timer.cancel();
+    a.log.log(AgentStep.logTag, LogLevel.info, 'stopped by the User ${sw.elapsedMilliseconds}ms');
+    unawaited(answers.close());
+    unawaited(steps.close());
+    // Nobody may be waiting on it: the stop must not surface as an uncaught error.
+    done.future.ignore();
+    done.completeError(const AskCancelled());
   }
 
   Future<AskAnswer> _loop() async {
@@ -288,7 +343,7 @@ class _Turn {
       final remaining = a.budget.hardLimit - sw.elapsed;
       if (remaining <= Duration.zero) throw _HardLimit();
       final allowTools = rounds < a.budget.maxToolRounds;
-      final res = await a.llm
+      final res = await _orStop(a.llm
           .chat(
             model: a.model,
             messages: messages,
@@ -296,7 +351,7 @@ class _Turn {
             temperature: a.temperature,
             timeout: remaining,
           )
-          .timeout(remaining, onTimeout: () => throw _HardLimit());
+          .timeout(remaining, onTimeout: () => throw _HardLimit()));
       // History rule: the assistant message exactly as returned.
       messages.add(res.message);
       if (res.toolCalls.isEmpty) {
@@ -313,7 +368,7 @@ class _Turn {
         // One deadline for the whole turn: a slow tool cannot run past it.
         final left = a.budget.hardLimit - sw.elapsed;
         if (left <= Duration.zero) throw _HardLimit();
-        final out = await a.tools.run(tc.name, tc.argumentsJson, ctx).timeout(left, onTimeout: () => throw _HardLimit());
+        final out = await _orStop(a.tools.run(tc.name, tc.argumentsJson, ctx).timeout(left, onTimeout: () => throw _HardLimit()));
         emit(AgentStepKind.toolResult, out.label,
             tool: tc.name, detail: {'count': out.count, if (out.isError) 'error': true});
         messages.add({'role': 'tool', 'tool_call_id': tc.id, 'content': out.content});
@@ -406,9 +461,9 @@ class _Turn {
       ];
 
   Future<void> _showFallback() async {
-    if (_finished) return;
+    if (_finished || _stopped) return;
     final ans = await _sourcesAnswer(AskOutcome.fallback, AskAnswer.slowText, retry: true);
-    if (_finished) return;
+    if (_finished || _stopped) return;
     emit(AgentStepKind.fallback, 'Taking longer than ${a.budget.fallbackAfter.inSeconds} s: showing top sources',
         detail: {'sources': [for (final s in ans.sources) s.passageId]});
     answers.add(_withSteps(ans));

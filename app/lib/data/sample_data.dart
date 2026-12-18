@@ -753,7 +753,7 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
     );
 
     // Person counters and briefs.
-    for (final pid in [raju, ramesh, mehta, sunita, scammer, demo]) {
+    for (final pid in [raju, ramesh, mehta, sunita, scammer, demo, vikram]) {
       x.execute(
         '''UPDATE person SET
           call_count = (SELECT COUNT(*) FROM call WHERE person_id = ?1),

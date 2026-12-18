@@ -23,7 +23,8 @@ void main() {
   testWidgets('Calls: "Call back first" puts Sunita on top (you owe her a delivery) and opens her Person page',
       (tester) async {
     final (_, api) = await pumpApp(tester);
-    expect(find.text('CALL BACK FIRST'), findsOneWidget);
+    // "Call back first" rows sit in the one Needs you card.
+    expect(find.text('NEEDS YOU'), findsOneWidget);
     final row = find.byWidgetPredicate((w) => w.key is ValueKey<String> && (w.key! as ValueKey<String>).value.startsWith('triage-'));
     expect(row, findsOneWidget);
     // Titled like her Call row: her name was inferred, so "Probably: ".

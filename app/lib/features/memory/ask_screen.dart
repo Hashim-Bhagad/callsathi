@@ -209,8 +209,12 @@ class _AskScreenState extends ConsumerState<AskScreen> {
     final boundId = ref.watch(askPersonProvider);
     final bound = boundId == null ? null : ref.watch(memoryRepoProvider).person(boundId);
     final voice = ref.watch(voiceAskAvailableProvider);
-    // The example names someone only when the sample has him.
-    final hint = ref.watch(usingSampleProvider) ? 'Raju ne kya promise kiya?' : 'Maine kya promise kiya?';
+    final hint = askHint(
+      sample: ref.watch(usingSampleProvider),
+      language: ref.watch(profileProvider.select((p) => p.language)),
+    );
+    // The newest question still running: Send becomes Stop for it.
+    final running = turns.lastWhere((x) => !x.done, orElse: () => const AskTurn(id: -1, question: '', stopped: true));
     return _ComposerScope(
       composer: _composer,
       child: Scaffold(
@@ -240,7 +244,7 @@ class _AskScreenState extends ConsumerState<AskScreen> {
                         Text(
                           bound == null
                               ? 'In Hindi, English or both${voice ? ', typed or spoken' : ''}. Every answer shows the call and the moment it was said.'
-                              : 'Questions here search only calls with ${bound.name}. Every answer shows the moment it was said.',
+                              : 'Questions here search only calls with ${bound.name}. Ask in Hindi, English or both. Every answer shows the moment it was said.',
                           style: t.bodyMedium?.copyWith(color: Palette.grey500),
                         ),
                         const SizedBox(height: 28),
@@ -320,6 +324,16 @@ class _AskScreenState extends ConsumerState<AskScreen> {
                         ListenableBuilder(
                           listenable: _ctrl,
                           builder: (_, _) {
+                            if (!running.done) {
+                              // Long waits offer a way out: Stop ends the run, and
+                              // nothing it finds later is shown.
+                              return IconButton.filled(
+                                key: const Key('askStop'),
+                                tooltip: 'Stop',
+                                icon: const Icon(Icons.stop_rounded),
+                                onPressed: () => ref.read(askControllerProvider.notifier).stop(running.id),
+                              );
+                            }
                             final empty = _ctrl.text.trim().isEmpty;
                             // Hands-free: the mic takes the send button's place while the field is empty.
                             if (empty && voice) return _VoiceButton(onQuestion: (q) => _ask(q, byVoice: true));
@@ -403,7 +417,11 @@ class AskTurnView extends ConsumerWidget {
               ),
             ),
           const SizedBox(height: 10),
-          if (turn.steps.isNotEmpty || !turn.done) _StepTrace(turn: turn),
+          if (turn.steps.isNotEmpty || !turn.done)
+            _StepTrace(
+              turn: turn,
+              sample: isSample || (turn.answer?.fromSample ?? false) || (turn.people?.fromSample ?? false),
+            ),
           if (turn.error != null)
             _ErrorView(
               text: turn.error!,
@@ -421,6 +439,11 @@ class AskTurnView extends ConsumerWidget {
             )
           else if (turn.people != null)
             _PeopleView(event: turn.people!, isSample: isSample || turn.people!.fromSample)
+          else if (turn.stopped)
+            _StoppedView(
+              sources: turn.fallback ?? const [],
+              onRetry: readOnly ? null : () => ref.read(askControllerProvider.notifier).retry(turn.id),
+            )
           else if (turn.fallback != null)
             _FallbackView(
               sources: turn.fallback!,
@@ -434,8 +457,12 @@ class AskTurnView extends ConsumerWidget {
 
 /// The agent's visible steps; collapsed once there is an answer.
 class _StepTrace extends StatelessWidget {
-  const _StepTrace({required this.turn});
+  const _StepTrace({required this.turn, this.sample = false});
   final AskTurn turn;
+
+  /// A Sample answer's steps are canned: no time is shown for them (BRAND:
+  /// real numbers only).
+  final bool sample;
 
   @override
   Widget build(BuildContext context) {
@@ -480,6 +507,8 @@ class _StepTrace extends StatelessWidget {
                 ],
               ),
             ),
+            // Said once the wait gets long, so it never looks frozen.
+            const _StillLooking(),
           ],
         ),
       );
@@ -493,7 +522,8 @@ class _StepTrace extends StatelessWidget {
         visualDensity: VisualDensity.compact,
         title: Text(
           // The unit stays lower case: "2.1 s", not "2.1 S".
-          '${turn.steps.length} ${turn.steps.length == 1 ? 'STEP' : 'STEPS'} · ${(ms / 1000).toStringAsFixed(1)} s',
+          '${turn.steps.length} ${turn.steps.length == 1 ? 'STEP' : 'STEPS'} · '
+          '${turn.stopped ? 'STOPPED' : sample ? 'SAMPLE' : '${(ms / 1000).toStringAsFixed(1)} s'}',
           style: label,
         ),
         children: [
@@ -684,6 +714,93 @@ class _SourceCard extends StatelessWidget {
       child: SourceQuote(citation: citation),
     ),
   );
+}
+
+/// "Still looking" under the running step, once the wait passes
+/// [_StillLooking.after]. The core stops at 15 s with the closest matches.
+class _StillLooking extends StatefulWidget {
+  const _StillLooking();
+
+  static const after = Duration(seconds: 8);
+
+  @override
+  State<_StillLooking> createState() => _StillLookingState();
+}
+
+class _StillLookingState extends State<_StillLooking> {
+  Timer? _timer;
+  bool _shown = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(_StillLooking.after, () {
+      if (mounted) setState(() => _shown = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_shown) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, left: 26),
+      child: Text(
+        'Still looking. This one takes longer. You can stop it.',
+        key: const Key('askStillLooking'),
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+    );
+  }
+}
+
+/// A question the User stopped: what was found so far (if anything) and
+/// Ask again. Nothing of it was saved.
+class _StoppedView extends StatelessWidget {
+  const _StoppedView({required this.sources, required this.onRetry});
+  final List<Citation> sources;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return Column(
+      key: const Key('askStopped'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Padding(
+              padding: EdgeInsets.only(top: 2),
+              child: Icon(Icons.stop_circle_outlined, size: 18, color: Palette.grey500),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                sources.isEmpty ? 'Stopped. Nothing was saved.' : 'Stopped. The closest matches so far:',
+                style: t.bodyMedium,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        for (final c in sources) _SourceCard(citation: c),
+        if (onRetry != null)
+          OutlinedButton.icon(
+            key: const Key('askAgain'),
+            onPressed: onRetry,
+            icon: const Icon(Icons.refresh, size: 18),
+            label: const Text('Ask again'),
+          ),
+      ],
+    );
+  }
 }
 
 class _FallbackView extends StatelessWidget {
@@ -1182,6 +1299,16 @@ class _VoiceButtonState extends ConsumerState<_VoiceButton> {
 /// What the empty Ask screen offers to try. The sample questions only fit the
 /// sample Memory: with the User's own calls a tap on "When does Mehta ji pay?"
 /// found nothing. A session about one Person asks about them.
+/// The example in Ask's field, in the User's main language on calls: an
+/// English speaker sees English, a Hindi speaker the Hinglish they would
+/// type. It names someone only when the sample has him.
+String askHint({required bool sample, required String language}) => switch ((language, sample)) {
+  ('Hindi', true) => 'Raju ne kya promise kiya?',
+  ('Hindi', false) => 'Maine kya promise kiya?',
+  (_, true) => 'What did Raju promise?',
+  (_, false) => 'What did I promise?',
+};
+
 List<String> askSuggestions({required bool sample, PersonRow? bound, required List<PersonRow> people}) {
   bool named(PersonRow p) => p.isSaved || p.nameSource == 'user';
   if (bound != null) {

@@ -16,8 +16,11 @@ void main() {
   testWidgets('Calls feed shows the labelled sample with Trust badges and ingest states', (tester) async {
     await pumpApp(tester);
     expect(find.textContaining('Sample calls'), findsOneWidget);
-    // Overlay permission is missing under FakePlatformApi: the brief shows in the tab.
-    expect(find.text('CALLER BRIEF'), findsOneWidget);
+    // Overlay permission is missing under FakePlatformApi, but the Sample's
+    // calls are not going on now: no Caller brief on top of the feed.
+    expect(find.text('CALLER BRIEF'), findsNothing);
+    // The status strip names what is missing.
+    expect(find.text('Call protection is on'), findsOneWidget);
 
     final list = find.byType(Scrollable).first;
     // Raju's row may start below the fold (the triage card sits on top).
@@ -29,7 +32,8 @@ void main() {
     expect(find.text('Looks real'), findsWidgets);
 
     await tester.scrollUntilVisible(find.text('Likely scam'), 200, scrollable: list);
-    expect(find.byIcon(trustIcon(TrustLevel.likelyScam)), findsOneWidget);
+    // On its call row (the Needs you card above names the same call).
+    expect(find.descendant(of: find.byType(CallTile), matching: find.byIcon(trustIcon(TrustLevel.likelyScam))), findsOneWidget);
     // The Caller brief above the list shows the newest call, which is the
     // replay, with its own REPLAY tag. Whether that card is still built when
     // the replay row is depends on the clock (the triage card's height), so
@@ -44,7 +48,9 @@ void main() {
 
   testWidgets('feed status: a call still going on is not counted; missing cloud keys are named', (tester) async {
     await pumpApp(tester, overrides: [cloudKeysProvider.overrideWithValue(false)]);
-    expect(find.text('1 call waits for the dialer recording'), findsOneWidget);
+    // Waiting for a recording is on the call's own row, not above the feed.
+    expect(find.text('1 call waits for the dialer recording'), findsNothing);
+    expect(find.textContaining('no cloud keys'), findsNothing);
 
     final container = ProviderScope.containerOf(tester.element(find.byType(CallSathiApp)));
     final db = container.read(sampleDatabaseProvider).db;
@@ -58,7 +64,6 @@ void main() {
     container.read(memoryRevisionProvider.notifier).bump();
     await tester.pumpAndSettle();
 
-    expect(find.text('1 call waits for the dialer recording'), findsNothing);
     expect(find.text('1 call waits for the network'), findsNothing);
     expect(find.text('1 call waits: this build has no cloud keys'), findsOneWidget);
   });
@@ -135,7 +140,8 @@ void main() {
   testWidgets('a call that was never checked has no "This was a mistake"', (tester) async {
     await pumpApp(tester);
     // Newest first: today's call waits for its recording and was not checked.
-    final ramesh = find.text('Ramesh, tile supplier');
+    // His call row, not his Promise in Needs you.
+    final ramesh = find.descendant(of: find.byType(CallTile), matching: find.text('Ramesh, tile supplier'));
     await dragUntilFound(tester, ramesh, find.byType(Scrollable).first);
     await tester.ensureVisible(ramesh.first);
     await tester.pumpAndSettle();
