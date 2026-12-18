@@ -1,13 +1,49 @@
 // Offline test doubles for research: no network, no plugins.
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:callsathi/research/contract.dart';
 import 'package:callsathi/research/queue.dart';
 import 'package:callsathi/research/store.dart';
 import 'package:callsathi_core/callsathi_core.dart' show Log, LogLevel;
 
-const tmt = ResearchQuery(item: 'TMT 10 mm', grade: 'Fe500', unit: 'kg', city: 'Pune');
-const tmtText = 'TMT 10 mm Fe500 Pune INR per kg';
+/// The same request as core's fixture (test/fixtures/research/tmt_pune.json).
+const tmt = ResearchFields(
+  item: 'TMT bar',
+  size: '10 mm',
+  grade: 'Fe500',
+  unit: ResearchUnit.kg,
+  city: 'Pune',
+  category: ResearchCategory.steel,
+);
+const tmtText = 'TMT bar 10 mm Fe500 price in Pune INR per kg';
+
+/// Core's synthetic fixture: 5 pages, 3 publishers accepted.
+Map<String, dynamic> fixture() =>
+    jsonDecode(File('../packages/callsathi_core/test/fixtures/research/tmt_pune.json').readAsStringSync())
+        as Map<String, dynamic>;
+
+ResearchSearchResponse fixtureResponse() =>
+    ResearchSearchResponse.fromJson((fixture()['response'] as Map).cast<String, Object?>());
+
+final checked = DateTime.utc(2026, 12, 19, 4, 30);
+
+ResearchSource page(String host, List<String> passages, {String? published, String title = 'Rates'}) => ResearchSource(
+  url: 'https://$host/rates',
+  publisher: host,
+  title: title,
+  passages: passages,
+  publishedDate: published,
+);
+
+/// A 200 body for [tmt]; [sources] may be empty.
+ResearchSearchResponse response(List<ResearchSource> sources, {String query = tmtText}) =>
+    ResearchSearchResponse(query: query, checkedAt: checked, sources: sources);
+
+/// One page with one dated, matching price line.
+ResearchSource onePrice(String host, String price) =>
+    page(host, ['Rates updated on 18 Dec 2026', '10 mm Fe500 TMT bar $price/kg plus GST in Pune']);
 
 class TestClock {
   DateTime now = DateTime(2026, 12, 19, 10);
@@ -22,13 +58,13 @@ class ScriptedClient implements ResearchSearchClient {
   final List<String> sent = [];
 
   @override
-  Future<ResearchResponse> search(ResearchQuery query, String publicText) async {
-    sent.add(publicText);
+  Future<ResearchSearchResponse> search(ResearchRequest request) async {
+    sent.add(request.query);
     if (answers.isEmpty) throw StateError('unexpected search');
     final next = answers.removeAt(0);
-    if (next is Completer<ResearchResponse>) return next.future;
+    if (next is Completer<ResearchSearchResponse>) return next.future;
     if (next is ResearchException) throw next;
-    return next as ResearchResponse;
+    return next as ResearchSearchResponse;
   }
 }
 
@@ -63,32 +99,6 @@ class CaptureLog implements Log {
     }
   }
 }
-
-ResearchSourceRow row(
-  String publisher,
-  num? amount, {
-  String unit = 'kg',
-  String host = 'example.in',
-  DateTime? dated,
-  String span = 'TMT Fe500 10 mm Pune rate per kg',
-}) => ResearchSourceRow(
-  url: Uri.parse('https://$host/${publisher.toLowerCase().replaceAll(' ', '-')}'),
-  publisher: publisher,
-  fetchedAt: DateTime.utc(2026, 12, 19, 4, 30),
-  span: span,
-  effectiveDate: dated,
-  item: 'TMT 10 mm Fe500',
-  unit: unit,
-  amount: amount,
-  currency: 'INR',
-);
-
-ResearchResponse response(List<ResearchSourceRow> rows, {ResultOrigin origin = ResultOrigin.live}) => ResearchResponse(
-  status: rows.isEmpty ? ResearchStatus.none : ResearchStatus.ok,
-  checkedAt: DateTime.utc(2026, 12, 19, 4, 30),
-  rows: rows,
-  origin: origin,
-);
 
 class Harness {
   Harness({bool background = true}) : scheduler = RecordingScheduler(available: background) {

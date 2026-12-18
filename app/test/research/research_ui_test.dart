@@ -56,9 +56,9 @@ class Ui {
   }
 
   /// A finished job in storage, as the background engine leaves it.
-  Future<ResearchJob> seedReady(List<ResearchSourceRow> rows, {ResultOrigin origin = ResultOrigin.live}) async {
+  Future<ResearchJob> seedReady(ResearchSearchResponse body) async {
     final job = await h.queue.approve(tmt);
-    h.client.answers.add(response(rows, origin: origin));
+    h.client.answers.add(body);
     return (await h.queue.run(job.id))!;
   }
 }
@@ -76,7 +76,8 @@ Future<void> scrollTo(WidgetTester tester, Finder f) =>
 void main() {
   group('confirm before spend', () {
     const said = ResearchSuggestion(
-      item: 'TMT 10 mm',
+      item: 'TMT bar',
+      size: '10 mm',
       grade: 'Fe500',
       unit: 'kg',
       city: 'Pune',
@@ -118,18 +119,21 @@ void main() {
 
     testWidgets('an incomplete suggestion opens the form, which cannot search until it is filled', (tester) async {
       final ui = Ui();
-      await ui.pump(tester, const ResearchAction.suggestion(ResearchSuggestion(item: 'TMT 10 mm', city: 'Pune')));
+      await ui.pump(
+        tester,
+        const ResearchAction.suggestion(
+          ResearchSuggestion(item: 'TMT bar', size: '10 mm', grade: 'Fe500', city: 'Pune'),
+        ),
+      );
       await tester.tap(find.text('Look this up?'));
       await settle(tester);
 
       expect(find.text('Check a rate'), findsOneWidget);
       await tester.tap(find.text('Review search'));
       await settle(tester);
-      expect(find.text('Add the grade, or type Any'), findsOneWidget);
       expect(find.text('Pick a unit'), findsOneWidget);
       expect(find.text('Search web'), findsNothing);
 
-      await tester.enterText(find.byKey(const Key('research-grade')), 'Fe500');
       await tester.tap(find.byKey(const Key('research-unit')));
       await settle(tester);
       await tester.tap(find.text('per kg').last);
@@ -149,11 +153,10 @@ void main() {
       await tester.tap(find.byTooltip('New search'));
       await settle(tester);
       await tester.enterText(find.byKey(const Key('research-item')), 'Ravi 9876543210');
-      await tester.enterText(find.byKey(const Key('research-grade')), 'Any');
       await tester.enterText(find.byKey(const Key('research-city')), 'Pune');
       await tester.tap(find.text('Review search'));
       await settle(tester);
-      expect(find.text('Only the item, grade, unit and city can be searched'), findsOneWidget);
+      expect(find.text('Only the item, size, grade, unit and city can be searched'), findsOneWidget);
       expect(find.text('Search web'), findsNothing);
       expect(ui.h.kv.values, isEmpty);
     });
@@ -162,77 +165,74 @@ void main() {
   group('result screen', () {
     testWidgets('0 sources: the honest gap and a dealer enquiry draft', (tester) async {
       final ui = Ui();
-      await ui.seedReady([]);
+      await ui.seedReady(response([]));
       await ui.pump(tester, const ResearchScreen());
 
       expect(find.byKey(const Key('research-none')), findsOneWidget);
       expect(find.text('No comparable local prices found'), findsOneWidget);
-      expect(find.byKey(const Key('research-range')), findsNothing);
+      expect(find.byKey(const Key('research-strong')), findsNothing);
       expect(find.textContaining('Checked at'), findsOneWidget);
       final draft = tester.widget<TextField>(find.byKey(const Key('research-draft'))).controller!.text;
-      expect(draft, contains('Can you share your current rate for TMT 10 mm Fe500 per kg in Pune'));
+      expect(draft, startsWith('Hi, what is your current rate for Fe500 TMT bar 10 mm per kg in Pune?'));
       expect(draft, isNot(contains('₹')));
       expectNoFakeWord(tester);
     });
 
     testWidgets('1 source: a single dated listing, never called a range', (tester) async {
       final ui = Ui();
-      await ui.seedReady([row('Seller A', 54, dated: DateTime(2026, 12, 18))]);
+      await ui.seedReady(response([onePrice('a.example.in', '₹54')]));
       await ui.pump(tester, const ResearchScreen());
 
       expect(find.text('One listing: ₹54 per kg'), findsOneWidget);
-      expect(find.byKey(const Key('research-range')), findsNothing);
-      expect(find.text('Seller A'), findsOneWidget);
-      expect(find.textContaining('Dated 18 Dec'), findsOneWidget);
+      expect(find.text('Only one seller found, so this is not a range.'), findsOneWidget);
+      expect(find.byKey(const Key('research-strong')), findsNothing);
+      expect(find.text('PRICES USED (1)'), findsOneWidget);
+      expect(find.text('a.example.in'), findsOneWidget);
+      expect(find.textContaining('Dated 18 Dec 2026 · checked '), findsOneWidget);
       final draft = tester.widget<TextField>(find.byKey(const Key('research-draft'))).controller!.text;
-      expect(draft, contains('one listing at ₹54 per kg'));
-      expect(draft, contains('https://example.in/seller-a'));
+      expect(draft, contains('I found one listing at ₹54 per kg in Pune'));
+      expect(draft, contains('https://a.example.in/rates'));
 
-      await tester.tap(find.text('Seller A'));
+      await tester.tap(find.text('a.example.in'));
       await settle(tester);
-      expect(ui.outbox.opened, [Uri.parse('https://example.in/seller-a')]);
+      expect(ui.outbox.opened, [Uri.parse('https://a.example.in/rates')]);
     });
 
     testWidgets('3 sources: low to high range citing each end, dated links, checked time', (tester) async {
       final ui = Ui();
-      await ui.seedReady([
-        row('Seller A', 54, dated: DateTime(2026, 12, 18)),
-        row('Seller B', 52, host: 'b.example.in'),
-        row('Seller C', 58, host: 'c.example.in', dated: DateTime(2026, 12, 17)),
-      ]);
+      await ui.seedReady(fixtureResponse());
       await ui.pump(tester, const ResearchScreen());
+      final expected = fixture()['expected'] as Map<String, dynamic>;
 
-      expect(find.text('₹52 to ₹58 per kg'), findsOneWidget);
-      expect(find.textContaining('From 3 sellers in Pune. Low: Seller B. High: Seller C.'), findsOneWidget);
-      expect(find.text('SOURCES (3)'), findsOneWidget);
-      await scrollTo(tester, find.text('Seller C'));
+      expect(find.text(expected['summary'] as String), findsOneWidget);
+      expect(find.byKey(const Key('research-strong')), findsOneWidget);
+      expect(
+        find.text('In Pune. Low: deccan-traders.example, 17 Dec 2026. High: mahasteel-dealers.example, 15 Dec 2026.'),
+        findsOneWidget,
+      );
+      expect(find.text('PRICES USED (3)'), findsOneWidget);
+      await scrollTo(tester, find.text('OTHER PAGES CHECKED (2)'));
+      expect(find.text('OTHER PAGES CHECKED (2)'), findsOneWidget, reason: 'the copied blog post and "starting at"');
+      await scrollTo(tester, find.text('TMT bars Pune'));
       expect(find.textContaining('No date on the page'), findsOneWidget);
-      expect(find.textContaining(' · checked '), findsNWidgets(3));
       final draft = tester.widget<TextField>(find.byKey(const Key('research-draft'))).controller!.text;
-      expect(draft, startsWith('I found ₹52 to ₹58 per kg in Pune for TMT 10 mm Fe500. Can you confirm GST and delivery?'));
-      expect('\n'.allMatches(draft).length, 3, reason: 'one dated link per source');
+      expect(draft, expected['draft']);
     });
 
-    testWidgets('a copied listing from the same publisher does not make a range', (tester) async {
+    testWidgets('saved results are labelled with their first check time', (tester) async {
       final ui = Ui();
-      await ui.seedReady([row('Seller A', 54), row('Seller A', 56, host: 'mirror.example.in'), row('Seller B', 60, unit: 'tonne')]);
-      await ui.pump(tester, const ResearchScreen());
-      expect(find.text('One listing: ₹54 per kg'), findsOneWidget);
-    });
-
-    testWidgets('saved and sample results are labelled with their first check time', (tester) async {
-      final ui = Ui();
-      await ui.seedReady([row('Seller A', 54)], origin: ResultOrigin.saved);
+      await ui.h.queue.keepEarlierResult(tmt, fixtureResponse());
       await ui.pump(tester, const ResearchScreen());
       expect(find.text('SAVED RESULT'), findsOneWidget);
       expect(find.textContaining('Saved earlier. First checked at'), findsOneWidget);
+      expect(ui.h.client.sent, isEmpty);
     });
   });
 
   group('the draft is never sent automatically', () {
     testWidgets('opening a result sends nothing; Copy and Share go only on tap, with the edited text', (tester) async {
       final ui = Ui();
-      await ui.seedReady([row('Seller A', 54), row('Seller B', 52, host: 'b.example.in')]);
+      await ui.seedReady(fixtureResponse());
       await ui.pump(tester, const ResearchScreen());
       await tester.pump(const Duration(seconds: 5));
       expect(ui.outbox.shared, isEmpty);
@@ -253,7 +253,7 @@ void main() {
 
     testWidgets('dismiss deletes the stored result', (tester) async {
       final ui = Ui();
-      await ui.seedReady([]);
+      await ui.seedReady(response([]));
       await ui.pump(tester, const ResearchScreen());
       await scrollTo(tester, find.text('Dismiss and delete'));
       await tester.tap(find.text('Dismiss and delete'));
@@ -264,11 +264,11 @@ void main() {
   });
 
   group('plain-word states', () {
-    Future<Ui> pending(WidgetTester tester, ResearchFailure? failure, {bool stop = false}) async {
+    Future<Ui> pending(WidgetTester tester, ResearchProblem? failure, {bool stop = false}) async {
       final ui = Ui();
       final job = await ui.h.queue.approve(tmt);
       if (failure != null) {
-        if (failure == ResearchFailure.offline) {
+        if (failure == ResearchProblem.offline) {
           ui.h.online = false;
         } else {
           ui.h.client.answers.add(ResearchException(failure));
@@ -282,20 +282,20 @@ void main() {
     String state(WidgetTester tester) => tester.widget<Text>(find.byKey(const Key('research-state'))).data!;
 
     testWidgets('offline', (tester) async {
-      await pending(tester, ResearchFailure.offline);
+      await pending(tester, ResearchProblem.offline);
       expect(state(tester), startsWith('You are offline. CallSathi will search again when you are back online'));
       expect(find.text('Cancel search'), findsOneWidget);
     });
 
     testWidgets('quota used up', (tester) async {
-      await pending(tester, ResearchFailure.quota);
+      await pending(tester, ResearchProblem.quota);
       expect(state(tester), "Today's web searches are used up. Try again tomorrow.");
       expect(find.text('Dismiss'), findsOneWidget);
       expect(find.text('Cancel search'), findsNothing);
     });
 
     testWidgets('Worker disabled', (tester) async {
-      await pending(tester, ResearchFailure.disabled);
+      await pending(tester, ResearchProblem.disabled);
       expect(state(tester), 'Web search is off in this version of CallSathi.');
     });
 
@@ -314,7 +314,7 @@ void main() {
 
   testWidgets('the Today row shows the count and opens the form from its plus', (tester) async {
     final ui = Ui();
-    await ui.seedReady([]);
+    await ui.seedReady(response([]));
     await ui.pump(tester, const ResearchAction.row());
     expect(find.text('Research'), findsOneWidget);
     expect(find.text('1'), findsOneWidget);

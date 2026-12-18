@@ -28,10 +28,11 @@ void main() {
 
     test('an incomplete or personal query cannot be approved', () async {
       final h = Harness();
-      await expectLater(h.queue.approve(tmt.copyWith(unit: '')), throwsArgumentError);
-      await expectLater(h.queue.approve(tmt.copyWith(item: 'call 9876543210')), throwsArgumentError);
-      await expectLater(h.queue.approve(tmt.copyWith(city: 'ravi@example.com')), throwsArgumentError);
-      await expectLater(h.queue.approve(tmt.copyWith(item: 'my OTP')), throwsArgumentError);
+      await expectLater(h.queue.approve(with_(unit: null)), throwsArgumentError);
+      await expectLater(h.queue.approve(with_(item: 'call 9876543210')), throwsArgumentError);
+      await expectLater(h.queue.approve(with_(city: 'ravi@example.com')), throwsArgumentError);
+      await expectLater(h.queue.approve(with_(item: 'my OTP')), throwsArgumentError);
+      await expectLater(h.queue.approve(with_(grade: 'Ravi ka account')), throwsArgumentError);
       expect(await h.queue.list(), isEmpty);
       expect(h.scheduler.scheduled, isEmpty);
     });
@@ -39,13 +40,14 @@ void main() {
     test('a suggestion keeps the Person\'s words out of the query and the store', () async {
       final h = Harness();
       const s = ResearchSuggestion(
-        item: 'TMT 10 mm',
+        item: 'TMT bar',
+        size: '10 mm',
         grade: 'Fe500',
-        unit: 'kg',
+        unit: 'kilo',
         city: 'Pune',
         words: 'Main Pune ka TMT rate check karke batata hoon',
       );
-      final job = await h.queue.approve(s.toQuery());
+      final job = await h.queue.approve(s.toFields());
       expect(job.publicText, tmtText);
       for (final v in h.kv.values.values) {
         expect(v.contains('batata'), isFalse);
@@ -56,19 +58,17 @@ void main() {
       final h = Harness();
       final job = await h.queue.approve(tmt);
       // Tamper: the stored text differs from what the fields produce.
-      await h.store.write(
-        ResearchJob.fromJson({...job.toJson(), 'publicText': 'something else'}),
-      );
+      await h.store.write(ResearchJob.fromJson({...job.toJson(), 'publicText': 'something else'}));
       final after = await h.queue.run(job.id);
       expect(after!.state, ResearchJobState.failed);
-      expect(after.failure, ResearchFailure.refused);
+      expect(after.problem, ResearchProblem.refused);
       expect(h.client.sent, isEmpty);
     });
 
     test('one slot: a new approval deletes the old job and cancels its work', () async {
       final h = Harness();
       final first = await h.queue.approve(tmt);
-      final second = await h.queue.approve(tmt.copyWith(city: 'Nashik'));
+      final second = await h.queue.approve(with_(city: 'Nashik'));
       expect(await h.store.read(first.id), isNull);
       expect(h.scheduler.cancelled, contains(first.id));
       expect((await h.queue.list()).single.id, second.id);
@@ -81,7 +81,7 @@ void main() {
       final job = await h.queue.approve(tmt);
       final after = await h.queue.run(job.id);
       expect(after!.state, ResearchJobState.retrying);
-      expect(after.failure, ResearchFailure.offline);
+      expect(after.problem, ResearchProblem.offline);
       expect(after.nextRunAt, h.clock.now.add(const Duration(minutes: 1)));
       expect(h.client.sent, isEmpty);
       expect(h.scheduler.scheduled.last, (job.id, const Duration(minutes: 1)));
@@ -91,10 +91,10 @@ void main() {
       final h = Harness();
       final job = await h.queue.approve(tmt);
       h.client.answers.addAll([
-        const ResearchException(ResearchFailure.offline),
-        const ResearchException(ResearchFailure.busy),
-        const ResearchException(ResearchFailure.busy),
-        const ResearchException(ResearchFailure.busy),
+        const ResearchException(ResearchProblem.offline),
+        const ResearchException(ResearchProblem.busy),
+        const ResearchException(ResearchProblem.busy),
+        const ResearchException(ResearchProblem.busy),
       ]);
       for (final wait in [1, 5, 30]) {
         final after = await h.queue.run(job.id);
@@ -106,14 +106,14 @@ void main() {
       }
       final last = await h.queue.run(job.id);
       expect(last!.state, ResearchJobState.failed);
-      expect(last.failure, ResearchFailure.gaveUp);
+      expect(last.problem, ResearchProblem.gaveUp);
       expect(h.client.sent, hasLength(4));
     });
 
     test('Retry-After longer than the backoff wins', () async {
       final h = Harness();
       final job = await h.queue.approve(tmt);
-      h.client.answers.add(const ResearchException(ResearchFailure.busy, retryAfter: Duration(minutes: 3)));
+      h.client.answers.add(const ResearchException(ResearchProblem.busy, retryAfter: Duration(minutes: 3)));
       final after = await h.queue.run(job.id);
       expect(after!.nextRunAt, h.clock.now.add(const Duration(minutes: 3)));
     });
@@ -125,10 +125,11 @@ void main() {
       h
         ..online = true
         ..clock.advance(const Duration(minutes: 1));
-      h.client.answers.add(response([row('Seller A', 54)]));
+      h.client.answers.add(response([onePrice('a.example.in', '₹54')]));
       final after = await h.queue.run(job.id);
       expect(after!.state, ResearchJobState.ready);
-      expect(after.result!.rows, hasLength(1));
+      expect(after.result!.sources, hasLength(1));
+      expect(evaluateEvidence(after.request, after.result!).strength, EvidenceStrength.single);
       expect(h.client.sent, [tmtText]);
     });
 
@@ -136,7 +137,7 @@ void main() {
       final h = Harness(background: false);
       final job = await h.queue.approve(tmt);
       expect(job.foreground, isTrue);
-      h.client.answers.addAll([const ResearchException(ResearchFailure.offline), response([])]);
+      h.client.answers.addAll([const ResearchException(ResearchProblem.offline), response([])]);
       await h.queue.resumeDue();
       expect((await h.store.read(job.id))!.state, ResearchJobState.retrying);
       // Coming back before the retry time does nothing.
@@ -168,10 +169,10 @@ void main() {
 
   group('stops at once', () {
     for (final (failure, name) in [
-      (ResearchFailure.quota, 'quota used up'),
-      (ResearchFailure.disabled, 'Worker disabled'),
-      (ResearchFailure.auth, 'auth refused'),
-      (ResearchFailure.refused, 'query refused'),
+      (ResearchProblem.quota, 'quota used up'),
+      (ResearchProblem.disabled, 'Worker disabled'),
+      (ResearchProblem.auth, 'auth refused'),
+      (ResearchProblem.refused, 'query refused'),
     ]) {
       test('$name: failed, no retry scheduled', () async {
         final h = Harness();
@@ -179,7 +180,7 @@ void main() {
         h.client.answers.add(ResearchException(failure));
         final after = await h.queue.run(job.id);
         expect(after!.state, ResearchJobState.failed);
-        expect(after.failure, failure);
+        expect(after.problem, failure);
         expect(h.scheduler.scheduled, hasLength(1), reason: 'only the first schedule');
         h.clock.advance(const Duration(hours: 1));
         await h.queue.run(job.id);
@@ -192,7 +193,7 @@ void main() {
     test('cancel deletes the record and its work; a late result is discarded', () async {
       final h = Harness();
       final job = await h.queue.approve(tmt);
-      final pending = Completer<ResearchResponse>();
+      final pending = Completer<ResearchSearchResponse>();
       h.client.answers.add(pending);
       final running = h.queue.run(job.id);
       await Future<void>.delayed(Duration.zero);
@@ -200,7 +201,7 @@ void main() {
 
       await h.queue.remove(job.id);
       expect(h.scheduler.cancelled, contains(job.id));
-      pending.complete(response([row('Seller A', 54)]));
+      pending.complete(response([onePrice('a.example.in', '₹54')]));
       expect(await running, isNull);
       expect(h.kv.values, isEmpty, reason: 'nothing is written back after cancel');
       expect(h.log.lines.any((l) => l.$2.contains('late result discarded')), isTrue);
@@ -209,12 +210,12 @@ void main() {
     test('a newer approval while running also drops the late result', () async {
       final h = Harness();
       final job = await h.queue.approve(tmt);
-      final pending = Completer<ResearchResponse>();
+      final pending = Completer<ResearchSearchResponse>();
       h.client.answers.add(pending);
       final running = h.queue.run(job.id);
       await Future<void>.delayed(Duration.zero);
-      final next = await h.queue.approve(tmt.copyWith(city: 'Nashik'));
-      pending.complete(response([row('Seller A', 54)]));
+      final next = await h.queue.approve(with_(city: 'Nashik'));
+      pending.complete(response([onePrice('a.example.in', '₹54')]));
       await running;
       final left = await h.queue.list();
       expect(left.single.id, next.id);
@@ -226,7 +227,7 @@ void main() {
     test('a result past its 24 hours is deleted from storage', () async {
       final h = Harness();
       final job = await h.queue.approve(tmt);
-      h.client.answers.add(response([row('Seller A', 54)]));
+      h.client.answers.add(response([onePrice('a.example.in', '₹54')]));
       await h.queue.run(job.id);
       expect(h.kv.values, hasLength(1));
 
@@ -269,7 +270,7 @@ void main() {
   test('the store holds only the approved public fields: no Call, Person or words', () async {
     final h = Harness();
     final job = await h.queue.approve(tmt);
-    h.client.answers.add(response([row('Seller A', 54)]));
+    h.client.answers.add(response([onePrice('a.example.in', '₹54')]));
     await h.queue.run(job.id);
     final keys = (h.kv.values.values.single);
     for (final banned in ['callId', 'personId', 'words', 'transcript', 'phone']) {
@@ -282,9 +283,16 @@ void main() {
   test('logs carry the opaque id and state only', () async {
     final h = Harness();
     final job = await h.queue.approve(tmt);
-    h.client.answers.add(response([row('Seller A', 54, span: 'Rs 54 per kg at Shree Steel')]));
+    h.client.answers.add(
+      response([
+        page('shree-steel.example.in', [
+          'Rates updated on 18 Dec 2026',
+          '10 mm Fe500 TMT bar Rs 54/kg at Shree Steel, Pune',
+        ]),
+      ]),
+    );
     await h.queue.run(job.id);
-    h.log.expectClean(['TMT', 'Fe500', 'Pune', 'Rs 54', 'Shree', 'Seller A', job.id]);
+    h.log.expectClean(['TMT', 'Fe500', 'Pune', 'Rs 54', 'Shree', job.id]);
     expect(h.log.lines, isNotEmpty);
   });
 
@@ -302,11 +310,47 @@ void main() {
     expect(BackgroundJobs.researchName(job.id), 'callsathi.research.${job.id}');
   });
 
-  test('the public text is built only from the four slots', () {
+  test('the public text is core\'s query, built only from the slots', () {
     expect(ResearchQueries.publicText(tmt), tmtText);
-    expect(ResearchQueries.publicText(tmt.copyWith(grade: 'Any')), 'TMT 10 mm Pune INR per kg');
-    expect(ResearchQueries.publicText(tmt.copyWith(item: '  TMT   10 mm ')), tmtText);
-    expect(ResearchQueries.check(tmt.copyWith(unit: 'per bundle')).problems.keys, [ResearchField.unit]);
-    expect(ResearchQueries.check(tmt.copyWith(item: 'see https://x.in')).ok, isFalse);
+    expect(ResearchQueries.publicText(with_(grade: '', size: '')), 'TMT bar price in Pune INR per kg');
+    expect(ResearchQueries.publicText(with_(item: '  TMT   bar ')), tmtText);
+    expect(ResearchQueries.check(with_(unit: null)).problems.keys, [ResearchField.unit]);
+    expect(ResearchQueries.check(with_(item: 'see https://x.in')).ok, isFalse);
+    expect(ResearchQueries.check(with_(city: 'Pune 411001')).problems.keys, [ResearchField.city]);
+    expect(ResearchFields.unitFrom('sq ft'), ResearchUnit.sqft);
+    expect(ResearchFields.unitFrom('kilo'), ResearchUnit.kg);
+  });
+
+  test('a Worker answer for another query is never kept', () async {
+    final h = Harness();
+    final job = await h.queue.approve(tmt);
+    h.client.answers.add(response([], query: 'something else entirely'));
+    final after = await h.queue.run(job.id);
+    expect(after!.state, ResearchJobState.failed);
+    expect(after.problem, ResearchProblem.badAnswer);
+    expect(after.result, isNull);
+  });
+
+  test('an earlier result can be kept for showing, labelled, with no search', () async {
+    final h = Harness();
+    final job = await h.queue.keepEarlierResult(tmt, fixtureResponse());
+    expect(job.state, ResearchJobState.ready);
+    expect(job.origin, ResultOrigin.saved);
+    expect(h.client.sent, isEmpty);
+    expect(h.scheduler.scheduled, isEmpty);
+    final again = (await h.queue.list()).single;
+    expect(again.origin, ResultOrigin.saved);
+    expect(again.result!.sources, hasLength(5));
   });
 }
+
+ResearchFields with_({String? item, String? size, String? grade, Object? unit = _keep, String? city}) => ResearchFields(
+  item: item ?? tmt.item,
+  size: size ?? tmt.size,
+  grade: grade ?? tmt.grade,
+  unit: unit == _keep ? tmt.unit : unit as ResearchUnit?,
+  city: city ?? tmt.city,
+  category: tmt.category,
+);
+
+const _keep = Object();

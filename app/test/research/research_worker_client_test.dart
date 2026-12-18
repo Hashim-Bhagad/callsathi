@@ -1,5 +1,6 @@
-// The Worker adapter: status mapping, bounded parsing, and one request to a
-// loopback server (127.0.0.1 only; no real network).
+// The Worker adapter on core's contract v1: status mapping, bounded
+// parsing, and one request to a loopback server (127.0.0.1 only; no real
+// network).
 import 'dart:convert';
 import 'dart:io';
 
@@ -9,87 +10,58 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'research_doubles.dart';
 
-Matcher fails(ResearchFailure f) => throwsA(isA<ResearchException>().having((e) => e.failure, 'failure', f));
+Matcher fails(ResearchProblem p) => throwsA(isA<ResearchException>().having((e) => e.problem, 'problem', p));
 
-String body({String status = 'ok', List<Map<String, Object?>>? rows}) => jsonEncode({
-  'status': status,
-  'checkedAt': '2026-12-19T04:30:00Z',
-  'rows': rows ??
-      [
-        {
-          'url': 'https://a.example.in/tmt',
-          'publisher': 'Seller A',
-          'fetchedAt': '2026-12-19T04:29:00Z',
-          'span': 'Fe500 10 mm Rs 54 per kg',
-          'unit': 'kg',
-          'amount': 54,
-          'currency': 'INR',
-        },
-      ],
-});
+String err(String code) => jsonEncode({'error': 'x', 'code': code});
 
 void main() {
+  final request = tmt.toRequest()!;
+
   group('interpret', () {
-    test('200 parses bounded rows and drops unsafe ones', () {
-      final rows = [
-        for (var i = 0; i < 8; i++)
-          {
-            'url': 'https://s$i.example.in/p',
-            'publisher': 'S$i',
-            'fetchedAt': '2026-12-19T04:29:00Z',
-            'span': 'x' * 900,
-            'amount': 50 + i,
-            'unit': 'kg',
-          },
-      ];
-      rows.insert(0, {'url': 'http://plain.example.in', 'fetchedAt': '2026-12-19T04:29:00Z', 'span': 'no tls'});
-      rows.insert(1, {'url': 'javascript:alert(1)', 'fetchedAt': '2026-12-19T04:29:00Z', 'span': 'bad'});
-      final r = WorkerResearchClient.interpret(200, null, body(rows: rows));
-      expect(r.status, ResearchStatus.ok);
-      expect(r.rows.length, lessThanOrEqualTo(ResearchResponse.maxRows));
-      expect(r.rows.every((x) => x.url.scheme == 'https'), isTrue);
-      expect(r.rows.first.span.length, 400);
+    test('200 decodes core\'s fixture body', () {
+      final body = jsonEncode(fixture()['response']);
+      final r = WorkerResearchClient.interpret(200, null, body);
+      expect(r.query, tmtText);
+      expect(r.sources, hasLength(5));
       expect(r.checkedAt, DateTime.utc(2026, 12, 19, 4, 30));
-      expect(r.origin, ResultOrigin.live);
     });
 
-    test('a saved result says so', () {
-      final j = jsonDecode(body()) as Map<String, dynamic>..['origin'] = 'saved';
-      expect(WorkerResearchClient.interpret(200, null, jsonEncode(j)).origin, ResultOrigin.saved);
+    test('a 200 that is not the contract is a bad answer, not a crash', () {
+      expect(() => WorkerResearchClient.interpret(200, null, '{"status":"maybe"}'), fails(ResearchProblem.badAnswer));
+      expect(() => WorkerResearchClient.interpret(200, null, 'not json'), fails(ResearchProblem.badAnswer));
     });
 
-    test('errors map to plain states', () {
-      expect(() => WorkerResearchClient.interpret(401, null, '{}'), fails(ResearchFailure.auth));
-      expect(() => WorkerResearchClient.interpret(403, null, '{}'), fails(ResearchFailure.auth));
+    test('core error codes map to what the app does', () {
+      expect(() => WorkerResearchClient.interpret(400, null, err('invalid')), fails(ResearchProblem.refused));
+      expect(() => WorkerResearchClient.interpret(413, null, err('too_large')), fails(ResearchProblem.refused));
+      expect(() => WorkerResearchClient.interpret(401, null, err('unauthorized')), fails(ResearchProblem.auth));
+      expect(() => WorkerResearchClient.interpret(429, '3600', err('daily_limit')), fails(ResearchProblem.quota));
       expect(
-        () => WorkerResearchClient.interpret(429, null, '{"error":"Daily limit reached"}'),
-        fails(ResearchFailure.quota),
+        () => WorkerResearchClient.interpret(429, '120', err('rate_limited')),
+        throwsA(
+          isA<ResearchException>()
+              .having((e) => e.problem, 'problem', ResearchProblem.busy)
+              .having((e) => e.retryAfter, 'retryAfter', const Duration(minutes: 2)),
+        ),
       );
-      expect(() => WorkerResearchClient.interpret(429, null, '{"code":"quota"}'), fails(ResearchFailure.quota));
-      expect(
-        () => WorkerResearchClient.interpret(429, '120', '{"error":"Too many requests"}'),
-        throwsA(isA<ResearchException>()
-            .having((e) => e.failure, 'failure', ResearchFailure.busy)
-            .having((e) => e.retryAfter, 'retryAfter', const Duration(minutes: 2))),
-      );
-      expect(() => WorkerResearchClient.interpret(503, null, '{"code":"disabled"}'), fails(ResearchFailure.disabled));
-      expect(() => WorkerResearchClient.interpret(404, null, 'Not found'), fails(ResearchFailure.disabled));
-      expect(() => WorkerResearchClient.interpret(503, null, '{"error":"x"}'), fails(ResearchFailure.busy));
-      expect(() => WorkerResearchClient.interpret(500, null, ''), fails(ResearchFailure.busy));
-      expect(() => WorkerResearchClient.interpret(400, null, '{}'), fails(ResearchFailure.refused));
-      expect(() => WorkerResearchClient.interpret(200, null, '{"status":"maybe"}'), throwsFormatException);
+      expect(() => WorkerResearchClient.interpret(503, null, err('disabled')), fails(ResearchProblem.disabled));
+      expect(() => WorkerResearchClient.interpret(502, null, err('upstream')), fails(ResearchProblem.busy));
+      expect(() => WorkerResearchClient.interpret(504, null, err('upstream')), fails(ResearchProblem.busy));
+      // A Worker without the route: search is off, not busy.
+      expect(() => WorkerResearchClient.interpret(404, null, 'Not found'), fails(ResearchProblem.disabled));
+      expect(() => WorkerResearchClient.interpret(500, null, ''), fails(ResearchProblem.busy));
     });
   });
 
   test('no Worker configured: disabled without any request', () async {
     final c = WorkerResearchClient(baseUrl: '', token: 'app-token');
-    await expectLater(c.search(tmt, tmtText), fails(ResearchFailure.disabled));
+    await expectLater(c.search(request), fails(ResearchProblem.disabled));
   });
 
   group('loopback', () {
     late HttpServer server;
     late List<(String, String?, Map<String, dynamic>)> seen;
-    var reply = (200, body());
+    var reply = (200, '');
 
     setUp(() async {
       seen = [];
@@ -109,26 +81,26 @@ void main() {
     WorkerResearchClient client() =>
         WorkerResearchClient(baseUrl: 'http://127.0.0.1:${server.port}', token: 'app-token');
 
-    test('posts only the four fields and the approved text, with the app token', () async {
-      reply = (200, body());
-      final r = await client().search(tmt, tmtText);
-      expect(r.rows.single.publisher, 'Seller A');
+    test('posts core\'s request body with the app token, nothing else', () async {
+      reply = (200, jsonEncode(fixture()['response']));
+      final r = await client().search(request);
+      expect(r.sources, hasLength(5));
       final (path, auth, json) = seen.single;
       expect(path, '/research/search');
       expect(auth, 'Bearer app-token');
-      expect(json, {'item': 'TMT 10 mm', 'grade': 'Fe500', 'unit': 'kg', 'city': 'Pune', 'query': tmtText});
+      expect(json, fixture()['request']);
     });
 
-    test('quota from the Worker stops', () async {
-      reply = (429, '{"error":"Daily limit reached"}');
-      await expectLater(client().search(tmt, tmtText), fails(ResearchFailure.quota));
+    test('daily limit from the Worker stops', () async {
+      reply = (429, err('daily_limit'));
+      await expectLater(client().search(request), fails(ResearchProblem.quota));
     });
 
     test('nothing listening is offline', () async {
       final port = server.port;
       await server.close(force: true);
       final c = WorkerResearchClient(baseUrl: 'http://127.0.0.1:$port', token: 't');
-      await expectLater(c.search(tmt, tmtText), fails(ResearchFailure.offline));
+      await expectLater(c.search(request), fails(ResearchProblem.offline));
     });
   });
 }

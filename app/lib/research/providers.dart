@@ -1,6 +1,7 @@
 /// Riverpod wiring for research. Every seam is a provider so tests (and the
 /// lead at merge time) can swap it: storage, Worker client, scheduler,
-/// evidence rules, clock and the outbox (copy, share, open link).
+/// clock and the outbox (copy, share, open link). Evidence rules are core's
+/// [evaluateEvidence], called directly.
 library;
 
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
@@ -11,7 +12,6 @@ import 'package:url_launcher/url_launcher.dart';
 import '../guard/background_jobs.dart' show WorkmanagerResearchScheduler;
 import '../platform/providers.dart';
 import 'contract.dart';
-import 'evidence.dart';
 import 'queue.dart';
 import 'store.dart';
 import 'worker_client.dart';
@@ -23,7 +23,6 @@ final researchStoreProvider = Provider<ResearchStore>(
 );
 final researchClientProvider = Provider<ResearchSearchClient>((ref) => WorkerResearchClient.fromConfig());
 final researchSchedulerProvider = Provider<ResearchScheduler>((ref) => const WorkmanagerResearchScheduler());
-final researchEvidenceProvider = Provider<ResearchEvidence>((ref) => const LocalResearchEvidence());
 
 final researchQueueProvider = Provider<ResearchQueue>((ref) {
   final connectivity = tryReadPort(ref, connectivityProvider);

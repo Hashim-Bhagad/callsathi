@@ -54,25 +54,28 @@ class ResearchQueue {
   final ResearchSearchClient client;
   final ResearchScheduler scheduler;
   final Log log;
+
   /// Null means "try and see" (the background engine's work only runs when
   /// Android sees a network).
   final Future<bool> Function()? online;
 
   static String tag(String id) => id.length > 6 ? id.substring(0, 6) : id;
 
-  /// The User tapped "Search web" on [query]. Persists, then schedules.
-  /// Throws [ArgumentError] when the query fails [ResearchQueries.check].
-  Future<ResearchJob> approve(ResearchQuery query) async {
-    final normal = ResearchQueries.normalise(query);
-    final text = ResearchQueries.publicText(normal);
-    if (text == null) throw ArgumentError('research query not ready');
+  /// The User tapped "Search web" on [fields]. Persists, then schedules.
+  /// Throws [ArgumentError] when they fail [ResearchQueries.check].
+  Future<ResearchJob> approve(ResearchFields fields) async {
+    final request = ResearchQueries.check(fields).request;
+    if (request == null) throw ArgumentError('research query not ready');
+    // Stored as core's normalised body, so a re-read gives the same query.
+    final normal = ResearchRequest.fromJson(request.toJson());
+    final text = normal.query;
     for (final old in await store.all()) {
       await _forget(old.id);
     }
     final now = store.now();
     var job = ResearchJob(
       id: store.newId(),
-      query: normal,
+      request: normal,
       publicText: text,
       consentAt: now,
       createdAt: now,
@@ -87,6 +90,38 @@ class ResearchQueue {
       await store.write(job);
     }
     log.log('Research', LogLevel.info, 'job ${tag(job.id)} queued');
+    return job;
+  }
+
+  /// Stores an earlier result for showing, with no search and no spend
+  /// (the demo's fallback when live search is off). Always labelled with
+  /// [origin] and its original check time on screen.
+  Future<ResearchJob> keepEarlierResult(
+    ResearchFields fields,
+    ResearchSearchResponse response, {
+    ResultOrigin origin = ResultOrigin.saved,
+  }) async {
+    assert(origin != ResultOrigin.live, 'a kept result is never shown as live');
+    final request = ResearchQueries.check(fields).request;
+    if (request == null) throw ArgumentError('research query not ready');
+    evaluateEvidence(request, response); // throws if it answers another query
+    for (final old in await store.all()) {
+      await _forget(old.id);
+    }
+    final now = store.now();
+    final job = ResearchJob(
+      id: store.newId(),
+      request: ResearchRequest.fromJson(request.toJson()),
+      publicText: request.query,
+      consentAt: now,
+      createdAt: now,
+      expiresAt: now.add(ResearchStore.ttl),
+      state: ResearchJobState.ready,
+      result: response,
+      origin: origin,
+    );
+    await store.write(job);
+    log.log('Research', LogLevel.info, 'job ${tag(job.id)} kept ${origin.name}');
     return job;
   }
 
@@ -134,10 +169,10 @@ class ResearchQueue {
     if (job.nextRunAt != null && now.isBefore(job.nextRunAt!)) return job;
 
     // The approved text must still be exactly what these fields produce.
-    final text = ResearchQueries.publicText(job.query);
-    if (text == null || text != job.publicText) return _stop(job, ResearchFailure.refused);
+    final text = job.request.validate().isEmpty ? job.request.query : null;
+    if (text == null || text != job.publicText) return _stop(job, ResearchProblem.refused);
 
-    if (online != null && !await online!()) return _retry(job, ResearchFailure.offline, null, countAttempt: false);
+    if (online != null && !await online!()) return _retry(job, ResearchProblem.offline, null, countAttempt: false);
 
     final token = store.newId();
     await store.write(
@@ -152,15 +187,20 @@ class ResearchQueue {
     final claimed = await store.read(id);
     if (claimed == null || claimed.claimToken != token) return claimed;
 
-    ResearchResponse? response;
+    ResearchSearchResponse? response;
     ResearchException? failure;
     try {
-      response = await client.search(claimed.query, text);
+      response = await client.search(claimed.request);
+      // An answer for another query is never shown (core checks the same).
+      evaluateEvidence(claimed.request, response);
+    } on FormatException {
+      response = null;
+      failure = const ResearchException(ResearchProblem.badAnswer);
     } on ResearchException catch (e) {
       failure = e;
     } on Object catch (e) {
       log.log('Research', LogLevel.warn, 'job ${tag(id)} error ${e.runtimeType}');
-      failure = const ResearchException(ResearchFailure.busy);
+      failure = const ResearchException(ResearchProblem.busy);
     }
 
     // Commit only if the job is still ours: cancel, dismiss, expiry or a
@@ -174,24 +214,24 @@ class ResearchQueue {
       final ready = current.copyWith(
         state: ResearchJobState.ready,
         result: response,
-        failure: () => null,
+        problem: () => null,
         leaseUntil: () => null,
         claimToken: () => null,
         expiresAt: store.now().add(ResearchStore.ttl),
       );
       await store.write(ready);
-      log.log('Research', LogLevel.info, 'job ${tag(id)} ready ${response.status.name}');
+      log.log('Research', LogLevel.info, 'job ${tag(id)} ready');
       await _finished(ready);
       return ready;
     }
-    if (failure!.failure.transient) return _retry(current, failure.failure, failure.retryAfter);
-    return _stop(current, failure.failure);
+    if (failure!.problem.transient) return _retry(current, failure.problem, failure.retryAfter);
+    return _stop(current, failure.problem);
   }
 
-  Future<ResearchJob> _stop(ResearchJob job, ResearchFailure why) async {
+  Future<ResearchJob> _stop(ResearchJob job, ResearchProblem why) async {
     final stopped = job.copyWith(
       state: ResearchJobState.failed,
-      failure: () => why,
+      problem: () => why,
       leaseUntil: () => null,
       claimToken: () => null,
       nextRunAt: () => null,
@@ -210,15 +250,20 @@ class ResearchQueue {
     }
   }
 
-  Future<ResearchJob> _retry(ResearchJob job, ResearchFailure why, Duration? retryAfter, {bool countAttempt = true}) async {
+  Future<ResearchJob> _retry(
+    ResearchJob job,
+    ResearchProblem why,
+    Duration? retryAfter, {
+    bool countAttempt = true,
+  }) async {
     // [job.attempts] already counts the request that just failed.
     final used = countAttempt ? job.attempts : job.attempts.clamp(0, backoff.length);
-    if (countAttempt && used > backoff.length) return _stop(job, ResearchFailure.gaveUp);
+    if (countAttempt && used > backoff.length) return _stop(job, ResearchProblem.gaveUp);
     var delay = backoff[(used == 0 ? 1 : used) - 1];
     if (retryAfter != null && retryAfter > delay) delay = retryAfter;
     var next = job.copyWith(
       state: ResearchJobState.retrying,
-      failure: () => why,
+      problem: () => why,
       nextRunAt: () => store.now().add(delay),
       leaseUntil: () => null,
       claimToken: () => null,

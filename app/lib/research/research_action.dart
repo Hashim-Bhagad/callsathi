@@ -22,24 +22,28 @@ Future<void> openResearch(BuildContext context) =>
     Navigator.of(context, rootNavigator: true).push(MaterialPageRoute<void>(builder: (_) => const ResearchScreen()));
 
 /// Opens the one shared form, optionally prefilled.
-Future<void> openResearchForm(BuildContext context, {ResearchQuery? initial, String? words}) => Navigator.of(context, rootNavigator: true)
-    .push(MaterialPageRoute<void>(builder: (_) => ResearchFormScreen(initial: initial, words: words)));
+Future<void> openResearchForm(BuildContext context, {ResearchFields? initial, String? words}) =>
+    Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ResearchFormScreen(initial: initial, words: words),
+      ),
+    );
 
 /// The route callback for a suggestion from a Call: the confirm sheet when
-/// the fields are complete, the form when grade, unit or city is missing.
+/// the fields are complete, the form when the item, unit or city is missing.
 /// Nothing is searched until the User taps "Search web".
 Future<void> reviewSuggestion(BuildContext context, ResearchSuggestion suggestion) async {
-  final query = suggestion.toQuery();
-  if (!ResearchQueries.check(query).ok) {
-    return openResearchForm(context, initial: query, words: suggestion.words);
+  final fields = suggestion.toFields();
+  if (!ResearchQueries.check(fields).ok) {
+    return openResearchForm(context, initial: fields, words: suggestion.words);
   }
-  final outcome = await showResearchConfirmSheet(context, query, words: suggestion.words);
+  final outcome = await showResearchConfirmSheet(context, fields, words: suggestion.words);
   if (!context.mounted) return;
   switch (outcome) {
     case Approved():
       await openResearch(context);
-    case EditRequested(:final query):
-      await openResearchForm(context, initial: query, words: suggestion.words);
+    case EditRequested(:final fields):
+      await openResearchForm(context, initial: fields, words: suggestion.words);
     case Dismissed():
       break;
   }
@@ -88,10 +92,17 @@ class ResearchAction extends ConsumerWidget {
           title: const Text('Research'),
           subtitle: Text(sub, style: const TextStyle(color: Palette.grey500)),
           onTap: () => openResearch(context),
-          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-            if (jobs.isNotEmpty) Text('${jobs.length}'),
-            IconButton(tooltip: 'New search', icon: const Icon(Icons.add), onPressed: () => openResearchForm(context)),
-          ]),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (jobs.isNotEmpty) Text('${jobs.length}'),
+              IconButton(
+                tooltip: 'New search',
+                icon: const Icon(Icons.add),
+                onPressed: () => openResearchForm(context),
+              ),
+            ],
+          ),
         );
     }
   }

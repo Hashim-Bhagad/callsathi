@@ -28,14 +28,14 @@ enum ResearchJobState {
   /// Finished with a result (which may hold zero sources).
   ready,
 
-  /// Stopped for good; see [ResearchJob.failure].
+  /// Stopped for good; see [ResearchJob.problem].
   failed,
 }
 
 class ResearchJob {
   const ResearchJob({
     required this.id,
-    required this.query,
+    required this.request,
     required this.publicText,
     required this.consentAt,
     required this.createdAt,
@@ -45,16 +45,20 @@ class ResearchJob {
     this.nextRunAt,
     this.leaseUntil,
     this.claimToken,
-    this.failure,
+    this.problem,
     this.result,
+    this.origin = ResultOrigin.live,
     this.foreground = false,
   });
 
   /// Opaque random id. Says nothing about the query.
   final String id;
-  final ResearchQuery query;
 
-  /// The exact text the User approved. Re-checked before every send.
+  /// The approved public slots (core's contract v1 request).
+  final ResearchRequest request;
+
+  /// The exact query the User approved ([ResearchRequest.query]).
+  /// Re-checked before every send and against the Worker's answer.
   final String publicText;
   final DateTime consentAt;
   final DateTime createdAt;
@@ -64,13 +68,18 @@ class ResearchJob {
   final DateTime? nextRunAt;
   final DateTime? leaseUntil;
   final String? claimToken;
-  final ResearchFailure? failure;
-  final ResearchResponse? result;
+  final ResearchProblem? problem;
+
+  /// The Worker's 200 body. Evidence is computed from it on display
+  /// ([evaluateEvidence] is deterministic), so nothing derived is stored.
+  final ResearchSearchResponse? result;
+  final ResultOrigin origin;
 
   /// No safe background access: runs while the app is open.
   final bool foreground;
 
-  bool get active => state == ResearchJobState.queued || state == ResearchJobState.retrying || state == ResearchJobState.running;
+  bool get active =>
+      state == ResearchJobState.queued || state == ResearchJobState.retrying || state == ResearchJobState.running;
 
   ResearchJob copyWith({
     ResearchJobState? state,
@@ -78,13 +87,14 @@ class ResearchJob {
     DateTime? Function()? nextRunAt,
     DateTime? Function()? leaseUntil,
     String? Function()? claimToken,
-    ResearchFailure? Function()? failure,
-    ResearchResponse? result,
+    ResearchProblem? Function()? problem,
+    ResearchSearchResponse? result,
+    ResultOrigin? origin,
     DateTime? expiresAt,
     bool? foreground,
   }) => ResearchJob(
     id: id,
-    query: query,
+    request: request,
     publicText: publicText,
     consentAt: consentAt,
     createdAt: createdAt,
@@ -94,15 +104,16 @@ class ResearchJob {
     nextRunAt: nextRunAt == null ? this.nextRunAt : nextRunAt(),
     leaseUntil: leaseUntil == null ? this.leaseUntil : leaseUntil(),
     claimToken: claimToken == null ? this.claimToken : claimToken(),
-    failure: failure == null ? this.failure : failure(),
+    problem: problem == null ? this.problem : problem(),
     result: result ?? this.result,
+    origin: origin ?? this.origin,
     foreground: foreground ?? this.foreground,
   );
 
   Map<String, dynamic> toJson() => {
     'v': 1,
     'id': id,
-    'query': query.toJson(),
+    'request': request.toJson(),
     'publicText': publicText,
     'consentAt': consentAt.toUtc().toIso8601String(),
     'createdAt': createdAt.toUtc().toIso8601String(),
@@ -112,8 +123,9 @@ class ResearchJob {
     if (nextRunAt != null) 'nextRunAt': nextRunAt!.toUtc().toIso8601String(),
     if (leaseUntil != null) 'leaseUntil': leaseUntil!.toUtc().toIso8601String(),
     if (claimToken != null) 'claimToken': claimToken,
-    if (failure != null) 'failure': failure!.name,
+    if (problem != null) 'problem': problem!.name,
     if (result != null) 'result': result!.toJson(),
+    'origin': origin.name,
     if (foreground) 'foreground': true,
   };
 
@@ -121,7 +133,7 @@ class ResearchJob {
     DateTime? at(String k) => DateTime.tryParse(j[k] as String? ?? '');
     return ResearchJob(
       id: j['id'] as String,
-      query: ResearchQuery.fromJson((j['query'] as Map).cast<String, dynamic>()),
+      request: ResearchRequest.fromJson((j['request'] as Map).cast<String, Object?>()),
       publicText: j['publicText'] as String,
       consentAt: at('consentAt')!,
       createdAt: at('createdAt')!,
@@ -131,8 +143,11 @@ class ResearchJob {
       nextRunAt: at('nextRunAt'),
       leaseUntil: at('leaseUntil'),
       claimToken: j['claimToken'] as String?,
-      failure: ResearchFailure.values.asNameMap()[j['failure']],
-      result: j['result'] == null ? null : ResearchResponse.parse((j['result'] as Map).cast<String, dynamic>()),
+      problem: ResearchProblem.values.asNameMap()[j['problem']],
+      result: j['result'] == null
+          ? null
+          : ResearchSearchResponse.fromJson((j['result'] as Map).cast<String, Object?>()),
+      origin: ResultOrigin.values.asNameMap()[j['origin']] ?? ResultOrigin.live,
       foreground: j['foreground'] as bool? ?? false,
     );
   }

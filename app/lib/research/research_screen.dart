@@ -13,7 +13,6 @@ import '../theme/tokens.dart';
 import '../ui/common.dart';
 import '../ui/format.dart';
 import 'contract.dart';
-import 'evidence.dart';
 import 'providers.dart';
 import 'research_form.dart';
 import 'store.dart';
@@ -30,20 +29,22 @@ String? stateWords(ResearchJob job) {
   return switch (job.state) {
     ResearchJobState.queued => 'Waiting to search. This can take a few minutes if the phone is saving battery.',
     ResearchJobState.running => 'Searching the web.',
-    ResearchJobState.retrying => switch (job.failure) {
-      ResearchFailure.offline =>
+    ResearchJobState.retrying => switch (job.problem) {
+      ResearchProblem.offline =>
         'You are offline. CallSathi will search again when you are back online'
             '${next == null ? '' : ', from ${formatClock(next.millisecondsSinceEpoch)}'}.',
       _ =>
         'The search service is busy. CallSathi will try again'
             '${next == null ? '' : ' at ${formatClock(next.millisecondsSinceEpoch)}'}.',
     },
-    ResearchJobState.failed => switch (job.failure) {
-      ResearchFailure.quota => 'Today\'s web searches are used up. Try again tomorrow.',
-      ResearchFailure.disabled => 'Web search is off in this version of CallSathi.',
-      ResearchFailure.auth => 'CallSathi could not sign in to web search. Check the app setup.',
-      ResearchFailure.refused => 'This search was not allowed. Change the item, grade, unit or city and try again.',
-      ResearchFailure.gaveUp => 'The search did not finish after 4 tries. Try again later.',
+    ResearchJobState.failed => switch (job.problem) {
+      ResearchProblem.quota => 'Today\'s web searches are used up. Try again tomorrow.',
+      ResearchProblem.disabled => 'Web search is off in this version of CallSathi.',
+      ResearchProblem.auth => 'CallSathi could not sign in to web search. Check the app setup.',
+      ResearchProblem.refused =>
+        'This search was not allowed. Change the item, size, grade, unit or city and try again.',
+      ResearchProblem.badAnswer => 'The search answer could not be read. Try again later.',
+      ResearchProblem.gaveUp => 'The search did not finish after 4 tries. Try again later.',
       _ => 'The search did not finish. Try again later.',
     },
     ResearchJobState.ready => null,
@@ -116,9 +117,8 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> with WidgetsBin
     );
   }
 
-  void _newSearch([ResearchQuery? initial]) => Navigator.of(context).push(
-    MaterialPageRoute<void>(builder: (_) => ResearchFormScreen(initial: initial)),
-  );
+  void _newSearch([ResearchFields? initial]) =>
+      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ResearchFormScreen(initial: initial)));
 
   @override
   Widget build(BuildContext context) {
@@ -153,7 +153,7 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> with WidgetsBin
           job: job,
           onCancel: () => _remove(job, cancel: true),
           onDismiss: () => _remove(job, cancel: false),
-          onEdit: () => _newSearch(job.query),
+          onEdit: () => _newSearch(ResearchFields.of(job.request)),
         ),
       },
     );
@@ -171,35 +171,43 @@ class _Pending extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final failed = job.state == ResearchJobState.failed;
-    return ListView(padding: const EdgeInsets.all(16), children: [
-      Text(job.publicText, style: CsType.of(context).mono),
-      const SizedBox(height: 4),
-      Text('Approved at ${checkedWords(job.consentAt)}', style: t.bodySmall?.copyWith(color: Palette.grey500)),
-      const SizedBox(height: 16),
-      SectionCard(
-        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          if (failed)
-            const Icon(Icons.info_outline, color: Palette.grey500)
-          else
-            const BusyMark(size: 20, semanticsLabel: 'Search pending'),
-          const SizedBox(width: 12),
-          Expanded(child: Text(stateWords(job)!, key: const Key('research-state'), style: t.bodyLarge)),
-        ]),
-      ),
-      if (job.foreground && !failed) ...[
-        const SizedBox(height: 8),
-        Text(
-          'Keep CallSathi open to finish this search. It tries again each time you come back.',
-          style: t.bodySmall?.copyWith(color: Palette.grey500),
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Text(job.publicText, style: CsType.of(context).mono),
+        const SizedBox(height: 4),
+        Text('Approved at ${checkedWords(job.consentAt)}', style: t.bodySmall?.copyWith(color: Palette.grey500)),
+        const SizedBox(height: 16),
+        SectionCard(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (failed)
+                const Icon(Icons.info_outline, color: Palette.grey500)
+              else
+                const BusyMark(size: 20, semanticsLabel: 'Search pending'),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(stateWords(job)!, key: const Key('research-state'), style: t.bodyLarge),
+              ),
+            ],
+          ),
         ),
+        if (job.foreground && !failed) ...[
+          const SizedBox(height: 8),
+          Text(
+            'Keep CallSathi open to finish this search. It tries again each time you come back.',
+            style: t.bodySmall?.copyWith(color: Palette.grey500),
+          ),
+        ],
+        const SizedBox(height: 16),
+        if (failed) ...[
+          if (job.problem == ResearchProblem.refused) PrimaryAction(label: 'Edit search', onPressed: onEdit),
+          TextButton(onPressed: onDismiss, child: const Text('Dismiss')),
+        ] else
+          OutlinedButton(onPressed: onCancel, child: const Text('Cancel search')),
       ],
-      const SizedBox(height: 16),
-      if (failed) ...[
-        if (job.failure == ResearchFailure.refused) PrimaryAction(label: 'Edit search', onPressed: onEdit),
-        TextButton(onPressed: onDismiss, child: const Text('Dismiss')),
-      ] else
-        OutlinedButton(onPressed: onCancel, child: const Text('Cancel search')),
-    ]);
+    );
   }
 }
 
@@ -213,10 +221,18 @@ class ResearchResultView extends ConsumerStatefulWidget {
 }
 
 class _ResearchResultViewState extends ConsumerState<ResearchResultView> {
-  late final ResearchSummary _summary = ref
-      .read(researchEvidenceProvider)
-      .summarize(widget.job.query, widget.job.result!);
-  late final _draft = TextEditingController(text: _summary.draft);
+  /// Core's rules, run on the stored body: deterministic, so the screen
+  /// shows exactly what was checked.
+  late final ResearchEvidence? _evidence = _evaluate();
+  late final _draft = TextEditingController(text: _evidence?.draft ?? '');
+
+  ResearchEvidence? _evaluate() {
+    try {
+      return evaluateEvidence(widget.job.request, widget.job.result!);
+    } on FormatException {
+      return null;
+    }
+  }
 
   @override
   void dispose() {
@@ -227,141 +243,190 @@ class _ResearchResultViewState extends ConsumerState<ResearchResultView> {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
+    final evidence = _evidence;
     final result = widget.job.result!;
-    final q = widget.job.query;
+    final origin = widget.job.origin;
     final outbox = ref.read(researchOutboxProvider);
-    final range = _summary.range;
-    final single = range == null && _summary.comparable.length == 1 ? _summary.comparable.single : null;
+    if (evidence == null) {
+      return EmptyState(
+        title: 'This result could not be read',
+        body: 'Dismiss it and search again.',
+        icon: Icons.error_outline,
+        action: TextButton(onPressed: widget.onDismiss, child: const Text('Dismiss and delete')),
+      );
+    }
+    final unit = ResearchFields.unitWords(widget.job.request.unit);
+    final city = widget.job.request.city;
+    final usedUrls = {for (final r in evidence.rows) r.url};
+    final others = [
+      for (final s in result.sources)
+        if (!usedUrls.contains(s.url)) s,
+    ];
 
-    return ListView(padding: const EdgeInsets.all(16), children: [
-      Row(children: [
-        Expanded(child: Text(widget.job.publicText, style: CsType.of(context).mono)),
-        if (result.origin == ResultOrigin.saved) const Tag('Saved result'),
-        if (result.origin == ResultOrigin.sample) const Tag.sample(),
-      ]),
-      const SizedBox(height: 4),
-      Text(
-        result.origin == ResultOrigin.live
-            ? 'Checked at ${checkedWords(result.checkedAt)}'
-            : 'Saved earlier. First checked at ${checkedWords(result.checkedAt)}',
-        key: const Key('research-checked'),
-        style: t.bodySmall?.copyWith(color: Palette.grey500),
-      ),
-      const SizedBox(height: 16),
-      SectionCard(
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          if (range != null) ...[
-            Text(
-              '${LocalResearchEvidence.money(range.low)} to ${LocalResearchEvidence.money(range.high)} per ${q.unit}',
-              key: const Key('research-range'),
-              style: t.headlineSmall,
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Row(
+          children: [
+            Expanded(child: Text(evidence.query, style: CsType.of(context).mono)),
+            if (origin == ResultOrigin.saved) const Tag('Saved result'),
+            if (origin == ResultOrigin.sample) const Tag.sample(),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          origin == ResultOrigin.live
+              ? 'Checked at ${checkedWords(evidence.checkedAt)}'
+              : 'Saved earlier. First checked at ${checkedWords(evidence.checkedAt)}',
+          key: const Key('research-checked'),
+          style: t.bodySmall?.copyWith(color: Palette.grey500),
+        ),
+        const SizedBox(height: 16),
+        SectionCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                evidence.summary,
+                key: Key('research-${evidence.strength.name}'),
+                style: evidence.strength == EvidenceStrength.none ? t.titleLarge : t.headlineSmall,
+              ),
+              const SizedBox(height: 4),
+              Text(switch (evidence.strength) {
+                EvidenceStrength.strong || EvidenceStrength.fair =>
+                  'In $city. Low: ${evidence.low!.publisher}, ${formatEvidenceDate(evidence.low!.effectiveDate)}. '
+                      'High: ${evidence.high!.publisher}, ${formatEvidenceDate(evidence.high!.effectiveDate)}.',
+                EvidenceStrength.single => 'Only one seller found, so this is not a range.',
+                EvidenceStrength.none => 'Ask a dealer for their rate. The draft below does that.',
+              }, style: t.bodyMedium?.copyWith(color: Palette.grey500)),
+            ],
+          ),
+        ),
+        if (evidence.rows.isNotEmpty) ...[
+          const SizedBox(height: 20),
+          Eyebrow('Prices used (${evidence.rows.length})'),
+          const SizedBox(height: 8),
+          for (final row in evidence.rows)
+            _SourceTile(
+              title: row.publisher,
+              price: '${row.amount} per $unit${_terms(row.terms)}',
+              span: row.span,
+              dated: 'Dated ${formatEvidenceDate(row.effectiveDate)}',
+              checked: row.checkedAt,
+              onOpen: () => outbox.open(Uri.parse(row.url)),
             ),
-            const SizedBox(height: 4),
-            Text(
-              'From ${range.count} sellers in ${q.city}. Low: ${range.lowRow.publisher}. High: ${range.highRow.publisher}.',
-              style: t.bodyMedium?.copyWith(color: Palette.grey500),
+        ],
+        if (others.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Eyebrow('Other pages checked (${others.length})'),
+          const SizedBox(height: 8),
+          for (final s in others)
+            _SourceTile(
+              title: s.title.isEmpty ? s.publisher : s.title,
+              price: s.publisher,
+              dated: s.publishedDate == null
+                  ? 'No date on the page'
+                  : 'Dated ${formatEvidenceDate(DateTime.parse(s.publishedDate!))}',
+              checked: result.checkedAt,
+              onOpen: () => outbox.open(Uri.parse(s.url)),
             ),
-          ] else if (single != null) ...[
-            Text(
-              'One listing: ${LocalResearchEvidence.money(single.amount!)} per ${q.unit}',
-              key: const Key('research-single'),
-              style: t.titleLarge,
+        ],
+        const SizedBox(height: 20),
+        const Eyebrow('Reply draft'),
+        const SizedBox(height: 8),
+        TextField(
+          key: const Key('research-draft'),
+          controller: _draft,
+          minLines: 3,
+          maxLines: 10,
+          decoration: const InputDecoration(border: OutlineInputBorder()),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'CallSathi never sends this. You choose who gets it in WhatsApp.',
+          style: t.bodySmall?.copyWith(color: Palette.grey500),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                icon: const Icon(Icons.copy, size: 18),
+                label: const Text('Copy'),
+                onPressed: () async {
+                  await outbox.copy(_draft.text);
+                  if (context.mounted) {
+                    ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Draft copied')));
+                  }
+                },
+              ),
             ),
-            const SizedBox(height: 4),
-            Text(
-              'Only one seller found, so this is not a range. From ${single.publisher}.',
-              style: t.bodyMedium?.copyWith(color: Palette.grey500),
-            ),
-          ] else ...[
-            Text('No comparable local prices found', key: const Key('research-none'), style: t.titleLarge),
-            const SizedBox(height: 4),
-            Text(
-              'Ask a dealer for their rate. The draft below does that.',
-              style: t.bodyMedium?.copyWith(color: Palette.grey500),
+            const SizedBox(width: 12),
+            Expanded(
+              child: FilledButton.icon(
+                icon: const Icon(Icons.share, size: 18),
+                label: const Text('Share'),
+                onPressed: () => outbox.share(_draft.text),
+              ),
             ),
           ],
-        ]),
-      ),
-      if (result.rows.isNotEmpty) ...[
-        const SizedBox(height: 20),
-        Eyebrow('Sources (${result.rows.length})'),
-        const SizedBox(height: 8),
-        for (final row in result.rows) _SourceTile(row: row, onOpen: () => outbox.open(row.url)),
+        ),
+        const SizedBox(height: 16),
+        TextButton(onPressed: widget.onDismiss, child: const Text('Dismiss and delete')),
       ],
-      const SizedBox(height: 20),
-      const Eyebrow('Reply draft'),
-      const SizedBox(height: 8),
-      TextField(
-        key: const Key('research-draft'),
-        controller: _draft,
-        minLines: 3,
-        maxLines: 8,
-        decoration: const InputDecoration(border: OutlineInputBorder()),
-      ),
-      const SizedBox(height: 6),
-      Text(
-        'CallSathi never sends this. You choose who gets it in WhatsApp.',
-        style: t.bodySmall?.copyWith(color: Palette.grey500),
-      ),
-      const SizedBox(height: 12),
-      Row(children: [
-        Expanded(
-          child: OutlinedButton.icon(
-            icon: const Icon(Icons.copy, size: 18),
-            label: const Text('Copy'),
-            onPressed: () async {
-              await outbox.copy(_draft.text);
-              if (context.mounted) {
-                ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Draft copied')));
-              }
-            },
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: FilledButton.icon(
-            icon: const Icon(Icons.share, size: 18),
-            label: const Text('Share'),
-            onPressed: () => outbox.share(_draft.text),
-          ),
-        ),
-      ]),
-      const SizedBox(height: 16),
-      TextButton(onPressed: widget.onDismiss, child: const Text('Dismiss and delete')),
-    ]);
+    );
   }
+
+  static String _terms(EvidenceTerms terms) => [
+    if (terms.gst == TermBasis.included) ', GST included',
+    if (terms.gst == TermBasis.extra) ', plus GST',
+    if (terms.freight == TermBasis.included) ', delivery included',
+    if (terms.freight == TermBasis.extra) ', delivery extra',
+  ].join();
 }
 
 class _SourceTile extends StatelessWidget {
-  const _SourceTile({required this.row, required this.onOpen});
-  final ResearchSourceRow row;
+  const _SourceTile({
+    required this.title,
+    required this.price,
+    required this.dated,
+    required this.checked,
+    required this.onOpen,
+    this.span,
+  });
+  final String title;
+  final String price;
+  final String? span;
+  final String dated;
+  final DateTime checked;
   final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    final dated = row.effectiveDate == null
-        ? 'No date on the page'
-        : 'Dated ${formatDayMonth(row.effectiveDate!.millisecondsSinceEpoch)}';
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: SectionCard(
         onTap: onOpen,
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Expanded(child: Text(row.publisher, style: t.titleSmall)),
-            const Icon(Icons.open_in_new, size: 16, color: Palette.amber500),
-          ]),
-          const SizedBox(height: 4),
-          Text('"${row.span}"', style: t.bodyMedium),
-          const SizedBox(height: 4),
-          Text(
-            '$dated · checked ${checkedWords(row.fetchedAt)}'
-            '${row.terms == null ? '' : ' · ${row.terms}'}',
-            style: t.bodySmall?.copyWith(color: Palette.grey500),
-          ),
-          Text(row.url.host, style: t.bodySmall?.copyWith(color: Palette.amber500)),
-        ]),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(child: Text(title, style: t.titleSmall)),
+                const Icon(Icons.open_in_new, size: 16, color: Palette.amber500),
+              ],
+            ),
+            const SizedBox(height: 2),
+            Text(price, style: t.bodyMedium),
+            if (span != null) ...[
+              const SizedBox(height: 4),
+              Text('"$span"', style: t.bodyMedium?.copyWith(color: Palette.grey500)),
+            ],
+            const SizedBox(height: 4),
+            Text('$dated · checked ${checkedWords(checked)}', style: t.bodySmall?.copyWith(color: Palette.grey500)),
+          ],
+        ),
       ),
     );
   }
