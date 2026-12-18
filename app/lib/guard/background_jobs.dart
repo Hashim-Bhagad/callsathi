@@ -2,7 +2,8 @@
 /// posts the 8 pm daily digest, drains the job queue and asks the User, once
 /// per outage, to turn protection back on when the Guard is not running
 /// (after a reboot or a kill). WorkManager re-arms its jobs after a reboot by
-/// itself.
+/// itself. Also one-off research searches the User approved (see
+/// research/queue.dart): connected work keyed by an opaque job id only.
 library;
 
 import 'package:callsathi_core/callsathi_core.dart';
@@ -16,6 +17,9 @@ import '../platform/adapters/secret_store.dart';
 import '../platform/adapters/widget_refresher.dart';
 import '../platform/dev_log.dart';
 import '../platform/storage.dart';
+import '../research/queue.dart';
+import '../research/store.dart';
+import '../research/worker_client.dart';
 import 'background_hooks.dart';
 import 'daily_digest_job.dart';
 import 'guard_service.dart';
@@ -26,6 +30,11 @@ abstract final class BackgroundJobs {
 
   /// One-off name for [sweepSoon]; the task itself is [retentionTask].
   static const retentionNowName = 'callsathi.retentionSweep.now';
+
+  /// One approved research search. Input holds the opaque job id only.
+  static const researchTask = 'callsathi.research';
+  static const researchJobKey = 'job';
+  static String researchName(String jobId) => '$researchTask.$jobId';
 
   /// App engine only. Idempotent (existing periodic work is kept).
   static Future<void> register() async {
@@ -62,7 +71,7 @@ abstract final class BackgroundJobs {
 /// workmanager's background entry point (its own engine).
 @pragma('vm:entry-point')
 void backgroundJobsDispatcher() {
-  Workmanager().executeTask((task, input) => runBackgroundTask(task));
+  Workmanager().executeTask((task, input) => runBackgroundTask(task, input: input));
 }
 
 /// One workmanager run. Always true: both tasks are periodic, and a `false`
@@ -72,7 +81,13 @@ void backgroundJobsDispatcher() {
 /// repeats (Jobs M2). The next tick is the retry. The one-off sweep shares
 /// [BackgroundJobs.retentionTask]; the daily run retries it.
 @visibleForTesting
-Future<bool> runBackgroundTask(String task, {GuardWatch? watch, Future<void> Function()? retention}) async {
+Future<bool> runBackgroundTask(
+  String task, {
+  Map<String, dynamic>? input,
+  GuardWatch? watch,
+  Future<void> Function()? retention,
+  ResearchQueue? research,
+}) async {
   const log = DevLog();
   try {
     switch (task) {
@@ -80,11 +95,49 @@ Future<bool> runBackgroundTask(String task, {GuardWatch? watch, Future<void> Fun
         await (retention ?? () => _retention(log))();
       case BackgroundJobs.guardWatchTask:
         await (watch ?? GuardWatch(log: log)).tick();
+      case BackgroundJobs.researchTask:
+        // The queue schedules its own retries (1, 5, 30 minutes), so a
+        // failed search still returns true here.
+        final id = input?[BackgroundJobs.researchJobKey];
+        if (id is String && id.isNotEmpty) await (research ?? backgroundResearchQueue(log)).run(id);
     }
   } on Object catch (e) {
     log.log('Background', LogLevel.warn, '$task failed: ${e.runtimeType}');
   }
   return true;
+}
+
+/// The research queue in workmanager's engine: its own secure storage
+/// handle and the Worker client from this build's defines.
+ResearchQueue backgroundResearchQueue(Log log) => ResearchQueue(
+  store: ResearchStore(SecureResearchKeyValue()),
+  client: WorkerResearchClient.fromConfig(),
+  scheduler: const WorkmanagerResearchScheduler(),
+  log: log,
+  // No notification yet: LocalNotifier puts every non-scam notice in the
+  // Calls group and recounts its summary. A generic "Research is ready"
+  // notice needs its own channel there (see the merge notes).
+);
+
+/// [ResearchScheduler] on workmanager: unique one-off connected work per job.
+class WorkmanagerResearchScheduler implements ResearchScheduler {
+  const WorkmanagerResearchScheduler();
+
+  @override
+  Future<void> schedule(String jobId, {Duration delay = Duration.zero}) async {
+    await Workmanager().initialize(backgroundJobsDispatcher);
+    await Workmanager().registerOneOffTask(
+      BackgroundJobs.researchName(jobId),
+      BackgroundJobs.researchTask,
+      inputData: {BackgroundJobs.researchJobKey: jobId},
+      initialDelay: delay,
+      existingWorkPolicy: ExistingWorkPolicy.replace,
+      constraints: Constraints(networkType: NetworkType.connected),
+    );
+  }
+
+  @override
+  Future<void> cancel(String jobId) => Workmanager().cancelByUniqueName(BackgroundJobs.researchName(jobId));
 }
 
 Future<void> _retention(Log log) async {
