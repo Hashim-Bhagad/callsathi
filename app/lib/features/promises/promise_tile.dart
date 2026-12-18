@@ -1,3 +1,4 @@
+import 'package:callsathi_core/calendar.dart' show CalendarChangeKind;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -13,6 +14,7 @@ import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../data/clock.dart';
+import '../calendar/calendar_flow.dart';
 
 /// "Raju · 3 Dec · 02:14": opens the Call at that moment.
 class CitationChip extends StatelessWidget {
@@ -96,9 +98,34 @@ class PromiseTile extends ConsumerWidget {
   /// a "Possible Promises" heading already says so.
   final bool markPossible;
 
+  /// "Add to Google Calendar": written straight into the phone's calendar
+  /// after one confirm card (title, time, reminder, free or busy), once per
+  /// Promise. Sample Promises, and a phone without calendar permission, get
+  /// the calendar app's own draft instead.
+  Future<void> _addToCalendar(BuildContext context, WidgetRef ref) async {
+    final p = promise;
+    if (p.isSample) return _addToCalendarDraft(context, ref);
+    final sync = ref.read(calendarSyncProvider);
+    final actions = ref.read(memoryActionsProvider);
+    final spec = sync.specForPromise(p.id);
+    if (spec == null) return _addToCalendarDraft(context, ref);
+    await addToGoogleCalendar(
+      context,
+      ref,
+      spec: spec,
+      write: (c) => sync.addPromise(p.id, title: c.title, startMs: c.startMs, endMs: c.endMs),
+      fallbackDraft: () => _addToCalendarDraft(context, ref),
+      onAdded: () {
+        // The core already marked its Task; this also lifts a Possible one
+        // and refreshes the Caller brief.
+        if (p.owedBy == OwedBy.user) actions.run((r) => r.confirmTask(p.id, toCalendar: true));
+      },
+    );
+  }
+
   /// A dated Task goes to the calendar, which leaves the app, so what will
   /// be added is shown again first (user story 75).
-  Future<void> _addToCalendar(BuildContext context, WidgetRef ref) async {
+  Future<void> _addToCalendarDraft(BuildContext context, WidgetRef ref) async {
     final p = promise;
     // Read before the dialog: this tile may be gone when it closes.
     final actions = ref.read(memoryActionsProvider);
@@ -242,6 +269,13 @@ class PromiseTile extends ConsumerWidget {
     final who = p.owedBy == OwedBy.user
         ? (showPerson ? 'You owe ${p.personName}' : 'You owe')
         : '${p.personName} owes you';
+    // On the User's calendar already (their own Memory only, never a Sample).
+    ref.watch(memoryRevisionProvider);
+    final link = p.isSample ? null : ref.read(calendarSyncProvider).linkFor('promise:${p.id}');
+    final moved = link != null && p.isOpen && p.dueAt != null && p.dueAt != link.sourceDueAt;
+    final closed = link != null && !p.isOpen && !link.kept;
+    // One owed to the User can go on the calendar too, as a follow-up.
+    final addOwed = !p.isSample && p.owedBy == OwedBy.other && p.isOpen && p.dueAt != null && link == null && !unsettled;
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
@@ -290,8 +324,10 @@ class PromiseTile extends ConsumerWidget {
                     // A Possible one already says it needs checking.
                     if (p.isOpen && p.needsCheck && !p.isPossible) const Tag('Check who owes'),
                     if (p.isSample) const Tag.sample(),
+                    if (link != null && p.isOpen && !moved) const Tag('On calendar', icon: Icons.event_available),
                   ],
                 ),
+                if (moved || closed) _CalendarChangeRow(promiseId: p.id, moved: moved, status: p.status),
                 if (showCitation && p.tStartMs != null) ...[
                   const SizedBox(height: 6),
                   // The row already names the Person, so the chip keeps the room
@@ -303,7 +339,7 @@ class PromiseTile extends ConsumerWidget {
                     tStartMs: p.tStartMs!,
                   ),
                 ],
-                if (unsettled || draftTask) ...[
+                if (unsettled || draftTask || addOwed) ...[
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
@@ -386,6 +422,65 @@ class PromiseTile extends ConsumerWidget {
                 onPressed: () => _reopen(context, ref),
               ),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+/// "The date changed. Update the calendar event?" or "Done. Remove it from
+/// your calendar?" under a Promise whose event CallSathi wrote.
+class _CalendarChangeRow extends ConsumerWidget {
+  const _CalendarChangeRow({required this.promiseId, required this.moved, required this.status});
+  final int promiseId;
+  final bool moved;
+  final String status;
+
+  Future<void> _act(BuildContext context, WidgetRef ref, {required bool apply}) async {
+    final sync = ref.read(calendarSyncProvider);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final source = 'promise:$promiseId';
+    final change = await sync.changeFor(promiseId);
+    String? said;
+    if (change == null) {
+      // Nothing left to ask about.
+    } else if (!apply) {
+      change.kind == CalendarChangeKind.moved ? sync.dismissMove(change) : sync.keep(source);
+    } else if (change.kind == CalendarChangeKind.moved) {
+      said = await sync.applyMove(change) ? 'Calendar event moved.' : "Couldn't change the event. Allow Calendar in Settings.";
+    } else {
+      said = await sync.remove(source) ? 'Removed from your calendar.' : "Couldn't remove it. Allow Calendar in Settings.";
+    }
+    ref.read(memoryActionsProvider).refresh();
+    if (said != null) messenger?.showSnackBar(SnackBar(content: Text(said)));
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = Theme.of(context).textTheme;
+    final text = moved
+        ? 'The date changed. Update the calendar event?'
+        : status == 'done'
+        ? 'Done. Remove it from your calendar?'
+        : 'Not agreed. Remove it from your calendar?';
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 4,
+        children: [
+          Text(text, style: t.bodySmall),
+          TextButton(
+            key: ValueKey('calendarApply-$promiseId'),
+            onPressed: () => _act(context, ref, apply: true),
+            child: Text(moved ? 'Update' : 'Remove'),
+          ),
+          TextButton(
+            key: ValueKey('calendarKeep-$promiseId'),
+            style: TextButton.styleFrom(foregroundColor: Palette.grey500),
+            onPressed: () => _act(context, ref, apply: false),
+            child: const Text('Keep'),
+          ),
         ],
       ),
     );

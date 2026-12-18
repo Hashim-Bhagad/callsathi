@@ -343,7 +343,26 @@ class CalendarSync {
   int? promiseIdForTask(int taskId) =>
       memory.db.select('SELECT promise_id FROM task WHERE id = ?', [taskId]).firstOrNull?['promise_id'] as int?;
 
-  /// A meeting time said on a call ("kal 4 baje milte hain").
+  /// The event for a meeting time said on a call, or null when the call is gone.
+  CalendarEventSpec? meetingSpec({required int callId, required MeetingTime time}) {
+    final r = memory.db.select(
+      'SELECT pe.display_name, pe.name_source, pe.contact_lookup_key, pe.role, c.started_at '
+      'FROM call c JOIN person pe ON pe.id = c.person_id WHERE c.id = ?',
+      [callId],
+    ).firstOrNull;
+    if (r == null) return null;
+    final name = calendarName(r);
+    return CalendarEventSpec(
+      title: name == null ? 'Meeting' : 'Meet $name',
+      startMs: time.startMs,
+      endMs: time.endOrDefault,
+      description: 'Agreed on a call on ${formatDay(r['started_at'] as int)}.\n${CalendarEventSpec.addedByCallSathi}',
+    );
+  }
+
+  /// A meeting time said on a call ("kal 4 baje milte hain"). [title],
+  /// [startMs] and [endMs] are the User's edits on the confirm card; the
+  /// time as said keeps it from being added twice.
   Future<CalendarAddResult> addMeeting({
     required int callId,
     required MeetingTime time,
@@ -351,48 +370,54 @@ class CalendarSync {
     int? startMs,
     int? endMs,
   }) async {
-    final r = memory.db.select(
-      'SELECT pe.display_name, pe.name_source, pe.contact_lookup_key, pe.role, c.started_at '
-      'FROM call c JOIN person pe ON pe.id = c.person_id WHERE c.id = ?',
-      [callId],
-    ).firstOrNull;
-    if (r == null) return const CalendarAddResult(CalendarAddStatus.failed);
-    final name = calendarName(r);
-    final s = startMs ?? time.startMs;
-    final e = endMs ?? (startMs == null ? time.endOrDefault : s + CalendarEventSpec.defaultLength.inMilliseconds);
+    final spec = meetingSpec(callId: callId, time: time);
+    if (spec == null) return const CalendarAddResult(CalendarAddStatus.failed);
+    return add('meeting:$callId:${time.startMs}', _edited(spec, title, startMs, endMs));
+  }
+
+  /// The User's edits on the confirm card, over [spec]. A new start with no
+  /// end keeps the length.
+  static CalendarEventSpec _edited(CalendarEventSpec spec, String? title, int? startMs, int? endMs) {
     final t = title?.trim();
-    return add(
-      'meeting:$callId:${time.startMs}',
-      CalendarEventSpec(
-        title: t == null || t.isEmpty ? (name == null ? 'Meeting' : 'Meet $name') : t,
-        startMs: s,
-        endMs: e,
-        description: 'Agreed on a call on ${formatDay(r['started_at'] as int)}.\n${CalendarEventSpec.addedByCallSathi}',
-      ),
+    final s = startMs ?? spec.startMs;
+    return spec.copyWith(
+      title: t == null || t.isEmpty ? null : t,
+      startMs: s,
+      endMs: endMs ?? s + (spec.endMs - spec.startMs),
     );
   }
 
-  /// "Add callback to calendar" for the Today callback list: a 30-minute
-  /// "Call back Mehta" event at [atMs]. [about] is a short plain line the
-  /// User sees ("about tile rates"), never transcript text.
-  Future<CalendarAddResult> addCallback({required int personId, required int atMs, String? about}) async {
+  /// The "Call back Mehta" event at [atMs], or null when the Person is not
+  /// in Memory (deleted, or a Private person). [about] is a short plain line
+  /// the User sees ("about tile rates"), never transcript text.
+  CalendarEventSpec? callbackSpec({required int personId, required int atMs, String? about}) {
     final r = memory.db.select(
       'SELECT display_name, name_source, contact_lookup_key, role FROM person WHERE id = ?',
       [personId],
     ).firstOrNull;
-    // A deleted or Private person is not in Memory: nothing to add.
-    if (r == null) return const CalendarAddResult(CalendarAddStatus.failed);
+    if (r == null) return null;
     final name = calendarName(r);
     final a = about?.trim();
     final base = name == null ? 'Call back' : 'Call back $name';
-    return add(
-      'callback:$personId:$atMs',
-      CalendarEventSpec(
-        title: a == null || a.isEmpty ? base : '$base $a',
-        startMs: atMs,
-        endMs: atMs + CalendarEventSpec.defaultLength.inMilliseconds,
-      ),
+    return CalendarEventSpec(
+      title: a == null || a.isEmpty ? base : '$base $a',
+      startMs: atMs,
+      endMs: atMs + CalendarEventSpec.defaultLength.inMilliseconds,
     );
+  }
+
+  /// "Add callback to calendar" for the Today callback list, once per
+  /// Person and time. [title] and [startMs] are the User's edits.
+  Future<CalendarAddResult> addCallback({
+    required int personId,
+    required int atMs,
+    String? about,
+    String? title,
+    int? startMs,
+  }) async {
+    final spec = callbackSpec(personId: personId, atMs: atMs, about: about);
+    if (spec == null) return const CalendarAddResult(CalendarAddStatus.failed);
+    return add('callback:$personId:$atMs', _edited(spec, title, startMs, null));
   }
 
   // ---------------------------------------------------------------- bulk
