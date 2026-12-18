@@ -9,6 +9,7 @@ import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/trust.dart';
+import '../calendar/calendar_import_screen.dart' show CalendarPromisesStrip;
 import '../shell.dart';
 import 'promise_tile.dart';
 import '../../data/clock.dart';
@@ -114,6 +115,9 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
             selected: {_side},
             onSelectionChanged: (s) => setState(() => _side = s.first),
           ),
+          // "Add upcoming to Google Calendar" and closed Promises' events;
+          // nothing at all when there is nothing to do.
+          const CalendarPromisesStrip(),
           if (_side == _Side.youOwe)
             for (final e in clashes.entries) ...[
               const SizedBox(height: 12),

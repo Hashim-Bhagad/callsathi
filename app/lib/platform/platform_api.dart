@@ -9,6 +9,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:callsathi_core/calendar.dart' show CalendarAccess, DeviceCalendar, InMemoryCalendar;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart' show SkipPickResult;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -258,6 +259,12 @@ abstract interface class PlatformApi {
     void Function(ModelDownloadProgress progress)? onProgress,
     bool allowMobileData = false,
   });
+
+  // --- The phone's calendar ---
+  /// The calendar provider on the phone (CalendarContract): "Add to Google
+  /// Calendar" writes here and Google Calendar syncs it. Without the
+  /// permission, [openCalendarDraft] is the fallback.
+  DeviceCalendar get calendar;
 
   // --- Actions the User confirms (draft cards) ---
   Future<bool> openCalendarDraft({required String title, required DateTime start, DateTime? end, String? description});
@@ -518,6 +525,12 @@ class FakePlatformApi implements PlatformApi {
     downloads.add(allowMobileData);
     return fetchResult;
   }
+
+  /// The phone's calendar, held in memory. Unavailable by default, as on a
+  /// phone with no calendar provider: "Add to calendar" opens the draft.
+  /// Tests set [InMemoryCalendar.state] to granted or denied.
+  @override
+  final InMemoryCalendar calendar = InMemoryCalendar(state: CalendarAccess.unavailable, grantOnRequest: false);
 
   /// Calendar composers opened, oldest first.
   final List<({String title, DateTime start, DateTime? end})> calendarDrafts = [];
