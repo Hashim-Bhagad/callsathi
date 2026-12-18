@@ -307,11 +307,15 @@ void main() {
       }
     });
 
-    test('M13: the widget fits 3 lines by default and TalkBack hears every line', () {
+    test('M13: the widget fits its rows by default and TalkBack hears every row', () {
       final info = File('android/app/src/main/res/xml/promises_widget_info.xml').readAsStringSync();
       expect(info, contains('android:minHeight="180dp"'));
       final kt = File('android/app/src/main/kotlin/com/callsathi/app/widget/PromisesWidgetProvider.kt').readAsStringSync();
-      expect(kt, contains('listOf(counts) + visible'));
+      // Each row, count and line is its own tap target with its own words
+      // (who, what, when), so none hides another.
+      for (final words in ['R.string.widget_row_description', 'R.string.widget_count_description', 'R.string.widget_mark_done']) {
+        expect(kt, contains(words));
+      }
     });
 
     test('the call button fills in the number in the phone app and never calls by itself', () async {

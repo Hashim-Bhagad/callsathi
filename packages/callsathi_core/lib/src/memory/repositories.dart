@@ -496,6 +496,23 @@ abstract interface class CallBackWidget implements WidgetRefresher {
   Future<void> setCallBack(WidgetCallBack? callBack);
 }
 
+/// One open Promise as the home-screen widget lists it: who and what, and
+/// when it is due, so the widget can say "Today" or "Late" after midnight
+/// without the app. [who] follows the widget's naming rule
+/// ([PromiseRepository.widgetPersonName]).
+typedef WidgetPromise = ({int id, bool youOwe, String who, String what, int? dueAt});
+
+/// A widget that lists Promises row by row (each opens or ticks off that
+/// Promise) and shows how many inquiries are New. Its rows change with the
+/// next [WidgetRefresher.refresh], which redraws the widget.
+abstract interface class PromiseRowsWidget implements WidgetRefresher {
+  /// How many rows a widget is given at most: the tallest widget shows
+  /// fewer, and the rest feed its count of what is due.
+  static const maxRows = 12;
+
+  Future<void> setRows(List<WidgetPromise> rows, {required int newInquiries});
+}
+
 class PromiseRepository {
   PromiseRepository._(this._s);
   final MemoryStore _s;
@@ -564,6 +581,23 @@ class PromiseRepository {
     ];
   }
 
+  List<WidgetPromise> _widgetRows(Iterable<PromiseRow> rows) {
+    final names = <int, String>{};
+    return [
+      for (final p in rows)
+        (
+          id: p.id,
+          youOwe: p.owedBy == OwedBy.user,
+          who: names[p.personId] ??= switch (_s.people.byId(p.personId)) {
+            final person? => widgetPersonName(person),
+            null => 'Unsaved person',
+          },
+          what: p.what,
+          dueAt: p.dueAt,
+        ),
+    ];
+  }
+
   /// The name the widget shows for [p], by the same rule as the app's
   /// screens: a Saved contact's or the User's own name as it is; a name
   /// inferred from what was said, with evidence, as "Probably: Raju"; and
@@ -596,11 +630,15 @@ class PromiseRepository {
   }
 
   /// Refreshes the home-screen widget: "You owe 3 · Owed to you 2", the next
-  /// three, and the call button on widgets that have one.
+  /// three, the call button on widgets that have one, and the rows and New
+  /// inquiries count on widgets that list them.
   Future<void> refreshWidget(WidgetRefresher widget) async {
     final rows = _widgetPromises();
     final mine = rows.where((p) => p.owedBy == OwedBy.user).length;
     if (widget case final CallBackWidget w) await w.setCallBack(_widgetCallBack(rows));
+    if (widget case final PromiseRowsWidget w) {
+      await w.setRows(_widgetRows(rows.take(PromiseRowsWidget.maxRows)), newInquiries: _s.inquiries.countNew());
+    }
     await widget.refresh(youOwe: mine, owedToYou: rows.length - mine, nextThree: _widgetLines(rows));
   }
 

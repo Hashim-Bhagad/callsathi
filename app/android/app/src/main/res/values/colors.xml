@@ -4,4 +4,14 @@
     <color name="ic_launcher_background">#FF111111</color>
     <!-- ink-0, the app background: no white flash before the first frame. -->
     <color name="launch_background">#FF050505</color>
+    <!-- BRAND: the home-screen widget (Signal theme). Contrast on widget_surface:
+         paper 16:1, grey 5.8:1, amber 10.5:1; amber_ink on amber 8.8:1. -->
+    <color name="widget_surface">#FF111111</color>
+    <color name="widget_paper">#FFEDEDED</color>
+    <color name="widget_grey">#FF8F8F8F</color>
+    <color name="widget_amber">#FFFFB224</color>
+    <color name="widget_amber_ink">#FF2A2108</color>
+    <color name="widget_control">#FF222222</color>
+    <color name="widget_hairline">#17FFFFFF</color>
+    <color name="widget_separator">#12FFFFFF</color>
 </resources>

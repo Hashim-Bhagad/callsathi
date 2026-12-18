@@ -32,6 +32,11 @@ abstract final class Routes {
   static const askHistory = '/memory/history';
   static String askConversation(String id) => '/memory/history/${Uri.encodeComponent(id)}';
   static const promises = '/promises';
+
+  /// Promises on one side ("You owe" or "Owed to you"), with [promiseId]'s
+  /// row pointed out (the home-screen widget's rows and counts).
+  static String promisesSide({required bool youOwe, int? promiseId}) =>
+      '/promises?side=${youOwe ? 'owe' : 'owed'}${promiseId == null ? '' : '&promise=$promiseId'}';
   static const settings = '/settings';
   static const onPhoneAi = '/settings/on-phone-ai';
   static const debug = '/debug';
@@ -117,7 +122,15 @@ final routerProvider = Provider<GoRouter>((ref) {
             ),
           ]),
           StatefulShellBranch(routes: [
-            GoRoute(path: Routes.promises, builder: (_, _) => const PromisesScreen()),
+            GoRoute(
+              path: Routes.promises,
+              builder: (_, s) => PromisesScreen(
+                // A new link (a widget tap) starts the screen on its side again.
+                key: ValueKey('promises?${s.uri.query}'),
+                showOwedToYou: s.uri.queryParameters['side'] == 'owed',
+                focusPromiseId: int.tryParse(s.uri.queryParameters['promise'] ?? ''),
+              ),
+            ),
           ]),
         ],
       ),

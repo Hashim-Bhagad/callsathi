@@ -1,139 +1,456 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The widget picker preview (API 31+): promises_widget.xml with example text. -->
+<!-- The widget picker preview (API 31+): the 4x3 widget with example Promises. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/widget_root"
+    android:id="@android:id/background"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/widget_background"
     android:orientation="vertical"
-    android:padding="16dp">
+    android:paddingHorizontal="14dp"
+    android:paddingVertical="10dp">
 
-    <TextView
+    <!-- What is due now: the pixel meter (one cell per open Promise, amber for
+         today, hot amber for late) and the same in words. -->
+    <LinearLayout
+        android:id="@+id/widget_header"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:fontFamily="monospace"
-        android:letterSpacing="0.12"
-        android:text="@string/widget_title"
-        android:textColor="#FFFFB224"
-        android:textSize="11sp" />
+        android:gravity="center_vertical"
+        android:minHeight="20dp"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:id="@+id/widget_meter"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:importantForAccessibility="no"
+            android:src="@drawable/widget_meter_preview" />
+
+        <TextView
+            android:id="@+id/widget_status"
+            style="@style/WidgetLabel"
+            android:layout_width="0dp"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:text="1 late · 1 today"
+            android:textColor="@color/widget_amber" />
+    </LinearLayout>
 
     <LinearLayout
+        android:id="@+id/widget_counts"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
+        android:layout_marginTop="6dp"
         android:baselineAligned="false"
         android:orientation="horizontal">
 
         <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:orientation="vertical">
+            android:id="@+id/widget_count_owe"
+            style="@style/WidgetCount">
 
             <TextView
                 android:id="@+id/widget_you_owe_count"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-        android:text="2"
-                android:textColor="#FFEDEDED"
-                android:textSize="28sp"
-                android:textStyle="bold" />
+                style="@style/WidgetCountNumber"
+                android:text="2" />
 
             <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/widget_label_you_owe"
-                android:textColor="#FF8F8F8F"
-                android:textSize="12sp" />
+                style="@style/WidgetCountLabel"
+                android:text="@string/widget_label_you_owe" />
         </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/widget_count_owed"
+            style="@style/WidgetCount">
+
+            <TextView
+                android:id="@+id/widget_owed_count"
+                style="@style/WidgetCountNumber"
+                android:text="1" />
+
+            <TextView
+                style="@style/WidgetCountLabel"
+                android:text="@string/widget_label_owed_to_you" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <FrameLayout
+        android:id="@+id/widget_divider"
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:layout_marginTop="8dp"
+        android:background="@color/widget_separator" />
+
+    <LinearLayout
+        android:id="@+id/widget_row_1"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:minHeight="48dp"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:id="@+id/widget_row_1_done"
+            android:layout_width="40dp"
+            android:layout_height="48dp"
+            android:scaleType="center"
+            android:src="@drawable/ic_widget_check_off" />
 
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_marginStart="2dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
             <TextView
-                android:id="@+id/widget_owed_count"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-        android:text="1"
-                android:textColor="#FFEDEDED"
-                android:textSize="28sp"
-                android:textStyle="bold" />
+                android:id="@+id/widget_row_1_what"
+                style="@style/WidgetRowTitle"
+                android:text="Deliver 20 boxes of tiles" />
 
             <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/widget_label_owed_to_you"
-                android:textColor="#FF8F8F8F"
-                android:textSize="12sp" />
+                android:id="@+id/widget_row_1_who"
+                style="@style/WidgetRowMeta"
+                android:text="You owe Ramesh" />
         </LinearLayout>
+
+        <TextView
+            android:id="@+id/widget_row_1_due"
+            style="@style/WidgetRowDue"
+            android:textColor="@color/widget_amber"
+            android:text="Late" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/widget_row_2"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:minHeight="48dp"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:id="@+id/widget_row_2_done"
+            android:layout_width="40dp"
+            android:layout_height="48dp"
+            android:scaleType="center"
+            android:src="@drawable/ic_widget_check_off" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="2dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/widget_row_2_what"
+                style="@style/WidgetRowTitle"
+                android:text="Send ₹5,000 advance" />
+
+            <TextView
+                android:id="@+id/widget_row_2_who"
+                style="@style/WidgetRowMeta"
+                android:text="Ramesh owes you" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/widget_row_2_due"
+            style="@style/WidgetRowDue"
+            android:textColor="@color/widget_amber"
+            android:text="Today" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/widget_row_3"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:minHeight="48dp"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/widget_row_3_done"
+            android:layout_width="40dp"
+            android:layout_height="48dp"
+            android:scaleType="center"
+            android:src="@drawable/ic_widget_check_off" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="2dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/widget_row_3_what"
+                style="@style/WidgetRowTitle" />
+
+            <TextView
+                android:id="@+id/widget_row_3_who"
+                style="@style/WidgetRowMeta" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/widget_row_3_due"
+            style="@style/WidgetRowDue"
+            android:textColor="@color/widget_grey" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/widget_row_4"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:minHeight="48dp"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/widget_row_4_done"
+            android:layout_width="40dp"
+            android:layout_height="48dp"
+            android:scaleType="center"
+            android:src="@drawable/ic_widget_check_off" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="2dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/widget_row_4_what"
+                style="@style/WidgetRowTitle" />
+
+            <TextView
+                android:id="@+id/widget_row_4_who"
+                style="@style/WidgetRowMeta" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/widget_row_4_due"
+            style="@style/WidgetRowDue"
+            android:textColor="@color/widget_grey" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/widget_row_5"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:minHeight="48dp"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/widget_row_5_done"
+            android:layout_width="40dp"
+            android:layout_height="48dp"
+            android:scaleType="center"
+            android:src="@drawable/ic_widget_check_off" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="2dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/widget_row_5_what"
+                style="@style/WidgetRowTitle" />
+
+            <TextView
+                android:id="@+id/widget_row_5_who"
+                style="@style/WidgetRowMeta" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/widget_row_5_due"
+            style="@style/WidgetRowDue"
+            android:textColor="@color/widget_grey" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/widget_row_6"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:minHeight="48dp"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/widget_row_6_done"
+            android:layout_width="40dp"
+            android:layout_height="48dp"
+            android:scaleType="center"
+            android:src="@drawable/ic_widget_check_off" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="2dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/widget_row_6_what"
+                style="@style/WidgetRowTitle" />
+
+            <TextView
+                android:id="@+id/widget_row_6_who"
+                style="@style/WidgetRowMeta" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/widget_row_6_due"
+            style="@style/WidgetRowDue"
+            android:textColor="@color/widget_grey" />
+    </LinearLayout>
+
+    <!-- No open Promises, or the app has not written anything yet. -->
+    <LinearLayout
+        android:id="@+id/widget_empty"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="48dp"
+        android:orientation="vertical"
+        android:paddingVertical="8dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/widget_empty_title"
+            style="@style/WidgetRowTitle"
+            android:text="@string/widget_not_loaded" />
+
+        <TextView
+            android:id="@+id/widget_empty_body"
+            style="@style/WidgetRowMeta"
+            android:layout_marginTop="2dp"
+            android:maxLines="2"
+            android:text="@string/widget_not_loaded_body" />
+    </LinearLayout>
+
+    <!-- Takes the height left over, so the actions sit on the bottom edge. -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
+
+    <!-- "Done: Deliver 20 boxes  Undo", for a few minutes after a tick. -->
+    <LinearLayout
+        android:id="@+id/widget_undo"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:minHeight="40dp"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <ImageView
+            android:layout_width="40dp"
+            android:layout_height="wrap_content"
+            android:importantForAccessibility="no"
+            android:scaleType="center"
+            android:src="@drawable/ic_widget_check_on" />
+
+        <TextView
+            android:id="@+id/widget_undo_text"
+            style="@style/WidgetRowMeta"
+            android:layout_width="0dp"
+            android:layout_marginStart="2dp"
+            android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/widget_undo_action"
+            style="@style/WidgetTextAction"
+            android:text="@string/widget_undo" />
+    </LinearLayout>
+
+    <!-- "2 new inquiries": opens the New inquiries list. -->
+    <LinearLayout
+        android:id="@+id/widget_inquiries"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:minHeight="40dp"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="17dp"
+            android:layout_marginEnd="19dp"
+            android:importantForAccessibility="no"
+            android:src="@drawable/widget_dot" />
+
+        <TextView
+            android:id="@+id/widget_inquiries_text"
+            style="@style/WidgetRowTitle"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:text="2 new inquiries" />
+
+        <ImageView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_widget_chevron" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/widget_footer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <LinearLayout
+            android:id="@+id/widget_ask"
+            style="@style/WidgetPill"
+            android:background="@drawable/widget_pill_ink"
+            android:contentDescription="@string/widget_ask_description">
+
+            <ImageView
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_widget_mic" />
+
+            <TextView
+                android:id="@+id/widget_ask_label"
+                style="@style/WidgetPillLabel"
+                android:importantForAccessibility="no"
+                android:text="@string/widget_ask"
+                android:textColor="@color/widget_paper" />
+        </LinearLayout>
+
+        <FrameLayout
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
 
         <LinearLayout
             android:id="@+id/widget_call"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:gravity="bottom"
-            android:minHeight="48dp"
-            android:orientation="vertical">
+            style="@style/WidgetPill"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/widget_pill_amber">
 
             <ImageView
-                android:layout_width="26dp"
-                android:layout_height="26dp"
-                android:layout_marginBottom="5dp"
+                android:layout_width="18dp"
+                android:layout_height="18dp"
                 android:importantForAccessibility="no"
                 android:src="@drawable/ic_widget_call" />
 
             <TextView
                 android:id="@+id/widget_call_label"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:maxLines="1"
+                style="@style/WidgetPillLabel"
                 android:text="Call Ramesh"
-                android:textColor="#FFEDEDED"
-                android:textSize="12sp" />
+                android:textColor="@color/widget_amber_ink" />
         </LinearLayout>
     </LinearLayout>
-
-    <FrameLayout
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:layout_marginTop="10dp"
-        android:background="#FF262626" />
-
-    <TextView
-        android:id="@+id/widget_line_1"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:ellipsize="end"
-        android:maxLines="1"
-        android:text="You owe Ramesh: Deliver 20 boxes of tiles, 16 Dec"
-        android:textColor="#FFEDEDED"
-        android:textSize="13sp" />
-
-    <TextView
-        android:id="@+id/widget_line_2"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:ellipsize="end"
-        android:maxLines="1"
-        android:text="Ramesh owes you: Send ₹5,000 advance, 15 Dec"
-        android:textColor="#FFEDEDED"
-        android:textSize="13sp" />
-
-    <TextView
-        android:id="@+id/widget_line_3"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:ellipsize="end"
-        android:maxLines="1"
-        android:text="You owe Sunita: Send the tile quote, 18 Dec"
-        android:textColor="#FFEDEDED"
-        android:textSize="13sp" />
 </LinearLayout>
