@@ -21,6 +21,12 @@ extension _Live on CallBrain {
       language:_settings.livenessLanguage,log:log,
     );
     live.trust=trust;
+    // "Check words on every call": a Saved contact's call opts in at once,
+    // the same as the User tapping "Check what they're saying".
+    if(_settings.liveCheckAllCalls && _settings.allowSavedOptIn && !live.unsaved && !a.replay) {
+      live.optedIn=true;
+      trust.enableSavedStreaming();
+    }
     trust.setOnline(connectivity.isOnline);
     if(_model.available==false) trust.setVoiceGuardAvailable(false);
     _states.add(trust.state);

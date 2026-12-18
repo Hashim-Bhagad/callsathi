@@ -274,6 +274,15 @@ class SettingsScreen extends ConsumerWidget {
           section('During calls', [
             const CallAudioTile(),
             SwitchListTile(
+              key: const Key('liveCheckAllCallsSwitch'),
+              value: profile.liveCheckAllCalls,
+              title: const Text('Check words on every call'),
+              subtitle: const Text(
+                'Scam checks on what is said, for saved contacts too. Call audio goes to Sarvam for live text while the call lasts. Off: only numbers you have not saved.',
+              ),
+              onChanged: (v) => ref.read(profileProvider.notifier).setLiveCheckAllCalls(v),
+            ),
+            SwitchListTile(
               key: const Key('pitchModeSwitch'),
               value: profile.pitchMode,
               title: const Text('Pitch mode'),
