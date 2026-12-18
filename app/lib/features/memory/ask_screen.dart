@@ -545,7 +545,7 @@ class _AnswerView extends StatelessWidget {
               spacing: 8,
               runSpacing: 6,
               children: [
-                for (final c in answer.citations) CitationChip(label: c.label, callId: c.callId, tStartMs: c.tStartMs),
+                for (final c in answer.citations) CitationChip(label: c.callLabel, callId: c.callId, tStartMs: c.tStartMs),
                 for (final n in answer.notes) NoteChip(source: n),
               ],
             ),
@@ -654,7 +654,7 @@ class _FallbackView extends StatelessWidget {
         Text(
           sources.isEmpty
               ? 'This is taking longer than usual.'
-              : 'This is taking longer than usual. These calls match your words:',
+              : 'This is taking longer than usual. Here are the closest matches:',
           style: t.bodyMedium,
         ),
         const SizedBox(height: 10),
@@ -757,7 +757,7 @@ class _PeopleView extends StatelessWidget {
             spacing: 8,
             runSpacing: 6,
             children: [
-              for (final c in event.passages) CitationChip(label: c.label, callId: c.callId, tStartMs: c.tStartMs),
+              for (final c in event.passages) CitationChip(label: c.callLabel, callId: c.callId, tStartMs: c.tStartMs),
             ],
           ),
       ],
