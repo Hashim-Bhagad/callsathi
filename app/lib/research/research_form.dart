@@ -14,13 +14,16 @@ import 'query.dart';
 import 'research_screen.dart';
 
 class ResearchFormScreen extends ConsumerStatefulWidget {
-  const ResearchFormScreen({super.key, this.initial, this.words});
+  const ResearchFormScreen({super.key, this.initial, this.words, this.replay = false});
 
   final ResearchFields? initial;
 
   /// The Person's words when the form came from a suggestion. Shown on the
   /// confirm sheet only.
   final String? words;
+
+  /// From a replayed call: the confirm sheet labels it.
+  final bool replay;
 
   @override
   ConsumerState<ResearchFormScreen> createState() => _ResearchFormScreenState();
@@ -56,7 +59,7 @@ class _ResearchFormScreenState extends ConsumerState<ResearchFormScreen> {
   Future<void> _review() async {
     setState(() => _touched = true);
     if (!ResearchQueries.check(_fields).ok) return;
-    final outcome = await showResearchConfirmSheet(context, _fields, words: widget.words);
+    final outcome = await showResearchConfirmSheet(context, _fields, words: widget.words, replay: widget.replay);
     if (!mounted) return;
     if (outcome is Approved) {
       await Navigator.of(context).pushReplacement(MaterialPageRoute<void>(builder: (_) => const ResearchScreen()));

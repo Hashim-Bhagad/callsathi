@@ -22,28 +22,30 @@ Future<void> openResearch(BuildContext context) =>
     Navigator.of(context, rootNavigator: true).push(MaterialPageRoute<void>(builder: (_) => const ResearchScreen()));
 
 /// Opens the one shared form, optionally prefilled.
-Future<void> openResearchForm(BuildContext context, {ResearchFields? initial, String? words}) =>
+Future<void> openResearchForm(BuildContext context, {ResearchFields? initial, String? words, bool replay = false}) =>
     Navigator.of(context, rootNavigator: true).push(
       MaterialPageRoute<void>(
-        builder: (_) => ResearchFormScreen(initial: initial, words: words),
+        builder: (_) => ResearchFormScreen(initial: initial, words: words, replay: replay),
       ),
     );
 
 /// The route callback for a suggestion from a Call: the confirm sheet when
 /// the fields are complete, the form when the item, unit or city is missing.
-/// Nothing is searched until the User taps "Search web".
-Future<void> reviewSuggestion(BuildContext context, ResearchSuggestion suggestion) async {
+/// Nothing is searched until the User taps "Search web". [showResult] off
+/// when Research is already the screen underneath.
+Future<void> reviewSuggestion(BuildContext context, ResearchPrefill suggestion, {bool showResult = true}) async {
   final fields = suggestion.toFields();
+  final words = suggestion.words, replay = suggestion.replay;
   if (!ResearchQueries.check(fields).ok) {
-    return openResearchForm(context, initial: fields, words: suggestion.words);
+    return openResearchForm(context, initial: fields, words: words, replay: replay);
   }
-  final outcome = await showResearchConfirmSheet(context, fields, words: suggestion.words);
+  final outcome = await showResearchConfirmSheet(context, fields, words: words, replay: replay);
   if (!context.mounted) return;
   switch (outcome) {
     case Approved():
-      await openResearch(context);
+      if (showResult) await openResearch(context);
     case EditRequested(:final fields):
-      await openResearchForm(context, initial: fields, words: suggestion.words);
+      await openResearchForm(context, initial: fields, words: words, replay: replay);
     case Dismissed():
       break;
   }
@@ -58,10 +60,10 @@ Future<void> reviewSuggestion(BuildContext context, ResearchSuggestion suggestio
 class ResearchAction extends ConsumerWidget {
   const ResearchAction({super.key}) : _kind = _Kind.icon, suggestion = null;
   const ResearchAction.row({super.key}) : _kind = _Kind.row, suggestion = null;
-  const ResearchAction.suggestion(ResearchSuggestion this.suggestion, {super.key}) : _kind = _Kind.suggestion;
+  const ResearchAction.suggestion(ResearchPrefill this.suggestion, {super.key}) : _kind = _Kind.suggestion;
 
   final _Kind _kind;
-  final ResearchSuggestion? suggestion;
+  final ResearchPrefill? suggestion;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {

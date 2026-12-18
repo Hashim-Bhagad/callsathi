@@ -79,13 +79,13 @@ class CalendarLink {
         kept: j['kept'] == true,
       );
 
-  CalendarLink copyWith({int? startMs, int? endMs, int? sourceDueAt, bool? kept}) => CalendarLink(
+  CalendarLink copyWith({int? startMs, int? endMs, int? sourceDueAt, bool? kept, String? title}) => CalendarLink(
         source: source,
         eventId: eventId,
         calendarId: calendarId,
         startMs: startMs ?? this.startMs,
         endMs: endMs ?? this.endMs,
-        title: title,
+        title: title ?? this.title,
         sourceDueAt: sourceDueAt ?? this.sourceDueAt,
         kept: kept ?? this.kept,
       );
@@ -467,15 +467,13 @@ class CalendarSync {
   /// whose Promise is gone (its Person deleted or made Private) are removed
   /// from the calendar here: a Private person never stays in an event.
   Future<List<CalendarChange>> changes() async {
+    await removeOrphans();
     final out = <CalendarChange>[];
     for (final l in links()) {
       final pid = l.promiseId;
       if (pid == null) continue;
       final p = memory.db.select('SELECT due_at, status FROM promise WHERE id = ?', [pid]).firstOrNull;
-      if (p == null) {
-        await _removeGone(l);
-        continue;
-      }
+      if (p == null) continue;
       final status = p['status'] as String;
       if (status != 'open') {
         if (!l.kept) out.add(CalendarChange(kind: CalendarChangeKind.closed, link: l, status: status));
@@ -498,10 +496,45 @@ class CalendarSync {
     return null;
   }
 
-  Future<void> _removeGone(CalendarLink l) async {
-    if (await calendar.access() != CalendarAccess.granted) return;
-    if (await calendar.exists(l.eventId)) await calendar.delete(l.eventId);
-    _forget(l.source);
+  /// Whether the Promise, Call or Person a link was written for is still
+  /// in Memory. Erasing a Person or marking them Private deletes all three.
+  bool _sourceExists(CalendarLink l) {
+    final parts = l.source.split(':');
+    final id = parts.length > 1 ? int.tryParse(parts[1]) : null;
+    final table = switch (parts.first) {
+      'promise' => 'promise',
+      'meeting' => 'call',
+      'callback' => 'person',
+      _ => null,
+    };
+    if (table == null || id == null) return true;
+    return memory.db.select('SELECT 1 FROM $table WHERE id = ?', [id]).isNotEmpty;
+  }
+
+  /// Events whose Promise, meeting Call or callback Person is gone (erased
+  /// or made Private) come off the calendar, and their links out of Memory:
+  /// a Private person never stays in an event. Without calendar permission
+  /// the event id is kept to try again, but the stored title (it holds the
+  /// name) is blanked now. Returns how many events were removed.
+  Future<int> removeOrphans() async {
+    final gone = [
+      for (final l in links())
+        if (!_sourceExists(l)) l,
+    ];
+    if (gone.isEmpty) return 0;
+    if (await calendar.access() != CalendarAccess.granted) {
+      for (final l in gone) {
+        if (l.title.isNotEmpty) _save(l.copyWith(title: ''));
+      }
+      return 0;
+    }
+    var removed = 0;
+    for (final l in gone) {
+      if (await calendar.exists(l.eventId) && !await calendar.delete(l.eventId)) continue;
+      _forget(l.source);
+      removed++;
+    }
+    return removed;
   }
 
   /// "Update the event" after the due date changed.
@@ -535,6 +568,9 @@ class CalendarSync {
   Future<bool> remove(String source) async {
     final l = linkFor(source);
     if (l == null) return true;
+    // Without permission `exists` reads as false: the event would stay on
+    // the calendar while CallSathi forgot it.
+    if (await calendar.access() != CalendarAccess.granted) return false;
     if (await calendar.exists(l.eventId)) {
       if (!await calendar.delete(l.eventId)) return false;
     }

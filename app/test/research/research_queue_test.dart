@@ -39,7 +39,7 @@ void main() {
 
     test('a suggestion keeps the Person\'s words out of the query and the store', () async {
       final h = Harness();
-      const s = ResearchSuggestion(
+      const s = ResearchPrefill(
         item: 'TMT bar',
         size: '10 mm',
         grade: 'Fe500',

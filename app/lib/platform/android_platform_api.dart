@@ -603,4 +603,7 @@ class AndroidPlatformApi implements PlatformApi {
 
   @override
   Stream<void> get memoryChanged => GuardService.memoryChanged;
+
+  @override
+  Stream<Map<String, Object?>> get guardMessages => GuardService.messages;
 }

@@ -313,4 +313,21 @@ void main() {
     final t = seed.db.db.select('SELECT target FROM task WHERE id = ?', [task]).single;
     expect(t['target'], 'calendar');
   });
+
+  testWidgets('erasing a Person takes their call-back and meeting events off the calendar, and the links with the name', (
+    tester,
+  ) async {
+    final (seed, api) = await _pump(tester);
+    final container = ProviderScope.containerOf(tester.element(find.byType(MaterialApp).first));
+    final sync = container.read(calendarSyncProvider);
+    await sync.addCallback(personId: seed.person, atMs: _Seed.at(1, 10));
+    await sync.addMeeting(callId: seed.call, time: parseMeetingTime('kal 4 baje milte hain', nowMs: _Seed.at(0, 10))!);
+    expect(api.calendar.events, hasLength(2));
+
+    await container.read(memoryActionsProvider).runAsync((r) => r.deletePerson(seed.person));
+    await tester.pumpAndSettle();
+
+    expect(api.calendar.events, isEmpty);
+    expect(seed.db.db.select("SELECT key FROM meta WHERE key LIKE 'calendar_link:%'"), isEmpty);
+  });
 }

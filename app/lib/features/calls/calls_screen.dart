@@ -14,7 +14,7 @@ import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
-import '../../research/research_action.dart' show ResearchAction;
+import '../../research/research_action.dart' show openResearch;
 import '../../ui/format.dart';
 import '../../ui/pixel/pixel_morph.dart';
 import '../../ui/trust.dart';
@@ -120,14 +120,21 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
       appBar: AppBar(
         title: const CallSathiLogo(size: 24, withWordmark: true),
         actions: [
-          IconButton(
-            key: const Key('compareQuotes'),
-            tooltip: 'Compare quotes',
-            icon: const Icon(Icons.compare_arrows),
-            onPressed: () => context.push(Routes.pickQuotes()),
+          // Two labelled tools in one menu, so the logo keeps its room at
+          // large text sizes. Research is also on Today, beside Ask and
+          // behind "Look this up" on a call; Compare also on Call detail.
+          PopupMenuButton<String>(
+            key: const Key('callsTools'),
+            tooltip: 'More',
+            onSelected: (v) => switch (v) {
+              'compare' => context.push(Routes.pickQuotes()),
+              _ => openResearch(context),
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(key: Key('compareQuotes'), value: 'compare', child: Text('Compare quotes')),
+              PopupMenuItem(key: Key('checkRate'), value: 'research', child: Text('Check a rate')),
+            ],
           ),
-          // Research: the one standalone entry until Today and Ask host it.
-          const ResearchAction(),
           const SettingsAction(),
           const SizedBox(width: 4),
         ],

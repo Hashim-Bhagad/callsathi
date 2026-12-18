@@ -37,23 +37,31 @@ class Dismissed extends ConfirmOutcome {
   const Dismissed();
 }
 
-Future<ConfirmOutcome> showResearchConfirmSheet(BuildContext context, ResearchFields fields, {String? words}) async {
+Future<ConfirmOutcome> showResearchConfirmSheet(
+  BuildContext context,
+  ResearchFields fields, {
+  String? words,
+  bool replay = false,
+}) async {
   final outcome = await showModalBottomSheet<ConfirmOutcome>(
     context: context,
     isScrollControlled: true,
     useRootNavigator: true,
     showDragHandle: true,
-    builder: (_) => ResearchConfirmSheet(fields: fields, words: words),
+    builder: (_) => ResearchConfirmSheet(fields: fields, words: words, replay: replay),
   );
   return outcome ?? const Dismissed();
 }
 
 class ResearchConfirmSheet extends ConsumerStatefulWidget {
-  const ResearchConfirmSheet({super.key, required this.fields, this.words});
+  const ResearchConfirmSheet({super.key, required this.fields, this.words, this.replay = false});
   final ResearchFields fields;
 
   /// The Person's words from the Call, shown only.
   final String? words;
+
+  /// From a replayed call: labelled, so it is never taken for a live one.
+  final bool replay;
 
   @override
   ConsumerState<ResearchConfirmSheet> createState() => _ResearchConfirmSheetState();
@@ -116,6 +124,13 @@ class _ResearchConfirmSheetState extends ConsumerState<ResearchConfirmSheet> {
           children: [
             Text('Check a rate on the web?', style: t.titleLarge),
             const SizedBox(height: 12),
+            if (widget.replay) ...[
+              const Row(
+                key: Key('research-replay'),
+                children: [Tag.replay(), SizedBox(width: 8), Flexible(child: Text('From a replayed call'))],
+              ),
+              const SizedBox(height: 12),
+            ],
             if (words != null && words.isNotEmpty) ...[
               Text('From the call: "$words"', style: t.bodyMedium?.copyWith(color: Palette.grey500)),
               Text('Only you see this. It is not searched.', style: t.bodySmall?.copyWith(color: Palette.grey500)),

@@ -75,7 +75,7 @@ Future<void> scrollTo(WidgetTester tester, Finder f) =>
 
 void main() {
   group('confirm before spend', () {
-    const said = ResearchSuggestion(
+    const said = ResearchPrefill(
       item: 'TMT bar',
       size: '10 mm',
       grade: 'Fe500',
@@ -122,7 +122,7 @@ void main() {
       await ui.pump(
         tester,
         const ResearchAction.suggestion(
-          ResearchSuggestion(item: 'TMT bar', size: '10 mm', grade: 'Fe500', city: 'Pune'),
+          ResearchPrefill(item: 'TMT bar', size: '10 mm', grade: 'Fe500', city: 'Pune'),
         ),
       );
       await tester.tap(find.text('Look this up?'));

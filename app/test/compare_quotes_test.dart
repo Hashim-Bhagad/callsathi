@@ -156,6 +156,8 @@ void main() {
     final patel = _patel(c);
     await tester.pumpAndSettle();
 
+    await tester.tap(find.byKey(const Key('callsTools')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('compareQuotes')));
     await tester.pumpAndSettle();
     expect(find.byType(PickQuotesScreen), findsOneWidget);

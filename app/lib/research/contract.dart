@@ -6,13 +6,11 @@
 /// [ResearchFailure] and [evaluateEvidence]. This file adds only the small
 /// app-side seams around them:
 ///
-/// 1. [ResearchSuggestion] stands in for the "research suggestion" that core
-///    `src/brain/assist.dart` (feat/incall-assist) emits during a Call:
-///    item, city, grade and unit as typed public fields, plus the Person's
-///    own words. ASSUMED SHAPE (not yet seen): nullable strings `item`,
-///    `city`, `grade`, `unit`, `words`, optional `size`. The words are shown
-///    to the User only, never searched, stored or logged. At merge, map
-///    assist's type onto this one in one place ([ResearchSuggestion.new]).
+/// 1. [ResearchPrefill] is what the form and confirm sheet open with. Core's
+///    in-call `ResearchSuggestion` (`package:callsathi_core/brain.dart`,
+///    `src/brain/assist.dart`) is a different type with the same job; it is
+///    mapped onto this one in one place, `prefillFromSuggestion` in
+///    `handoff.dart`. Core carries no words, so a mapped prefill has none.
 ///
 /// 2. [ResearchFields] is the editable, possibly incomplete form state; a
 ///    complete one becomes a core [ResearchRequest].
@@ -26,10 +24,21 @@ import 'package:callsathi_core/research.dart';
 
 export 'package:callsathi_core/research.dart';
 
-/// One suggestion from a live Call. Typed fields only; [words] is what the
-/// Person said, for the User's eyes on the confirm sheet and nowhere else.
-class ResearchSuggestion {
-  const ResearchSuggestion({this.item, this.size, this.grade, this.unit, this.city, this.words});
+/// What a research form or confirm sheet opens with: typed fields only.
+/// [words] is what the Person said, for the User's eyes on the confirm sheet
+/// and nowhere else. [replay] marks a suggestion from a replayed call: the
+/// sheet labels it, and Today never lists it.
+class ResearchPrefill {
+  const ResearchPrefill({
+    this.item,
+    this.size,
+    this.grade,
+    this.unit,
+    this.city,
+    this.words,
+    this.category = ResearchCategory.material,
+    this.replay = false,
+  });
 
   final String? item;
   final String? size;
@@ -41,6 +50,8 @@ class ResearchSuggestion {
 
   /// Shown only. Never sent, stored or logged.
   final String? words;
+  final ResearchCategory category;
+  final bool replay;
 
   ResearchFields toFields() => ResearchFields(
     item: item ?? '',
@@ -48,6 +59,7 @@ class ResearchSuggestion {
     grade: grade ?? '',
     unit: ResearchFields.unitFrom(unit),
     city: city ?? '',
+    category: category,
   );
 }
 

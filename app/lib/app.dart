@@ -1,11 +1,17 @@
 import 'dart:async';
 
+import 'package:callsathi_core/callsathi_core.dart' show LogLevel;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'data/providers.dart';
+import 'features/calendar/calendar_flow.dart' show calendarSyncProvider;
 import 'platform/deep_links.dart';
 import 'platform/platform_api.dart';
+import 'platform/providers.dart' show logProvider;
+import 'research/handoff.dart';
+import 'research/providers.dart' show researchQueueProvider;
+import 'research/research_action.dart' show researchRoute;
 import 'router/router.dart';
 import 'theme/theme.dart';
 import 'ui/motion_gate.dart';
@@ -24,6 +30,7 @@ class CallSathiApp extends ConsumerStatefulWidget {
 class _CallSathiAppState extends ConsumerState<CallSathiApp> {
   StreamSubscription<String>? _links;
   StreamSubscription<void>? _memory;
+  StreamSubscription<Map<String, Object?>>? _guard;
 
   @override
   void initState() {
@@ -36,19 +43,69 @@ class _CallSathiAppState extends ConsumerState<CallSathiApp> {
     });
     // The Guard wrote to Memory: every list re-reads right away.
     _memory = ref.read(platformApiProvider).memoryChanged.listen((_) => ref.read(memoryActionsProvider).refresh());
+    // In-call research: suggestions wait on Today; "Look this up" opens the
+    // confirm sheet (the Guard's launch link may bring the same one).
+    _guard = ref.read(platformApiProvider).guardMessages.listen((m) {
+      final link = ref.read(researchHandoffProvider).onGuardMessage(m);
+      if (link != null) _open(link);
+    });
+    // Research jobs a killed app left due or mid-run (best effort).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_resumeResearch());
+      unawaited(_tidyCalendar());
+    });
+    // After any erase or Private change: their meeting, call-back and
+    // Promise events come off the calendar, and the links that name them go.
+    ref.listenManual(memoryRevisionProvider, (_, _) => unawaited(_tidyCalendar()));
+  }
+
+  bool _tidying = false, _tidyAgain = false;
+
+  Future<void> _tidyCalendar() async {
+    if (_tidying) {
+      _tidyAgain = true;
+      return;
+    }
+    _tidying = true;
+    try {
+      do {
+        _tidyAgain = false;
+        if (!mounted) return;
+        await ref.read(calendarSyncProvider).removeOrphans();
+      } while (_tidyAgain);
+    } on Object catch (e) {
+      if (mounted) ref.read(logProvider).log('Calendar', LogLevel.warn, 'tidy failed: ${e.runtimeType}');
+    } finally {
+      _tidying = false;
+    }
+  }
+
+  Future<void> _resumeResearch() async {
+    try {
+      await ref.read(researchQueueProvider).resumeDue();
+    } on Object catch (e) {
+      ref.read(logProvider).log('Research', LogLevel.warn, 'resume failed: ${e.runtimeType}');
+    }
   }
 
   void _open(String? raw) {
     final location = DeepLinks.route(raw);
     if (location == null || !mounted) return;
+    final router = ref.read(routerProvider);
+    if (location.startsWith(researchRoute)) {
+      // Over the current screen, so Back returns to it; once per suggestion.
+      if (ref.read(researchHandoffProvider).route(location)) unawaited(router.push(location));
+      return;
+    }
     // The router's redirect still sends a User who has not finished onboarding there.
-    ref.read(routerProvider).go(location);
+    router.go(location);
   }
 
   @override
   void dispose() {
     _links?.cancel();
     _memory?.cancel();
+    _guard?.cancel();
     super.dispose();
   }
 

@@ -14,6 +14,7 @@ import '../../data/models.dart' show PersonRow;
 import '../../data/providers.dart';
 import '../../platform/platform_api.dart';
 import '../../platform/voice_ask.dart';
+import '../../research/research_action.dart' show openResearchForm;
 import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -309,6 +310,15 @@ class _AskScreenState extends ConsumerState<AskScreen> {
                     padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
                     child: Row(
                       children: [
+                        // Public rates go through Research's own form and
+                        // confirm sheet, never through Ask or its tools.
+                        IconButton(
+                          key: const Key('askResearch'),
+                          tooltip: 'Check a rate on the web',
+                          icon: const Icon(Icons.travel_explore),
+                          onPressed: () => openResearchForm(context),
+                        ),
+                        const SizedBox(width: 4),
                         Expanded(
                           child: voice
                               // While the mic is on, the hint says what to do next.

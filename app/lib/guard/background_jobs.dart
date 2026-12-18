@@ -131,7 +131,10 @@ class WorkmanagerResearchScheduler implements ResearchScheduler {
       BackgroundJobs.researchTask,
       inputData: {BackgroundJobs.researchJobKey: jobId},
       initialDelay: delay,
-      existingWorkPolicy: ExistingWorkPolicy.replace,
+      // A retry is scheduled from inside the running worker under the same
+      // name: `replace` would cancel that worker mid-run, so chain it after
+      // (the plugin maps `append` to Android's APPEND_OR_REPLACE).
+      existingWorkPolicy: ExistingWorkPolicy.append,
       constraints: Constraints(networkType: NetworkType.connected),
     );
   }

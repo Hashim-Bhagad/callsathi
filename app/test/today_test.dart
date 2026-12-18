@@ -6,7 +6,9 @@ import 'package:callsathi/data/clock.dart';
 import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/features/calls/call_detail_screen.dart';
 import 'package:callsathi/features/today/today_screen.dart';
+import 'package:callsathi/platform/platform_api.dart' show FakePlatformApi;
 import 'package:callsathi/router/router.dart';
+import 'package:callsathi_core/calendar.dart' show CalendarAccess;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -114,5 +116,46 @@ void main() {
     expect(ramesh.primary.callId, 2);
     expect(ramesh.primary.reason, startsWith("Call yesterday, you said you'd call back today at "));
     expect(ramesh.canDial, isTrue);
+  });
+
+  testWidgets('"Add call back to calendar" is optional and one tap, on Call detail and on the Today row', (tester) async {
+    final db = _memory();
+    addTearDown(db.close);
+    final api = FakePlatformApi()..calendar.state = CalendarAccess.granted;
+    await pumpApp(tester, platform: api, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+    final container = ProviderScope.containerOf(tester.element(find.byType(MaterialApp).first));
+    container.read(routerProvider).push('/calls/2');
+    await tester.pumpAndSettle();
+
+    // Nothing is offered until a time is set, and setting one writes nothing.
+    expect(find.byKey(const Key('callBackCalendar')), findsNothing);
+    await tester.tap(find.byKey(const Key('callBackToday')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(api.calendar.events, isEmpty);
+    expect(api.calendarDrafts, isEmpty);
+
+    await tester.tap(find.byKey(const Key('callBackCalendar')));
+    await tester.pumpAndSettle();
+    expect(find.text('Add to Google Calendar?'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'Call back Ramesh Tiles'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('calendarConfirm')));
+    await tester.pumpAndSettle();
+    final mark = callbacksOf(container.read(memoryRepoProvider)).openOnCall(2)!;
+    final e = api.calendar.events.values.single;
+    expect(e.spec.startMs, mark.dueAt);
+    expect(e.spec.description, isNot(contains('Kitchen')), reason: 'no transcript text');
+
+    // The same time from the Today row: already there, nothing added twice.
+    container.read(routerProvider).push(Routes.today);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('todayCalendar-1')), findsNothing, reason: 'only a set callback time is offered');
+    await tester.tap(find.byKey(const Key('todayCalendar-2')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('calendarConfirm')));
+    await tester.pumpAndSettle();
+    expect(api.calendar.events, hasLength(1));
+    expectNoFakeWord(tester);
   });
 }
