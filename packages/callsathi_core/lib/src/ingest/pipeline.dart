@@ -29,6 +29,7 @@ import 'chunker.dart';
 import 'commit.dart';
 import 'digest.dart';
 import 'inquiry.dart';
+import 'live_transcript.dart';
 import 'profile.dart';
 import 'recording_match.dart';
 import 'stt.dart';
@@ -84,8 +85,10 @@ class AfterCallPipeline {
     this.log = const NullLog(),
     this.digestModel = FireworksModels.deepseekFlash,
     this.inquiryBriefs = false,
+    this.laneRecheck = const Duration(seconds: 2),
+    this.skipKindsNow,
   }) : committer = IngestCommitter(store),
-       digestRunner = DigestRunner(llm, model: digestModel),
+       digestRunner = DigestRunner(llm, model: digestModel, log: log),
        inquiryRunner = InquiryRunner(llm, model: digestModel);
 
   final MemoryStore store;
@@ -124,6 +127,22 @@ class AfterCallPipeline {
 
   /// "digest:v2@deepseek-v4p1-flash|embed:qwen3-embedding-8b@768"
   String get procVersion => '$digestVersion|embed:${embeddings.modelId}';
+
+  /// The processing policy of a stored `proc_version`: what the startup
+  /// check compares with [procVersion]. The models that actually answered
+  /// (a `made:` part) are kept for the record but never queue a rebuild.
+  static String? policyOf(String? pv) => pv?.split('|').where((s) => !s.startsWith('made:')).join('|');
+
+  /// The `made:` part of a stored `proc_version`, if any.
+  static String? madeOf(String? pv) => pv?.split('|').where((s) => s.startsWith('made:')).firstOrNull;
+
+  /// [version] plus the models that made the digest, when any is not the
+  /// default [digestModel] ("...|made:deepseek-v4p1-flash+glm-...").
+  String withMade(String version, Set<String> models) {
+    if (models.isEmpty || (models.length == 1 && models.single == digestModel)) return version;
+    final names = [for (final m in models) FireworksModels.short(m)]..sort();
+    return '$version|made:${names.join('+')}';
+  }
 
   // -------------------------------------------------------------------------
   // Entry points
@@ -189,14 +208,37 @@ class AfterCallPipeline {
   /// Runs every due job until none is due now. Safe to call often; concurrent
   /// calls share one run (the first caller's [skipKinds] apply). Remote jobs
   /// wait while offline, and [skipKinds] are left queued. Returns jobs run.
-  Future<int> drain({Set<String>? skipKinds}) => _draining ??= _drain(skipKinds).whenComplete(() => _draining = null);
+  ///
+  /// The jobs run in lanes ([JobLane]) side by side: a digest that takes
+  /// minutes never holds up another Call's speech-to-text. While one lane is
+  /// still busy, the others keep running their jobs as they fall due (a
+  /// speech-to-text status poll every few seconds), so a caller that waits
+  /// for this run never leaves a poll waiting behind a digest.
+  /// A drain started without [skipKinds] (after a pick, "Try again now",
+  /// back online) skips [skipKindsNow]'s kinds.
+  Future<int> drain({Set<String>? skipKinds}) =>
+      _draining ??= _drain(skipKinds ?? skipKindsNow?.call()).whenComplete(() => _draining = null);
+
+  /// The kinds every drain leaves queued right now, read as it starts: the
+  /// app passes [JobKind.fromCallAudio] while call audio is off, so no drain
+  /// the screens start (a pick, "Try again", back online) runs a step made
+  /// from call audio, the same filter WorkManager uses.
+  final Set<String>? Function()? skipKindsNow;
 
   /// A fresh engine runs a parked job again only if it was parked this long
   /// ago, so a job that keeps failing runs at most once an hour (Jobs M3).
   static const unparkAfter = Duration(hours: 1);
 
+  /// While another lane is busy, an idle lane looks for due jobs at least
+  /// this often (sooner when one of its jobs falls due, or a job ends).
+  final Duration laneRecheck;
+
+  /// While this says true (the Guard sets it: a call is on), a running drain
+  /// starts no new job; the one in hand finishes. The Guard drains again
+  /// after the call.
+  bool Function()? holdNewJobs;
+
   Future<int> _drain(Set<String>? skipKinds) async {
-    var ran = 0;
     // Jobs a killed engine left running come back once their lease passes.
     _jobs.recoverRunning();
     // A drain that skips kinds (no recording opt-in) queues no new searches.
@@ -212,6 +254,9 @@ class AfterCallPipeline {
       final n = _jobs.unparkAll(parkedFor: unparkAfter);
       if (n > 0) log.log(_tag, LogLevel.info, 'unparked $n jobs');
     }
+    // A Call left "Queued offline" by an engine that never saw the network
+    // come back resumes now (a no-op read when there is none).
+    resumeOffline();
     // A new digest or embedding version rebuilds older Calls from their
     // stored turns, once per process (FINAL_PLAN 3, "Versioning"). Only
     // online: a build without cloud keys reports offline and has no models.
@@ -221,28 +266,113 @@ class AfterCallPipeline {
       final queued = queueReprocessForVersionChange();
       if (queued > 0) log.log(_tag, LogLevel.info, 'reprocess queued for $queued calls');
     }
-    for (var round = 0; round < 1000; round++) {
-      final online = connectivity.isOnline;
-      if (!online) _markOffline();
-      final skip = {...?skipKinds, if (!online) ...JobKind.remote};
-      final due = _jobs.due(skipKinds: skip.isEmpty ? null : skip);
-      if (due.isEmpty) break;
-      for (final candidate in due) {
-        final job = _jobs.claim(candidate.id, kind: candidate.kind);
-        if (job == null) continue;
-        await _run(job);
-        ran++;
-      }
+    // Lanes running a job or about to look for one. A lane with nothing due
+    // stays while another lane works (that lane may queue a job here, or one
+    // of its own polls falls due), and stops once no lane works.
+    final working = <JobLane>{...JobLane.values};
+    var wake = Completer<void>();
+    void signal() {
+      final woken = wake;
+      wake = Completer<void>();
+      woken.complete();
     }
-    return ran;
+
+    // A call started: this lane stops at once (the Guard drains again after
+    // the call), checked before every claim, not once per batch of due jobs.
+    bool held() => holdNewJobs?.call() ?? false;
+
+    Future<int> lane(JobLane lane) async {
+      var ran = 0;
+      try {
+        for (var round = 0; round < 1000;) {
+          if (held()) break;
+          working.add(lane);
+          final online = connectivity.isOnline;
+          if (!online) _markOffline();
+          final skip = {...?skipKinds, if (!online) ...JobKind.remote};
+          final due = _jobs.due(skipKinds: skip.isEmpty ? null : skip, lane: lane);
+          if (due.isEmpty) {
+            working.remove(lane);
+            if (working.isEmpty) break;
+            // Another lane is still at work: run this lane's jobs as they
+            // fall due, or the moment that lane queues one here.
+            final next = _jobs.nextRunAt(skipKinds: skip, lane: lane);
+            final gap = next == null ? laneRecheck.inMilliseconds : (next - _clock.nowMs()).clamp(0, laneRecheck.inMilliseconds);
+            await _waitFor(wake.future, Duration(milliseconds: gap));
+            continue;
+          }
+          round++;
+          for (final candidate in due) {
+            if (held()) break;
+            final job = _jobs.claim(candidate.id, kind: candidate.kind);
+            if (job == null) continue;
+            await _run(job);
+            ran++;
+            signal();
+          }
+        }
+      } finally {
+        working.remove(lane);
+        signal();
+      }
+      return ran;
+    }
+
+    final ran = await Future.wait([for (final l in JobLane.values) lane(l)]);
+    return ran.fold<int>(0, (a, b) => a + b);
   }
 
-  /// Retries after a Connectivity change: parked jobs run now.
+  /// Completes when [woken] does or [timeout] passes, and leaves no timer.
+  Future<void> _waitFor(Future<void> woken, Duration timeout) {
+    final done = Completer<void>();
+    final timer = Timer(timeout, () {
+      if (!done.isCompleted) done.complete();
+    });
+    woken.then((_) {
+      timer.cancel();
+      if (!done.isCompleted) done.complete();
+    });
+    return done.future;
+  }
+
+  /// Retries after a Connectivity change: parked jobs run now, and so does
+  /// every Call waiting offline ([resumeOffline]).
   StreamSubscription<bool> watchConnectivity() => connectivity.changes.listen((online) {
     if (!online) return;
     _jobs.unparkAll();
+    resumeOffline();
     unawaited(drain());
   });
+
+  /// Back online: a Call that reads "Queued offline" goes back to the step it
+  /// waits on, and a step that failed while offline runs now instead of
+  /// after its back-off (it may have been given 10 minutes). Returns how
+  /// many Calls moved.
+  int resumeOffline() {
+    if (!connectivity.isOnline) return 0;
+    const where = "ingest_state = 'queued_offline'";
+    if (_m.db.select('SELECT 1 FROM call WHERE $where LIMIT 1').isEmpty) return 0;
+    return store.tx(() {
+      var moved = 0;
+      for (final row in _m.db.select('SELECT id, ingest_rev FROM call WHERE $where')) {
+        final callId = row['id'] as int;
+        _jobs.runNow(callId);
+        final jobs = _m.db.select(
+          "SELECT kind FROM job WHERE call_id = ? AND state IN ('queued','running') AND kind IN ('stt_submit','stt_poll','digest') "
+          "AND json_extract(payload_json, '\$.rev') = ? ORDER BY id DESC LIMIT 1",
+          [callId, row['ingest_rev']],
+        );
+        if (jobs.isEmpty) continue;
+        store.calls.setIngestState(
+          callId,
+          jobs.first['kind'] == JobKind.digest ? IngestState.digesting : IngestState.transcribing,
+        );
+        moved++;
+      }
+      if (moved > 0) log.log(_tag, LogLevel.info, 'back online: $moved calls resume');
+      return moved;
+    });
+  }
 
   /// The files the User can choose from for "Pick the recording": never one
   /// already attached to another Call, nor one whose name holds a Private
@@ -349,7 +479,7 @@ class AfterCallPipeline {
     for (final r in rows) {
       final id = r['id'] as int;
       final pv = r['proc_version'] as String?;
-      if (pv == procVersion || _jobs.hasActive(id)) continue;
+      if (policyOf(pv) == procVersion || _jobs.hasActive(id)) continue;
       final digestPart = pv?.split('|').first;
       if (r['ingest_state'] == IngestState.needsReprocessing.wire) {
         if (digestPart == digestVersion) continue;
@@ -464,29 +594,92 @@ class AfterCallPipeline {
   /// Steps whose failure leaves the Call readable: never marked failed.
   static const _optional = {JobKind.embed, JobKind.inquiry};
 
-  void _permanentFailure(JobClaim job, String error) => store.tx(() {
-    if (!_jobs.failPermanently(job, error) || _optional.contains(job.kind)) return;
-    _setJobState(job, IngestState.failed);
-  });
+  void _permanentFailure(JobClaim job, String error) {
+    final failed = store.tx(() {
+      if (!_jobs.failPermanently(job, error) || _optional.contains(job.kind)) return false;
+      _setJobState(job, IngestState.failed);
+      return true;
+    });
+    final callId = job.callId;
+    if (failed && callId != null) unawaited(_bestEffort('failure notice', () => _notifyFailed(callId)));
+  }
 
-  void _retry(JobClaim job, Object e) => store.tx(() {
+  void _retry(JobClaim job, Object e) {
+    final online = connectivity.isOnline;
     final last = JobQueue.isLastAttempt(job);
-    // Only the type and status: a message can echo a file name with a
-    // number, or text the model was sent.
-    if (!_jobs.fail(job, e is ApiError ? 'ApiError ${e.status}' : '${e.runtimeType}')) return;
-    if (last) {
-      // The queue gave up (Jobs M3): the Call shows "Try again" instead of
-      // a step that never ends. An embed failure leaves the Call readable.
-      log.log(_tag, LogLevel.warn, '${job.kind} failed after ${JobQueue.maxAttempts} tries: ${e.runtimeType}');
-      if (!_optional.contains(job.kind)) _setJobState(job, IngestState.failed);
-      return;
+    final gaveUp = store.tx(() {
+      // Only the type and status: a message can echo a file name with a
+      // number, or text the model was sent.
+      final error = e is ApiError ? 'ApiError ${e.status}' : '${e.runtimeType}';
+      // A digest that timed out tries smaller parts next time
+      // ([DigestRunner.planFor]).
+      final payload = job.kind == JobKind.digest && e is ApiTimeout
+          ? {...job.payload, 'timeouts': ((job.payload['timeouts'] as int?) ?? 0) + 1}
+          : null;
+      // Online, a failure is the server's: no Connectivity change will come
+      // to wake a parked job, so it keeps trying on its own.
+      if (!_jobs.fail(job, error, payload: payload, keepTrying: online)) return false;
+      if (last) {
+        // The queue gave up (Jobs M3): the Call shows "Try again" instead of
+        // a step that never ends. An embed failure leaves the Call readable.
+        log.log(_tag, LogLevel.warn, '${job.kind} failed after ${JobQueue.maxAttempts} tries: ${e.runtimeType}');
+        if (_optional.contains(job.kind)) return false;
+        _setJobState(job, IngestState.failed);
+        return true;
+      }
+      final wait = _jobs.byId(job.id)?.nextRunAt;
+      log.log(
+        _tag,
+        LogLevel.info,
+        '${job.kind} try ${job.attempts + 1} failed (${e is ApiError ? e.status : e.runtimeType}); '
+        '${wait == null || wait >= JobQueue.parkedAt ? 'waits for the network' : 'next try in ${((wait - _clock.nowMs()) / 1000).round()} s'}',
+      );
+      // "Queued offline" only when the phone is offline. Online, the Call
+      // keeps its step and shows that it is trying again ([JobQueue.retrying]).
+      if (!online && const {JobKind.sttSubmit, JobKind.sttPoll, JobKind.digest}.contains(job.kind)) {
+        _setJobState(job, IngestState.queuedOffline);
+      }
+      return false;
+    });
+    final callId = job.callId;
+    if (gaveUp && callId != null) {
+      unawaited(_bestEffort('failure notice', () => _notifyFailed(callId)));
     }
-    log.log(_tag, LogLevel.info, '${job.kind} will retry: ${e.runtimeType}');
-    if (const {JobKind.sttSubmit, JobKind.sttPoll, JobKind.digest}.contains(job.kind) &&
-        (e is ApiTimeout || e is ApiError || !connectivity.isOnline)) {
-      _setJobState(job, IngestState.queuedOffline);
-    }
-  });
+  }
+
+  /// Tells the User a Call's processing stopped for good, so it is never
+  /// stuck in silence. The text names no one: it may show on a lock screen.
+  Future<void> _notifyFailed(int callId) async {
+    final call = store.calls.byId(callId);
+    if (call == null || call.isSample || call.ingestState != IngestState.failed) return;
+    final hasWords = _m.db.select('SELECT 1 FROM turn WHERE call_id = ? LIMIT 1', [callId]).isNotEmpty;
+    await notifier.show(CallNotificationSpec.failed(
+      callId: callId,
+      replay: call.isReplay,
+      canTryAgain: call.hasAudio || hasWords,
+    ));
+  }
+
+  /// "Try again now" on a Call that is waiting to try a step again: the
+  /// waiting job runs now, without its back-off. Returns false when the Call
+  /// has nothing waiting (use [retryFailed] for a Call that failed).
+  Future<bool> retryNow(int callId, {bool waitForQueue = false}) async {
+    final n = store.tx(() {
+      final call = store.calls.byId(callId);
+      if (call == null) return 0;
+      final moved = _jobs.runNow(callId);
+      if (moved > 0 && call.ingestState == IngestState.queuedOffline && connectivity.isOnline) {
+        // Back to the step it waits on; the job sets it again as it runs.
+        final kind = _jobs.retrying(callId)?.kind;
+        store.calls.setIngestState(callId, kind == JobKind.digest ? IngestState.digesting : IngestState.transcribing);
+      }
+      return moved;
+    });
+    if (n == 0) return false;
+    log.log(_tag, LogLevel.info, 'try again now: $n jobs');
+    await _drainAfterChoice(waitForQueue);
+    return true;
+  }
 
   void _setJobState(JobClaim job, IngestState state) {
     _m.db.execute('UPDATE call SET ingest_state = ? WHERE id = ? AND ingest_rev = ?', [
@@ -710,7 +903,9 @@ class AfterCallPipeline {
     }
     if (phase == 'created') {
       if (_current(job) == null) return;
+      final upload = Stopwatch()..start();
       await stt.upload(jobId, call.audioPath!);
+      log.log(_tag, LogLevel.info, 'speech-to-text upload: ${_secs(upload)} s');
       if (!_jobs.updatePayload(job, {...job.payload, 'phase': 'uploaded'})) return;
       phase = 'uploaded';
     }
@@ -734,16 +929,23 @@ class AfterCallPipeline {
       }
     }
     // A stored id without a pending upload/start is polled, never resubmitted.
-    store.tx(() {
-      if (!_finish(job, call.id, rev)) return;
+    final queued = store.tx(() {
+      if (!_finish(job, call.id, rev)) return false;
       _jobs.enqueue(
         JobKind.sttPoll,
         callId: call.id,
         runAtMs: _clock.nowMs() + _sttPollEvery.inMilliseconds,
-        payload: {'rev': rev, 'polls': 0},
+        payload: {'rev': rev, 'polls': 0, 'submitted_at': _clock.nowMs()},
       );
+      return true;
     });
+    if (queued) log.log(_tag, LogLevel.info, 'speech-to-text started, ${_secsSince(job.createdAt)} s after it was queued');
   }
+
+  String _secs(Stopwatch watch) => (watch.elapsedMilliseconds / 1000).toStringAsFixed(1);
+
+  /// Seconds since [ms] on the store's clock.
+  String _secsSince(int ms) => ((_clock.nowMs() - ms) / 1000).toStringAsFixed(1);
 
   /// Who spoke when in the Call's audio. Only its own capture has that: a
   /// dialer recording starts at another moment.
@@ -772,6 +974,9 @@ class AfterCallPipeline {
     switch (status.state) {
       case SttJobState.completed:
         final turns = await stt.download(jobId);
+        final since = job.payload['submitted_at'] as int?;
+        log.log(_tag, LogLevel.info, 'speech-to-text done: ${turns.length} turns, '
+            '${since == null ? '?' : _secsSince(since)} s after start, ${job.payload['polls'] ?? 0} polls');
         _storeTranscript(job, call, turns);
       case SttJobState.failed:
         if (await _useBackup(job)) return;
@@ -791,6 +996,9 @@ class AfterCallPipeline {
     final rev = call.ingestRev;
     if (!_finish(job, call.id, rev)) return;
     if (turns.isEmpty) {
+      // Nothing usable was heard: the Call keeps only its details, so the
+      // live text goes too (the screen would show words it says are not kept).
+      _m.db.execute('DELETE FROM meta WHERE key = ?', [liveTranscriptKey(call.id)]);
       store.calls.setIngestState(call.id, IngestState.metadataOnly);
       return;
     }
@@ -887,9 +1095,11 @@ class AfterCallPipeline {
       beforeRequest: () {
         if (job != null && _current(job) == null) throw _ObsoleteJob();
       },
+      // A digest that timed out before starts with smaller parts.
+      timeouts: (job?.payload['timeouts'] as int?) ?? 0,
     );
     switch (result) {
-      case DigestOk(:final output):
+      case DigestOk(:final output, :final models):
         final ok = store.tx(() {
           if (!_finish(job, call.id, r)) return false;
           if (!committer.commitDigest(
@@ -897,7 +1107,7 @@ class AfterCallPipeline {
             rev: r,
             chunks: chunks,
             out: output,
-            procVersion: digestVersion,
+            procVersion: withMade(digestVersion, models),
           )) {
             return false;
           }
@@ -1089,7 +1299,9 @@ class AfterCallPipeline {
       if (profileText != null && store.people.byId(person.id)?.profileText == profileText) {
         _writeVector(VectorKind.person, person.id, vecs.last);
       }
-      _m.db.execute('UPDATE call SET proc_version = ? WHERE id = ?', [procVersion, call.id]);
+      // Keep the record of which models made the digest.
+      final made = madeOf(store.calls.byId(call.id)?.procVersion);
+      _m.db.execute('UPDATE call SET proc_version = ? WHERE id = ?', [made == null ? procVersion : '$procVersion|$made', call.id]);
       return true;
     });
   }

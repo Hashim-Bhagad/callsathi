@@ -53,6 +53,9 @@ final class CallBrain {
     if(afterCall!=null && !identical(afterCall!.store,memory)) {
       throw ArgumentError('The pipeline must share Guard Memory');
     }
+    // A drain still running when a call starts finishes its job in hand,
+    // but starts no new one (an upload) until the call ends.
+    afterCall?.holdNewJobs=()=>_current!=null;
   }
 
   final BrainScheduler scheduler;

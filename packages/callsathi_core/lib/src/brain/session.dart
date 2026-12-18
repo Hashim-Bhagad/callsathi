@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../callsathi_core.dart';
 import '../../trust.dart';
 import '../ingest/call_sides.dart';
+import '../ingest/live_transcript.dart';
 import '../retrieval/pitch_matcher.dart';
 import '../retrieval/quote_matcher.dart';
 import 'ports.dart';
@@ -74,6 +75,12 @@ class LiveSession {
   /// summary at hang-up. Memory only; capped at the summarizer's input size.
   final liveText = <String>[];
   int liveTextChars = 0;
+
+  /// Every final segment with its time from the start of talk, kept at
+  /// hang-up as the Call's live text until the batch transcript replaces it.
+  /// Capped at [maxLiveTranscriptChars].
+  final liveLines = <LiveLine>[];
+  int liveLineChars = 0;
   RealtimeTranscriber? socket;
 
   /// The transcriber stopped for good (bad key, fatal error): no new socket

@@ -339,8 +339,9 @@ class RecordingPickHooks {
   /// Returns what the core did, once it is saved.
   final Future<SkipPickResult> Function(int callId)? onSkip;
 
-  /// "Try again" on a failed Call. False when there is nothing to try again
-  /// from (no transcript and no audio).
+  /// "Try again" on a failed Call, or "Try again now" on one waiting to try
+  /// a step again. False when there is nothing to try again from (no
+  /// transcript and no audio).
   final Future<bool> Function(int callId)? tryAgain;
 }
 

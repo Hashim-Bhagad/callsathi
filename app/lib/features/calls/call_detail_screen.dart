@@ -191,6 +191,9 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
     // Scam signs read in the transcript of a call nobody checked live (the
     // speaker was off): the page leads with them, as with a risky result.
     final risky = isRisky(c.trustLevel) || _scamAfter(c);
+    // The User has call audio off: only call details are kept, and nothing
+    // made from call audio is tried again.
+    final audioOff = !ref.watch(profileProvider).recordingOptIn && !c.isSample;
     // A missed call was never heard: there is no Trust check to show.
     final unheard = c.direction == CallDirection.missed && c.trustLevel == TrustLevel.notChecked;
     // Likely scam: no recap to send them and no one-tap call back to the same
@@ -273,14 +276,19 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
             _StatusCard(
               state: c.ingestState,
               inProgress: c.inProgress,
-              audioOff: !ref.watch(profileProvider).recordingOptIn && !c.isSample,
+              audioOff: audioOff,
               noCloudKeys: !ref.watch(cloudKeysProvider) && !c.isSample,
               busy: _busy,
               onPick: c.ingestState == IngestState.needsRecordingPick ? () => _pickRecording(c) : null,
               onSkip: c.ingestState == IngestState.needsRecordingPick && ref.watch(recordingPickHooksProvider).onSkip != null
                   ? () => _skipPick(c)
                   : null,
-              onTryAgain: c.ingestState == IngestState.failed && (c.hasAudio || detail.turns.isNotEmpty)
+              // With call audio off nothing made from it runs again.
+              onTryAgain: !audioOff && c.ingestState == IngestState.failed && (c.hasAudio || detail.turns.isNotEmpty)
+                  ? () => _tryAgain(c)
+                  : null,
+              retry: c.ingestState == IngestState.failed ? null : detail.retry,
+              onTryNow: !audioOff && c.ingestState != IngestState.failed && detail.retry != null && !detail.retry!.parked
                   ? () => _tryAgain(c)
                   : null,
             ),
@@ -368,6 +376,19 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
                     ),
                 ],
               ),
+            ),
+            gap,
+          ],
+          if (detail.turns.isEmpty && detail.liveLines.isNotEmpty) ...[
+            _LiveText(
+              lines: detail.liveLines,
+              cleanerComing: const {
+                IngestState.awaitingRecording,
+                IngestState.needsRecordingPick,
+                IngestState.queuedOffline,
+                IngestState.transcribing,
+                IngestState.digesting,
+              }.contains(c.ingestState),
             ),
             gap,
           ],
@@ -863,8 +884,16 @@ class _StatusCard extends StatelessWidget {
     this.audioOff = false,
     this.noCloudKeys = false,
     this.busy = false,
+    this.retry,
+    this.onTryNow,
   });
   final IngestState state;
+
+  /// A step failed and waits to run again: the card says so.
+  final RetryInfo? retry;
+
+  /// "Try again now" while [retry] waits for its time.
+  final VoidCallback? onTryNow;
 
   /// The pick or the retry is running: its button waits, with a spinner.
   final bool busy;
@@ -891,9 +920,17 @@ class _StatusCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     // The title is the state's name, the same words as on the Calls list.
-    final title = inProgress ? 'On a call now' : state.label;
+    final waiting = retry;
+    final retrying = !inProgress && waiting != null && !waiting.parked && state != IngestState.queuedOffline;
+    final title = inProgress
+        ? 'On a call now'
+        : retrying
+        ? 'Trying again'
+        : IngestLabel.textFor(state);
     final body = inProgress
         ? 'This page fills in after the call.'
+        : retrying
+        ? 'It is taking longer than usual. CallSathi tries again on its own at ${formatClock(waiting.nextRunAt)}.'
         : switch (state) {
             IngestState.awaitingRecording => 'Your dialer saves it after the call. It is picked up on its own.',
             IngestState.needsRecordingPick =>
@@ -911,9 +948,11 @@ class _StatusCard extends StatelessWidget {
             IngestState.needsReprocessing =>
               'The words are saved and searchable. The summary is made again when CallSathi gets a newer model.',
             IngestState.failed =>
-              onTryAgain == null
-                  ? "Processing didn't finish, and there is no audio left to try again."
-                  : "Processing didn't finish. Tap Try again to start it over.",
+              onTryAgain != null
+                  ? "Processing didn't finish. Tap Try again to start it over."
+                  : audioOff
+                  ? "Processing didn't finish. Call audio is off in Settings, so it is not tried again."
+                  : "Processing didn't finish, and there is no audio left to try again.",
             IngestState.indexed => '',
           };
     final color = onPick == null ? Palette.grey500 : Palette.amber500;
@@ -976,6 +1015,65 @@ class _StatusCard extends StatelessWidget {
               ),
             ),
           ],
+          if (retrying && onTryNow != null) ...[
+            const SizedBox(height: 12),
+            Padding(
+              padding: const EdgeInsets.only(left: 30),
+              child: OutlinedButton.icon(
+                key: const Key('tryNow'),
+                onPressed: busy ? null : onTryNow,
+                icon: busy ? const _ButtonSpinner() : const Icon(Icons.refresh, size: 18),
+                label: const Text('Try again now'),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// The live text heard during a streamed call, until the batch transcript
+/// (with who said what) replaces it. Labelled as live text: it has no
+/// speakers and may mishear.
+class _LiveText extends StatelessWidget {
+  const _LiveText({required this.lines, required this.cleanerComing});
+  final List<LiveTextLine> lines;
+
+  /// The batch transcript is still on its way.
+  final bool cleanerComing;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return SectionCard(
+      key: const Key('liveText'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Eyebrow('Transcript', trailing: Tag('Live text')),
+          const SizedBox(height: 6),
+          Text(
+            cleanerComing
+                ? 'Live text. A cleaner version is on its way.'
+                : 'Live text, heard during the call. It may have mistakes.',
+            style: t.bodySmall,
+          ),
+          const SizedBox(height: 10),
+          for (final l in lines)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: 44,
+                    child: Text(formatOffset(l.startMs), style: CsType.of(context).label),
+                  ),
+                  Expanded(child: Text(l.text, style: t.bodyMedium)),
+                ],
+              ),
+            ),
         ],
       ),
     );

@@ -436,8 +436,11 @@ void main() {
         sizeBytes: 1000,
         createdAtMs: call.startedAt + 1000,
       );
+      // Call audio allowed: the pick and Try again read the opt-in when tapped.
+      await prefs.setBool(ProfileKeys.recordingOptIn, true);
       final picks = ProviderContainer(
         overrides: [
+          sharedPrefsProvider.overrideWithValue(prefs),
           memoryDatabaseProvider.overrideWithValue(real),
           secretStoreProvider.overrideWithValue(fx.FakeSecretStore()),
           recordingSourceProvider.overrideWithValue(fx.FakeRecordingSource([file])),
@@ -465,8 +468,11 @@ void main() {
       await c.read(memoryActionsProvider).seedSampleIntoMemory();
       final call = c.read(realMemoryRepoProvider).calls().firstWhere((x) => x.ingestState == IngestState.indexed);
       real.db.execute("UPDATE call SET ingest_state = 'failed' WHERE id = ?", [call.id]);
+      // Call audio allowed: the pick and Try again read the opt-in when tapped.
+      await prefs.setBool(ProfileKeys.recordingOptIn, true);
       final retries = ProviderContainer(
         overrides: [
+          sharedPrefsProvider.overrideWithValue(prefs),
           memoryDatabaseProvider.overrideWithValue(real),
           secretStoreProvider.overrideWithValue(fx.FakeSecretStore()),
           recordingSourceProvider.overrideWithValue(fx.FakeRecordingSource()),
