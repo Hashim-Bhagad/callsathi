@@ -10,6 +10,7 @@ import '../dto/dtos.dart';
 import '../dto/enums.dart';
 import '../ingest/live_transcript.dart';
 import '../ports/ports.dart';
+import 'callbacks.dart' show callbackKey;
 import 'database.dart';
 import 'inquiries.dart';
 import 'jobs.dart';
@@ -756,6 +757,7 @@ void deleteCallMeta(MemoryDatabase m, int callId) {
     userSpeakersKey(callId),
     callSidesKey(callId),
     liveTranscriptKey(callId),
+    callbackKey(callId),
   ];
   m.db.execute('DELETE FROM meta WHERE key IN (${List.filled(keys.length, '?').join(', ')})', keys);
 }

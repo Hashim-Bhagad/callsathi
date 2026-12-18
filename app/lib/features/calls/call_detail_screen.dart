@@ -24,6 +24,7 @@ import '../../ui/format.dart';
 import '../../ui/pixel/verdict_stamp.dart';
 import '../../ui/trust.dart';
 import '../inquiries/inquiries_screen.dart' show InquiryCard;
+import '../today/today_screen.dart' show CallBackTodayAction;
 import '../promises/promise_tile.dart';
 import '../settings/voice_models.dart' show voiceModelName;
 import 'calls_screen.dart' show IngestLabel;
@@ -255,6 +256,9 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
         children: [
           _Header(call: c, showTrust: !risky && !unheard, callBack: !scam && !c.inProgress, saveContact: !scam),
           const SizedBox(height: 16),
+          // Puts this Person on Today with this Call as the reason. Never on
+          // a Likely scam: no call back to the number that called.
+          if (!scam && !c.inProgress) ...[CallBackTodayAction(callId: c.id), gap],
           // Next to "Save contact": what this Unsaved caller asked for.
           if (inquiry != null) ...[
             InquiryCard(

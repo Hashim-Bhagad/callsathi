@@ -19,6 +19,7 @@ export 'src/ingest/stt_backup.dart';
 export 'src/ingest/translate.dart';
 export 'src/llm/off_thread.dart' show OffThreadEmbeddings, FireworksFactory;
 export 'src/memory/ask_history.dart';
+export 'src/memory/callbacks.dart';
 export 'src/memory/daily_digest.dart';
 export 'src/memory/inquiries.dart';
 export 'src/memory/jobs.dart';

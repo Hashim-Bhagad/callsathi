@@ -18,6 +18,7 @@ import '../../ui/format.dart';
 import '../../ui/pixel/pixel_morph.dart';
 import '../../ui/trust.dart';
 import 'needs_you.dart';
+import '../today/today_screen.dart' show TodayEntry;
 import 'protection_strip.dart';
 import '../shell.dart';
 import '../../data/clock.dart';
@@ -138,6 +139,7 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
                       CallerBriefCard(brief: brief.$1, call: brief.$2, missing: missing),
                       const SizedBox(height: 12),
                     ],
+                    if (filter == CallFilter.all) const TodayEntry(),
                     if (filter == CallFilter.all)
                       NeedsYouCard(
                         onRisky: () => ref.read(_filterProvider.notifier).set(CallFilter.risky),
