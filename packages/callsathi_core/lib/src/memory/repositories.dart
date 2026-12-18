@@ -10,6 +10,7 @@ import '../dto/dtos.dart';
 import '../dto/enums.dart';
 import '../ports/ports.dart';
 import 'database.dart';
+import 'inquiries.dart';
 import 'jobs.dart';
 import 'keys.dart';
 import 'models.dart';
@@ -38,6 +39,7 @@ class MemoryStore {
   late final NoteRepository notes = NoteRepository._(this);
   late final TrustEventRepository trustEvents = TrustEventRepository._(this);
   late final ProofClipRepository proofClips = ProofClipRepository._(this);
+  late final InquiryRepository inquiries = InquiryRepository(m, clock);
 
   T tx<T>(T Function() body) => inTx(m, body);
 }

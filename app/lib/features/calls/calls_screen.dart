@@ -17,6 +17,7 @@ import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/trust.dart';
+import '../inquiries/inquiries_screen.dart' show NewInquiriesEntry;
 import '../shell.dart';
 import '../../data/clock.dart';
 
@@ -136,7 +137,7 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
                       CallerBriefCard(brief: brief.$1, call: brief.$2, missing: missing),
                       const SizedBox(height: 12),
                     ],
-                    if (filter == CallFilter.all) ...[const _FeedStatus(), const _CallBackFirst()],
+                    if (filter == CallFilter.all) ...[const _FeedStatus(), const _CallBackFirst(), const NewInquiriesEntry()],
                     SegmentedButton<CallFilter>(
                       showSelectedIcon: false,
                       segments: const [

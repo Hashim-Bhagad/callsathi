@@ -31,6 +31,7 @@ const List<Migration> migrations = [
   _v4,
   _v5,
   _v6,
+  _v7,
 ];
 
 int get latestSchemaVersion => migrations.length;
@@ -368,4 +369,22 @@ CREATE TABLE ask_turn(
   'CREATE INDEX ask_turn_conversation ON ask_turn(conversation_id, created_at, id)',
   'CREATE INDEX ask_turn_created ON ask_turn(created_at DESC, id DESC)',
   'CREATE INDEX ask_turn_person ON ask_turn(person_id) WHERE person_id IS NOT NULL',
+];
+
+/// v7: inquiry briefs. One row per Call where an Unsaved person asked about
+/// the User's work: the card (each field with the turn idx it came from) and
+/// the state the User gave it. Keyed by Call, so a Person merge never moves
+/// it and erasing a Person (or marking them Private) removes it with their
+/// Calls.
+const Migration _v7 = [
+  '''
+CREATE TABLE inquiry(
+  call_id      INTEGER PRIMARY KEY REFERENCES call(id) ON DELETE CASCADE,
+  brief_json   TEXT NOT NULL CHECK(CASE WHEN json_valid(brief_json) THEN json_type(brief_json) = 'object' ELSE 0 END),
+  state        TEXT NOT NULL DEFAULT 'new' CHECK(state IN ('new','followed_up','not_lead')),
+  proc_version TEXT NOT NULL,
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL
+)''',
+  'CREATE INDEX inquiry_state ON inquiry(state)',
 ];

@@ -6,6 +6,7 @@ import '../data/providers.dart';
 import '../features/calls/call_detail_screen.dart';
 import '../features/calls/calls_screen.dart';
 import '../features/debug/debug_screen.dart';
+import '../features/inquiries/inquiries_screen.dart';
 import '../features/memory/ask_history_screen.dart';
 import '../features/memory/ask_screen.dart';
 import '../features/memory/notes_screen.dart';
@@ -22,6 +23,7 @@ abstract final class Routes {
   static const onboarding = '/onboarding';
   static const calls = '/calls';
   static String call(int id, {int? atMs}) => atMs == null ? '/calls/$id' : '/calls/$id?t=$atMs';
+  static const inquiries = '/calls/inquiries';
   static const memory = '/memory';
   static const people = '/memory/people';
   static String person(int id) => '/memory/people/$id';
@@ -61,6 +63,8 @@ final routerProvider = Provider<GoRouter>((ref) {
               path: Routes.calls,
               builder: (_, _) => const CallsScreen(),
               routes: [
+                // Before ':id', which would read "inquiries" as a bad call id.
+                GoRoute(path: 'inquiries', parentNavigatorKey: _rootKey, builder: (_, _) => const InquiriesScreen()),
                 GoRoute(
                   path: ':id',
                   parentNavigatorKey: _rootKey,
