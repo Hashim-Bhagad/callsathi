@@ -549,6 +549,8 @@ List<QuoteCell> analyseQuoteLine(String text, QuoteSource? source, {String? labe
     final paise = parseAmountPaise(mt[0]!);
     if (paise == null || paise == 0) continue;
     final rest = said.substring(mt.end);
+    // "3 din", "5 baje", "15 tarikh": a time, never an amount.
+    if (_timeAhead.hasMatch(rest)) continue;
     if (_unitAhead.hasMatch(rest)) {
       // "rate 62 kilo" is a price; "20 bori" is not.
       final before = said.substring(0, mt.start);
@@ -569,7 +571,14 @@ List<QuoteCell> analyseQuoteLine(String text, QuoteSource? source, {String? labe
     if (ownText.any(_changeWords.contains)) continue;
     var basis = talk.basis(a, own);
     final next = a.last + 1 < talk.words.length ? talk.words[a.last + 1] : null;
-    if (bare.contains(a) && next != null && next.unit != null && basis.perUnit == null) basis = PriceBasis(perUnit: next.unit);
+    if (bare.contains(a) &&
+        next != null &&
+        next.unit != null &&
+        !_timeUnits.contains(next.unit) &&
+        basis.perUnit == null &&
+        own.any((w) => w.isPrice)) {
+      basis = PriceBasis(perUnit: next.unit);
+    }
     final tax = ownText.any(_taxWordSet.contains);
     final freight = !tax && own.any((w) => w.isExtra && !_labourWords.contains(w.text));
     final payWord = own.map((w) => _payTerms[w.text]).nonNulls.firstOrNull;
@@ -824,6 +833,13 @@ final _unitAhead = RegExp(
   r'liter|liters|ltr|boxes|box|peti|pieces|piece|pcs|nag|dozen|bags|bag|bori|bora|boriyan|katta|packets|packet|cartons|'
   r'carton|feet|foot|ft|sq\.?\s?ft|sqft|square|metres|metre|meters|meter|mtr|units|unit|bundles|bundle|'
   r'किलो|बोरी|बोरा|पेटी|टन|क्विंटल|पीस|बॉक्स|फुट|मीटर)(?![\p{L}])',
+  caseSensitive: false,
+  unicode: true,
+);
+
+final _timeAhead = RegExp(
+  r'^\s*(?:din|dino|days?|hafte|hafta|weeks?|ghante|ghanta|hours?|hrs?|mahine|mahina|months?|baje|bje|minutes?|mins?|'
+  r'tarikh|tareekh|tarik|st|nd|rd|th|am|pm|a\.m|p\.m|दिन|हफ्ते|घंटे|बजे|महीने|तारीख)(?![\p{L}])',
   caseSensitive: false,
   unicode: true,
 );

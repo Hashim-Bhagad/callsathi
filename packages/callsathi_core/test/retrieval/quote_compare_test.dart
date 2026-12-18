@@ -188,6 +188,22 @@ void main() {
       expect(col[QuoteField.total], isNull);
       expect(col[QuoteField.payment], isNull);
     });
+
+    test('"3 din" is a delivery time, not ₹3 of freight', () {
+      final d = _Db();
+      final id = d.call(d.person('Patel'), [('other', 'Delivery 3 din mein, transport free.')]);
+      final col = d.compare([id]).columns.single;
+      expect(col[QuoteField.delivery]!.text, 'in 3 days');
+      expect(col[QuoteField.freight]!.text, 'Free delivery');
+    });
+
+    test('freight said as a bare amount next to its word', () {
+      final d = _Db();
+      final id = d.call(d.person('Gupta'), [('other', 'Transport ka 500 alag lagega.')]);
+      final col = d.compare([id]).columns.single;
+      expect(col[QuoteField.freight]!.text, '₹500');
+      expect(col[QuoteField.freight]!.paise, 50000);
+    });
   });
 
   group('missing terms are questions', () {
