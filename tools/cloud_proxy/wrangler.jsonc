@@ -28,7 +28,10 @@
     // Answers chat only while Fireworks has no credit. Runs on the free daily
     // allowance of Workers AI; the cap also guards an account on the Paid plan.
     "BACKUP_CHAT_MODEL": "@cf/openai/gpt-oss-120b",
-    "BACKUP_DAILY_CAP": 200
+    "BACKUP_DAILY_CAP": 200,
+    // Research search on Tavily Basic (one credit a request). Off until the
+    // secret TAVILY_API_KEY is set. Retries count. Zero pauses it.
+    "TAVILY_DAILY_CAP": 20
   },
   "ai": { "binding": "AI" },
   "ratelimits": [
