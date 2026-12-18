@@ -11,6 +11,8 @@ import 'memory/ask_controller.dart' show askControllerProvider, askPersonProvide
 import '../platform/platform_api.dart';
 import '../router/router.dart';
 import '../theme/tokens.dart';
+import '../ui/pixel/pixel_field.dart';
+import '../ui/pixel/scroll_meter.dart';
 import 'settings/permissions_list.dart';
 
 /// Bottom navigation Calls · Memory · Promises on real glass (the only
@@ -183,7 +185,17 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
     final openTasks = ref.watch(openPromisesProvider).where((p) => p.isTask && !p.isPossible && !p.needsCheck).length;
     return Scaffold(
       extendBody: true,
-      body: shell,
+      // The pixel field lights behind the tabs; long lists show their place
+      // as a meter column on the right edge while they scroll.
+      body: PixelField(
+        child: Builder(
+          builder: (context) {
+            // Inside the body: the bottom padding includes the navigation bar.
+            final pad = MediaQuery.paddingOf(context);
+            return ScrollMeter(top: pad.top + kToolbarHeight + Space.md, bottom: pad.bottom + Space.md, child: shell);
+          },
+        ),
+      ),
       bottomNavigationBar: ClipRect(
         child: BackdropFilter(
           filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),

@@ -17,6 +17,7 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
+import '../../ui/pixel/pixel_morph.dart';
 import '../../ui/pixel_voice_bars.dart';
 import '../promises/promise_tile.dart';
 import '../shell.dart';
@@ -424,9 +425,13 @@ class _StepTrace extends StatelessWidget {
               liveRegion: true,
               child: Row(
                 children: [
+                  // The loader is the logo being built: meter, shield, mark.
                   const SizedBox(
                     width: 26,
-                    child: PixelVoiceBars(bars: 4, rows: 4, cell: 3, gap: 2, semanticLabel: 'Working'),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: PixelMorph(size: 18, loop: true, semanticLabel: 'Working'),
+                    ),
                   ),
                   Expanded(
                     child: Text(current, style: small?.copyWith(color: Palette.paper)),
