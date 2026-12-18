@@ -436,7 +436,7 @@ class _ProtectionTileState extends ConsumerState<_ProtectionTile> {
   @override
   Widget build(BuildContext context) {
     final running = widget.running;
-    final tile = SwitchListTile(
+    return SwitchListTile(
       key: const Key('protectionSwitch'),
       value: running,
       secondary: _busy
@@ -446,29 +446,27 @@ class _ProtectionTileState extends ConsumerState<_ProtectionTile> {
             )
           : Icon(running ? Icons.shield : Icons.shield_outlined, color: running ? Palette.paper : Palette.grey500),
       title: const Text('Call protection'),
-      // Never "On" alone while call audio is off: the line says what runs.
-      subtitle: Text(switch ((running, widget.recordingOptIn)) {
-        (true, true) => 'On. Trust checks run on calls.',
-        (true, false) => 'On, without call audio: it shows who is calling, but voices are not checked.',
-        (false, true) => 'Off. Calls are not checked.',
-        (false, false) => 'Off. You chose not to use call audio, so calls are not checked.',
-      }),
+      // Never "On" alone while call audio is off: the line says what runs,
+      // and the fix sits right under it.
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(switch ((running, widget.recordingOptIn)) {
+            (true, true) => 'On. Trust checks run on calls.',
+            (true, false) => 'On, without call audio: it shows who is calling, but voices are not checked.',
+            (false, true) => 'Off. Calls are not checked.',
+            (false, false) => 'Off. You chose not to use call audio, so calls are not checked.',
+          }),
+          if (!widget.recordingOptIn)
+            TextButton(
+              key: const Key('turnOnCallAudio'),
+              style: TextButton.styleFrom(padding: EdgeInsets.zero, alignment: Alignment.centerLeft),
+              onPressed: _busy ? null : _turnOnCallAudio,
+              child: const Text('Turn on call audio'),
+            ),
+        ],
+      ),
       onChanged: _busy ? null : _set,
-    );
-    if (widget.recordingOptIn) return tile;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        tile,
-        Padding(
-          padding: const EdgeInsets.fromLTRB(56, 0, 16, 8),
-          child: TextButton(
-            key: const Key('turnOnCallAudio'),
-            onPressed: _busy ? null : _turnOnCallAudio,
-            child: const Text('Turn on call audio'),
-          ),
-        ),
-      ],
     );
   }
 }
