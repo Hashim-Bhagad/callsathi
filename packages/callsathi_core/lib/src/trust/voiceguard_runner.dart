@@ -82,6 +82,9 @@ class VoiceGuardRunner {
   late final _scores = StreamController<VoiceScore>.broadcast(sync: fullWindowsOnly);
   final _rejections = StreamController<WindowRejection>.broadcast();
 
+  final _rejected = List<int>.filled(GateFailure.values.length, 0);
+  int _passed = 0;
+
   bool _inCall = false;
   bool _speakerOn = false;
   bool _checkRingback = false;
@@ -96,6 +99,13 @@ class VoiceGuardRunner {
 
   Stream<VoiceScore> get scores => _scores.stream;
   Stream<WindowRejection> get rejections => _rejections.stream;
+
+  /// Gate rejections in this call, by reason. A rejected window is checked
+  /// again 0.5 s later, so these count checks, not distinct audio.
+  Map<GateFailure, int> get rejectionCounts => {for (final f in GateFailure.values) f: _rejected[f.index]};
+
+  /// Windows that passed the gates in this call.
+  int get passedWindows => _passed;
 
   /// false once the engine failed to load or infer ("VoiceGuard could not run").
   bool get available => _available;
@@ -133,6 +143,8 @@ class VoiceGuardRunner {
   void startCall({required bool outgoing}) {
     resetAudio();
     _inCall = true;
+    _rejected.fillRange(0, _rejected.length, 0);
+    _passed = 0;
     _checkRingback = outgoing;
     _callStartMs = clock.nowMs();
     _lastWindowAtMs = null;
@@ -180,10 +192,12 @@ class VoiceGuardRunner {
     final gate = WindowGates.check(raw, checkRingback: _checkRingback);
     if (!gate.passed) {
       // Not counted as a window; try again on the next audio.
+      _rejected[gate.failure!.index]++;
       _rejections.add(WindowRejection(now, gate));
       _lastWindowAtMs = now - strideMs + 500; // re-check in 0.5 s, not every frame
       return;
     }
+    _passed++;
     _lastWindowAtMs = now;
     if (_inFlight) {
       _wipePending();
@@ -231,6 +245,11 @@ class VoiceGuardRunner {
 
   /// At hang-up: erases the ring; the model unloads 30 s later in [tick].
   void endCall() {
+    // Numbers only: why windows were not scored is otherwise invisible.
+    if (_inCall) {
+      final counts = [for (final f in GateFailure.values) '${f.name} ${_rejected[f.index]}'].join(', ');
+      log.log(_tag, LogLevel.info, 'call windows: $_passed passed; gate rejections: $counts');
+    }
     _inCall = false;
     resetAudio();
     _endedAtMs = clock.nowMs();

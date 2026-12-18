@@ -538,7 +538,7 @@ void main() {
 
       rig.messages.clear();
       await rig.guard.onAppMessage({GuardMsg.type: GuardMsg.micStatus});
-      expect(rig.messages.single['source'], 'Call audio (Shizuku)');
+      expect(rig.messages.single['source'], 'Call audio (Shizuku), Other party on the left (auto)');
       rig.idle();
       await pumpEventQueue();
       expect(rig.messages.last['source'], isNull);
