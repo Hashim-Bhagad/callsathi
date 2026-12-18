@@ -11,6 +11,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsAnimation
 import com.callsathi.app.a11y.AccessibilityBridge
 import com.callsathi.app.audio.AudioClipper
+import com.callsathi.app.calendar.CalendarBridge
 import com.callsathi.app.callaudio.CallAudioBridge
 import com.callsathi.app.calllog.CallLogReader
 import com.callsathi.app.screening.ScreeningBridge
@@ -90,6 +91,8 @@ class MainActivity : FlutterActivity() {
         ScreeningBridge.attach(messenger)
         AudioClipper.attach(messenger)
         CallLogReader.attach(this, messenger)
+        // "Add to Google Calendar" and free or busy (app engine only).
+        CalendarBridge.attach(this, messenger)
         AccessibilityBridge.attach(this, messenger)
         CallAudioBridge.attach(this, messenger)
         // The model check and the Debug screen run in this engine.
@@ -160,6 +163,7 @@ class MainActivity : FlutterActivity() {
         routeChannel = null
         ScreeningBridge.detach(flutterEngine.dartExecutor.binaryMessenger)
         CallLogReader.detach(flutterEngine.dartExecutor.binaryMessenger)
+        CalendarBridge.detach(flutterEngine.dartExecutor.binaryMessenger)
         AccessibilityBridge.detach(flutterEngine.dartExecutor.binaryMessenger)
         CallAudioBridge.detach(flutterEngine.dartExecutor.binaryMessenger)
         VoiceGuardNpu.detach(flutterEngine.dartExecutor.binaryMessenger)
