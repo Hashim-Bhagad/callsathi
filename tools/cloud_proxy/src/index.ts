@@ -1,4 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
+import {
+  InvalidField, type ResearchSlots, maxResearchRequestBytes, maxTavilyResponseBytes, parseResearch, readCapped, researchQuery,
+  researchVersion, secondsToUtcMidnight, sourcesOf, tavilyBody, tavilyTimeoutMs, tavilyUrl,
+} from "./research";
 
 export interface Env {
   APP_TOKENS: string;
@@ -16,6 +20,8 @@ export interface Env {
   STT_BACKUP_DAILY_CAP: number;
   BACKUP_CHAT_MODEL: string;
   BACKUP_DAILY_CAP: number;
+  TAVILY_API_KEY?: string;
+  TAVILY_DAILY_CAP: number;
   AI: { run(model: string, input: Record<string, unknown>): Promise<unknown> };
   REST_LIMIT: RateLimit;
   SOCKET_LIMIT: RateLimit;
@@ -63,6 +69,7 @@ function routeFor(method: string, path: string) {
     if (path === "/inference/v1/chat/completions") return "chat";
     if (path === "/inference/v1/embeddings") return "embeddings";
     if (path === "/speech-to-text") return "voice";
+    if (path === "/research/search") return "research";
     if (/^\/speech-to-text\/backup\/[12]$/.test(path)) return "stt-backup";
     if (path === "/speech-to-text/job/v1") return "create";
     if (path === "/speech-to-text/job/v1/upload-files") return "upload";
@@ -100,14 +107,14 @@ async function authenticated(request: Request, provider: Provider, tokens: strin
 // Includes multipart overhead for voice Ask. Batch recordings use signed URLs.
 const maxBodyBytes = 2 * 1024 * 1024;
 
-async function readBody(request: Request) {
-  if (Number(request.headers.get("content-length")) > maxBodyBytes) return null;
+async function readBody(request: Request, limit = maxBodyBytes) {
+  if (Number(request.headers.get("content-length")) > limit) return null;
   const chunks: Uint8Array[] = [];
   let size = 0;
   if (request.body) {
     for await (const chunk of request.body) {
       size += chunk.byteLength;
-      if (size > maxBodyBytes) return null;
+      if (size > limit) return null;
       chunks.push(chunk);
     }
   }
@@ -116,6 +123,79 @@ async function readBody(request: Request) {
 
 function error(status: number, message: string) {
   return Response.json({ error: message }, { status, headers: { "Cache-Control": "no-store" } });
+}
+
+function researchError(status: number, message: string, code: string, extra: Record<string, string> = {}, retryAfter?: number) {
+  const headers: Record<string, string> = { "Cache-Control": "no-store" };
+  if (retryAfter) headers["Retry-After"] = String(retryAfter);
+  return Response.json({ error: message, code, ...extra }, { status, headers });
+}
+
+// Tavily refuses the key (401, 403) or the plan's credit is used up (432,
+// 433). Search stays off until the next UTC day instead of asking again.
+const tavilyCannot = new Set([401, 403, 432, 433]);
+
+/**
+ * One structured public price search. The app sends validated slots, never
+ * call text; the query is rebuilt here from the same rules. Only bounded
+ * source rows come back. No cache: every answer goes to the one caller.
+ */
+async function researchSearch(request: Request, env: Env) {
+  if (!await authenticated(request, "fireworks", env.APP_TOKENS)) return researchError(401, "Unauthorized", "unauthorized");
+  const key = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  if (!(await env.REST_LIMIT.limit({ key })).success) return researchError(429, "Too many requests", "rate_limited", {}, 60);
+
+  const bytes = await readBody(request, maxResearchRequestBytes);
+  if (!bytes) return researchError(413, "Request too large", "too_large");
+  let query: string;
+  let slots: ResearchSlots;
+  try {
+    slots = parseResearch(JSON.parse(await bytes.text()));
+    query = researchQuery(slots);
+  } catch (e) {
+    return researchError(400, "Invalid field", "invalid", { field: e instanceof InvalidField ? e.field : "body" });
+  }
+
+  const usage = env.DAILY.getByName("tavily");
+  if (!env.TAVILY_API_KEY || await usage.paused()) return researchError(503, "Search unavailable", "disabled");
+  // Every request that may reach Tavily counts, retries included.
+  if (!await usage.take(env.TAVILY_DAILY_CAP)) {
+    return researchError(429, "Daily limit reached", "daily_limit", {}, secondsToUtcMidnight());
+  }
+
+  const checkedAt = new Date().toISOString();
+  let response: Response;
+  try {
+    response = await fetch(tavilyUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.TAVILY_API_KEY}` },
+      body: JSON.stringify(tavilyBody(query)),
+      redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(tavilyTimeoutMs),
+    });
+  } catch {
+    return researchError(504, "Upstream request failed", "upstream");
+  }
+  if (tavilyCannot.has(response.status)) {
+    await response.body?.cancel();
+    await usage.pause(secondsToUtcMidnight() * 1000);
+    return researchError(503, "Search unavailable", "disabled");
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    return researchError(502, "Upstream request failed", "upstream", {}, response.status === 429 ? 60 : undefined);
+  }
+  const text = await readCapped(response.body, maxTavilyResponseBytes, response.headers.get("content-length"));
+  let results: unknown;
+  try {
+    if (text === null) throw 0;
+    results = JSON.parse(text)?.results;
+  } catch {
+    return researchError(502, "Upstream request failed", "upstream");
+  }
+  return Response.json(
+    { v: researchVersion, status: "ok", query, checkedAt, sources: sourcesOf(results, slots) },
+    { headers: { "Cache-Control": "no-store" } },
+  );
 }
 
 // Fireworks answers these when its account has no credit left or is suspended.
@@ -348,12 +428,15 @@ export default {
     const url = new URL(request.url);
     const route = routeFor(request.method, url.pathname);
     const upstream = route === "health" || route === "unknown" ? "none"
+      : route === "research" ? "tavily"
       : route === "chat" || route === "embeddings" ? "fireworks" : "sarvam";
     const log: { upstream: string } = { upstream };
     let response: Response;
     try {
       if (upstream === "none") {
         response = route === "health" ? new Response("ok") : error(404, "Not found");
+      } else if (upstream === "tavily") {
+        response = await researchSearch(request, env);
       } else {
         response = await proxy(request, env, url, route, upstream, log);
       }
