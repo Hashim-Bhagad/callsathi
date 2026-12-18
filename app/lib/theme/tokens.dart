@@ -10,6 +10,10 @@ abstract final class Palette {
   static const ink2 = Color(0xFF1A1A1A);
   static const ink3 = Color(0xFF222222);
   static const ink4 = Color(0xFF2B2B2B);
+
+  /// A held row or card: the pressed highlight (Android shows a highlight on
+  /// rows; only buttons shrink, see [Shape.pressedScale]).
+  static const pressed = ink3;
   static const line = Color(0xFF262626);
   static const paper = Color(0xFFEDEDED);
   static const grey500 = Color(0xFF8F8F8F);

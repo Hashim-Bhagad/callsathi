@@ -196,9 +196,11 @@ class PersonScreen extends ConsumerWidget {
             // Unsaved person with no name.
             ListenableBuilder(
               listenable: Listenable.merge([name, role]),
-              builder: (_, _) => TextButton(
-                onPressed: canSavePersonEdit(p, name.text, role.text) ? () => Navigator.pop(ctx, true) : null,
-                child: const Text('Save'),
+              builder: (_, _) => CommitBurst(
+                child: TextButton(
+                  onPressed: canSavePersonEdit(p, name.text, role.text) ? () => Navigator.pop(ctx, true) : null,
+                  child: const Text('Save'),
+                ),
               ),
             ),
           ],

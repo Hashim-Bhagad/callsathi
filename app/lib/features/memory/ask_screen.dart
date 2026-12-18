@@ -17,11 +17,70 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
+import '../../ui/pixel/pixel_morph.dart';
 import '../../ui/pixel_voice_bars.dart';
 import '../promises/promise_tile.dart';
 import '../shell.dart';
 import 'ask_controller.dart';
 import 'ask_source_quote.dart';
+
+/// Memory's own places, named in words: start over, People, and Past
+/// questions.
+class _MemoryShortcuts extends StatelessWidget {
+  const _MemoryShortcuts({required this.canStartOver, required this.onNewQuestion});
+
+  /// A conversation (or a Person filter) is open, so there is something to clear.
+  final bool canStartOver;
+  final VoidCallback onNewQuestion;
+
+  /// Quieter than the composer and the answer: 40 dp to the eye, the full
+  /// 48 dp to the finger.
+  static final _style = OutlinedButton.styleFrom(
+    minimumSize: const Size(0, 40),
+    tapTargetSize: MaterialTapTargetSize.padded,
+    padding: const EdgeInsets.fromLTRB(Space.sm, 0, Space.md, 0),
+    // Not compact: that would shrink the padded target below 48 dp.
+  );
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    // The outlines sit a little outside the text edge so all three fit one
+    // line on a 412 dp phone; their labels line up with the content.
+    padding: const EdgeInsets.symmetric(horizontal: Space.sm),
+    child: SizedBox(
+      width: double.infinity,
+      // Wraps rather than scrolls, so no place hides past the edge on a
+      // narrow phone or at large text. The 48 dp targets give the line gap.
+      child: Wrap(
+        spacing: Space.sm,
+        children: [
+          if (canStartOver)
+            OutlinedButton.icon(
+              key: const Key('askNewConversation'),
+              style: _style,
+              onPressed: onNewQuestion,
+              icon: const Icon(Icons.add, size: 18, color: Palette.amber500),
+              label: const Text('New question'),
+            ),
+          OutlinedButton.icon(
+            key: const Key('askPeople'),
+            style: _style,
+            onPressed: () => context.push(Routes.people),
+            icon: const Icon(Icons.people_outline, size: 18),
+            label: const Text('People'),
+          ),
+          OutlinedButton.icon(
+            key: const Key('askHistory'),
+            style: _style,
+            onPressed: () => context.push(Routes.askHistory),
+            icon: const Icon(Icons.history, size: 18),
+            label: const Text('Past questions'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
 
 class AskScreen extends ConsumerStatefulWidget {
   const AskScreen({super.key, this.personId});
@@ -157,39 +216,19 @@ class _AskScreenState extends ConsumerState<AskScreen> {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Memory'),
-          actions: [
-            if (turns.isNotEmpty || boundId != null)
-              IconButton(
-                key: const Key('askNewConversation'),
-                tooltip: 'New conversation',
-                icon: const Icon(Icons.edit_square),
-                onPressed: () {
-                  if (ref.read(voiceAskAvailableProvider)) unawaited(ref.read(voiceAskProvider).stopSpeaking());
-                  ref.read(askControllerProvider.notifier).newConversation();
-                },
-              ),
-            IconButton(
-              key: const Key('askHistory'),
-              tooltip: 'Past questions',
-              icon: const Icon(Icons.history),
-              onPressed: () => context.push(Routes.askHistory),
-            ),
-            IconButton(
-              tooltip: 'People',
-              icon: const Icon(Icons.people_outline),
-              onPressed: () => context.push(Routes.people),
-            ),
-            IconButton(
-              tooltip: 'Notes',
-              icon: const Icon(Icons.sticky_note_2_outlined),
-              onPressed: () => context.push(Routes.notes),
-            ),
-            const SettingsAction(),
-            const SizedBox(width: 4),
-          ],
+          // Settings sits where it does on every tab; Memory's own places
+          // are the labelled row below.
+          actions: const [SettingsAction(), SizedBox(width: 4)],
         ),
         body: Column(
           children: [
+            _MemoryShortcuts(
+              canStartOver: turns.isNotEmpty || boundId != null,
+              onNewQuestion: () {
+                if (ref.read(voiceAskAvailableProvider)) unawaited(ref.read(voiceAskProvider).stopSpeaking());
+                ref.read(askControllerProvider.notifier).newConversation();
+              },
+            ),
             Expanded(
               child: turns.isEmpty
                   ? ListView(
@@ -286,11 +325,13 @@ class _AskScreenState extends ConsumerState<AskScreen> {
                             if (empty && voice) return _VoiceButton(onQuestion: (q) => _ask(q, byVoice: true));
                             return PressScale(
                               enabled: !empty,
-                              child: IconButton.filled(
-                                key: const Key('askSend'),
-                                tooltip: 'Ask',
-                                icon: const Icon(Icons.arrow_upward),
-                                onPressed: empty ? null : () => _ask(_ctrl.text),
+                              child: CommitBurst(
+                                child: IconButton.filled(
+                                  key: const Key('askSend'),
+                                  tooltip: 'Ask',
+                                  icon: const Icon(Icons.arrow_upward),
+                                  onPressed: empty ? null : () => _ask(_ctrl.text),
+                                ),
                               ),
                             );
                           },
@@ -425,9 +466,13 @@ class _StepTrace extends StatelessWidget {
               liveRegion: true,
               child: Row(
                 children: [
+                  // The loader is the logo being built: meter, shield, mark.
                   const SizedBox(
                     width: 26,
-                    child: PixelVoiceBars(bars: 4, rows: 4, cell: 3, gap: 2, semanticLabel: 'Working'),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: PixelMorph(size: 18, loop: true, semanticLabel: 'Working'),
+                    ),
                   ),
                   Expanded(
                     child: Text(current, style: small?.copyWith(color: Palette.paper)),
@@ -545,7 +590,7 @@ class _AnswerView extends StatelessWidget {
               spacing: 8,
               runSpacing: 6,
               children: [
-                for (final c in answer.citations) CitationChip(label: c.label, callId: c.callId, tStartMs: c.tStartMs),
+                for (final c in answer.citations) CitationChip(label: c.callLabel, callId: c.callId, tStartMs: c.tStartMs),
                 for (final n in answer.notes) NoteChip(source: n),
               ],
             ),
@@ -582,7 +627,8 @@ class NoteChip extends StatelessWidget {
       overflow: TextOverflow.ellipsis,
     ),
     tooltip: 'Open Note',
-    visualDensity: VisualDensity.compact,
+    // Standard density: compact shrank the touch area to 40 dp, under
+    // Android's 48 dp minimum (as CitationChip).
     onPressed: () => context.push(Routes.noteSection(source.noteSectionId)),
   );
 }
@@ -654,7 +700,7 @@ class _FallbackView extends StatelessWidget {
         Text(
           sources.isEmpty
               ? 'This is taking longer than usual.'
-              : 'This is taking longer than usual. These calls match your words:',
+              : 'This is taking longer than usual. Here are the closest matches:',
           style: t.bodyMedium,
         ),
         const SizedBox(height: 10),
@@ -757,7 +803,7 @@ class _PeopleView extends StatelessWidget {
             spacing: 8,
             runSpacing: 6,
             children: [
-              for (final c in event.passages) CitationChip(label: c.label, callId: c.callId, tStartMs: c.tStartMs),
+              for (final c in event.passages) CitationChip(label: c.callLabel, callId: c.callId, tStartMs: c.tStartMs),
             ],
           ),
       ],
@@ -804,9 +850,11 @@ class _DraftCardState extends ConsumerState<DraftCard> {
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
             ListenableBuilder(
               listenable: ctrl,
-              builder: (_, _) => TextButton(
-                onPressed: ctrl.text.trim().isEmpty ? null : () => Navigator.pop(ctx, ctrl.text.trim()),
-                child: const Text('Save'),
+              builder: (_, _) => CommitBurst(
+                child: TextButton(
+                  onPressed: ctrl.text.trim().isEmpty ? null : () => Navigator.pop(ctx, ctrl.text.trim()),
+                  child: const Text('Save'),
+                ),
               ),
             ),
           ],
@@ -971,7 +1019,7 @@ class _DraftCardState extends ConsumerState<DraftCard> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                OutlinedButton(onPressed: _confirm, child: const Text('Confirm')),
+                CommitBurst(child: OutlinedButton(onPressed: _confirm, child: const Text('Confirm'))),
                 if (_isMessage && _body != null)
                   TextButton.icon(
                     key: const Key('draftEdit'),

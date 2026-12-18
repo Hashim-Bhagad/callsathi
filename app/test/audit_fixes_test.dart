@@ -108,10 +108,10 @@ void main() {
     final cement = find.text('Send the remaining cement');
     expect(cement, findsOneWidget);
     final row = find.ancestor(of: cement, matching: find.byType(Row)).first;
-    await tester.tap(find.descendant(of: row, matching: find.widgetWithText(OutlinedButton, 'Confirm')));
+    await tester.tap(find.descendant(of: row, matching: find.widgetWithText(OutlinedButton, 'Keep')));
     await tester.pumpAndSettle();
 
-    expect(find.text('Confirmed. It is in Owed to you.'), findsOneWidget);
+    expect(find.text('Kept. It is in Owed to you.'), findsOneWidget);
     expect(find.textContaining('Possible Promises'), findsNothing);
     expect(find.text('Send the remaining cement'), findsOneWidget);
     final confirmed = c.read(memoryRepoProvider).memory.db.select(
@@ -180,19 +180,19 @@ void main() {
   testWidgets('Save contact names the Person when the User comes back from Contacts', (tester) async {
     final (_, api) = await pumpApp(tester);
     final c = _container(tester);
-    await _open(tester, c, _callId(c, SampleKeys.scam));
-    expect(find.text('Unsaved person'), findsOneWidget);
+    // An Unsaved caller who is not a Likely scam (that one offers no Save contact).
+    await _open(tester, c, _callId(c, SampleKeys.inquiry));
     final save = find.text('Save contact');
     await dragUntilFound(tester, save, find.byType(Scrollable).first);
     await tester.ensureVisible(save);
     await tester.pumpAndSettle();
     await tester.tap(save);
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), 'SBI caller');
+    await tester.enterText(find.byType(TextField), 'Vikram designer');
     await tester.pump();
     await tester.tap(find.text('Open Contacts'));
     await tester.pumpAndSettle();
-    expect(api.savedContactRequests.single, ('SBI caller', '+919004521132'));
+    expect(api.savedContactRequests.single, ('Vikram designer', '+919812345605'));
 
     // Contacts covers the app, then the User comes back.
     for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
@@ -202,11 +202,10 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(s);
     }
     await tester.pumpAndSettle();
-    expect(find.text('SBI caller'), findsWidgets);
-    expect(find.text('Unsaved person'), findsNothing);
+    expect(find.text('Vikram designer'), findsWidgets);
     final person = c.read(memoryRepoProvider).memory.db.select(
       "SELECT p.name_source, p.contact_lookup_key FROM person p JOIN person_phone pp ON pp.person_id = p.id "
-      "WHERE pp.e164 = '+919004521132'",
+      "WHERE pp.e164 = '+919812345605'",
     ).single;
     expect(person['name_source'], 'saved');
     expect(person['contact_lookup_key'], isNotNull);
@@ -217,6 +216,12 @@ void main() {
     await pumpApp(tester, overrides: [askBackendProvider.overrideWithValue(backend)]);
     backend.hit = _sampleHit(_container(tester));
     await _ask(tester, 'Ramesh kab deliver karega?');
+    // The card shows the English first; "Show original" gives the exact words.
+    final original = find.text('Show original');
+    expect(original, findsOneWidget);
+    await tester.ensureVisible(original);
+    await tester.tap(original);
+    await tester.pumpAndSettle();
     expect(find.text('"Friday tak"'), findsOneWidget);
     final retry = find.widgetWithText(OutlinedButton, 'Retry');
     expect(retry, findsOneWidget);

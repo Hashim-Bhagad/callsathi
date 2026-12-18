@@ -5,6 +5,7 @@ import android.app.role.RoleManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsAnimation
@@ -101,6 +102,13 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+        // Battery saver: the app's pixel effects hold still while it is on.
+        MethodChannel(messenger, DEVICE_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "isPowerSaveMode" -> result.success(getSystemService(PowerManager::class.java)?.isPowerSaveMode == true)
+                else -> result.notImplemented()
+            }
+        }
         // SMS split by use: receive and read for the OTP shield (permissions
         // checklist), send only once an Emergency contact is picked.
         // permission_handler can only ask for the whole SMS group.
@@ -194,6 +202,7 @@ class MainActivity : FlutterActivity() {
         const val REQUEST_SMS = 0xC512
         const val SMS_PERMISSIONS_CHANNEL = "callsathi/sms_permissions"
         const val ROUTE_CHANNEL = "callsathi/route"
+        const val DEVICE_CHANNEL = "callsathi/device"
         const val EXTRA_ROUTE = "route"
     }
 }

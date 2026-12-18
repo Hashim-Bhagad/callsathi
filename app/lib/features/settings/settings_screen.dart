@@ -278,7 +278,7 @@ class SettingsScreen extends ConsumerWidget {
               value: profile.pitchMode,
               title: const Text('Pitch mode'),
               subtitle: const Text(
-                'Shows the part of your pitch Notes that fits what they say. Call audio goes to Sarvam for live text while the call lasts.',
+                'Shows the part of your Pitch Notes that fits what they say. Write them in the Notes tab. Call audio goes to Sarvam for live text while the call lasts.',
               ),
               onChanged: (v) => ref.read(profileProvider.notifier).setPitchMode(v),
             ),

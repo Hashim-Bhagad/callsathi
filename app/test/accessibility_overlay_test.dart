@@ -285,6 +285,9 @@ void main() {
     await tester.pumpAndSettle();
     final version = find.byKey(const Key('versionLine'));
     await tester.scrollUntilVisible(version, 200, scrollable: find.byType(Scrollable).first);
+    // Built is not on screen: bring it fully into view before the long-press.
+    await tester.ensureVisible(version);
+    await tester.pumpAndSettle();
     await tester.longPress(version);
     await tester.pumpAndSettle();
     final toggle = find.byKey(const Key('accessibilityOverlaySwitch'));

@@ -16,6 +16,7 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
+import '../../ui/pixel/pixel_morph.dart';
 import '../../ui/trust.dart';
 import '../inquiries/inquiries_screen.dart' show NewInquiriesEntry;
 import '../shell.dart';
@@ -160,6 +161,7 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
                 child: Padding(
                   padding: const EdgeInsets.only(bottom: 96),
                   child: EmptyState(
+                  sonar: filter == CallFilter.all,
                   icon: Icons.call_outlined,
                   title: switch (filter) {
                     CallFilter.all => 'No calls yet',
@@ -436,6 +438,16 @@ class IngestLabel extends StatelessWidget {
     IngestState.needsReprocessing => Icons.refresh,
     _ => Icons.hourglass_top,
   };
+
+  /// The state's icon at [size]; while a call is turned into text, the
+  /// pixel loader (meter, shield, mark) instead of the hourglass.
+  static Widget mark(IngestState s, {bool inProgress = false, double size = 18, Color color = Palette.paper}) {
+    if (inProgress) return Icon(Icons.phone_in_talk_outlined, size: size, color: color);
+    if (s == IngestState.transcribing || s == IngestState.digesting) {
+      return PixelMorph(key: const Key('ingestMorph'), size: size, loop: true);
+    }
+    return Icon(iconFor(s), size: size, color: color);
+  }
 
   @override
   Widget build(BuildContext context) {

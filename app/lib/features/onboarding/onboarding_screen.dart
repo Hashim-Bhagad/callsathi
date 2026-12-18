@@ -20,6 +20,7 @@ import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/model_check_card.dart';
+import '../../ui/pixel/pixel_morph.dart';
 import '../../ui/pixel_voice_bars.dart';
 import '../../ui/trust.dart' show InfoBanner;
 import '../memory/ask_controller.dart' show askControllerProvider, askPersonProvider;
@@ -1240,18 +1241,20 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
               child: const Text('Finish without call protection'),
             ),
       children: [
-        if (_running)
+        if (_running) ...[
+          // The loader is the logo being built: meter, shield, mark.
+          const Center(child: PixelMorph(key: Key('modelCheckMorph'), size: 72, loop: true)),
+          const SizedBox(height: Space.md),
           Semantics(
             liveRegion: true,
             child: Row(
               key: const Key('modelChecking'),
               children: [
-                const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2)),
-                const SizedBox(width: Space.md),
                 Expanded(child: Text('Checking one window of sound on this phone', style: t.bodyMedium)),
               ],
             ),
           ),
+        ],
         if (r != null && !_running) ...[
           Semantics(
             liveRegion: true,

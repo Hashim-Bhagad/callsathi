@@ -513,6 +513,27 @@ void main() {
       expect(a.parts.whereType<UnverifiedNumberPart>().map((p) => p.text), ['₹15,000', '3 lakh']);
     });
 
+    test('English rewrites back numbers: a figure said in Hindi words is verified, an invented one is not', () async {
+      // The call says "bees box ka barah hazaar": the digits are only in the
+      // English rewrite once its entities are gone.
+      h.mdb.db.execute('DELETE FROM entity WHERE passage_id = ?', [h.demo.pTileQuote]);
+      searchThen('Ramesh quoted 12,000 rupees for 20 boxes, then ₹15,000 [[p:${h.demo.pTileQuote}]].');
+      final a = await h.service.ask('tile quote?').answer;
+      expect(a.outcome, AskOutcome.answered);
+      expect(a.unverifiedNumbers, ['₹15,000']);
+      expect(a.text, contains('12,000 rupees for 20 boxes'));
+      expect(a.text, isNot(contains('12,000 (unverified)')));
+    });
+
+    test('a number said in the call still counts when the English rewrite leaves it out', () async {
+      h.mdb.db.execute('DELETE FROM entity WHERE passage_id = ?', [h.demo.pTileQuote]);
+      h.mdb.db.execute("UPDATE passage SET text_original = 'Ramesh: 20 box ka 12000.', rewrite_en = 'Ramesh gave a price for the boxes.' WHERE id = ?",
+          [h.demo.pTileQuote]);
+      searchThen('Ramesh quoted 12000 for 20 boxes, not 25 [[p:${h.demo.pTileQuote}]].');
+      final a = await h.service.ask('tile quote?').answer;
+      expect(a.unverifiedNumbers, ['25']);
+    });
+
     test('a date part only backs a number written as a date', () async {
       // The call was on 3 Dec: "on 3 Dec" is fine, "3 boxes" is not.
       searchThen('Ramesh quoted 12,000 on 3 Dec for 3 boxes [[p:${h.demo.pTileQuote}]].');
@@ -999,6 +1020,36 @@ void main() {
         {'speaker': 'other', 'text': 'Bees box ka barah hazaar.'},
       ]);
       expect(call.containsKey('speakers_unsure'), isFalse);
+    });
+
+    test('the answer is in English: rewrite_en gives the meaning, quote marks only for exact words', () {
+      final p = askSystemPrompt(nowMs: AskSeed.at(12, 10));
+      expect(p, contains('Answer in English'));
+      expect(p, contains('Never put rewrite_en in quote marks'));
+      expect(p, isNot(contains('Never quote rewrite_en.')));
+    });
+
+    test('get_last_calls gives each Passage its English, and the run shows what it found before the answer', () async {
+      final d = h.demo;
+      addTurns(d.rameshCall1, [('user', 'Kitna hua?'), ('other', 'Bees box ka barah hazaar.')]);
+      final answer = Completer<void>();
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'get_last_calls', 'args': {'name_or_role': 'Ramesh'}}
+        ])
+        ..enqueueDelayedText(const Duration(milliseconds: 300), 'Ramesh quoted ₹12,000 [[p:${d.pTileQuote}]].');
+      final run = h.service.ask('What did Ramesh say last time?');
+      expect(run.found, isEmpty, reason: 'no tool has returned yet');
+      final sub = run.steps.listen((s) {
+        if (s.kind == AgentStepKind.toolResult && !answer.isCompleted) answer.complete();
+      });
+      await answer.future;
+      expect(run.found.map((x) => x.passageId), [d.pTileQuote, d.pTileDelivery]);
+      final a = await run.answer;
+      await sub.cancel();
+      expect(a.outcome, AskOutcome.answered);
+      final passage = (((toolOut(1)['calls'] as List).single as Map)['passages'] as List).first as Map;
+      expect(passage['rewrite_en'], 'Ramesh quoted 12,000 rupees for 20 boxes of tiles.');
     });
 
     test('the prompt sends "last time" questions to get_last_calls, with no get_contact first', () {

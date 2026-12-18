@@ -44,7 +44,7 @@ void main() {
     await pumpApp(tester);
     await tester.tap(find.text('Memory'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('People'));
+    await tester.tap(find.byKey(const Key('askPeople')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('+91 90045 21132'));
     await tester.pumpAndSettle();
@@ -75,7 +75,7 @@ void main() {
     await pumpApp(tester, overrides: instant);
     await tester.tap(find.text('Memory'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('People'));
+    await tester.tap(find.byKey(const Key('askPeople')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Ramesh, tile supplier'));
     await tester.pumpAndSettle();
@@ -155,7 +155,7 @@ void main() {
       final row = find.ancestor(of: find.text(what), matching: find.byType(PromiseTile));
       await tester.ensureVisible(row);
       await tester.pumpAndSettle();
-      await tester.tap(find.descendant(of: row, matching: find.widgetWithText(OutlinedButton, 'Confirm')));
+      await tester.tap(find.descendant(of: row, matching: find.widgetWithText(OutlinedButton, 'Add to calendar')));
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(TextButton, 'Open calendar'));
       await tester.pumpAndSettle();

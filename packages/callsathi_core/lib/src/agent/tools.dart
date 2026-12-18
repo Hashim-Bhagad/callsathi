@@ -427,7 +427,7 @@ class AskTools {
     for (final c in calls) {
       final callId = c['id'] as int;
       final ps = db.db.select(
-        'SELECT id, turn_from, turn_to, t_start_ms, text_original FROM passage WHERE call_id = ? ORDER BY idx LIMIT ?',
+        'SELECT id, turn_from, turn_to, t_start_ms, text_original, rewrite_en FROM passage WHERE call_id = ? ORDER BY idx LIMIT ?',
         [callId, maxLastCallPassages],
       );
       final turns = db.db.select(
@@ -451,6 +451,8 @@ class AskTools {
           'offset': offsetLabel(p['t_start_ms'] as int),
           // Without turns (an older call), the Passage text as it is.
           if (lines.isEmpty) 'text_original': p['text_original'] else 'lines': lines,
+          // The English of the whole Passage, to answer in English.
+          if (p['rewrite_en'] != null) 'rewrite_en': p['rewrite_en'],
         });
       }
       Object? summary;
