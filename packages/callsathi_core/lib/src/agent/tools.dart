@@ -4,12 +4,17 @@
 /// Tool results are data: they go back to the model as JSON strings, and
 /// nothing inside them can add, remove or change a tool ([definitions] is
 /// fixed). create_task, add_event and draft_message only return draft cards.
+/// check_calendar only reads: busy times go to the model, event titles stay
+/// on the phone.
 library;
 
 import 'dart:convert';
 
+import '../calendar/device_calendar.dart';
+import '../calendar/slots.dart' show checkSlot, clockLabel, freeRanges;
 import '../memory/ask_history.dart' show evidenceOwners;
 import '../memory/database.dart';
+import '../memory/values.dart' show formatDayWithWeekday, istOffset, istWallClock;
 import '../ports/ports.dart';
 import '../retrieval/call_search.dart';
 import '../retrieval/models.dart';
@@ -37,6 +42,14 @@ class TurnContext {
   final List<DraftCard> drafts = [];
   bool offline = false;
 
+  /// check_calendar results, with event titles (never sent to the model).
+  final List<CalendarCheck> calendarChecks = [];
+
+  /// "16:30" clock times the calendar tools returned: an answer may state them.
+  Set<String> get calendarTimes => {
+        for (final c in calendarChecks) ...c.clockTimes,
+      };
+
   void addHits(Iterable<PassageHit> hs) {
     for (final h in hs) {
       passageIds.add(h.passageId);
@@ -46,6 +59,49 @@ class TurnContext {
       }
       if (!hits.any((x) => x.passageId == h.passageId)) hits.add(h);
     }
+  }
+}
+
+/// One check_calendar call: the range asked and what the calendar holds.
+class CalendarCheck {
+  const CalendarCheck({required this.fromMs, required this.toMs, required this.allowed, this.busy = const []});
+  final int fromMs;
+  final int toMs;
+
+  /// False when CallSathi may not read the calendar.
+  final bool allowed;
+  final List<BusyBlock> busy;
+
+  List<BusyBlock> get timed => [for (final b in busy) if (!b.allDay) b];
+
+  Set<String> get clockTimes => {
+        clockLabel(fromMs),
+        clockLabel(toMs),
+        for (final b in timed) ...[clockLabel(b.startMs), clockLabel(b.endMs)],
+      };
+
+  /// The answer, made from the calendar alone (no model words):
+  /// "Fri 18 Dec, 12:00 to 17:00: busy 14:00 to 15:00 (Site visit). Free 12:00 to 14:00 and 15:00 to 17:00."
+  String answer() {
+    if (!allowed) {
+      return "CallSathi can't read your calendar yet. Allow Calendar in Settings and ask again.";
+    }
+    final oneDay = toMs - fromMs <= Duration.millisecondsPerDay &&
+        formatDayWithWeekday(fromMs) == formatDayWithWeekday(toMs - 1);
+    String at(int ms) => oneDay ? clockLabel(ms) : '${formatDayWithWeekday(ms)} ${clockLabel(ms)}';
+    final range = oneDay
+        ? '${formatDayWithWeekday(fromMs)}, ${clockLabel(fromMs)} to ${clockLabel(toMs)}'
+        : '${at(fromMs)} to ${at(toMs)}';
+    final inRange = [for (final b in timed) if (b.overlaps(fromMs, toMs)) b];
+    if (inRange.isEmpty) return "$range: you're free.";
+    String clip(int ms) => at(ms < fromMs ? fromMs : (ms > toMs ? toMs : ms));
+    final busyText = [
+      for (final b in inRange)
+        '${clip(b.startMs)} to ${clip(b.endMs)}${b.title == null || b.title!.trim().isEmpty ? '' : ' (${b.title!.trim()})'}',
+    ].join(', ');
+    final free = freeRanges(inRange, fromMs, toMs).where((r) => r.$2 - r.$1 >= Duration.millisecondsPerMinute * 15);
+    final freeText = free.isEmpty ? 'No free time in it.' : 'Free ${[for (final r in free) '${at(r.$1)} to ${at(r.$2)}'].join(' and ')}.';
+    return '$range: busy $busyText. $freeText';
   }
 }
 
@@ -79,11 +135,18 @@ class ToolArgumentError implements Exception {
 }
 
 class AskTools {
-  AskTools({required this.db, required this.search, this.clock = const SystemClock()});
+  AskTools({required this.db, required this.search, this.clock = const SystemClock(), this.calendar});
 
   final MemoryDatabase db;
   final CallSearch search;
   final Clock clock;
+
+  /// The phone's calendar, for check_calendar and add_event's free or busy.
+  /// Null: check_calendar says the calendar cannot be read.
+  final DeviceCalendar? calendar;
+
+  /// check_calendar reads at most this far.
+  static const maxCalendarRange = Duration(days: 14);
 
   /// get_last_calls returns at most this many calls, and this many Passages
   /// of each.
@@ -101,6 +164,7 @@ class AskTools {
     'create_task',
     'add_event',
     'draft_message',
+    'check_calendar',
   ];
 
   /// The fixed tool list sent on every round.
@@ -161,6 +225,15 @@ class AskTools {
       'channel': {'type': 'string', 'enum': ['whatsapp', 'sms']},
       'body_en': {'type': 'string'},
     }, required: ['person_id', 'channel', 'body_en']),
+    _fn(
+        'check_calendar',
+        "Read-only: the User's busy times in their phone calendar between start and end (India time), and the free "
+            'stretches. Use it for "Am I free Friday afternoon?". Answer only with these times.',
+        {
+          'start': {'type': 'string', 'description': 'ISO date-time or YYYY-MM-DD, India time'},
+          'end': {'type': 'string', 'description': 'ISO date-time or YYYY-MM-DD (whole day), at most 14 days after start'},
+        },
+        required: ['start', 'end']),
   ]);
 
   static Map<String, dynamic> _fn(String name, String description, Map<String, dynamic> props,
@@ -197,6 +270,7 @@ class AskTools {
       'create_task' => 'Drafting a Task',
       'add_event' => 'Drafting a calendar event',
       'draft_message' => 'Drafting a message',
+      'check_calendar' => 'Checking your calendar',
       _ => 'Unknown tool',
     };
   }
@@ -233,8 +307,9 @@ class AskTools {
         'get_clip' => _getClip(args, ctx, start),
         'search_notes' => await _searchNotes(args, ctx, start),
         'create_task' => _createTask(args, ctx, start),
-        'add_event' => _addEvent(args, ctx, start),
+        'add_event' => await _addEvent(args, ctx, start),
         'draft_message' => _draftMessage(args, ctx, start),
+        'check_calendar' => await _checkCalendar(args, ctx, start),
         _ => ToolOutcome.error('unknown tool "$name"', label: 'Unknown tool'),
       };
     } on ToolArgumentError catch (e) {
@@ -568,7 +643,7 @@ class AskTools {
         label: '$start, ready to confirm', count: 1);
   }
 
-  ToolOutcome _addEvent(Map<String, dynamic> a, TurnContext ctx, String start) {
+  Future<ToolOutcome> _addEvent(Map<String, dynamic> a, TurnContext ctx, String start) async {
     final taskId = _int(a, 'task_id', required: true)!;
     final t = db.db.select(
       'SELECT t.title, p.owed_by, p.person_id FROM task t JOIN promise p ON p.id = t.promise_id WHERE t.id = ?',
@@ -584,8 +659,71 @@ class AskTools {
     if (endAt <= startAt) throw ToolArgumentError('end_at must be after start_at');
     final card = EventDraft(taskId: taskId, title: t['title'] as String, startAt: startAt, endAt: endAt);
     ctx.drafts.add(card);
-    return ToolOutcome({'draft': card.toToolJson(), 'note': 'Draft only. The User confirms it.'},
-        label: '$start, ready to confirm', count: 1);
+    // Free or busy at that time, when the calendar can be read (no titles).
+    Map<String, Object?>? slot;
+    final cal = calendar;
+    if (cal != null && await cal.access() == CalendarAccess.granted) {
+      final busy = await cal.busy(startAt, endAt);
+      final c = checkSlot(busy, startAt, endAt);
+      ctx.calendarChecks.add(CalendarCheck(fromMs: startAt, toMs: endAt, allowed: true, busy: busy));
+      slot = {'free': c.free, if (!c.free) 'busy_events': c.clashes.length};
+    }
+    return ToolOutcome({
+      'draft': card.toToolJson(),
+      'slot': ?slot,
+      'note': 'Draft only. The User confirms it.',
+    }, label: '$start, ready to confirm', count: 1);
+  }
+
+  Future<ToolOutcome> _checkCalendar(Map<String, dynamic> a, TurnContext ctx, String start) async {
+    final from = _istDate(a, 'start')!;
+    final to = _istDate(a, 'end', endOfDay: true)!;
+    if (to <= from) throw ToolArgumentError('end must be after start');
+    if (to - from > maxCalendarRange.inMilliseconds) throw ToolArgumentError('at most 14 days at a time');
+    final cal = calendar;
+    if (cal == null || await cal.access() != CalendarAccess.granted) {
+      ctx.calendarChecks.add(CalendarCheck(fromMs: from, toMs: to, allowed: false));
+      return ToolOutcome(
+        {'calendar': 'not_allowed', 'note': 'CallSathi may not read the calendar. Say so. Do not guess times.'},
+        label: '$start: not allowed',
+        count: 0,
+      );
+    }
+    final busy = await cal.busy(from, to);
+    final check = CalendarCheck(fromMs: from, toMs: to, allowed: true, busy: busy);
+    ctx.calendarChecks.add(check);
+    String iso(int ms) => istWallClock(ms).toIso8601String().substring(0, 16);
+    final timed = [for (final b in check.timed) if (b.overlaps(from, to)) b];
+    return ToolOutcome(
+      {
+        'calendar': 'allowed',
+        'range': {'start': iso(from), 'end': iso(to)},
+        // Times only: event titles stay on the phone.
+        'busy': [for (final b in timed) {'start': iso(b.startMs), 'end': iso(b.endMs)}],
+        'free': [for (final r in freeRanges(timed, from, to)) {'start': iso(r.$1), 'end': iso(r.$2)}],
+        'note': 'India time. Answer only with these times. The app shows the event names itself.',
+      },
+      label: '$start, ${timed.isEmpty ? 'free' : '${timed.length} busy'}',
+      count: timed.length,
+    );
+  }
+
+  /// [_date] read as India time whatever the phone's zone: "2026-12-18T14:00"
+  /// is 14:00 IST. A date alone is the start of that day, or its end with
+  /// [endOfDay].
+  int? _istDate(Map<String, dynamic> a, String key, {bool endOfDay = false}) {
+    final v = a[key];
+    if (v is! String || v.trim().isEmpty) return _date(a, key, required: true, endOfDay: endOfDay);
+    final s = v.trim();
+    final dt = DateTime.tryParse(s);
+    if (dt == null || dt.isUtc || RegExp(r'[+-]\d\d:?\d\d$').hasMatch(s)) {
+      return _date(a, key, required: true, endOfDay: endOfDay);
+    }
+    final dateOnly = RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(s);
+    final wall = dateOnly && endOfDay
+        ? DateTime.utc(dt.year, dt.month, dt.day + 1)
+        : DateTime.utc(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second);
+    return wall.subtract(istOffset).millisecondsSinceEpoch;
   }
 
   ToolOutcome _draftMessage(Map<String, dynamic> a, TurnContext ctx, String start) {
