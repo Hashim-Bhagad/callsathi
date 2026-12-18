@@ -151,6 +151,8 @@ void main() {
     // The Calls list counts it with the risky calls and tags it.
     c.read(routerProvider).pop();
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Risky'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Risky'));
     await tester.pumpAndSettle();
     expect(find.text('SCAM SIGNS'), findsOneWidget);

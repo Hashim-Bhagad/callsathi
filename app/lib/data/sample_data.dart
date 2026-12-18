@@ -1,5 +1,5 @@
 /// The sample Memory: Raju the dakiya, Ramesh the tile supplier (20 boxes at
-/// ₹12,000), Mehta ji, Sunita and one scam call. Every row has
+/// ₹12,000), Mehta ji, Sunita, Vikram (a new inquiry) and one scam call. Every row has
 /// `is_sample = 1` and the screens label it "Sample". Used when Memory is
 /// empty, and by Debug "Seed sample Memory".
 library;
@@ -23,6 +23,7 @@ abstract final class SampleKeys {
   static const sunitaMissed = 'sample:sunita-2';
   static const scam = 'sample:scam-1';
   static const replay = 'sample:replay-1';
+  static const inquiry = 'sample:vikram-1';
 }
 
 /// True when the sample is already in [db].
@@ -635,6 +636,70 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
     voice(c7, [0.72, 0.81, 0.86, 0.79, 0.9]);
     event(c7, 9000, 'voice', 'ai', ai.toJson());
     event(c7, 9500, 'level', 'be_careful');
+
+    // A new inquiry, yesterday: an Unsaved interior designer who found the User on Instagram.
+    final vikram = person(
+      name: 'Vikram',
+      source: 'inferred',
+      evidence: 'self_intro',
+      role: 'interior designer',
+      org: 'Kapoor Interiors',
+      profile: 'Vikram from Kapoor Interiors asked about floor tiling for a 3BHK flat.',
+      phones: ['+919812345605'],
+    );
+    final c9 = call(
+      personId: vikram,
+      key: SampleKeys.inquiry,
+      e164: '+919812345605',
+      dir: 'in',
+      started: at(1, 17, 20),
+      durationS: 96,
+      summary: [
+        'Vikram from Kapoor Interiors called. He found you on Instagram.',
+        'He wants floor tiling for a 3BHK flat, about 1,400 sq ft, up to ₹2.5 lakh.',
+        'You said you would send a quote on WhatsApp by tomorrow.',
+      ],
+      recap: 'Thanks for calling, Vikram. I will send the quote for the 3BHK flooring on WhatsApp by tomorrow.',
+    );
+    turns(c9, [
+      ('other', 1200, 6800, 'Hello, aap tiles ka kaam karte ho na? Main Vikram bol raha hoon, Kapoor Interiors se.'),
+      ('user', 7000, 8200, 'Haan ji, boliye.'),
+      ('other', 8400, 14000, 'Instagram pe aapka page dekha, aapka kaam bahut accha laga.'),
+      ('other', 14200, 22500, 'Mujhe ek 3BHK flat ke liye flooring chahiye, around 1400 square feet.'),
+      ('user', 22700, 25000, 'Ho jayega. Budget kya soch rahe ho?'),
+      ('other', 25200, 34000, 'Material aur labour milake 2.5 lakh tak. Aur mahine ke end tak kaam khatam hona chahiye.'),
+      ('user', 34200, 39000, 'Theek hai, main kal tak WhatsApp pe quote bhej deta hoon.'),
+      ('other', 39200, 41500, 'Perfect, kal baat karte hain.'),
+    ]);
+    passage(
+      c9,
+      vikram,
+      'Vikram, interior designer, Kapoor Interiors, unsaved',
+      0,
+      0,
+      7,
+      'Vikram from Kapoor Interiors, who found you on Instagram, wants floor tiling for a 3BHK flat of about '
+          '1,400 sq ft, up to 2.5 lakh for material and labour, done by the end of the month. You will send a '
+          'quote on WhatsApp by tomorrow.',
+      'inquiry new client flooring 3bhk quote whatsapp budget lakh instagram kapoor interiors',
+    );
+    x.execute(
+      "INSERT INTO inquiry(call_id, brief_json, state, proc_version, created_at, updated_at) VALUES (?, ?, 'new', 'sample', ?, ?)",
+      [
+        c9,
+        jsonEncode({
+          'want': {'text': 'Floor tiling for a 3BHK flat, about 1,400 sq ft', 'turn_idx': 3},
+          'budget': {'text': 'Up to ₹2.5 lakh for material and labour', 'turn_idx': 5},
+          'timing': {'text': 'Work finished by the end of the month', 'turn_idx': 5},
+          'source': {'text': 'Found you on Instagram', 'turn_idx': 2},
+          'next_step': {'text': 'You send a quote on WhatsApp by tomorrow', 'turn_idx': 6},
+          'caller_name': {'text': 'Vikram', 'turn_idx': 0},
+          'company': {'text': 'Kapoor Interiors', 'turn_idx': 0},
+        }),
+        nowMs,
+        nowMs,
+      ],
+    );
 
     // Notes, with their sections in note_section and note_fts as the core's
     // NoteRepository writes them, so sample Ask and Pitch can find them. No
