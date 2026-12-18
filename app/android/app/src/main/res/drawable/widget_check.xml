@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The tick box on a widget row (API 31+ CheckBox background): the 18 dp cell
+     centred in the 40 x 48 dp touch target. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_checked="true">
+        <inset android:drawable="@drawable/ic_widget_check_on"
+            android:insetLeft="11dp" android:insetRight="11dp"
+            android:insetTop="15dp" android:insetBottom="15dp" />
+    </item>
+    <item>
+        <inset android:drawable="@drawable/ic_widget_check_off"
+            android:insetLeft="11dp" android:insetRight="11dp"
+            android:insetTop="15dp" android:insetBottom="15dp" />
+    </item>
+</selector>
