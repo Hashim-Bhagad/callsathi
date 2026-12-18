@@ -139,14 +139,14 @@ void main() {
       await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
       final c = _containerOf(tester);
       expect(c.read(usingSampleProvider), isTrue);
-      c.read(routerProvider).push(Routes.notes);
+      c.read(routerProvider).go(Routes.notes);
       await tester.pumpAndSettle();
       // The sample Notes are tagged and cannot be edited.
       expect(find.text('Tile pitch'), findsOneWidget);
       expect(find.text('SAMPLE'), findsWidgets);
       expect(find.textContaining('Notes you write are saved in your own Memory'), findsOneWidget);
 
-      await tester.tap(find.byTooltip('New Note'));
+      await tester.tap(find.text('New Note'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const Key('noteBody')), 'Fitter charges ₹500 a day');
       await tester.tap(find.text('Pitch Note'));
@@ -176,7 +176,7 @@ void main() {
       final id = MemoryRepo(real).addNote(body: 'Old text', title: 'Rates');
       await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
       final c = _containerOf(tester);
-      c.read(routerProvider).push(Routes.notes);
+      c.read(routerProvider).go(Routes.notes);
       await tester.pumpAndSettle();
 
       await tester.tap(find.byKey(ValueKey('noteMenu-$id')));

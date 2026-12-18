@@ -23,6 +23,48 @@ import '../shell.dart';
 import 'ask_controller.dart';
 import 'ask_source_quote.dart';
 
+/// Memory's own places, named in words: start over, People, and Past
+/// questions. One row that scrolls sideways, so large text never squeezes it.
+class _MemoryShortcuts extends StatelessWidget {
+  const _MemoryShortcuts({required this.canStartOver, required this.onNewQuestion});
+
+  /// A conversation (or a Person filter) is open, so there is something to clear.
+  final bool canStartOver;
+  final VoidCallback onNewQuestion;
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    padding: const EdgeInsets.fromLTRB(Space.md, 0, Space.md, Space.xs),
+    child: Row(
+      children: [
+        if (canStartOver) ...[
+          FilledButton.tonalIcon(
+            key: const Key('askNewConversation'),
+            onPressed: onNewQuestion,
+            icon: const Icon(Icons.add, size: 18),
+            label: const Text('New question'),
+          ),
+          const SizedBox(width: Space.sm),
+        ],
+        OutlinedButton.icon(
+          key: const Key('askPeople'),
+          onPressed: () => context.push(Routes.people),
+          icon: const Icon(Icons.people_outline, size: 18),
+          label: const Text('People'),
+        ),
+        const SizedBox(width: Space.sm),
+        OutlinedButton.icon(
+          key: const Key('askHistory'),
+          onPressed: () => context.push(Routes.askHistory),
+          icon: const Icon(Icons.history, size: 18),
+          label: const Text('Past questions'),
+        ),
+      ],
+    ),
+  );
+}
+
 class AskScreen extends ConsumerStatefulWidget {
   const AskScreen({super.key, this.personId});
 
@@ -157,39 +199,19 @@ class _AskScreenState extends ConsumerState<AskScreen> {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Memory'),
-          actions: [
-            if (turns.isNotEmpty || boundId != null)
-              IconButton(
-                key: const Key('askNewConversation'),
-                tooltip: 'New conversation',
-                icon: const Icon(Icons.edit_square),
-                onPressed: () {
-                  if (ref.read(voiceAskAvailableProvider)) unawaited(ref.read(voiceAskProvider).stopSpeaking());
-                  ref.read(askControllerProvider.notifier).newConversation();
-                },
-              ),
-            IconButton(
-              key: const Key('askHistory'),
-              tooltip: 'Past questions',
-              icon: const Icon(Icons.history),
-              onPressed: () => context.push(Routes.askHistory),
-            ),
-            IconButton(
-              tooltip: 'People',
-              icon: const Icon(Icons.people_outline),
-              onPressed: () => context.push(Routes.people),
-            ),
-            IconButton(
-              tooltip: 'Notes',
-              icon: const Icon(Icons.sticky_note_2_outlined),
-              onPressed: () => context.push(Routes.notes),
-            ),
-            const SettingsAction(),
-            const SizedBox(width: 4),
-          ],
+          // Settings sits where it does on every tab; Memory's own places
+          // are the labelled row below.
+          actions: const [SettingsAction(), SizedBox(width: 4)],
         ),
         body: Column(
           children: [
+            _MemoryShortcuts(
+              canStartOver: turns.isNotEmpty || boundId != null,
+              onNewQuestion: () {
+                if (ref.read(voiceAskAvailableProvider)) unawaited(ref.read(voiceAskProvider).stopSpeaking());
+                ref.read(askControllerProvider.notifier).newConversation();
+              },
+            ),
             Expanded(
               child: turns.isEmpty
                   ? ListView(
