@@ -13,7 +13,8 @@ import 'chunker.dart';
 /// Bump when the prompt, schema or validation changes: a change queues
 /// reprocess jobs that rebuild from stored turns.
 ///
-/// Not bumped for the Dec 18 scam-story codes in [scamCategories]: the User
+/// Not bumped for the Dec 18 scam-story codes in [scamCategories], nor for
+/// `payment_change` (Dec 19): the User
 /// chose not to pay to summarise old Calls again. New Calls get the new
 /// prompt; old Calls keep their signs (`fake_kyc` still reads fine).
 const int digestPromptVersion = 2;
@@ -173,6 +174,7 @@ const scamCategories = [
   'insurance_tax_refund',
   'sextortion',
   'family_emergency',
+  'payment_change',
 ];
 
 /// Codes an older prompt used, read as today's.
@@ -317,9 +319,11 @@ List<Map<String, dynamic>> buildDigestMessages(DigestInput input) {
         'deposit), investment_trading (sure or very high returns), utility_bill (power, gas or phone cut tonight unless '
         'you pay now), loan_recovery (threats to pay a loan), lottery_prize_refund (a prize or refund that needs a fee), '
         'insurance_tax_refund (a policy, tax or GST refund that needs a fee), sextortion, family_emergency (someone close '
-        'needs money now to an unknown account). Normal calls are not signs: a bank warning not to share an OTP, a '
-        'recruiter setting an interview, a delivery doorstep code, payment for known goods or work, a planned power '
-        'outage notice. Otherwise an empty list.',
+        'needs money now to an unknown account), payment_change (a supplier, client or boss, often on a new number, says '
+        'their bank account or UPI ID changed and pushes to pay the new one, or says they paid extra by mistake and '
+        'wants it back). Normal calls are not signs: a bank warning not to share an OTP, a '
+        'recruiter setting an interview, a delivery doorstep code, payment for known goods or work, a supplier sharing '
+        'their account details for an invoice, a planned power outage notice. Otherwise an empty list.',
   ].join('\n');
   final body = {
     'turns': [

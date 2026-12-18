@@ -96,14 +96,15 @@ class DeepLinks {
   /// route it. Accepted: `/promises`, `/promises?side=owe|owed` (with
   /// `&promise=<id>` to point at one row), `/calls`, `/calls/inquiries`,
   /// `/calls/<id>`, `/calls/<id>?at=<ms>`, `/memory` and
-  /// `/memory?person=<id>` (digits only). Other query strings and fragments
-  /// are dropped.
+  /// `/memory?person=<id>` (digits only), and `/call-back` (the Guard, after
+  /// the User tapped "Call back on a number you already trust"). Other query
+  /// strings and fragments are dropped.
   static String? route(String? raw) {
     final l = _normalise(raw?.trim());
     if (l == null) return null;
     final uri = Uri.tryParse(l);
     final path = uri?.path ?? '';
-    if (path == '/calls' || path == '/calls/inquiries') return path;
+    if (path == '/calls' || path == '/calls/inquiries' || path == '/call-back') return path;
     if (path == '/promises') {
       final side = uri?.queryParameters['side'];
       if (side != 'owe' && side != 'owed') return path;

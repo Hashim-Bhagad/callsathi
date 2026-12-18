@@ -154,6 +154,9 @@ class ScamConfirmer {
     'money_request',
     'urgency',
     'secrecy',
+    'payment_change',
+    'overpayment_refund',
+    'new_number',
   ];
 
   static const chipKinds = ['amount', 'date', 'place', 'quantity', 'phone'];
@@ -257,13 +260,16 @@ class ScamConfirmer {
         '(AnyDesk, TeamViewer, screen share), malicious_apk_link (app file or link), customer_care (refund or helpline), '
         'job_task (job, part-time tasks, likes or reviews for pay), investment_trading (stock tips, crypto, sure '
         'returns), utility_bill (power, gas or phone cut tonight), loan_recovery, lottery_prize_refund, '
-        'insurance_tax_refund (policy bonus, tax or GST refund), sextortion, family_emergency, or unknown.',
+        'insurance_tax_refund (policy bonus, tax or GST refund), sextortion, family_emergency, payment_change (a '
+        'supplier, client or boss, often on a new number, says their bank account or UPI ID changed and asks to pay '
+        'the new one, or says they paid extra by mistake and want it back), or unknown.',
     'tactics, each with its exact quote: urgency, authority, secrecy_isolation, payment_push, credential_ask, '
         'app_install, threat, too_good_to_be_true.',
     'These are normal, not an ask or a tactic: a bank or company telling the User NOT to share an OTP or PIN; a '
         'recruiter scheduling an interview or asking for a CV; a delivery agent asking for the doorstep code of a '
         'parcel; a supplier, customer or shop asking payment for goods or work the User knows about; a power company '
-        'telling of a planned outage with nothing to pay; family asking the User to buy or bring something.',
+        'telling of a planned outage with nothing to pay; family asking the User to buy or bring something; a '
+        'supplier sharing their account or UPI ID for an invoice with no word that it changed.',
     'Family or a friend asking for money is family_emergency only with more signs: urgency, an unknown account or '
         'number, and refusing a call back. Otherwise the ask is none.',
     'confidence: high when the quotes clearly show a scam, medium when likely, low when unsure or probably normal.',
@@ -274,7 +280,9 @@ class ScamConfirmer {
         'transcript, from: credential_request (asks for an OTP, PIN, CVV or password), digital_arrest (arrest '
         'threat, police, CBI or customs with a parcel or drugs), remote_access (AnyDesk, TeamViewer, screen share), '
         'fake_kyc (KYC will expire or be blocked), collect_request (scan a code or approve a request to receive '
-        'money), money_request, urgency, secrecy.',
+        'money), money_request, urgency (including pay today), secrecy, payment_change (their bank account or UPI ID '
+        'changed, pay the new one), overpayment_refund (paid extra by mistake, send it back), new_number (says they '
+        'are calling from a new number).',
     'If the User said it (for example "I will never share my OTP"), include it with said_by_other_party false.',
     'Ordinary talk about payment or delivery is not a signal unless it comes with a credential request or secrecy.',
     'money_request and credential_request: true only if the Other party asked for money or credentials.',

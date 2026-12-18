@@ -83,4 +83,9 @@ abstract final class OverlayActions {
 
   /// Pitch mode: answer what the caller just asked from Memory (5 s).
   static const quickAnswer = 'quickAnswer';
+
+  /// "Call back on the saved number" on a payment-change warning: after the
+  /// User hangs up, the Guard opens the dialer with the saved number or the
+  /// contact picker. Never dials, never ends the call.
+  static const callBackTrusted = 'callBackTrusted';
 }

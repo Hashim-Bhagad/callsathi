@@ -13,6 +13,7 @@ import 'dart:async';
 import 'package:flutter/services.dart' show HapticFeedback, KeyUpEvent, LogicalKeyboardKey;
 
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/trust.dart' show ScamTaxonomy;
 import 'package:material_ui/material_ui.dart';
 
 import '../../overlay/overlay_protocol.dart' show QuickAnswerState, QuickAnswerView;
@@ -326,9 +327,14 @@ class OverlayCard extends StatefulWidget {
     this.quickAnswer,
     this.onQuickAnswer,
     this.stampVerdict = false,
+    this.onCallBackTrusted,
   });
   final LiveCallView view;
   final VoidCallback? onCollapse;
+
+  /// "Call back on the saved number" ([showsCallBackTrusted]): the Guard
+  /// opens the dialer or the contact picker once the User hangs up.
+  final VoidCallback? onCallBackTrusted;
 
   /// The call just turned Likely scam: the verdict stamps in once.
   final bool stampVerdict;
@@ -364,6 +370,28 @@ class OverlayCard extends StatefulWidget {
   State<OverlayCard> createState() => _OverlayCardState();
 }
 
+/// The call-back button shows on a warning whose safe step is to call back
+/// on a number the User already trusts: a payment-detail change, a new
+/// number, or a voice that may not be the Saved contact's. Never in a replay.
+bool showsCallBackTrusted(LiveCallView view) =>
+    !view.replay && isRisky(view.trust.level) && view.trust.reasons.any((r) => ScamTaxonomy.callBackCodes.contains(r.code));
+
+/// A Saved contact (the view carries their saved name) is called back on
+/// the saved number; anyone else from a number the User picks.
+String callBackTrustedLabel(LiveCallView view) {
+  final name = _savedName(view);
+  return name == null ? 'Call back on a number you already trust' : 'Call $name on the saved number';
+}
+
+String callBackTrustedHint(LiveCallView view) => _savedName(view) == null
+    ? 'After you hang up, your contacts open. Pick them there.'
+    : 'After you hang up, your dialer opens with their saved number.';
+
+String? _savedName(LiveCallView view) {
+  final name = view.otherPartyName?.trim();
+  return name == null || name.isEmpty ? null : name;
+}
+
 /// Reasons that doubt the voice itself, where checking the words helps.
 const _voiceDoubt = {'saved_contact_voice', 'ai_voice', 'voice_unsure'};
 
@@ -397,6 +425,7 @@ class _OverlayCardState extends State<OverlayCard> {
     final canStreamSaved =
         widget.onCheckWhatTheySay != null && view.otherPartyName != null && !view.streaming && !view.replay;
     final voiceDoubt = s.reasons.any((r) => _voiceDoubt.contains(r.code));
+    final callBack = widget.onCallBackTrusted != null && showsCallBackTrusted(view);
     return OverlaySurface(
       padding: const EdgeInsets.fromLTRB(Space.lg, Space.xs, Space.lg, Space.lg),
       // The card edge carries the level only when it is loud.
@@ -456,6 +485,19 @@ class _OverlayCardState extends State<OverlayCard> {
             ),
           ),
           const SizedBox(height: Space.md),
+          // A payment-detail change, or a voice that may not be theirs: the
+          // safe step is a call back on a number the User already trusts.
+          if (callBack) ...[
+            PrimaryAction(
+              key: const Key('callBackTrusted'),
+              label: callBackTrustedLabel(view),
+              icon: Icons.phone_callback,
+              onPressed: widget.onCallBackTrusted,
+            ),
+            const SizedBox(height: Space.xs),
+            Text(callBackTrustedHint(view), style: t.bodySmall, textAlign: TextAlign.center),
+            const SizedBox(height: Space.md),
+          ],
           if (quote != null) ...[
             // A replay's past calls are not in the app's Memory.
             _LastTime(quote: quote, onSeeCall: view.replay ? null : widget.onSeeCall),
@@ -492,7 +534,7 @@ class _OverlayCardState extends State<OverlayCard> {
             // On Likely scam the call-back step is the action; a Live check cannot
             // clear scam talk, so it steps down to outlined. On Looks real it
             // must not outshout the verdict either.
-            if (s.level == TrustLevel.likelyScam || s.level == TrustLevel.looksReal)
+            if (s.level == TrustLevel.likelyScam || s.level == TrustLevel.looksReal || callBack)
               OutlinedButton.icon(
                 onPressed: canHear ? widget.onLiveCheck : null,
                 icon: const Icon(Icons.sensors, size: 18),
