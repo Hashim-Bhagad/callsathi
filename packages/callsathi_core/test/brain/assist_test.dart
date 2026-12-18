@@ -344,6 +344,12 @@ void main() {
         expect(flag.changedQuote, q);
         expect(h.states.last.level, before);
         expect(h.levels, isNot(contains(TrustLevel.beCareful)));
+        // A privacy change re-reads Memory: the flag goes with the quote.
+        h.brain.onCommand(const PrivacyChanged());
+        await flush();
+        expect(kind(LiveAssistKind.quote).last.changedQuote, isNull);
+        await say('Fe500 TMT 66 rupaye kilo');
+        expect(kind(LiveAssistKind.quote).last.changedQuote?.amountPaise, 6000);
         // A price for something else takes both down.
         await say('cement 400 rupaye bag');
         expect(h.views.last.lastQuote, isNull);

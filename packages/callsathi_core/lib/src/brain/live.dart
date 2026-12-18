@@ -464,6 +464,11 @@ extension _Live on CallBrain {
   void _clearAssist(Attempt a,LiveSession live) {
     live.assistCache.clear();
     live.assistLookup=null;
+    // The past call behind a changed quote may be the one just deleted.
+    if(live.changedQuote!=null) {
+      live.changedQuote=null;
+      if(!live.stopped) _emitAssist(a,LiveAssistKind.quote);
+    }
     if(live.assistShown==null) return;
     live.assistShown=null;
     live.assistExpiry?.call();
@@ -483,9 +488,9 @@ extension _Live on CallBrain {
     final shown=live.assistShown!=null, changed=live.changedQuote!=null;
     live.assistShown=null;
     live.changedQuote=null;
-    if((shown || changed) && !_disposed) {
-      _assists.add(LiveAssist(token:live.ref.token,sequence:++live.assistSequence,kind:LiveAssistKind.clear));
-    }
+    if(_disposed) return;
+    if(shown) _assists.add(LiveAssist(token:live.ref.token,sequence:++live.assistSequence,kind:LiveAssistKind.clear));
+    if(changed) _assists.add(LiveAssist(token:live.ref.token,sequence:++live.assistSequence,kind:LiveAssistKind.quote));
   }
 
   void _present(Attempt a) {
