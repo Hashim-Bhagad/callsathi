@@ -8,6 +8,7 @@ import '../../app.dart';
 import '../../data/ask_history.dart';
 import '../../data/providers.dart';
 import '../../guard/daily_digest_job.dart' show dailyDigestSettingProvider;
+import '../../platform/adapters/warning_alerts.dart' show vibrateOnWarningsProvider;
 import '../../platform/locked_audio.dart';
 import '../../platform/platform_api.dart';
 import '../../router/router.dart';
@@ -281,6 +282,15 @@ class SettingsScreen extends ConsumerWidget {
                 'Scam checks on what is said, for saved contacts too. Call audio goes to Sarvam for live text while the call lasts. Off: only numbers you have not saved.',
               ),
               onChanged: (v) => ref.read(profileProvider.notifier).setLiveCheckAllCalls(v),
+            ),
+            SwitchListTile(
+              key: const Key('vibrateOnWarningsSwitch'),
+              value: ref.watch(vibrateOnWarningsProvider).value ?? true,
+              title: const Text('Vibrate on warnings'),
+              subtitle: const Text(
+                'Two short taps for Be careful, three long ones for Likely scam, so you feel it with the phone at your ear.',
+              ),
+              onChanged: (v) => ref.read(vibrateOnWarningsProvider.notifier).set(v),
             ),
             SwitchListTile(
               key: const Key('pitchModeSwitch'),

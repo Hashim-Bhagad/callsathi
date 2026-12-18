@@ -9,6 +9,7 @@ import 'package:callsathi_core/memory.dart' show AfterCallPipeline, PersonLifecy
 import '../overlay/overlay_protocol.dart';
 import '../platform/audio_vault.dart';
 import 'call_audio.dart';
+import 'call_back.dart';
 import 'guard_protocol.dart';
 import 'mic_capture.dart';
 import 'speaker_watch.dart';
@@ -40,7 +41,8 @@ class GuardBrain implements CaptureControl {
     this.sendToOverlay,
   }) : _settings = settings,
        _clock = pipeline.store.clock,
-       _pipeline = pipeline {
+       _pipeline = pipeline,
+       callBack = CallBackTrusted(contacts: contacts, log: log) {
     _replay = ReplaySandbox(clock: _clock, realtimeFactory: realtimeFactory, llm: llm);
     _brain = CallBrain(
       memory: pipeline.store,
@@ -71,6 +73,10 @@ class GuardBrain implements CaptureControl {
   }
 
   final Future<GuardSettings> Function() readSettings;
+
+  /// "Call back on the saved number": opens the dialer or the contact
+  /// picker after the User hangs up.
+  final CallBackTrusted callBack;
   final PcmSource pcm;
   final SpeakerWatch speaker;
   final void Function(Map<String, Object?>) sendToApp;
@@ -148,6 +154,7 @@ class GuardBrain implements CaptureControl {
 
   void onCallEvent(CallEvent event) {
     if (_disposed) return;
+    if (event.source != CallEventSource.replay) callBack.onCallEvent(event);
     _phoneRevision++;
     switch (event.kind) {
       case CallEventKind.detected:
@@ -413,6 +420,9 @@ class GuardBrain implements CaptureControl {
         _brain.onCommand(StartLiveCheck(token));
       case OverlayActions.checkWhatTheyAreSaying:
         _brain.onCommand(CheckWhatTheyAreSaying(token));
+      case OverlayActions.callBackTrusted:
+        // Only for the live call it was tapped on, never a replay.
+        if (_brain.token == token && _brain.liveCallFor(token) != null) unawaited(callBack.request());
       case OverlayActions.quickAnswer:
         unawaited(quickAnswer(token));
       case OverlayActions.saveChip:

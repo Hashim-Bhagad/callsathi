@@ -18,6 +18,11 @@ abstract final class NotificationChannels {
   static const scamChannelId = 'callsathi_scam';
   static const scamChannelName = 'Scam warnings';
 
+  /// A warning during a call (Be careful, Likely scam): heads-up, so the
+  /// User sees it once the phone leaves their ear.
+  static const liveWarningChannelId = 'callsathi_live_warning';
+  static const liveWarningChannelName = 'Warnings during a call';
+
   static const protectionChannelId = 'callsathi_protection';
   static const protectionChannelName = 'Turn on call protection';
 

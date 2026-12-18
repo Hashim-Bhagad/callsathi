@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../data/providers.dart';
 import '../data/quote_compare.dart' show parseCallIds;
+import '../features/calls/call_back_screen.dart';
 import '../features/calls/call_detail_screen.dart';
 import '../features/calls/calls_screen.dart';
 import '../features/calls/compare_quotes_screen.dart';
@@ -60,6 +61,9 @@ abstract final class Routes {
   /// The Voice models screen with [modelId]'s card first and open.
   static String voiceModel(String modelId) => '$voiceModels?model=${Uri.encodeQueryComponent(modelId)}';
   static const debug = '/debug';
+
+  /// The contact picker, then the dialer, after a call-back warning.
+  static const callBack = '/call-back';
 }
 
 final _rootKey = GlobalKey<NavigatorState>(debugLabel: 'root');
@@ -187,6 +191,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         ],
       ),
       GoRoute(path: Routes.debug, builder: (_, _) => const DebugScreen()),
+      GoRoute(path: Routes.callBack, builder: (_, _) => const CallBackScreen()),
     ],
   );
   ref.onDispose(router.dispose);

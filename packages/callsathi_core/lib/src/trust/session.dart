@@ -209,6 +209,10 @@ class TrustSession {
   bool _comboTriggered = false;
   bool _comboQueued = false;
 
+  /// Second signs (urgency, secrecy, a new number) already sent to tier 2
+  /// after a payment-detail change, so each is asked about once.
+  final Set<ScamCategory> _secondSignAsked = {};
+
   // Tier 2.
   _Request? _request;
   int _requestIds = 0;
@@ -392,7 +396,22 @@ class TrustSession {
           (_confirmedMoney == null ||
               !_confirmedWeak.containsKey(ScamCategory.urgency) ||
               !_confirmedWeak.containsKey(ScamCategory.secrecy));
+      // A payment-detail change is Likely scam only with a second sign the
+      // Other party gave. When one is heard after the change, ask tier 2
+      // who said it (each kind once): the change's own request may be over.
+      final followUp =
+          !strong &&
+          _hits.any((h) => ScamTaxonomy.secondSignCodes.contains(h.hit.category.code)) &&
+          hits.any(
+            (h) =>
+                ScamTaxonomy.secondSigns.contains(h.category) &&
+                !_confirmedWeak.containsKey(h.category) &&
+                _secondSignAsked.add(h.category),
+          );
       if (strong) {
+        _requestConfirmation();
+      } else if (followUp) {
+        if (_request != null) _comboQueued = true;
         _requestConfirmation();
       } else if (combo && !_comboTriggered) {
         _comboTriggered = true;
@@ -806,7 +825,8 @@ class TrustSession {
         if (h.status == _HitStatus.unconfirmed || (attributedOnly && h.viaFallback && h.status == _HitStatus.confirmed))
           TrustReasons.fromHit(h.hit),
     ],
-    weak: Map.of(_weak),
+    // The alert check counts only weak words tier 2 attributed.
+    weak: attributedOnly ? Map.of(_confirmedWeak) : Map.of(_weak),
     confirmedWeak: Map.of(_confirmedWeak),
     confirmedMoney: _confirmedMoney ?? _askOf((a) => a.isMoney, highOnly: attributedOnly),
     confirmedCredential: _confirmedCredential ?? _askOf((a) => a.isCredential, highOnly: attributedOnly),

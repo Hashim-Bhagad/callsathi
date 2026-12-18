@@ -16,7 +16,7 @@ import '../dto/dtos.dart';
 import 'lexicon.dart';
 
 /// Taxonomy groups (for the digest prompt and the docs).
-enum ScamGroup { government, banking, deviceTakeover, earnings, billsAndWindfalls, emotionalPressure, unknown }
+enum ScamGroup { government, banking, deviceTakeover, earnings, billsAndWindfalls, emotionalPressure, business, unknown }
 
 /// The story told on the call.
 enum ScamScenario {
@@ -36,12 +36,22 @@ enum ScamScenario {
   insuranceTaxRefund('insurance_tax_refund', ScamGroup.billsAndWindfalls, 'Talked about an insurance or tax refund'),
   sextortion('sextortion', ScamGroup.emotionalPressure, 'Threatened to share private photos or videos'),
   familyEmergency('family_emergency', ScamGroup.emotionalPressure, 'Said someone close to you is in trouble'),
+
+  /// A supplier, client or "the boss on a new number" says the bank account
+  /// or UPI ID changed and asks to pay there, or says they paid extra by
+  /// mistake. Genuine businesses do change banks, so this story alone is
+  /// Be careful ([needsSecondSign]).
+  paymentChange('payment_change', ScamGroup.business, 'Said their payment details changed'),
   unknown('unknown', ScamGroup.unknown, 'Something in this call is unusual');
 
   const ScamScenario(this.code, this.group, this.reasonText);
   final String code;
   final ScamGroup group;
   final String reasonText;
+
+  /// A story genuine callers also tell: Likely scam needs a second sign
+  /// (urgency, secrecy, a threat or a new number) as well as the ask.
+  bool get needsSecondSign => this == paymentChange;
 
   /// Every known story (not [unknown]).
   static List<ScamScenario> get known => [for (final s in values) if (s != unknown) s];
@@ -207,7 +217,25 @@ abstract final class ScamTaxonomy {
     'job_fee': {ScamAsk.payFee, ScamAsk.transferMoney},
     'guaranteed_returns': {ScamAsk.payFee, ScamAsk.transferMoney},
     'power_cut': {ScamAsk.payFee, ScamAsk.transferMoney, ScamAsk.installApp},
+    'payment_change': {ScamAsk.transferMoney, ScamAsk.payFee},
+    'overpayment_refund': {ScamAsk.transferMoney},
   };
+
+  /// Payment-detail changes: confirmed as said by the Other party they are
+  /// still only Be careful. Likely scam needs a second sign the Other party
+  /// gave too ([secondSigns]): urgency, secrecy, a threat or a new number.
+  static const secondSignCodes = {'payment_change', 'overpayment_refund'};
+
+  /// Weak lexicon categories that count as the second sign, once tier 2
+  /// attributes them to the Other party.
+  static const secondSigns = {ScamCategory.urgency, ScamCategory.secrecy, ScamCategory.newNumber};
+
+  /// Tactics that count as the second sign.
+  static const secondSignTactics = {ScamTactic.urgency, ScamTactic.secrecyIsolation, ScamTactic.threat};
+
+  /// Reason codes whose safe step is to call back on a number the User
+  /// already trusts (the overlay's main action on these warnings).
+  static const callBackCodes = {'payment_change', 'overpayment_refund', 'new_number', 'saved_contact_voice'};
 
   /// Strong lexicon codes the tier-2 timeout fallback may promote (two hits
   /// in separate segments). Narrow phrases only: broad story words (a job
