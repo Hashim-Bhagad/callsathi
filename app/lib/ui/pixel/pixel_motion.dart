@@ -16,13 +16,13 @@ import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/tokens.dart';
+import '../motion_gate.dart';
 
 abstract final class PixelMotion {
-  /// Reduced motion (animations off) or a screen reader: draw still frames
-  /// only, and skip anything that is pure motion.
-  static bool still(BuildContext context) =>
-      (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ||
-      (MediaQuery.maybeAccessibleNavigationOf(context) ?? false);
+  /// The motion gate ([reducedEffects]: reduced motion, a screen reader,
+  /// battery saver, a call under way): draw still frames only, and skip
+  /// anything that is pure motion.
+  static bool still(BuildContext context) => reducedEffects(context);
 
   /// True when [position] (global) lands on an enabled control: a button,
   /// list row, chip, switch or tab. Every enabled Material control offers a
@@ -35,6 +35,23 @@ abstract final class PixelMotion {
       final target = entry.target;
       if (target is RenderSemanticsAnnotations && target.properties.onTap != null) return true;
       if (target is RenderSemanticsGestureHandler && target.onTap != null) return true;
+    }
+    return false;
+  }
+
+  /// True when [position] (global) lands on an enabled control inside a
+  /// [CommitBurst]: a commitment action (Save, Confirm, Ask), not a row,
+  /// chip, tab or switch. The hit path runs from the leaf up, so the control
+  /// must sit under the marker.
+  static bool isCommitAt(Offset position, int viewId) {
+    final result = HitTestResult();
+    WidgetsBinding.instance.hitTestInView(result, position, viewId);
+    var control = false;
+    for (final entry in result.path) {
+      final target = entry.target;
+      if (target is RenderSemanticsAnnotations && target.properties.onTap != null) control = true;
+      if (target is RenderSemanticsGestureHandler && target.onTap != null) control = true;
+      if (target is RenderMetaData && identical(target.metaData, CommitBurst.tag)) return control;
     }
     return false;
   }
@@ -120,4 +137,18 @@ mixin PixelTicker<T extends StatefulWidget> on SingleTickerProviderStateMixin<T>
     frame.dispose();
     super.dispose();
   }
+}
+
+/// Marks [child] (a button) as a commitment action: a tap on it throws the
+/// pixel burst. Everything else taps plainly (BRAND "Motion": delight only
+/// on the rare action that commits something).
+class CommitBurst extends StatelessWidget {
+  const CommitBurst({super.key, required this.child});
+  final Widget child;
+
+  /// What [PixelMotion.isCommitAt] looks for in the hit path.
+  static final Object tag = Object();
+
+  @override
+  Widget build(BuildContext context) => MetaData(metaData: tag, behavior: HitTestBehavior.deferToChild, child: child);
 }

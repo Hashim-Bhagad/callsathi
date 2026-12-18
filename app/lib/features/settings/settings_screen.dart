@@ -16,6 +16,7 @@ import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../memory/ask_controller.dart' show askControllerProvider;
 import '../onboarding/onboarding_screen.dart';
+import '../onboarding/voice_model_download.dart' show voiceModelDownloadProvider;
 import 'call_audio_tile.dart';
 import 'permissions_list.dart';
 
@@ -120,6 +121,7 @@ class SettingsScreen extends ConsumerWidget {
                   // Sending SMS matters only with an Emergency contact.
                   child: PermissionsList(
                     exclude: profile.emergencyE164 == null ? const {PermissionItem.smsSend} : const {},
+                    callAudio: profile.recordingOptIn,
                   ),
                 ),
               ),
@@ -223,7 +225,11 @@ class SettingsScreen extends ConsumerWidget {
               subtitle: const Text(
                 'For voice checks and Memory. Audio goes to Sarvam for text. Backups: Microsoft, ElevenLabs.',
               ),
-              onChanged: (v) => ref.read(profileProvider.notifier).setRecordingOptIn(v),
+              onChanged: (v) async {
+                await ref.read(profileProvider.notifier).setRecordingOptIn(v);
+                // The bigger voice model is only worth its size with call audio.
+                if (v) ref.read(voiceModelDownloadProvider.notifier).start();
+              },
             ),
             ListTile(
               key: const Key('recordingFolderTile'),
@@ -272,7 +278,7 @@ class SettingsScreen extends ConsumerWidget {
               value: profile.pitchMode,
               title: const Text('Pitch mode'),
               subtitle: const Text(
-                'Shows the part of your pitch Notes that fits what they say. Call audio goes to Sarvam for live text while the call lasts.',
+                'Shows the part of your Pitch Notes that fits what they say. Write them in the Notes tab. Call audio goes to Sarvam for live text while the call lasts.',
               ),
               onChanged: (v) => ref.read(profileProvider.notifier).setPitchMode(v),
             ),
@@ -398,6 +404,35 @@ class _ProtectionTileState extends ConsumerState<_ProtectionTile> {
     );
   }
 
+  /// The fix for "call audio is off", where the problem is shown: turns it
+  /// on, asks for the Microphone (the User tapped for exactly this), then
+  /// starts protection.
+  Future<void> _turnOnCallAudio() async {
+    final api = ref.read(platformApiProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _busy = true);
+    await ref.read(profileProvider.notifier).setRecordingOptIn(true);
+    ref.read(voiceModelDownloadProvider.notifier).start();
+    var ok = false;
+    try {
+      final mic = await api.request(PermissionItem.microphone);
+      if (mic == PermissionStatusView.granted) ok = await api.startProtection();
+    } on Object {
+      ok = false;
+    }
+    if (!mounted) return;
+    setState(() => _busy = false);
+    ref.invalidate(protectionRunningProvider);
+    if (!ok) {
+      messenger.showSnackBar(
+        const SnackBar(
+          key: Key('callAudioOnSnack'),
+          content: Text('Call audio is on. Allow the Microphone in Permissions so calls can be checked.'),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final running = widget.running;
@@ -411,12 +446,25 @@ class _ProtectionTileState extends ConsumerState<_ProtectionTile> {
             )
           : Icon(running ? Icons.shield : Icons.shield_outlined, color: running ? Palette.paper : Palette.grey500),
       title: const Text('Call protection'),
-      subtitle: Text(
-        !running
-            ? 'Off. Calls are not checked.'
-            : widget.recordingOptIn
-            ? 'On. Trust checks run on calls.'
-            : 'On, but call audio is off, so voices are not checked. Turn on Use call audio below.',
+      // Never "On" alone while call audio is off: the line says what runs,
+      // and the fix sits right under it.
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(switch ((running, widget.recordingOptIn)) {
+            (true, true) => 'On. Trust checks run on calls.',
+            (true, false) => 'On, without call audio: it shows who is calling, but voices are not checked.',
+            (false, true) => 'Off. Calls are not checked.',
+            (false, false) => 'Off. You chose not to use call audio, so calls are not checked.',
+          }),
+          if (!widget.recordingOptIn)
+            TextButton(
+              key: const Key('turnOnCallAudio'),
+              style: TextButton.styleFrom(padding: EdgeInsets.zero, alignment: Alignment.centerLeft),
+              onPressed: _busy ? null : _turnOnCallAudio,
+              child: const Text('Turn on call audio'),
+            ),
+        ],
       ),
       onChanged: _busy ? null : _set,
     );

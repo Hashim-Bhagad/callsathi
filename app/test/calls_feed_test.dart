@@ -153,7 +153,7 @@ void main() {
     expect(find.text('This was a mistake'), findsNothing);
   });
 
-  testWidgets('Ramesh call: summary, Promises with Confirm, Possible Promises, transcript toggle, swap', (
+  testWidgets('Ramesh call: summary, Promises with Add to calendar, Possible Promises, transcript toggle, swap', (
     tester,
   ) async {
     final (_, api) = await pumpApp(tester);
@@ -169,33 +169,32 @@ void main() {
     await tester.scrollUntilVisible(find.text('Send ₹5,000 advance to Ramesh'), 200, scrollable: scroll);
     expect(find.textContaining('Possible Promises (1)'), findsOneWidget);
 
-    // Confirm the draft Task: re-check dialog, then the calendar draft.
-    final confirm = find.widgetWithText(OutlinedButton, 'Confirm');
-    expect(confirm, findsOneWidget);
-    await tester.tap(confirm);
+    // Add the draft Task to the calendar: re-check dialog, then the calendar draft.
+    final add = find.widgetWithText(OutlinedButton, 'Add to calendar');
+    expect(add, findsOneWidget);
+    await tester.tap(add);
     await tester.pumpAndSettle();
-    expect(find.text('Confirm this Task?'), findsOneWidget);
+    expect(find.text('Add to your calendar?'), findsOneWidget);
     // The dialog's button names what happens next.
     await tester.tap(find.widgetWithText(TextButton, 'Open calendar'));
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(OutlinedButton, 'Confirm'), findsNothing);
+    expect(find.widgetWithText(OutlinedButton, 'Add to calendar'), findsNothing);
     expect(api.running, isTrue, reason: 'protection restarts while the app is visible');
 
-    // Transcript: original by default, English on toggle.
-    await tester.scrollUntilVisible(
-      find.text('20 boxes ka total 12,000 rupaye padega, loading free.'),
-      200,
-      scrollable: scroll,
-    );
-    // The same line is quoted above the transcript too: bring the toggle itself into view.
-    await tester.ensureVisible(find.text('English'));
+    // Transcript: English by default (a Sample call shows its own English
+    // rewrite and is never sent), the words as said on Original.
+    await tester.scrollUntilVisible(find.textContaining('English rewrite'), 200, scrollable: scroll);
     await tester.pumpAndSettle();
+    expect(find.text('20 boxes ka total 12,000 rupaye padega, loading free.'), findsNothing);
+    await tester.ensureVisible(find.text('Original'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Original'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('English rewrite'), findsNothing);
+    expect(find.text('20 boxes ka total 12,000 rupaye padega, loading free.'), findsWidgets);
     await tester.tap(find.text('English'));
     await tester.pumpAndSettle();
     expect(find.textContaining('English rewrite'), findsOneWidget);
-    expect(find.text('20 boxes ka total 12,000 rupaye padega, loading free.'), findsNothing);
-    await tester.tap(find.text('Original'));
-    await tester.pumpAndSettle();
 
     // Swap speakers from the menu: the advance becomes owed to the User.
     await tester.tap(find.byTooltip('More'));

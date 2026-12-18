@@ -1,31 +1,28 @@
-/// Press feedback in the app's own material: a tap on a control throws a few
-/// square pixels out of the touch point and leaves a stepped ring, like one
-/// tick of the meter, with a light haptic. One painter over the whole app,
-/// drawn only while something is in flight (about 350 ms).
+/// Press feedback for commitment actions only: a tap on a button inside a
+/// [CommitBurst] (Save, Confirm, Ask, the screen's one filled action) throws
+/// a few square pixels out of the touch point and leaves a stepped ring,
+/// like one tick of the meter. Rows, chips, tabs and switches get the
+/// theme's pressed highlight instead, and no tap buzzes: haptics belong to
+/// live moments on a call. One painter over the whole app, drawn only while
+/// something is in flight (about 350 ms).
 ///
 /// It watches pointers through a translucent [Listener] and draws under an
 /// [IgnorePointer], so it never takes a tap from the control underneath.
-/// It fires on the tap (pointer up without a drag), so scrolling a list of
-/// rows throws nothing. Reduced motion and screen readers get the haptic
-/// only.
+/// It fires on the tap (pointer up without a drag). Under the motion gate
+/// ([PixelMotion.still]) nothing is drawn.
 library;
 
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind, kPrimaryButton, kTouchSlop;
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/tokens.dart';
 import 'pixel_motion.dart';
 
 class TapBurst extends StatefulWidget {
-  const TapBurst({super.key, required this.child, this.haptics = true});
+  const TapBurst({super.key, required this.child});
   final Widget child;
-
-  /// A selection click on each tap of a control.
-  final bool haptics;
 
   @override
   State<TapBurst> createState() => TapBurstState();
@@ -47,10 +44,10 @@ class _Ring {
 }
 
 class _Down {
-  _Down(this.position, this.at, this.control);
+  _Down(this.position, this.at, this.commit);
   final Offset position;
   final Duration at;
-  final bool control;
+  final bool commit;
 }
 
 /// Public for tests: [burstAt] and [inFlight].
@@ -117,16 +114,16 @@ class TapBurstState extends State<TapBurst> with SingleTickerProviderStateMixin,
 
   void _onDown(PointerDownEvent e) {
     if (e.kind == PointerDeviceKind.mouse && e.buttons != kPrimaryButton) return;
-    _downs[e.pointer] = _Down(e.localPosition, _stopwatch.elapsed, PixelMotion.isControlAt(e.position, e.viewId));
+    if (PixelMotion.still(context)) return;
+    _downs[e.pointer] = _Down(e.localPosition, _stopwatch.elapsed, PixelMotion.isCommitAt(e.position, e.viewId));
   }
 
   void _onUp(PointerUpEvent e) {
     final d = _downs.remove(e.pointer);
-    if (d == null || !d.control) return;
+    if (d == null || !d.commit) return;
     // A tap, not a drag or a long hold.
     if ((e.localPosition - d.position).distance > kTouchSlop) return;
     if (_stopwatch.elapsed - d.at > const Duration(milliseconds: 600)) return;
-    if (widget.haptics) unawaited(HapticFeedback.selectionClick().onError((_, _) {}));
     burstAt(d.position);
   }
 

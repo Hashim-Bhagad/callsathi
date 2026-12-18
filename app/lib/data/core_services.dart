@@ -8,7 +8,16 @@ import 'dart:async';
 import 'package:callsathi_core/ask.dart' show AskService;
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
 import 'package:callsathi_core/memory.dart'
-    show AfterCallPipeline, AudioFiles, MemoryStore, PersonLifecycle, PrivateGate, SttBackup, SttBatch;
+    show
+        AfterCallPipeline,
+        AudioFiles,
+        EnglishStatus,
+        MemoryStore,
+        PersonLifecycle,
+        PrivateGate,
+        SttBackup,
+        SttBatch,
+        TranscriptTranslator;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../platform/adapters/vault_stt.dart';
@@ -17,7 +26,7 @@ import '../platform/platform_api.dart' show RecordingPickHooks;
 import '../platform/providers.dart';
 import 'api_keys.dart';
 import 'cloud_clients.dart';
-import 'providers.dart' show memoryDatabaseProvider;
+import 'providers.dart' show memoryDatabaseProvider, usingSampleProvider;
 
 /// Builds the core PersonLifecycle. Files are the absolute paths Memory
 /// stores (app-private audio under `audioDir()`, Proof clips); a dialer
@@ -67,6 +76,39 @@ final askServiceProvider = FutureProvider<AskService>((ref) async {
   final log = ref.watch(logProvider);
   final index = await ref.watch(vectorIndexProvider.future);
   return AskService(db: db, index: index, embeddings: fireworks, llm: fireworks, connectivity: connectivity, log: log);
+});
+
+// ------------------------------------------------------------ English transcript
+
+/// Makes the English lines of a Call's transcript, the first time the User
+/// reads it in English (core `TranscriptTranslator`: Fireworks over the app
+/// engine's Memory, behind the Private gate). Without the key it answers
+/// offline; for the Sample it answers not eligible and sends nothing.
+final ensureEnglishProvider = Provider<Future<EnglishStatus> Function(int callId)>((ref) {
+  final fireworks = ref.watch(fireworksClientProvider);
+  final db = ref.watch(memoryDatabaseProvider);
+  final connectivity = tryReadPort(ref, connectivityProvider);
+  final log = ref.watch(logProvider);
+  Future<TranscriptTranslator>? translator;
+  return (callId) async {
+    if (fireworks == null) return EnglishStatus.offline;
+    if (ref.read(usingSampleProvider)) return EnglishStatus.notEligible;
+    final TranscriptTranslator t;
+    try {
+      t = await (translator ??= ref.read(privateGateProvider.future).then(
+        (gate) => TranscriptTranslator(
+          store: MemoryStore(db, gate: gate),
+          llm: fireworks,
+          connectivity: connectivity,
+          log: log,
+        ),
+      ));
+    } on Object {
+      translator = null;
+      return EnglishStatus.failed;
+    }
+    return t.ensureEnglish(callId);
+  };
 });
 
 // ------------------------------------------------------------ After-call pipeline

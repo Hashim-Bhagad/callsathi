@@ -158,7 +158,7 @@ void main() {
     expect(find.descendant(of: tile, matching: find.text('CHECK WHO OWES')), findsOneWidget);
     // The other firm Promises carry no such tag.
     expect(find.text('CHECK WHO OWES'), findsOneWidget);
-    await tester.tap(find.descendant(of: tile, matching: find.widgetWithText(OutlinedButton, 'Confirm')));
+    await tester.tap(find.descendant(of: tile, matching: find.widgetWithText(OutlinedButton, 'Keep')));
     await tester.pumpAndSettle();
     expect(db.select('SELECT needs_review, user_confirmed FROM promise WHERE id = ?', [promise]).single, {
       'needs_review': 0,

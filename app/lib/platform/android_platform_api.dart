@@ -294,6 +294,24 @@ class AndroidPlatformApi implements PlatformApi {
   @override
   Future<bool?> protectionWanted() => _prefs.getBool(GuardService.wantedPrefKey);
 
+  /// MainActivity answers `isPowerSaveMode` (app engine only).
+  static const _deviceChannel = MethodChannel('callsathi/device');
+
+  @override
+  Future<bool> isPowerSaveMode() => readPowerSaveMode();
+
+  /// [isPowerSaveMode] before the app is built (the launch intro decides
+  /// before the first frame).
+  static Future<bool> readPowerSaveMode() async {
+    try {
+      return await _deviceChannel.invokeMethod<bool>('isPowerSaveMode') ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Contacts and recordings
   // ---------------------------------------------------------------------------
@@ -405,6 +423,33 @@ class AndroidPlatformApi implements PlatformApi {
       final dir = await ModelFiles.npuDir();
       if (dir.existsSync()) await dir.delete(recursive: true);
     },
+  );
+
+  @override
+  Future<ModelCheckResult> runQuickModelCheck() => runVoiceModelCheck(
+    plan: NpuPlan.decide,
+    // No download: the check runs on what is on the phone (Lite on a new one).
+    fetch: ({required npu, required allowMobileData, onProgress}) async {},
+    createEngine: () => VoiceGuardChooser.device(recordLastWindow: false),
+    allowMobileData: false,
+    saveFacts: OnnxVoiceGuardEngine.saveLastCheck,
+  );
+
+  @override
+  Future<ModelFetchResult> downloadVoiceModel({
+    void Function(ModelDownloadProgress progress)? onProgress,
+    bool allowMobileData = false,
+  }) => fetchVoiceModel(
+    plan: NpuPlan.decide,
+    fetch: ({required npu, required allowMobileData, onProgress}) async {
+      if (npu) {
+        await ModelDownload.ensureNpu(onProgress: onProgress, allowMobileData: allowMobileData);
+      } else {
+        await ModelDownload.ensureXlsr(onProgress: onProgress, allowMobileData: allowMobileData);
+      }
+    },
+    allowMobileData: allowMobileData,
+    onProgress: onProgress,
   );
 
   @override

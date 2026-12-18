@@ -166,6 +166,7 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
                 child: Padding(
                   padding: const EdgeInsets.only(bottom: 96),
                   child: EmptyState(
+                  sonar: filter == CallFilter.all,
                   icon: Icons.call_outlined,
                   title: switch (filter) {
                     CallFilter.all => 'No calls yet',

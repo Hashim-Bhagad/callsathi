@@ -1,14 +1,14 @@
-/// A pixel field behind the main tabs, in the same pixel language as the
-/// voice meter. Cells light under the thumb, including while it drags a
-/// list, and cool along the brand ramp: pale gold where the thumb is, then
-/// amber, then a deep orange ember as they fade. A tap on empty space sends
-/// out a sonar ping: two stepped rings of cells that spread from the finger
-/// like a voice leaving a speaker.
+/// A pixel field behind an empty state ("No calls yet", no Promises, no
+/// Notes), in the same pixel language as the voice meter: the screen is
+/// waiting, so it listens. Cells light under the thumb and cool along the
+/// brand ramp: pale gold where the thumb is, then amber, then a deep orange
+/// ember as they fade. A tap on empty space sends out a sonar ping: two
+/// stepped rings of cells that spread from the finger like a voice leaving
+/// a speaker. Screens with content never carry it.
 ///
-/// It paints between the page colour and the tab's content (the tabs'
-/// Scaffolds are made see-through inside it; cards and app bars stay
-/// opaque), runs only while something is lit, and stays off for reduced
-/// motion and screen readers. Pointers are only watched, never taken.
+/// It paints under its child, runs only while something is lit, and stays
+/// off under the motion gate ([PixelMotion.still]). Pointers are only
+/// watched, never taken.
 library;
 
 import 'dart:math' as math;
@@ -202,9 +202,7 @@ class PixelFieldState extends State<PixelField> with SingleTickerProviderStateMi
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    // Reduced motion: no layer at all, and the tabs keep their own
-    // backgrounds, so the screen is exactly what it was without the field.
+    // Under the motion gate: no layer at all.
     final still = PixelMotion.still(context);
     return Listener(
       behavior: HitTestBehavior.translucent,
@@ -212,30 +210,27 @@ class PixelFieldState extends State<PixelField> with SingleTickerProviderStateMi
       onPointerMove: _onMove,
       onPointerUp: _onUp,
       onPointerCancel: _onCancel,
+      // Sized by the child: an empty state fills the space it is given, or
+      // wraps its text inside a list.
       child: Stack(
-        fit: StackFit.expand,
+        fit: StackFit.passthrough,
         children: [
           if (!still)
-            IgnorePointer(
-              child: ExcludeSemantics(
-                child: RepaintBoundary(
-                  child: LayoutBuilder(
-                    builder: (context, box) {
-                      _layout(box.biggest);
-                      return CustomPaint(size: box.biggest, painter: _FieldPainter(this));
-                    },
+            Positioned.fill(
+              child: IgnorePointer(
+                child: ExcludeSemantics(
+                  child: RepaintBoundary(
+                    child: LayoutBuilder(
+                      builder: (context, box) {
+                        _layout(box.biggest);
+                        return CustomPaint(size: box.biggest, painter: _FieldPainter(this));
+                      },
+                    ),
                   ),
                 ),
               ),
             ),
-          // The tabs' own backgrounds step aside so the field shows between
-          // the rows; the page colour is painted under it by the shell. The
-          // key keeps the tabs' state when reduced motion is switched.
-          Theme(
-            key: const ValueKey('pixelFieldContent'),
-            data: still ? theme : theme.copyWith(scaffoldBackgroundColor: Colors.transparent),
-            child: widget.child,
-          ),
+          widget.child,
         ],
       ),
     );

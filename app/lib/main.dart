@@ -7,8 +7,10 @@ import 'app.dart';
 import 'data/providers.dart';
 import 'features/start/keys_error_screen.dart';
 import 'overlay/overlay_entry.dart';
+import 'platform/android_platform_api.dart' show AndroidPlatformApi;
 import 'platform/bootstrap.dart';
-import 'ui/pixel/launch_intro.dart' show launchIntroProvider;
+import 'platform/deep_links.dart';
+import 'ui/pixel/launch_intro.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -18,8 +20,9 @@ Future<void> main() async {
 
 /// The app, or the key error screen when [platform] throws
 /// [KeysUnavailable]. `runApp` is always reached, so the User never sits on
-/// the launch screen with no message. [launchIntro] plays the pixel launch
-/// moment once (the real start only; tests leave it off).
+/// the launch screen with no message. [launchIntro] lets the pixel launch
+/// moment play (the real start only; tests leave it off): full length on the
+/// very first launch, short after that, never when a link opened the app.
 Future<Widget> buildRoot(
   SharedPreferences prefs, {
   required Future<List<Override>> Function() platform,
@@ -29,8 +32,18 @@ Future<Widget> buildRoot(
   final shared = sharedPrefsProvider.overrideWithValue(prefs);
   try {
     final overrides = await platform();
+    // After the platform start, which has read the notification or widget
+    // link the app was opened with.
+    final intro = launchIntro
+        ? await LaunchIntro.coldStartMode(
+            prefs,
+            linked:
+                DeepLinks.launchedByLink || WidgetsBinding.instance.platformDispatcher.defaultRouteName != '/',
+            powerSave: AndroidPlatformApi.readPowerSaveMode,
+          )
+        : LaunchIntroMode.none;
     return ProviderScope(
-      overrides: [shared, if (launchIntro) launchIntroProvider.overrideWithValue(true), ...overrides],
+      overrides: [shared, launchIntroProvider.overrideWithValue(intro), ...overrides],
       child: const CallSathiApp(),
     );
   } on KeysUnavailable {

@@ -7,7 +7,8 @@
 ///
 /// One CustomPainter, one Ticker. With [loop] it cycles while it is on
 /// screen (a loader, for at most a minute); otherwise it plays once, holds on the mark and calls
-/// [onDone]. Reduced motion draws the mark still. Below 48 dp it uses a 9 x 9
+/// [onDone]. Under the motion gate (reduced motion, battery saver, a call
+/// under way) it draws the mark still. Below 48 dp it uses a 9 x 9
 /// grid (the mark at its own size), above it a 21 x 21 grid.
 library;
 
@@ -22,9 +23,20 @@ import 'pixel_motion.dart';
 enum MorphPhase { wave, shield, mark }
 
 class PixelMorph extends StatefulWidget {
-  const PixelMorph({super.key, this.size = 120, this.loop = false, this.onPhase, this.onDone, this.semanticLabel});
+  const PixelMorph({
+    super.key,
+    this.size = 120,
+    this.loop = false,
+    this.still = false,
+    this.onPhase,
+    this.onDone,
+    this.semanticLabel,
+  });
 
   final double size;
+
+  /// Draws the finished mark and never moves (the short launch intro).
+  final bool still;
 
   /// Cycles wave, shield, mark for as long as it is shown.
   final bool loop;
@@ -215,7 +227,7 @@ class _PixelMorphState extends State<PixelMorph> with SingleTickerProviderStateM
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final still = PixelMotion.still(context);
+    final still = widget.still || PixelMotion.still(context);
     if (_started && still == _still) return;
     _started = true;
     _still = still;

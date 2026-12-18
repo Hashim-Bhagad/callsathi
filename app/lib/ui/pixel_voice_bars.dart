@@ -8,6 +8,12 @@
 /// CustomPainter. It repaints at 10 Hz through a [ValueNotifier] inside a
 /// [RepaintBoundary], so the parent never rebuilds, and draws one static frame
 /// when animations are disabled.
+///
+/// The 10 Hz step runs only while [TickerMode] is on: a meter on a hidden
+/// onboarding step (IndexedStack) or on a tab the User left stops at once.
+/// It is a timer rather than a Ticker on purpose: a Ticker asks for a frame
+/// at the display rate (120 Hz on the iQOO) for a meter that changes ten
+/// times a second, and the overlay runs this meter for the whole call.
 library;
 
 import 'dart:async';
@@ -65,7 +71,8 @@ class _PixelVoiceBarsState extends State<PixelVoiceBars> {
   final _tick = ValueNotifier<int>(0);
   Timer? _timer;
 
-  bool get _animate => widget.live && !(MediaQuery.maybeDisableAnimationsOf(context) ?? false);
+  bool get _animate =>
+      widget.live && !(MediaQuery.maybeDisableAnimationsOf(context) ?? false) && TickerMode.valuesOf(context).enabled;
 
   @override
   void didChangeDependencies() {
@@ -156,6 +163,15 @@ class PixelBarsPainter extends CustomPainter {
   /// Bars spread edge to edge across the paint width (PixelVoiceBars.fill).
   final bool spread;
 
+  // Made once per painter, not per frame.
+  late final _on = Paint()..color = color;
+  late final _hot = Paint()..color = color == Palette.amber500 ? Palette.amber600 : color;
+  static final _off = Paint()..color = Palette.grey700.withValues(alpha: 0.35);
+
+  /// The listening floor: the off colour, brighter. Never amber, so it reads
+  /// as "listening", not as "some AI voice".
+  static final _listen = Paint()..color = Palette.grey700.withValues(alpha: 0.9);
+
   /// Lit cells (0..rows) for bar [i] at frame [t]. Public for tests.
   static int litCells({
     required List<double> levels,
@@ -184,20 +200,22 @@ class PixelBarsPainter extends CustomPainter {
     return (v.clamp(0.0, 1.0) * rows).round().clamp(levels.isEmpty ? 1 : 0, rows);
   }
 
+  /// A low reading lit no cell, so a Looks real meter looked switched off.
+  /// The bottom cell then shows the listening floor. Public for tests.
+  static bool listeningFloor({required List<double> levels, required int lit}) => levels.isNotEmpty && lit == 0;
+
   @override
   void paint(Canvas canvas, Size size) {
     final t = tick.value;
-    final on = Paint()..color = color;
-    final hot = Paint()..color = color == Palette.amber500 ? Palette.amber600 : color;
-    final off = Paint()..color = Palette.grey700.withValues(alpha: 0.35);
     final r = Radius.circular(cell * 0.15);
     final step = spread && bars > 1 ? (size.width - cell) / (bars - 1) : cell + gap;
     for (var i = 0; i < bars; i++) {
       final lit = litCells(levels: levels, i: i, bars: bars, rows: rows, t: t, rigid: rigid);
+      final floor = listeningFloor(levels: levels, lit: lit);
       final x = i * step;
       for (var row = 0; row < rows; row++) {
         final y = size.height - (row + 1) * cell - row * gap;
-        final paint = row < lit ? (row == rows - 1 ? hot : on) : off;
+        final paint = row < lit ? (row == rows - 1 ? _hot : _on) : (floor && row == 0 ? _listen : _off);
         canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(x, y, cell, cell), r), paint);
       }
     }

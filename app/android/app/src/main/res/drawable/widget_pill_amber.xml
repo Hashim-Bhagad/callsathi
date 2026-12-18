@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- BRAND: the one filled amber action on the widget (call back). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@color/widget_amber" />
+    <corners android:radius="20dp" />
+</shape>

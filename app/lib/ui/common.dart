@@ -9,6 +9,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme/theme.dart';
 import '../theme/tokens.dart';
+import 'pixel/pixel_field.dart';
+import 'pixel/pixel_motion.dart' show CommitBurst;
+
+// Screens mark their own commitment buttons (Save, Confirm) with it.
+export 'pixel/pixel_motion.dart' show CommitBurst;
 
 /// The label style: Geist Mono 11, tracked, uppercase, grey-500.
 class Eyebrow extends StatelessWidget {
@@ -60,7 +65,8 @@ class _PressScaleState extends State<PressScale> {
   }
 }
 
-/// The one filled amber action of a screen, with the pressed scale.
+/// The one filled amber action of a screen, with the pressed scale and the
+/// pixel burst of a commitment action ([CommitBurst]).
 /// [busy] shows a small spinner and blocks taps while work runs.
 class PrimaryAction extends StatelessWidget {
   const PrimaryAction({super.key, required this.label, required this.onPressed, this.icon, this.expand = true, this.busy = false});
@@ -87,7 +93,7 @@ class PrimaryAction extends StatelessWidget {
     }
     return PressScale(
       enabled: tap != null,
-      child: expand ? SizedBox(width: double.infinity, child: button) : button,
+      child: CommitBurst(child: expand ? SizedBox(width: double.infinity, child: button) : button),
     );
   }
 }
@@ -232,17 +238,28 @@ class _GrainPainter extends CustomPainter {
 }
 
 /// Empty and error states: one line of what happened and what to do.
+/// [sonar] puts the pixel field behind a screen that is empty because
+/// nothing has happened yet (no calls, no Promises, no Notes), never behind
+/// an error.
 class EmptyState extends StatelessWidget {
-  const EmptyState({super.key, required this.title, this.body, this.icon = Icons.inbox_outlined, this.action});
+  const EmptyState({
+    super.key,
+    required this.title,
+    this.body,
+    this.icon = Icons.inbox_outlined,
+    this.action,
+    this.sonar = false,
+  });
   final String title;
   final String? body;
   final IconData icon;
   final Widget? action;
+  final bool sonar;
 
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    return Center(
+    final state = Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -257,6 +274,7 @@ class EmptyState extends StatelessWidget {
         ]),
       ),
     );
+    return sonar ? PixelField(child: state) : state;
   }
 }
 

@@ -414,7 +414,7 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
                   child: OutlinedButton.icon(
                     key: const Key('exportLog'),
                     onPressed: _exportLog,
-                    icon: const Icon(Icons.ios_share, size: 18),
+                    icon: const Icon(Icons.share_outlined, size: 18),
                     label: const Text('Export log'),
                   ),
                 ),
@@ -499,7 +499,7 @@ class _MistakesCard extends StatelessWidget {
           TextButton.icon(
             key: const Key('exportCalibration'),
             onPressed: onExport,
-            icon: const Icon(Icons.ios_share, size: 18),
+            icon: const Icon(Icons.share_outlined, size: 18),
             label: const Text('Export all trust checks (CSV)'),
           ),
         ],
