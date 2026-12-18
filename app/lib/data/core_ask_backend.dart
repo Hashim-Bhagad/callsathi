@@ -158,7 +158,9 @@ class CoreAskBackend implements AskBackend, ResumableAskBackend {
     void finished() {
       if (identical(_running[key], run)) _running.remove(key);
     }
-    final events = StreamController<AskEvent>();
+    // The controller stops listening when the User presses Stop (or the
+    // session ends): the run stops too, so no late answer is made.
+    final events = StreamController<AskEvent>(onCancel: run.cancel);
     final stepsDone = Completer<void>();
     // A step that arrives after the answer closed the stream is dropped:
     // the listener is stopped first, and every add checks.
