@@ -15,6 +15,7 @@ export 'src/ingest/profile.dart';
 export 'src/ingest/recording_match.dart';
 export 'src/ingest/stt.dart';
 export 'src/ingest/stt_backup.dart';
+export 'src/ingest/translate.dart';
 export 'src/llm/off_thread.dart' show OffThreadEmbeddings, FireworksFactory;
 export 'src/memory/ask_history.dart';
 export 'src/memory/daily_digest.dart';
@@ -28,4 +29,5 @@ export 'src/memory/people.dart' show briefForNumber, roleConfidenceThreshold, Ot
 export 'src/memory/private_gate.dart';
 export 'src/memory/repositories.dart';
 export 'src/memory/tasks.dart' show firmPromiseConfidence;
+export 'src/memory/turn_english.dart';
 export 'src/memory/values.dart';

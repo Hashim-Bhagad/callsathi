@@ -1,5 +1,6 @@
 /// Deep links into the app engine: notification taps (payload is a go_router
-/// location such as `/calls/42`) and home-widget taps (`/promises`).
+/// location such as `/calls/42`) and home-widget taps (`/promises`,
+/// `/promises?side=owe&promise=42`, `/calls/inquiries`, `/memory`).
 library;
 
 import 'dart:async';
@@ -59,8 +60,8 @@ class DeepLinks {
     }
     try {
       final widgetUri = await HomeWidget.initiallyLaunchedFromHomeWidget();
-      _initial ??= _fromWidget(widgetUri);
-      HomeWidget.widgetClicked.listen((uri) => _push(_fromWidget(uri)));
+      _initial ??= fromWidget(widgetUri);
+      HomeWidget.widgetClicked.listen((uri) => _push(fromWidget(uri)));
     } on Exception {
       // No widget plugin in tests.
     }
@@ -77,9 +78,13 @@ class DeepLinks {
     if (l != null) _controller.add(l);
   }
 
-  static String? _fromWidget(Uri? uri) {
+  /// `callsathi://app/promises?side=owe` -> `/promises?side=owe`. [route]
+  /// then keeps only the parts the app knows.
+  @visibleForTesting
+  static String? fromWidget(Uri? uri) {
     if (uri == null) return null;
-    return uri.path.isEmpty ? '/promises' : uri.path;
+    if (uri.path.isEmpty) return '/promises';
+    return uri.query.isEmpty ? uri.path : '${uri.path}?${uri.query}';
   }
 
   static String? _normalise(String? location) {
@@ -88,15 +93,23 @@ class DeepLinks {
   }
 
   /// The go_router location for a deep link, or null if the app does not
-  /// route it. Accepted: `/promises`, `/calls`, `/calls/<id>`,
-  /// `/calls/<id>?at=<ms>`, `/memory` and `/memory?person=<id>` (digits only). Other query strings and
-  /// fragments are dropped.
+  /// route it. Accepted: `/promises`, `/promises?side=owe|owed` (with
+  /// `&promise=<id>` to point at one row), `/calls`, `/calls/inquiries`,
+  /// `/calls/<id>`, `/calls/<id>?at=<ms>`, `/memory` and
+  /// `/memory?person=<id>` (digits only). Other query strings and fragments
+  /// are dropped.
   static String? route(String? raw) {
     final l = _normalise(raw?.trim());
     if (l == null) return null;
     final uri = Uri.tryParse(l);
     final path = uri?.path ?? '';
-    if (path == '/promises' || path == '/calls') return path;
+    if (path == '/calls' || path == '/calls/inquiries') return path;
+    if (path == '/promises') {
+      final side = uri?.queryParameters['side'];
+      if (side != 'owe' && side != 'owed') return path;
+      final promise = uri?.queryParameters['promise'] ?? '';
+      return RegExp(r'^\d{1,18}$').hasMatch(promise) ? '/promises?side=$side&promise=$promise' : '/promises?side=$side';
+    }
     if (path == '/memory') {
       final person = uri?.queryParameters['person'] ?? '';
       return RegExp(r'^\d{1,18}$').hasMatch(person) ? '/memory?person=$person' : '/memory';

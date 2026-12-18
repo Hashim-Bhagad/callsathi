@@ -1,14 +1,17 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../data/providers.dart';
 import '../../platform/platform_api.dart';
 import '../../platform/providers.dart' show vectorIndexProvider;
+import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart' show isNpuProvider;
 import '../../ui/model_check_card.dart';
+import 'voice_models.dart';
 
 /// Chooses the VectorIndex first, so `VectorIndexStatus.current` (what the
 /// platform reports as the vector index) is set before the facts are read.
@@ -49,6 +52,8 @@ class OnPhoneAiScreen extends ConsumerWidget {
         data: (f) => ListView(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
           children: [
+            _ActiveModel(f.modelId),
+            const SizedBox(height: 12),
             SectionCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -138,6 +143,43 @@ class OnPhoneAiScreen extends ConsumerWidget {
             ],
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// "VoiceGuard Lite is checking voices", with a way to the Voice models
+/// screen. The raw id stays in the facts below.
+class _ActiveModel extends StatelessWidget {
+  const _ActiveModel(this.modelId);
+  final String modelId;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final model = lookupVoiceModel(modelId)?.model;
+    return SectionCard(
+      key: const Key('activeVoiceModel'),
+      onTap: () => context.push(Routes.voiceModels),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Eyebrow('Voice check'),
+          const SizedBox(height: Space.sm),
+          Text('${voiceModelName(modelId)} is checking voices', style: t.titleMedium),
+          if (model != null) ...[
+            const SizedBox(height: Space.xs),
+            Text(model.description, style: t.bodySmall),
+          ],
+          const SizedBox(height: Space.md),
+          Row(
+            children: [
+              Flexible(child: Text('See all voice models', style: t.labelMedium?.copyWith(color: Palette.amber500))),
+              const SizedBox(width: Space.xs),
+              const Icon(Icons.chevron_right, size: 18, color: Palette.amber500),
+            ],
+          ),
+        ],
       ),
     );
   }

@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:callsathi/platform/adapters/model_switch.dart';
@@ -23,7 +24,7 @@ class _BrokenMemory implements SlowModelMemory {
 }
 
 class _Rig {
-  _Rig({Duration xlsrLatency = const Duration(seconds: 5), this.fallbackLoadError}) {
+  _Rig({Duration xlsrLatency = const Duration(seconds: 5), this.fallbackLoadError, String bigId = ModelFiles.xlsrId}) {
     engine = SlowModelSwitch(
       create: ({required skipXlsr}) {
         final e = skipXlsr
@@ -35,7 +36,7 @@ class _Rig {
                 defaultLogit: -1,
                 loadError: fallbackLoadError,
               )
-            : FakeVoiceGuardEngine(modelId: ModelFiles.xlsrId, clock: clock, latency: xlsrLatency);
+            : FakeVoiceGuardEngine(modelId: bigId, clock: clock, latency: xlsrLatency);
         created.add(e);
         return e;
       },
@@ -125,5 +126,26 @@ void main() {
     await e.load();
     expect(e.isLoaded, isTrue);
     expect(e.modelId, ModelFiles.xlsrId);
+  });
+
+  test('the pair keeps running at 8 s a window, and leaves over 15 s', () async {
+    final r = _Rig(xlsrLatency: const Duration(seconds: 8), bigId: ModelFiles.pairId);
+    await r.engine.load();
+    await r.engine.infer(r.window);
+    await r.engine.infer(r.window);
+    expect(r.engine.modelId, ModelFiles.pairId);
+    r.created.first.latency = const Duration(seconds: 16);
+    await r.engine.infer(r.window);
+    expect(r.engine.modelId, ModelFiles.aasistId);
+  });
+
+  test('a pair file with the wrong hash is not used', () async {
+    final dir = Directory.systemTemp.createTempSync('pair');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    expect(await ModelFiles.findPair(dirs: [dir]), isNull);
+    File('${dir.path}/${ModelFiles.pairId}.onnx').writeAsStringSync('not the model');
+    final warnings = <String>[];
+    expect(await ModelFiles.findPair(dirs: [dir], onWarning: warnings.add), isNull);
+    expect(warnings, hasLength(1));
   });
 }

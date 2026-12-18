@@ -423,6 +423,9 @@ class MemoryRepo {
 
   int newInquiryCount() => _core.inquiries.countNew();
 
+  /// The stored English line for each turn of a Call (schema v8), by turn idx.
+  Map<int, String> turnEnglish(int callId) => _core.turnsEn.forCall(callId);
+
   PersonDetail? personDetail(int id) {
     final p = person(id);
     if (p == null) return null;

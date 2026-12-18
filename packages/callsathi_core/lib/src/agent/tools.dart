@@ -85,11 +85,17 @@ class AskTools {
   final CallSearch search;
   final Clock clock;
 
+  /// get_last_calls returns at most this many calls, and this many Passages
+  /// of each.
+  static const maxLastCalls = 3;
+  static const maxLastCallPassages = 40;
+
   static const names = [
     'search_calls',
     'get_contact',
     'get_promises',
     'get_call',
+    'get_last_calls',
     'get_clip',
     'search_notes',
     'create_task',
@@ -122,6 +128,16 @@ class AskTools {
     _fn('get_call', 'Read one call: its summary and all Passages.', {
       'call_id': {'type': 'integer'},
     }, required: ['call_id']),
+    _fn(
+        'get_last_calls',
+        'The latest call(s) with one Person, found by name, role or id: date, summary and every line with who said it '
+            '(speaker "user" is the User, "other" is the Person). Use it for "what did X say", "last call", "last time". '
+            'No get_contact needed first.',
+        {
+          'person_id': {'type': 'integer'},
+          'name_or_role': {'type': 'string', 'description': 'e.g. "Mom", "Raju", "plumber"'},
+          'count': {'type': 'integer', 'minimum': 1, 'maximum': maxLastCalls, 'description': 'Calls, newest first, default 1'},
+        }),
     _fn('get_clip', 'Whether a Passage still has audio, and its time range. Audio never leaves the phone.', {
       'passage_id': {'type': 'integer'},
     }, required: ['passage_id']),
@@ -173,6 +189,9 @@ class AskTools {
           : (a['number'] != null ? 'Finding person by number' : 'Reading person'),
       'get_promises' => 'Checking Promises',
       'get_call' => 'Reading call',
+      'get_last_calls' => a['name_or_role'] != null
+          ? "Reading the last call: '${_short(a['name_or_role'])}'"
+          : 'Reading the last call',
       'get_clip' => 'Checking audio',
       'search_notes' => "Searching notes: '${_short(a['query'])}'",
       'create_task' => 'Drafting a Task',
@@ -210,6 +229,7 @@ class AskTools {
         'get_contact' => _getContact(args, ctx, start),
         'get_promises' => _getPromises(args, ctx, start),
         'get_call' => _getCall(args, ctx, start),
+        'get_last_calls' => _getLastCalls(args, ctx, start),
         'get_clip' => _getClip(args, ctx, start),
         'search_notes' => await _searchNotes(args, ctx, start),
         'create_task' => _createTask(args, ctx, start),
@@ -373,6 +393,104 @@ class AskTools {
       },
       label: '$start, ${ps.length} passages',
       count: ps.length,
+    );
+  }
+
+  /// One model round for "what did X say last time": the Person resolved
+  /// by name, role or id, and their newest calls with a transcript, each
+  /// Passage split into its turns with the speaker of each.
+  ToolOutcome _getLastCalls(Map<String, dynamic> a, TurnContext ctx, String start) {
+    final id = _int(a, 'person_id');
+    final name = _str(a, 'name_or_role');
+    if (id == null && name == null) throw ToolArgumentError('give person_id or name_or_role');
+    final count = (_int(a, 'count') ?? 1).clamp(1, maxLastCalls);
+    final people = search.findPeople(personId: id, nameOrRole: id == null ? name : null, limit: 3);
+    if (people.isEmpty) {
+      return ToolOutcome({'person': null, 'calls': const []}, label: '$start, nobody found', count: 0);
+    }
+    ctx.personIds.addAll(people.map((p) => p.personId));
+    // The best match that has a call to read.
+    bool hasCalls(PersonCard p) => db.db.select(
+        'SELECT 1 FROM call c WHERE c.person_id = ? AND EXISTS (SELECT 1 FROM passage p WHERE p.call_id = c.id) LIMIT 1',
+        [p.personId]).isNotEmpty;
+    final who = people.firstWhere(hasCalls, orElse: () => people.first);
+    // Calls with something to read (a missed call or one still being
+    // processed has no Passages yet), newest first.
+    final calls = db.db.select(
+      'SELECT c.id, c.started_at, c.direction, c.duration_s, c.summary_en, c.summary_is_draft FROM call c '
+      'WHERE c.person_id = ? AND EXISTS (SELECT 1 FROM passage p WHERE p.call_id = c.id) '
+      'ORDER BY c.started_at DESC, c.id DESC LIMIT ?',
+      [who.personId, count],
+    );
+    final out = <Map<String, Object?>>[];
+    final passageIds = <int>[];
+    for (final c in calls) {
+      final callId = c['id'] as int;
+      final ps = db.db.select(
+        'SELECT id, turn_from, turn_to, t_start_ms, text_original, rewrite_en FROM passage WHERE call_id = ? ORDER BY idx LIMIT ?',
+        [callId, maxLastCallPassages],
+      );
+      final turns = db.db.select(
+        'SELECT idx, speaker, text_original FROM turn WHERE call_id = ? ORDER BY idx',
+        [callId],
+      );
+      var unsure = false;
+      final passages = <Map<String, Object?>>[];
+      for (final p in ps) {
+        final pid = p['id'] as int;
+        passageIds.add(pid);
+        final from = p['turn_from'] as int, to = p['turn_to'] as int;
+        final lines = [
+          for (final t in turns)
+            if ((t['idx'] as int) >= from && (t['idx'] as int) <= to)
+              {'speaker': t['speaker'], 'text': t['text_original']},
+        ];
+        if (lines.any((l) => l['speaker'] == 'unknown')) unsure = true;
+        passages.add({
+          'passage_id': pid,
+          'offset': offsetLabel(p['t_start_ms'] as int),
+          // Without turns (an older call), the Passage text as it is.
+          if (lines.isEmpty) 'text_original': p['text_original'] else 'lines': lines,
+          // The English of the whole Passage, to answer in English.
+          if (p['rewrite_en'] != null) 'rewrite_en': p['rewrite_en'],
+        });
+      }
+      Object? summary;
+      try {
+        summary = c['summary_en'] == null ? null : jsonDecode(c['summary_en'] as String);
+      } catch (_) {
+        summary = c['summary_en'];
+      }
+      out.add({
+        'call_id': callId,
+        'date': isoDate(c['started_at'] as int),
+        'direction': c['direction'],
+        'duration_s': c['duration_s'],
+        'summary_en': ?summary,
+        if (summary != null && c['summary_is_draft'] == 1) 'summary_is_draft': true,
+        // Who said which line is not known: never say who said it.
+        if (unsure) 'speakers_unsure': true,
+        'passages': passages,
+      });
+    }
+    ctx.passageIds.addAll(passageIds);
+    // The newest call's moments are the source cards if the model is slow.
+    ctx.addHits(search.loadPassages(passageIds)
+      ..sort((x, y) => passageIds.indexOf(x.passageId).compareTo(passageIds.indexOf(y.passageId))));
+    final n = out.length;
+    return ToolOutcome(
+      {
+        'person': {'id': who.personId, 'name': who.name, if (who.role != null) 'role': who.role},
+        if (people.length > 1)
+          'other_matches': [
+            for (final p in people)
+              if (p.personId != who.personId)
+              {'person_id': p.personId, 'name': p.name, if (p.role != null) 'role': p.role, if (p.lastCallAt != null) 'last_call': isoDate(p.lastCallAt!)},
+          ],
+        'calls': out,
+      },
+      label: '$start, ${n == 0 ? 'no calls' : n == 1 ? '1 call' : '$n calls'}',
+      count: n,
     );
   }
 

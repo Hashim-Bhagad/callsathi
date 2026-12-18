@@ -32,6 +32,7 @@ const List<Migration> migrations = [
   _v5,
   _v6,
   _v7,
+  _v8,
 ];
 
 int get latestSchemaVersion => migrations.length;
@@ -387,4 +388,23 @@ CREATE TABLE inquiry(
   updated_at   INTEGER NOT NULL
 )''',
   'CREATE INDEX inquiry_state ON inquiry(state)',
+];
+
+/// v8: English transcript lines. One row per transcript turn, made on demand
+/// the first time the User reads a Call's transcript in English, so it is
+/// never paid for twice. A line that failed the number check stores its
+/// original words. Keyed to the turn itself (call_id, idx): erasing a Call
+/// (or its Person, or marking them Private) removes it, and so does a fresh
+/// transcription that rewrites the turns.
+const Migration _v8 = [
+  '''
+CREATE TABLE turn_en(
+  call_id      INTEGER NOT NULL REFERENCES call(id) ON DELETE CASCADE,
+  idx          INTEGER NOT NULL,
+  text_en      TEXT NOT NULL,
+  proc_version TEXT NOT NULL,
+  created_at   INTEGER NOT NULL,
+  PRIMARY KEY(call_id, idx),
+  FOREIGN KEY(call_id, idx) REFERENCES turn(call_id, idx) ON DELETE CASCADE
+)''',
 ];

@@ -5,6 +5,8 @@ import 'dart:typed_data';
 
 import 'package:callsathi_core/ask.dart';
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart';
+import 'package:callsathi_core/src/agent/prompt.dart' show askSystemPrompt;
 import 'package:callsathi_core/testing.dart';
 import 'package:test/test.dart';
 
@@ -381,11 +383,13 @@ void main() {
       expect(h.llm.requests.last.tools, isNull);
     });
 
-    test('defaults: 4 rounds, source cards at 6 s, stop at 8 s', () {
+    test('defaults: 4 rounds, source cards at 6 s, stop at 15 s', () {
+      // Each model round trip goes phone, Worker, credit gateway, Fireworks:
+      // 8 s cut off answers that needed three rounds.
       const b = AgentBudget();
       expect(b.maxToolRounds, 4);
       expect(b.fallbackAfter, const Duration(seconds: 6));
-      expect(b.hardLimit, const Duration(seconds: 8));
+      expect(b.hardLimit, const Duration(seconds: 15));
     });
 
     test('at 6 s with no answer: source cards and Retry; a later answer replaces them', () async {
@@ -394,7 +398,8 @@ void main() {
         ..enqueueToolCalls([
           {'name': 'search_calls', 'args': {'query': 'tile quote'}}
         ])
-        ..enqueueDelayedText(const Duration(milliseconds: 7000), 'Ramesh quoted 12,000 [[p:${h.demo.pTileQuote}]].');
+        // Past the old 8 s limit: the answer still arrives and replaces the cards.
+        ..enqueueDelayedText(const Duration(milliseconds: 10000), 'Ramesh quoted 12,000 [[p:${h.demo.pTileQuote}]].');
       final sw = Stopwatch()..start();
       final run = h.service.ask('What did the tile guy quote?');
       final answers = <(int, AskAnswer)>[];
@@ -409,28 +414,29 @@ void main() {
       expect(fallback.text, AskAnswer.slowText);
       expect(fallback.sources.first.passageId, h.demo.pTileQuote);
       final (t2, last) = answers[1];
-      expect(t2, inInclusiveRange(6900, 7900));
+      expect(t2, inInclusiveRange(9900, 10900));
       expect(last.outcome, AskOutcome.answered);
       expect(await run.answer, same(last));
       expect(last.steps.where((s) => s.kind == AgentStepKind.fallback), hasLength(1));
-    }, timeout: const Timeout(Duration(seconds: 20)));
+    }, timeout: const Timeout(Duration(seconds: 30)));
 
-    test('at 8 s the agent stops and returns source cards with Retry', () async {
+    test('at 15 s the agent stops and returns source cards with Retry', () async {
       h = Harness();
-      h.llm.enqueueDelayedText(const Duration(seconds: 12), 'too late [[p:${h.demo.pTileQuote}]]');
+      h.llm.enqueueDelayedText(const Duration(seconds: 20), 'too late [[p:${h.demo.pTileQuote}]]');
       final sw = Stopwatch()..start();
       final run = h.service.ask('tile quote');
       final all = run.answers.toList();
       final a = await run.answer;
       final ms = sw.elapsedMilliseconds;
-      expect(ms, inInclusiveRange(7900, 8900));
+      expect(ms, inInclusiveRange(14900, 15900));
       expect(a.outcome, AskOutcome.fallback);
       expect(a.text, AskAnswer.timedOutText);
+      expect(a.steps.map((s) => s.label), contains('Stopped at 15 s: showing top sources'));
       expect(a.canRetry, isTrue);
       expect(a.sources.map((s) => s.passageId), contains(h.demo.pTileQuote));
       expect((await all).map((x) => x.outcome), [AskOutcome.fallback, AskOutcome.fallback]);
       expect(h.llm.requests.single.messages, hasLength(2));
-    }, timeout: const Timeout(Duration(seconds: 20)));
+    }, timeout: const Timeout(Duration(seconds: 30)));
 
     test('one deadline covers the tools too: a slow search cannot run past it', () async {
       h = Harness(
@@ -505,6 +511,27 @@ void main() {
       expect(a.unverifiedNumbers, ['₹15,000', '3 lakh']);
       expect(a.text, contains('₹15,000 (unverified) for 20 boxes'));
       expect(a.parts.whereType<UnverifiedNumberPart>().map((p) => p.text), ['₹15,000', '3 lakh']);
+    });
+
+    test('English rewrites back numbers: a figure said in Hindi words is verified, an invented one is not', () async {
+      // The call says "bees box ka barah hazaar": the digits are only in the
+      // English rewrite once its entities are gone.
+      h.mdb.db.execute('DELETE FROM entity WHERE passage_id = ?', [h.demo.pTileQuote]);
+      searchThen('Ramesh quoted 12,000 rupees for 20 boxes, then ₹15,000 [[p:${h.demo.pTileQuote}]].');
+      final a = await h.service.ask('tile quote?').answer;
+      expect(a.outcome, AskOutcome.answered);
+      expect(a.unverifiedNumbers, ['₹15,000']);
+      expect(a.text, contains('12,000 rupees for 20 boxes'));
+      expect(a.text, isNot(contains('12,000 (unverified)')));
+    });
+
+    test('a number said in the call still counts when the English rewrite leaves it out', () async {
+      h.mdb.db.execute('DELETE FROM entity WHERE passage_id = ?', [h.demo.pTileQuote]);
+      h.mdb.db.execute("UPDATE passage SET text_original = 'Ramesh: 20 box ka 12000.', rewrite_en = 'Ramesh gave a price for the boxes.' WHERE id = ?",
+          [h.demo.pTileQuote]);
+      searchThen('Ramesh quoted 12000 for 20 boxes, not 25 [[p:${h.demo.pTileQuote}]].');
+      final a = await h.service.ask('tile quote?').answer;
+      expect(a.unverifiedNumbers, ['25']);
     });
 
     test('a date part only backs a number written as a date', () async {
@@ -943,6 +970,182 @@ void main() {
       expect(a.outcome, AskOutcome.answered);
       expect(a.offline, isTrue);
       expect(h.lastToolResult(), isA<Map>());
+    });
+  });
+
+  group('last call path', () {
+    setUp(() => h = Harness());
+
+    /// Turns for [callId] (the seed's Passage idx n spans turns 2n and 2n+1).
+    void addTurns(int callId, List<(String, String)> turns, {List<String?>? voices}) {
+      for (final (i, (speaker, text)) in turns.indexed) {
+        h.mdb.db.execute(
+          'INSERT INTO turn(call_id, idx, speaker, speaker_id, t_start_ms, t_end_ms, text_original) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [callId, i, speaker, voices?[i], i * 10000, i * 10000 + 9000, text],
+        );
+      }
+    }
+
+    Map<String, dynamic> toolOut(int request) =>
+        jsonDecode(h.toolMessages(request).single['content'] as String) as Map<String, dynamic>;
+
+    test('"What did Ramesh say last time?" is answered in two model turns', () async {
+      final d = h.demo;
+      addTurns(d.rameshCall1, [
+        ('user', 'Kitna hua?'),
+        ('other', 'Bees box ka barah hazaar.'),
+        ('other', 'Parson tak delivery kar dunga.'),
+        ('user', 'Theek hai, advance bhej deta hoon.'),
+      ]);
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'get_last_calls', 'args': {'name_or_role': 'Ramesh'}}
+        ])
+        ..enqueueText('Last time Ramesh quoted ₹12,000 for 20 boxes [[p:${d.pTileQuote}]].');
+      final a = await h.service.ask('What did Ramesh say last time?').answer;
+      expect(h.llm.requests, hasLength(2), reason: 'one tool round, then the answer');
+      expect(a.outcome, AskOutcome.answered);
+      expect(a.citations.single.id, d.pTileQuote);
+      expect(a.steps.where((s) => s.kind == AgentStepKind.toolCall).single.label, "Reading the last call: 'Ramesh'");
+      expect(a.steps.map((s) => s.label), contains("Reading the last call: 'Ramesh', 1 call"));
+
+      final out = toolOut(1);
+      expect(out['person'], {'id': d.ramesh, 'name': 'Ramesh', 'role': 'tile supplier'});
+      final call = (out['calls'] as List).single as Map;
+      expect(call['call_id'], d.rameshCall1, reason: 'the newest call');
+      final passages = call['passages'] as List;
+      expect(passages.map((p) => (p as Map)['passage_id']), [d.pTileQuote, d.pTileDelivery]);
+      expect((passages.first as Map)['lines'], [
+        {'speaker': 'user', 'text': 'Kitna hua?'},
+        {'speaker': 'other', 'text': 'Bees box ka barah hazaar.'},
+      ]);
+      expect(call.containsKey('speakers_unsure'), isFalse);
+    });
+
+    test('the answer is in English: rewrite_en gives the meaning, quote marks only for exact words', () {
+      final p = askSystemPrompt(nowMs: AskSeed.at(12, 10));
+      expect(p, contains('Answer in English'));
+      expect(p, contains('Never put rewrite_en in quote marks'));
+      expect(p, isNot(contains('Never quote rewrite_en.')));
+    });
+
+    test('get_last_calls gives each Passage its English, and the run shows what it found before the answer', () async {
+      final d = h.demo;
+      addTurns(d.rameshCall1, [('user', 'Kitna hua?'), ('other', 'Bees box ka barah hazaar.')]);
+      final answer = Completer<void>();
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'get_last_calls', 'args': {'name_or_role': 'Ramesh'}}
+        ])
+        ..enqueueDelayedText(const Duration(milliseconds: 300), 'Ramesh quoted ₹12,000 [[p:${d.pTileQuote}]].');
+      final run = h.service.ask('What did Ramesh say last time?');
+      expect(run.found, isEmpty, reason: 'no tool has returned yet');
+      final sub = run.steps.listen((s) {
+        if (s.kind == AgentStepKind.toolResult && !answer.isCompleted) answer.complete();
+      });
+      await answer.future;
+      expect(run.found.map((x) => x.passageId), [d.pTileQuote, d.pTileDelivery]);
+      final a = await run.answer;
+      await sub.cancel();
+      expect(a.outcome, AskOutcome.answered);
+      final passage = (((toolOut(1)['calls'] as List).single as Map)['passages'] as List).first as Map;
+      expect(passage['rewrite_en'], 'Ramesh quoted 12,000 rupees for 20 boxes of tiles.');
+    });
+
+    test('the prompt sends "last time" questions to get_last_calls, with no get_contact first', () {
+      final p = askSystemPrompt(nowMs: AskSeed.at(12, 10));
+      expect(p, contains('get_last_calls(name_or_role='));
+      expect(p, contains('do not call get_contact first'));
+      expect(p, contains('several lookups'));
+      expect(AskTools.names, contains('get_last_calls'));
+    });
+
+    test('count gives the newest calls first; a call with nothing to read is skipped', () async {
+      final d = h.demo;
+      // A missed call after the last real one has no Passages.
+      h.demo.seed.call(personId: d.ramesh, startedAt: AskSeed.at(12, 9), direction: 'missed');
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'get_last_calls', 'args': {'person_id': d.ramesh, 'count': 5}}
+        ])
+        ..enqueueText('New designs [[p:${d.pTileOld}]].');
+      await h.service.ask('What did Ramesh say in his last calls?').answer;
+      final calls = toolOut(1)['calls'] as List;
+      expect(calls.map((c) => (c as Map)['call_id']), [d.rameshCall1, d.rameshCall2]);
+      // No turns on these seeded calls: the Passage text as it is.
+      final old = ((calls.last as Map)['passages'] as List).single as Map;
+      expect(old['text_original'], 'Ramesh: Naye design aaye hain, dekhne aao.');
+      expect(old.containsKey('lines'), isFalse);
+    });
+
+    test('unsure speakers are flagged so the answer never says who said a line', () async {
+      final d = h.demo;
+      addTurns(d.rameshCall1, [('unknown', 'Kitna hua?'), ('unknown', 'Bees box ka barah hazaar.')], voices: ['A', 'B']);
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'get_last_calls', 'args': {'person_id': d.ramesh}}
+        ])
+        ..enqueueText('12,000 for 20 boxes [[p:${d.pTileQuote}]].');
+      await h.service.ask('What did Ramesh say last time?').answer;
+      expect(((toolOut(1)['calls'] as List).single as Map)['speakers_unsure'], isTrue);
+    });
+
+    test('citations are still checked: an id the tool did not return is dropped', () async {
+      final d = h.demo;
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'get_last_calls', 'args': {'name_or_role': 'Ramesh'}}
+        ])
+        ..enqueueText('Ramesh quoted ₹12,000 for 20 boxes [[p:${d.pTileQuote}]]. Sunil wants 800 [[p:${d.pPlumberPay}]].');
+      final a = await h.service.ask('What did Ramesh say last time?').answer;
+      expect(a.citations.map((c) => c.id), [d.pTileQuote]);
+      expect(a.unverifiedNumbers, contains('800'), reason: 'nothing this turn returned supports it');
+    });
+
+    test('nobody by that name: no calls, and no answer without a citation', () async {
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'get_last_calls', 'args': {'name_or_role': 'Zebediah'}}
+        ])
+        ..enqueueText('You have no calls with Zebediah.');
+      final a = await h.service.ask('What did Zebediah say last time?').answer;
+      expect(toolOut(1), {'person': null, 'calls': []});
+      expect(a.outcome, AskOutcome.notFound);
+    });
+
+    test('a Private person is never found', () async {
+      final d = h.demo;
+      await PersonLifecycle(
+        store: MemoryStore(h.mdb, gate: PrivateGate.withKey(h.mdb, Uint8List(32))),
+        files: FakeAudioFiles(),
+        vectors: h.index,
+      ).markPrivate(d.ramesh);
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'get_last_calls', 'args': {'name_or_role': 'Ramesh'}},
+          {'name': 'get_last_calls', 'args': {'person_id': d.ramesh}},
+        ])
+        ..enqueueText('Nothing.');
+      await h.service.ask('What did Ramesh say last time?').answer;
+      for (final m in h.toolMessages(1)) {
+        final out = jsonDecode(m['content'] as String) as Map;
+        expect((out['person'] as Map?)?['id'], isNot(d.ramesh));
+        expect(jsonEncode(out), isNot(contains('barah hazaar')));
+      }
+    });
+
+    test('too slow after the tool: the source cards are that call\'s moments', () async {
+      h = Harness(
+          budget: const AgentBudget(fallbackAfter: Duration(milliseconds: 100), hardLimit: Duration(milliseconds: 300)));
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'get_last_calls', 'args': {'person_id': h.demo.ramesh}}
+        ])
+        ..enqueueDelayedText(const Duration(seconds: 2), 'late');
+      final a = await h.service.ask('What did Ramesh say last time?').answer;
+      expect(a.outcome, AskOutcome.fallback);
+      expect(a.canRetry, isTrue);
+      expect(a.sources.map((s) => s.passageId), [h.demo.pTileQuote, h.demo.pTileDelivery]);
     });
   });
 
