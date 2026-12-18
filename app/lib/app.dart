@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'data/providers.dart';
+import 'features/calendar/calendar_flow.dart' show calendarSyncProvider;
 import 'platform/deep_links.dart';
 import 'platform/platform_api.dart';
 import 'platform/providers.dart' show logProvider;
@@ -49,7 +50,34 @@ class _CallSathiAppState extends ConsumerState<CallSathiApp> {
       if (link != null) _open(link);
     });
     // Research jobs a killed app left due or mid-run (best effort).
-    WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_resumeResearch()));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_resumeResearch());
+      unawaited(_tidyCalendar());
+    });
+    // After any erase or Private change: their meeting, call-back and
+    // Promise events come off the calendar, and the links that name them go.
+    ref.listenManual(memoryRevisionProvider, (_, _) => unawaited(_tidyCalendar()));
+  }
+
+  bool _tidying = false, _tidyAgain = false;
+
+  Future<void> _tidyCalendar() async {
+    if (_tidying) {
+      _tidyAgain = true;
+      return;
+    }
+    _tidying = true;
+    try {
+      do {
+        _tidyAgain = false;
+        if (!mounted) return;
+        await ref.read(calendarSyncProvider).removeOrphans();
+      } while (_tidyAgain);
+    } on Object catch (e) {
+      if (mounted) ref.read(logProvider).log('Calendar', LogLevel.warn, 'tidy failed: ${e.runtimeType}');
+    } finally {
+      _tidying = false;
+    }
   }
 
   Future<void> _resumeResearch() async {

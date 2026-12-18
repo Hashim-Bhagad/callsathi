@@ -408,4 +408,40 @@ void main() {
       expect(log.lines.where((l) => l.contains('lookup unavailable')), isNotEmpty);
     });
   });
+
+  test('a throw inside in-call assist never ends the Trust check', () async {
+    late final _ThrowingSlotScheduler scheduler;
+    final h = Script(scheduler: (clock) => scheduler = _ThrowingSlotScheduler(clock));
+    final log = MemoryLog();
+    h.brainLog = log;
+    await h.init();
+    addTearDown(h.close);
+    final research = <ResearchSuggestion>[];
+    h.brain.researchSuggestions.listen(research.add);
+    await h.active();
+    scheduler.armed = true;
+    h.sockets.last.emitFinal('Main Pune ka TMT rate check karke batata hoon', startS: 3);
+    await flush();
+    await h.advance(CallBrain.assistDebounceMs);
+    await flush();
+    expect(h.brain.phase, BrainPhase.active, reason: 'the call is still checked');
+    expect(research, hasLength(1), reason: 'the suggestion was made before the slot failed');
+    final warned = log.lines.where((l) => l.contains('in-call assist unavailable')).toList();
+    expect(warned.single, contains('StateError'));
+    for (final secret in ['TMT', 'Pune', 'rate']) {
+      expect(warned.single.contains(secret), isFalse);
+    }
+  });
+}
+
+/// Throws when the slot's hide timer is set, once armed.
+class _ThrowingSlotScheduler extends FakeScheduler {
+  _ThrowingSlotScheduler(super.clock);
+  bool armed = false;
+
+  @override
+  void Function() schedule(Duration delay, void Function() callback) {
+    if (armed && delay.inMilliseconds == CallBrain.assistShowMs) throw StateError('slot timer');
+    return super.schedule(delay, callback);
+  }
 }

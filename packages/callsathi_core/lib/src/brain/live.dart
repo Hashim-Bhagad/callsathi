@@ -243,7 +243,7 @@ extension _Live on CallBrain {
         if(_settings.pitchMode && matcher!=null && matcher.hasPitch) {
           _matchPitch(a,matcher,epoch,e.text);
         }
-        _assistFinal(a,epoch,e.text);
+        _guardAssist(()=>_assistFinal(a,epoch,e.text));
       }),onError:(Object _)=>status(false)));
       unawaited(socket.start(languageCode:_settings.languageCode,keyterms:_settings.keyterms)
           .catchError((Object _)=>status(false)));
@@ -348,8 +348,18 @@ extension _Live on CallBrain {
       if(a!=_current || live.streamEpoch!=epoch || sequence!=live.assistSequence || !live.connected) return;
       live.assistTimer=null;
       if(!_active(a)) return;
-      _runAssist(a,sequence);
+      _guardAssist(()=>_runAssist(a,sequence));
     }));
+  }
+
+  /// In-call assist is extra: a throw in it (research detection, the slot)
+  /// never ends the Trust check. The type only, never words or amounts.
+  void _guardAssist(void Function() run) {
+    try {
+      run();
+    } catch (e) {
+      log.log('Guard',LogLevel.warn,'in-call assist unavailable: ${e.runtimeType}');
+    }
   }
 
   void _runAssist(Attempt a,int sequence) {

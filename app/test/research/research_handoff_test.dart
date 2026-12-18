@@ -152,6 +152,19 @@ void main() {
       await guardSays(tester, api, ResearchSuggestion.openMessageType, said(id: 'b1', location: null));
       expect(find.byType(ResearchFormScreen), findsOneWidget);
       expect(find.byType(ResearchConfirmSheet), findsNothing);
+      // Filled in from the call; only the city is left to type.
+      String field(String name) => tester.widget<TextField>(find.byKey(Key('research-$name'))).controller!.text;
+      expect([field('item'), field('size'), field('grade'), field('city')], ['TMT bar', '10 mm', 'Fe500', '']);
+      await tester.enterText(find.byKey(const Key('research-city')), 'Pune');
+      await tester.tap(find.text('Review search'));
+      await frames(tester);
+      expect(
+        find.descendant(of: find.byType(ResearchConfirmSheet), matching: find.text(tmtText)),
+        findsOneWidget,
+        reason: 'the sheet shows the filled-in public query',
+      );
+      await tester.tap(find.text('Not now'));
+      await frames(tester);
 
       final c = ProviderScope.containerOf(tester.element(find.byType(MaterialApp).first));
       c.read(routerProvider).go(Routes.calls);

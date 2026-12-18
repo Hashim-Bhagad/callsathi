@@ -224,6 +224,41 @@ void main() {
       expect((await sync.addCallback(personId: sharma, atMs: istMs(2026, 12, 17, 11))).status, CalendarAddStatus.failed);
     });
 
+    test('a Person erased or made Private: their meeting and call-back events and links go too', () async {
+      final p = await sync.addPromise(owe);
+      final cb = await sync.addCallback(personId: sharma, atMs: istMs(2026, 12, 17, 11), about: 'about tile rates');
+      final m = await sync.addMeeting(callId: call, time: parseMeetingTime('kal 4 baje milte hain', nowMs: now)!);
+      // An unrelated Person's call-back stays.
+      final other = mem.person(name: 'Patel');
+      final keep = await sync.addCallback(personId: other, atMs: istMs(2026, 12, 17, 12));
+      mem.m.db.execute('DELETE FROM person WHERE id = ?', [sharma]);
+
+      // No permission yet: nothing can be deleted, but the name is gone from Memory.
+      cal.state = CalendarAccess.denied;
+      expect(await sync.removeOrphans(), 0);
+      final stored = [for (final r in mem.m.db.select("SELECT value FROM meta WHERE key LIKE 'calendar_link:%'")) r['value'] as String];
+      expect(stored, hasLength(4), reason: 'event ids are kept to try again');
+      expect(stored.where((v) => v.contains('Sharma')), isEmpty);
+
+      cal.state = CalendarAccess.granted;
+      expect(await sync.removeOrphans(), 3);
+      expect(cal.events.keys, [keep.eventId]);
+      expect([for (final l in sync.links()) l.source], ['callback:$other:${istMs(2026, 12, 17, 12)}']);
+      expect([p.eventId, cb.eventId, m.eventId].where(cal.events.containsKey), isEmpty);
+    });
+
+    test('"Remove from calendar" without permission keeps the link and says no', () async {
+      final r = await sync.addPromise(owe);
+      mem.m.db.execute("UPDATE promise SET status = 'done' WHERE id = ?", [owe]);
+      cal.state = CalendarAccess.denied;
+      expect(await sync.remove('promise:$owe'), isFalse);
+      expect(sync.linkFor('promise:$owe'), isNotNull);
+      expect(cal.events.containsKey(r.eventId), isTrue);
+      cal.state = CalendarAccess.granted;
+      expect(await sync.remove('promise:$owe'), isTrue);
+      expect(cal.events.containsKey(r.eventId), isFalse);
+    });
+
     test('callbacks and meetings: once each', () async {
       final cb = await sync.addCallback(personId: sharma, atMs: istMs(2026, 12, 17, 11), about: 'about tile rates');
       expect(cal.events[cb.eventId]!.spec.title, 'Call back Sharma ji about tile rates');

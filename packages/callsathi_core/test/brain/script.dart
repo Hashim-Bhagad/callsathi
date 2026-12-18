@@ -22,11 +22,13 @@ Future<void> flush() async {
 }
 
 class Script {
-  Script({EmbeddingApi? embeddings}): embeddings=embeddings??FakeEmbeddingApi(dimensions:64);
+  Script({EmbeddingApi? embeddings,FakeScheduler Function(FakeClock)? scheduler}):
+      embeddings=embeddings??FakeEmbeddingApi(dimensions:64),_scheduler=scheduler??FakeScheduler.new;
   final EmbeddingApi embeddings;
+  final FakeScheduler Function(FakeClock) _scheduler;
   final db=MemoryDatabase.inMemory();
   final wall=FakeClock();
-  late final scheduler=FakeScheduler(wall);
+  late final FakeScheduler scheduler=_scheduler(wall);
   final contacts=FakeContactsSource();
   final callLog=FakeCallLogSource();
   final mic=FakeCaptureControl();
