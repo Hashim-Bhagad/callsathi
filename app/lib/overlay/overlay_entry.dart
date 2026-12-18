@@ -54,6 +54,7 @@ Widget defaultOverlayBuilder(BuildContext context, OverlayFrame frame, OverlayCo
         padding: const EdgeInsets.only(bottom: OverlaySurface.shadowRoom),
         child: OverlayCard(
           view: view,
+          stampVerdict: frame.stampVerdict,
           onCollapse: () => controller.setExpanded(false),
           onLiveCheck: () => controller.sendAction(OverlayActions.startLiveCheck, const {}, frame),
           onManualLiveness: (passed) => controller.sendAction(OverlayActions.livenessResult, {'passed': passed}, frame),

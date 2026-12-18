@@ -400,13 +400,40 @@ class TrustBannerView extends StatelessWidget {
         child: InfoBanner(icon: icon, text: banner.text, iconColor: Palette.grey500, busy: true),
       ),
       TrustBannerKind.offline => InfoBanner(icon: icon, text: banner.text, iconColor: Palette.grey500),
-      TrustBannerKind.callBack => InfoBanner(
-        icon: icon,
+      TrustBannerKind.callBack => CallBackStep(
         text: banner.text,
         color: isRisky(level) ? TrustColors.of(context).forLevel(level) : Palette.paper,
-        emphasis: true,
       ),
     };
+  }
+}
+
+/// The safe next step ("Hang up and call back on the official number"). It
+/// is advice, not something to tap, so it is drawn as words with a leading
+/// icon and no box: a boxed line read as a button that did nothing.
+class CallBackStep extends StatelessWidget {
+  const CallBackStep({super.key, required this.text, this.color = Palette.paper});
+  final String text;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Theme.of(context).textTheme.bodyMedium?.copyWith(color: color, fontWeight: FontWeight.w600);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: Space.xs),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            // Centres the icon on the first line of text.
+            padding: const EdgeInsets.only(top: 1),
+            child: ExcludeSemantics(child: Icon(bannerIcon(TrustBannerKind.callBack), size: 18, color: color)),
+          ),
+          const SizedBox(width: 10),
+          Expanded(child: Text(text, style: style)),
+        ],
+      ),
+    );
   }
 }
 
