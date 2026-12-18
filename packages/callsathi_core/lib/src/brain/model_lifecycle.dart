@@ -7,12 +7,13 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import '../ports/ports.dart';
+import '../trust/voiceguard_runner.dart' show PairVoiceGuardEngine, VoiceLogits;
 import 'ports.dart';
 
 /// Serialises every engine operation through one queue. Per-call
 /// `VoiceGuardRunner`s use this wrapper, so a late inference of an old call
 /// and the next call's inference never run at the same time.
-class SerializedVoiceGuard implements VoiceGuardEngine {
+class SerializedVoiceGuard implements PairVoiceGuardEngine {
   SerializedVoiceGuard(this.inner);
 
   final VoiceGuardEngine inner;
@@ -49,14 +50,19 @@ class SerializedVoiceGuard implements VoiceGuardEngine {
       });
 
   @override
-  Future<double> infer(Float32List window) {
+  Future<double> infer(Float32List window) async => (await inferPair(window)).logit;
+
+  /// The halves come back in the same queued step as the logit, so a later
+  /// window can never swap them.
+  @override
+  Future<VoiceLogits> inferPair(Float32List window) {
     final epoch = _epoch;
     return _run(() {
       if (epoch != _epoch) {
         window.fillRange(0,window.length,0);
         throw StateError('Expired audio');
       }
-      return inner.infer(window);
+      return PairVoiceGuardEngine.run(inner, window);
     });
   }
 

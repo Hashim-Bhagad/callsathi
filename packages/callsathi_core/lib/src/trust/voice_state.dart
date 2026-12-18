@@ -17,10 +17,25 @@ class VoiceScore {
     required this.atMs,
     this.weakFallback = false,
     this.latencyMs,
+    this.source = VoiceSource.other,
+    this.spectraLogit,
+    this.w2vLogit,
   });
 
+  /// The engine's joined logit (for the pair, its graph's own average).
   final double logit;
   final String modelId;
+
+  /// Where the window's sound came from; picks the thresholds.
+  final VoiceSource source;
+
+  /// The pair's halves, when its pack gives them; then [logitFor] weighs
+  /// them instead of reading [logit].
+  final double? spectraLogit;
+  final double? w2vLogit;
+
+  /// The logit that [t] judges.
+  double logitFor(ModelThresholds t) => t.logit(joined: logit, spectra: spectraLogit, w2v: w2vLogit);
 
   /// When the window ended (clock time).
   final int atMs;
@@ -35,6 +50,9 @@ class VoiceScore {
     't': atMs,
     if (weakFallback) 'weak': true,
     if (latencyMs != null) 'latency_ms': latencyMs,
+    'source': source.wire,
+    if (spectraLogit != null) 'spectra': spectraLogit,
+    if (w2vLogit != null) 'w2v': w2vLogit,
   };
 }
 
@@ -62,8 +80,9 @@ class VoiceWindow {
 /// | unsure | the median of the last 5 valid windows at or above T_lo |
 /// | human | anything else |
 ///
-/// Thresholds are applied per window with that window's model, so a call
-/// that switches from AASIST-L to XLS-R stays consistent. The [meter] (EMA,
+/// Thresholds are applied per window with that window's model and source, so
+/// a call that switches from AASIST-L to XLS-R, or from call audio to the
+/// mic, stays consistent. The [meter] (EMA,
 /// alpha 0.4) is display only; no decision reads it.
 class VoiceStateTracker {
   VoiceStateTracker({this.policy = TrustPolicy.seed});
@@ -95,8 +114,8 @@ class VoiceStateTracker {
   List<double> get meter => List.unmodifiable(_meter);
 
   VoiceWindow add(VoiceScore s) {
-    final t = policy.forModel(s.modelId);
-    final w = VoiceWindow(score: s, p: t.probability(s.logit), tLo: t.tLo, tHi: t.tHi);
+    final t = policy.forWindow(s.modelId, s.source);
+    final w = VoiceWindow(score: s, p: t.probability(s.logitFor(t)), tLo: t.tLo, tHi: t.tHi);
     _windows.add(w);
     _ema = _ema == null ? w.p : meterAlpha * w.p + (1 - meterAlpha) * _ema!;
     _meter.add(_ema!);

@@ -28,9 +28,26 @@ enum CallLabel { genuine, clone }
 enum WindowKind { int8, npu, weak }
 
 class CalWindow {
-  const CalWindow({required this.logit, required this.tMs, this.weak = false, this.latencyMs, this.modelId});
+  const CalWindow({
+    required this.logit,
+    required this.tMs,
+    this.weak = false,
+    this.latencyMs,
+    this.modelId,
+    this.source = VoiceSource.other,
+    this.spectraLogit,
+    this.w2vLogit,
+  });
 
   final double logit;
+
+  /// Where the window's sound came from (`source` in numbers_json; older
+  /// exports have none and read as [VoiceSource.other]).
+  final VoiceSource source;
+
+  /// The pair's halves, when the pack gave them.
+  final double? spectraLogit;
+  final double? w2vLogit;
 
   /// The window's own model (`model` in numbers_json), when recorded.
   final String? modelId;
@@ -148,6 +165,9 @@ Map<int, CalCall> parseTrustCsv(String text) {
         // Older exports dropped the window's model; the call's own model
         // (its last window) is the best guess there.
         modelId: nums['model'] as String? ?? (row[cModel].isEmpty ? null : row[cModel]),
+        source: VoiceSource.fromWire(nums['source']),
+        spectraLogit: (nums['spectra'] as num?)?.toDouble(),
+        w2vLogit: (nums['w2v'] as num?)?.toDouble(),
       ),
     );
   }
@@ -276,7 +296,15 @@ CallOutcome replay(CalCall c, CallLabel label, TrustPolicy policy) {
   final tracker = VoiceStateTracker(policy: policy);
   for (final w in c.windows) {
     tracker.add(
-      VoiceScore(logit: w.logit, modelId: _alias[w.kind]!, atMs: w.tMs, weakFallback: w.weak),
+      VoiceScore(
+        logit: w.logit,
+        modelId: _alias[w.kind]!,
+        atMs: w.tMs,
+        weakFallback: w.weak,
+        source: w.source,
+        spectraLogit: w.spectraLogit,
+        w2vLogit: w.w2vLogit,
+      ),
     );
     switch (tracker.state) {
       case VoiceState.ai:

@@ -47,6 +47,33 @@ abstract final class WindowCadence {
   }
 }
 
+/// One window's VoiceGuard output: the joined logit, and the pair's halves
+/// when its pack gives them.
+typedef VoiceLogits = ({double logit, double? spectra, double? w2v});
+
+/// A [VoiceGuardEngine] that can also give the pair's two halves. The port
+/// itself returns one logit (and is frozen), so this is a separate seam:
+/// engines and wrappers that know about halves implement it, and the runner
+/// falls back to [VoiceGuardEngine.infer] for the rest.
+///
+/// A pair pack gives its halves as ONNX outputs named [spectraOutput] and
+/// [w2vOutput]; its joined logit is [joinedOutput] if present, else the
+/// first output, else the plain average of the halves.
+abstract interface class PairVoiceGuardEngine implements VoiceGuardEngine {
+  static const spectraOutput = 'spectra_logit';
+  static const w2vOutput = 'w2v_logit';
+  static const joinedOutput = 'logit';
+
+  /// The same window rules as [infer]; [VoiceLogits.logit] equals what
+  /// [infer] returns.
+  Future<VoiceLogits> inferPair(Float32List window);
+
+  /// [engine]'s output for [window], with halves when it gives them.
+  static Future<VoiceLogits> run(VoiceGuardEngine engine, Float32List window) async => engine is PairVoiceGuardEngine
+      ? engine.inferPair(window)
+      : (logit: await engine.infer(window), spectra: null, w2v: null);
+}
+
 /// A window the gates rejected (Debug screen counts these).
 class WindowRejection {
   const WindowRejection(this.atMs, this.gate);
@@ -76,7 +103,7 @@ class VoiceGuardRunner {
   final bool fullWindowsOnly;
   int _epoch = 0;
   // Live mode retains a single quality-approved, owned replacement window.
-  ({Int16List samples, int at})? _pending;
+  ({Int16List samples, int at, VoiceSource source})? _pending;
   final PcmRing _ring = PcmRing();
   final VoiceStateTracker _tracker;
   late final _scores = StreamController<VoiceScore>.broadcast(sync: fullWindowsOnly);
@@ -93,6 +120,11 @@ class VoiceGuardRunner {
   int? _lastLatencyMs;
   int? _endedAtMs;
   Future<void>? _loading;
+
+  /// The source of the latest PCM, and how many samples have come from it
+  /// since it last changed.
+  VoiceSource _source = VoiceSource.other;
+  int _sourceSamples = 0;
 
   Stream<VoiceScore> get scores => _scores.stream;
   Stream<WindowRejection> get rejections => _rejections.stream;
@@ -163,12 +195,23 @@ class VoiceGuardRunner {
 
   void setLivenessActive(bool active) => _liveness = active;
 
-  /// PCM16 LE mono 16 kHz from capture.
-  void addPcm(Uint8List pcm16le) {
+  /// PCM16 LE mono 16 kHz from capture. [source] says where it came from,
+  /// and each window carries it to pick its thresholds. A change of source
+  /// does not reset the ring by itself; a window that still holds the old
+  /// source's sound is scored as [VoiceSource.other].
+  void addPcm(Uint8List pcm16le, {VoiceSource source = VoiceSource.other}) {
     if (!_inCall || !_speakerOn) return;
+    if (source != _source) {
+      _source = source;
+      _sourceSamples = 0;
+    }
+    _sourceSamples += pcm16le.length ~/ 2;
     _ring.addBytes(pcm16le);
     _maybeInfer();
   }
+
+  /// The source of a window of [samples] taken now.
+  VoiceSource _windowSource(int samples) => _sourceSamples >= samples ? _source : VoiceSource.other;
 
   void _maybeInfer() {
     if ((_inFlight && !fullWindowsOnly) || !_available || !engine.isLoaded) return;
@@ -185,29 +228,33 @@ class VoiceGuardRunner {
       return;
     }
     _lastWindowAtMs = now;
+    final source = _windowSource(raw.length);
     if (_inFlight) {
       _wipePending();
-      _pending = (samples: raw, at: now);
+      _pending = (samples: raw, at: now, source: source);
       return;
     }
     _inFlight = true;
-    unawaited(_infer(VoicePreprocess.window(raw), now));
+    unawaited(_infer(VoicePreprocess.window(raw), now, source));
   }
 
-  Future<void> _infer(Float32List window, int startedAtMs) async {
+  Future<void> _infer(Float32List window, int startedAtMs, VoiceSource source) async {
     final epoch = _epoch;
     final launched = clock.nowMs();
     try {
-      final logit = await engine.infer(window);
+      final out = await PairVoiceGuardEngine.run(engine, window);
       if (!_inCall || epoch != _epoch) return;
       final end = clock.nowMs();
       _lastLatencyMs = end - launched;
       final score = VoiceScore(
-        logit: logit,
+        logit: out.logit,
         modelId: engine.modelId,
         atMs: startedAtMs,
         weakFallback: engine.isWeakFallback,
         latencyMs: _lastLatencyMs,
+        source: source,
+        spectraLogit: out.spectra,
+        w2vLogit: out.w2v,
       );
       _tracker.add(score);
       if (_inCall) _scores.add(score);
@@ -222,7 +269,7 @@ class VoiceGuardRunner {
         final input = VoicePreprocess.window(next.samples);
         _wipePending();
         _inFlight = true;
-        unawaited(_infer(input, next.at));
+        unawaited(_infer(input, next.at, next.source));
       } else {
         _wipePending();
       }

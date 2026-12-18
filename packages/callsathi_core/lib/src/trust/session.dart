@@ -324,10 +324,11 @@ class TrustSession {
     tick();
   }
 
-  /// PCM16 LE for the composed [VoiceGuardRunner] (no-op without one).
-  void addPcm(Uint8List pcm16le) {
+  /// PCM16 LE for the composed [VoiceGuardRunner] (no-op without one), from
+  /// [source].
+  void addPcm(Uint8List pcm16le, {VoiceSource source = VoiceSource.other}) {
     if (_closed || !callActive) return;
-    _runner?.addPcm(pcm16le);
+    _runner?.addPcm(pcm16le, source: source);
   }
 
   void addVoiceScore(VoiceScore s) {

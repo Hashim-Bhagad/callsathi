@@ -11,7 +11,8 @@ import 'package:callsathi/platform/model_files.dart';
 import 'package:callsathi/platform/platform_api.dart' show ModelCheckResult, ModelDownloadProgress;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/testing.dart';
-import 'package:callsathi_core/trust.dart' show VoiceGuardRunner, VoiceScore, npuXlsrModelId;
+import 'package:callsathi_core/trust.dart'
+    show PairVoiceGuardEngine, VoiceGuardRunner, VoiceLogits, VoiceScore, npuXlsrModelId;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -197,9 +198,10 @@ void main() {
     Future<File?> Function()? findNpu,
     bool recordLastWindow = true,
     Object? cpuLoadError,
+    FakeVoiceGuardEngine Function()? cpu,
   }) => VoiceGuardChooser(
     createCpu: () {
-      final e = FakeVoiceGuardEngine(modelId: ModelFiles.xlsrId, defaultLogit: -3, loadError: cpuLoadError);
+      final e = cpu?.call() ?? FakeVoiceGuardEngine(modelId: ModelFiles.xlsrId, defaultLogit: -3, loadError: cpuLoadError);
       cpuEngines.add(e);
       return e;
     },
@@ -260,6 +262,15 @@ void main() {
       expect(e.npuSkipReason, contains('SM8975'));
       expect(h.count('load'), 0);
       expect(await settings.stored(), isNull);
+    });
+
+    test("the CPU pair pack's two halves pass through the chooser", () async {
+      final e = chooser(npuOnPhone: false, cpu: _PairEngine.new);
+      await e.load();
+      expect(e.onNpu, isFalse);
+      final out = await PairVoiceGuardEngine.run(e, window);
+      expect([out.logit, out.spectra, out.w2v], [3.0, 4.0, 2.0]);
+      expect(await e.infer(window), 3.0, reason: 'the port still gets the joined logit');
     });
 
     test('no NPU host at all (older APK) reads as unsupported', () async {
@@ -778,4 +789,13 @@ void main() {
       expect(File('${d.path}/model.bin.sha256.json').existsSync(), isFalse, reason: 'no hash was computed');
     });
   });
+}
+
+/// A CPU engine whose pack gives both halves of the pair.
+class _PairEngine extends FakeVoiceGuardEngine implements PairVoiceGuardEngine {
+  _PairEngine() : super(modelId: ModelFiles.pairId, defaultLogit: 3.0);
+
+  @override
+  Future<VoiceLogits> inferPair(Float32List window) async =>
+      (logit: await infer(window), spectra: 4.0, w2v: 2.0);
 }
