@@ -134,7 +134,7 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
             Semantics(header: true, child: Text('Check who owes (${check.length})', style: t.titleSmall)),
             const SizedBox(height: 2),
             Text(
-              'The speakers were unclear on these calls. Confirm the ones that are right, or swap speakers on the call.',
+              'The speakers were unclear on these calls. Keep the ones that are right, or swap speakers on the call.',
               style: t.bodySmall,
             ),
             const SizedBox(height: 8),

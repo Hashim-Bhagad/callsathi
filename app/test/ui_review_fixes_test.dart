@@ -467,7 +467,7 @@ void main() {
       expect(slot.start.day, DateTime.fromMillisecondsSinceEpoch(due).day);
     });
 
-    testWidgets('M2: Confirm on a date-only Promise does not say 23:59', (tester) async {
+    testWidgets('M2: Add to calendar on a date-only Promise does not say 23:59', (tester) async {
       final real = _realMemory();
       addTearDown(real.close);
       final due = endOfIstDayMs(DateTime.now().toUtc().add(const Duration(days: 3)));
@@ -476,7 +476,7 @@ void main() {
       await pumpApp(tester, platform: api, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
       await tester.tap(find.text('Promises'));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(OutlinedButton, 'Confirm'));
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Add to calendar'));
       await tester.pumpAndSettle();
       expect(find.textContaining('23:59'), findsNothing);
       expect(find.textContaining(RegExp(r'^Due ')), findsWidgets);
