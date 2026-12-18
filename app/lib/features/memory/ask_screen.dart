@@ -17,6 +17,7 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
+import '../../ui/pixel/pixel_morph.dart';
 import '../../ui/pixel_voice_bars.dart';
 import '../promises/promise_tile.dart';
 import '../shell.dart';
@@ -324,11 +325,13 @@ class _AskScreenState extends ConsumerState<AskScreen> {
                             if (empty && voice) return _VoiceButton(onQuestion: (q) => _ask(q, byVoice: true));
                             return PressScale(
                               enabled: !empty,
-                              child: IconButton.filled(
-                                key: const Key('askSend'),
-                                tooltip: 'Ask',
-                                icon: const Icon(Icons.arrow_upward),
-                                onPressed: empty ? null : () => _ask(_ctrl.text),
+                              child: CommitBurst(
+                                child: IconButton.filled(
+                                  key: const Key('askSend'),
+                                  tooltip: 'Ask',
+                                  icon: const Icon(Icons.arrow_upward),
+                                  onPressed: empty ? null : () => _ask(_ctrl.text),
+                                ),
                               ),
                             );
                           },
@@ -463,9 +466,13 @@ class _StepTrace extends StatelessWidget {
               liveRegion: true,
               child: Row(
                 children: [
+                  // The loader is the logo being built: meter, shield, mark.
                   const SizedBox(
                     width: 26,
-                    child: PixelVoiceBars(bars: 4, rows: 4, cell: 3, gap: 2, semanticLabel: 'Working'),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: PixelMorph(size: 18, loop: true, semanticLabel: 'Working'),
+                    ),
                   ),
                   Expanded(
                     child: Text(current, style: small?.copyWith(color: Palette.paper)),
@@ -583,7 +590,7 @@ class _AnswerView extends StatelessWidget {
               spacing: 8,
               runSpacing: 6,
               children: [
-                for (final c in answer.citations) CitationChip(label: c.label, callId: c.callId, tStartMs: c.tStartMs),
+                for (final c in answer.citations) CitationChip(label: c.callLabel, callId: c.callId, tStartMs: c.tStartMs),
                 for (final n in answer.notes) NoteChip(source: n),
               ],
             ),
@@ -692,7 +699,7 @@ class _FallbackView extends StatelessWidget {
         Text(
           sources.isEmpty
               ? 'This is taking longer than usual.'
-              : 'This is taking longer than usual. These calls match your words:',
+              : 'This is taking longer than usual. Here are the closest matches:',
           style: t.bodyMedium,
         ),
         const SizedBox(height: 10),
@@ -795,7 +802,7 @@ class _PeopleView extends StatelessWidget {
             spacing: 8,
             runSpacing: 6,
             children: [
-              for (final c in event.passages) CitationChip(label: c.label, callId: c.callId, tStartMs: c.tStartMs),
+              for (final c in event.passages) CitationChip(label: c.callLabel, callId: c.callId, tStartMs: c.tStartMs),
             ],
           ),
       ],
@@ -842,9 +849,11 @@ class _DraftCardState extends ConsumerState<DraftCard> {
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
             ListenableBuilder(
               listenable: ctrl,
-              builder: (_, _) => TextButton(
-                onPressed: ctrl.text.trim().isEmpty ? null : () => Navigator.pop(ctx, ctrl.text.trim()),
-                child: const Text('Save'),
+              builder: (_, _) => CommitBurst(
+                child: TextButton(
+                  onPressed: ctrl.text.trim().isEmpty ? null : () => Navigator.pop(ctx, ctrl.text.trim()),
+                  child: const Text('Save'),
+                ),
               ),
             ),
           ],
@@ -1009,7 +1018,7 @@ class _DraftCardState extends ConsumerState<DraftCard> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                OutlinedButton(onPressed: _confirm, child: const Text('Confirm')),
+                CommitBurst(child: OutlinedButton(onPressed: _confirm, child: const Text('Confirm'))),
                 if (_isMessage && _body != null)
                   TextButton.icon(
                     key: const Key('draftEdit'),

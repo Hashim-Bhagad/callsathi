@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The pixel meter as the widget picker preview shows it: 3 open Promises, one due
+     today (amber), one late (hot amber). The live widget draws it in Kotlin. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="78dp" android:height="6dp"
+    android:viewportWidth="78" android:viewportHeight="6">
+    <path android:fillColor="#FF5E5E5E"
+        android:pathData="M1.5,0h3a1.5,1.5 0,0 1 1.5,1.5v3a1.5,1.5 0,0 1 -1.5,1.5h-3a1.5,1.5 0,0 1 -1.5,-1.5v-3a1.5,1.5 0,0 1 1.5,-1.5z" />
+    <path android:fillColor="#FFFFB224"
+        android:pathData="M9.5,0h3a1.5,1.5 0,0 1 1.5,1.5v3a1.5,1.5 0,0 1 -1.5,1.5h-3a1.5,1.5 0,0 1 -1.5,-1.5v-3a1.5,1.5 0,0 1 1.5,-1.5z" />
+    <path android:fillColor="#FFFF7A1A"
+        android:pathData="M17.5,0h3a1.5,1.5 0,0 1 1.5,1.5v3a1.5,1.5 0,0 1 -1.5,1.5h-3a1.5,1.5 0,0 1 -1.5,-1.5v-3a1.5,1.5 0,0 1 1.5,-1.5z" />
+    <path android:fillColor="#FF222222"
+        android:pathData="M25.5,0h3a1.5,1.5 0,0 1 1.5,1.5v3a1.5,1.5 0,0 1 -1.5,1.5h-3a1.5,1.5 0,0 1 -1.5,-1.5v-3a1.5,1.5 0,0 1 1.5,-1.5z" />
+    <path android:fillColor="#FF222222"
+        android:pathData="M33.5,0h3a1.5,1.5 0,0 1 1.5,1.5v3a1.5,1.5 0,0 1 -1.5,1.5h-3a1.5,1.5 0,0 1 -1.5,-1.5v-3a1.5,1.5 0,0 1 1.5,-1.5z" />
+    <path android:fillColor="#FF222222"
+        android:pathData="M41.5,0h3a1.5,1.5 0,0 1 1.5,1.5v3a1.5,1.5 0,0 1 -1.5,1.5h-3a1.5,1.5 0,0 1 -1.5,-1.5v-3a1.5,1.5 0,0 1 1.5,-1.5z" />
+    <path android:fillColor="#FF222222"
+        android:pathData="M49.5,0h3a1.5,1.5 0,0 1 1.5,1.5v3a1.5,1.5 0,0 1 -1.5,1.5h-3a1.5,1.5 0,0 1 -1.5,-1.5v-3a1.5,1.5 0,0 1 1.5,-1.5z" />
+    <path android:fillColor="#FF222222"
+        android:pathData="M57.5,0h3a1.5,1.5 0,0 1 1.5,1.5v3a1.5,1.5 0,0 1 -1.5,1.5h-3a1.5,1.5 0,0 1 -1.5,-1.5v-3a1.5,1.5 0,0 1 1.5,-1.5z" />
+    <path android:fillColor="#FF222222"
+        android:pathData="M65.5,0h3a1.5,1.5 0,0 1 1.5,1.5v3a1.5,1.5 0,0 1 -1.5,1.5h-3a1.5,1.5 0,0 1 -1.5,-1.5v-3a1.5,1.5 0,0 1 1.5,-1.5z" />
+    <path android:fillColor="#FF222222"
+        android:pathData="M73.5,0h3a1.5,1.5 0,0 1 1.5,1.5v3a1.5,1.5 0,0 1 -1.5,1.5h-3a1.5,1.5 0,0 1 -1.5,-1.5v-3a1.5,1.5 0,0 1 1.5,-1.5z" />
+</vector>

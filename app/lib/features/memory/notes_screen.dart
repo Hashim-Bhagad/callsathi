@@ -188,6 +188,7 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
             ),
       body: notes.isEmpty
           ? EmptyState(
+              sonar: true,
               icon: Icons.sticky_note_2_outlined,
               title: 'Write your pitch',
               body:
@@ -479,9 +480,11 @@ Future<NoteDraft?> showNoteEditor(BuildContext context, {NoteRow? note, bool pit
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
             ListenableBuilder(
               listenable: body,
-              builder: (_, _) => TextButton(
-                onPressed: body.text.trim().isEmpty ? null : () => Navigator.pop(ctx, true),
-                child: const Text('Save'),
+              builder: (_, _) => CommitBurst(
+                child: TextButton(
+                  onPressed: body.text.trim().isEmpty ? null : () => Navigator.pop(ctx, true),
+                  child: const Text('Save'),
+                ),
               ),
             ),
           ],

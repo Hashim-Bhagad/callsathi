@@ -328,6 +328,13 @@ class SettingsScreen extends ConsumerWidget {
               trailing: const Icon(Icons.chevron_right),
               onTap: () => context.push(Routes.onPhoneAi),
             ),
+            ListTile(
+              leading: const Icon(Icons.graphic_eq),
+              title: const Text('Voice models'),
+              subtitle: const Text('Which model checks voices, and how well'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => context.push(Routes.voiceModels),
+            ),
           ]),
           GestureDetector(
             key: const Key('versionLine'),

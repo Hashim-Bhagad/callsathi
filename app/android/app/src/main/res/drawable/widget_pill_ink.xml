@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- BRAND: control fill (ink-3) with the 9% hairline, for secondary widget actions. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@color/widget_control" />
+    <corners android:radius="20dp" />
+    <stroke android:width="1dp" android:color="@color/widget_hairline" />
+</shape>

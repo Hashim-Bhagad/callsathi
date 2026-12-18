@@ -16,6 +16,7 @@ import '../features/onboarding/onboarding_screen.dart';
 import '../features/promises/promises_screen.dart';
 import '../features/settings/on_phone_ai_screen.dart';
 import '../features/settings/settings_screen.dart';
+import '../features/settings/voice_models_screen.dart';
 import '../features/shell.dart';
 import '../ui/common.dart';
 
@@ -36,8 +37,17 @@ abstract final class Routes {
   static const askHistory = '/memory/history';
   static String askConversation(String id) => '/memory/history/${Uri.encodeComponent(id)}';
   static const promises = '/promises';
+
+  /// Promises on one side ("You owe" or "Owed to you"), with [promiseId]'s
+  /// row pointed out (the home-screen widget's rows and counts).
+  static String promisesSide({required bool youOwe, int? promiseId}) =>
+      '/promises?side=${youOwe ? 'owe' : 'owed'}${promiseId == null ? '' : '&promise=$promiseId'}';
   static const settings = '/settings';
   static const onPhoneAi = '/settings/on-phone-ai';
+  static const voiceModels = '/settings/on-phone-ai/voice-models';
+
+  /// The Voice models screen with [modelId]'s card first and open.
+  static String voiceModel(String modelId) => '$voiceModels?model=${Uri.encodeQueryComponent(modelId)}';
   static const debug = '/debug';
 }
 
@@ -124,14 +134,33 @@ final routerProvider = Provider<GoRouter>((ref) {
             GoRoute(path: Routes.notes, builder: (_, _) => const NotesScreen(asTab: true)),
           ]),
           StatefulShellBranch(routes: [
-            GoRoute(path: Routes.promises, builder: (_, _) => const PromisesScreen()),
+            GoRoute(
+              path: Routes.promises,
+              builder: (_, s) => PromisesScreen(
+                // A new link (a widget tap) starts the screen on its side again.
+                key: ValueKey('promises?${s.uri.query}'),
+                showOwedToYou: s.uri.queryParameters['side'] == 'owed',
+                focusPromiseId: int.tryParse(s.uri.queryParameters['promise'] ?? ''),
+              ),
+            ),
           ]),
         ],
       ),
       GoRoute(
         path: Routes.settings,
         builder: (_, _) => const SettingsScreen(),
-        routes: [GoRoute(path: 'on-phone-ai', builder: (_, _) => const OnPhoneAiScreen())],
+        routes: [
+          GoRoute(
+            path: 'on-phone-ai',
+            builder: (_, _) => const OnPhoneAiScreen(),
+            routes: [
+              GoRoute(
+                path: 'voice-models',
+                builder: (_, state) => VoiceModelsScreen(focusId: state.uri.queryParameters['model']),
+              ),
+            ],
+          ),
+        ],
       ),
       GoRoute(path: Routes.debug, builder: (_, _) => const DebugScreen()),
     ],

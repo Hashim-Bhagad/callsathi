@@ -70,6 +70,7 @@ void _usePhone(WidgetTester tester) {
 Future<ProviderContainer> _pumpApp(
   WidgetTester tester, {
   bool onboarded = true,
+  FakePlatformApi? platform,
   List<Override> overrides = const [],
 }) async {
   _usePhone(tester);
@@ -79,7 +80,7 @@ Future<ProviderContainer> _pumpApp(
     ProviderScope(
       overrides: [
         sharedPrefsProvider.overrideWithValue(prefs),
-        platformApiProvider.overrideWithValue(FakePlatformApi()),
+        platformApiProvider.overrideWithValue(platform ?? FakePlatformApi()),
         askBackendProvider.overrideWith(
           (ref) => SampleAskBackend(ref.watch(memoryRepoProvider), stepDelay: Duration.zero),
         ),
@@ -273,6 +274,38 @@ void main() {
     final c = await _pumpApp(tester);
     await _go(tester, c, Routes.onPhoneAi);
     await _shoot('on_phone_ai');
+  });
+
+  group('Voice models', () {
+    // The pair in use, measured on this phone.
+    FakePlatformApi pairPhone() => FakePlatformApi()
+      ..aiFacts = const OnPhoneAiFacts(
+        modelId: 'voiceguard-pair-v0.2-int8',
+        executionProvider: 'CPU',
+        msPerWindow: 3400,
+      );
+
+    testWidgets('the cards', (tester) async {
+      final c = await _pumpApp(tester, platform: pairPhone());
+      await _go(tester, c, Routes.voiceModels);
+      await _shoot('voice_models');
+    });
+
+    testWidgets('the pair open, at its test bars', (tester) async {
+      final c = await _pumpApp(tester, platform: pairPhone());
+      await _go(tester, c, Routes.voiceModel('voiceguard-pair-v0.2-int8'));
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -560));
+      await tester.pumpAndSettle();
+      await _shoot('voice_models_pair_open');
+    });
+
+    testWidgets('the pair open, noise and parts', (tester) async {
+      final c = await _pumpApp(tester, platform: pairPhone());
+      await _go(tester, c, Routes.voiceModel('voiceguard-pair-v0.2-int8'));
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -1450));
+      await tester.pumpAndSettle();
+      await _shoot('voice_models_pair_more');
+    });
   });
 
   group('overlay', () {
