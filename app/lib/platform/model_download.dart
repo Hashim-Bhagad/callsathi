@@ -120,7 +120,7 @@ abstract final class ModelDownload {
         return await ensureFile(
           url: Uri.parse(xlsrUrl),
           sha256Hex: ModelFiles.expectedXlsrSha256,
-          existing: ModelFiles.findXlsr,
+          existing: ModelFiles.findBig,
           target: ModelFiles.xlsrDownloadTarget,
           allowMobileData: allowMobileData,
           onUnmeteredNetwork: onWifi,
