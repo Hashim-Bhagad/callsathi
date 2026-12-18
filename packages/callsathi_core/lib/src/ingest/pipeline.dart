@@ -935,9 +935,12 @@ class AfterCallPipeline {
   // -------------------------------------------------------------------------
 
   /// An Unsaved person's (never a Saved contact's, never a Private person's)
-  /// first [inquiryFirstCalls] answered Calls, not the Sample.
+  /// first [inquiryFirstCalls] answered Calls, not the Sample, and never a
+  /// likely scam or a Call with scam signs (unless the User said the check
+  /// was a mistake).
   bool _inquiryEligible(CallRow? call) {
     if (call == null || call.isSample || call.direction == CallDirection.missed) return false;
+    if (!call.trustMistake && (call.trustLevel == TrustLevel.likelyScam || call.scamSignals.isNotEmpty)) return false;
     if (store.gate.isPrivate(call.e164)) return false;
     final person = store.people.byId(call.personId);
     if (person == null || person.isSavedContact || person.nameSource == 'saved') return false;

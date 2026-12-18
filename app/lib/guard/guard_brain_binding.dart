@@ -79,6 +79,8 @@ Future<GuardBrain> createGuardBrain({
       notifier: LocalNotifier(),
       widget: HomeScreenWidgetRefresher(),
       log: log,
+      // An Unsaved person's first calls get an inquiry brief.
+      inquiryBriefs: true,
     );
     final guard = GuardBrain(
       pipeline: pipeline,

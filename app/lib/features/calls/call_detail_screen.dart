@@ -1,7 +1,8 @@
 import 'dart:async';
 
 import 'package:callsathi_core/callsathi_core.dart';
-import 'package:callsathi_core/memory.dart' show SkipPickResult, scamAfterCallWarning, speakerConfidenceThreshold;
+import 'package:callsathi_core/memory.dart'
+    show InquiryBrief, SkipPickResult, scamAfterCallWarning, speakerConfidenceThreshold;
 import 'package:callsathi_core/trust.dart' show ScamCategory;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,6 +21,7 @@ import '../../ui/call_audio_player.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/trust.dart';
+import '../inquiries/inquiries_screen.dart' show InquiryCard;
 import '../promises/promise_tile.dart';
 import 'calls_screen.dart' show IngestLabel;
 
@@ -172,6 +174,8 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
     // number. The banner says to call the official number instead.
     final scam = (c.trustLevel == TrustLevel.likelyScam || _scamAfter(c)) && !c.trustMistake;
     final trust = _TrustSection(detail: detail);
+    // Never on a likely scam: a scammer asking for a quote is not a lead.
+    final inquiry = scam ? null : ref.watch(callInquiryProvider(c.id));
     const gap = SizedBox(height: 12);
 
     return Scaffold(
@@ -213,6 +217,19 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
         children: [
           _Header(call: c, showTrust: !risky && !unheard, callBack: !scam && !c.inProgress),
           const SizedBox(height: 16),
+          // Next to "Save contact": what this Unsaved caller asked for.
+          if (inquiry != null) ...[
+            InquiryCard(
+              row: inquiry,
+              onEvidence: c.hasAudio
+                  ? (idx) {
+                      final turn = detail.turns.where((t) => t.idx == idx).firstOrNull;
+                      if (turn != null) _player.seekTo(turn.tStartMs);
+                    }
+                  : null,
+            ),
+            gap,
+          ],
           // A risky call leads with why; every other call leads with what was said.
           if (risky) ...[trust, gap],
           // A missed call never has audio, so "No recording" would say nothing.
@@ -693,7 +710,7 @@ class _Header extends ConsumerWidget {
               ),
             if (!p.isSaved)
               OutlinedButton.icon(
-                onPressed: () => _saveContact(context, ref, p, call.e164),
+                onPressed: () => _saveContact(context, ref, p, call.e164, ref.read(callInquiryProvider(call.id))?.brief),
                 icon: const Icon(Icons.person_add_alt, size: 18),
                 label: const Text('Save contact'),
               ),
@@ -703,15 +720,17 @@ class _Header extends ConsumerWidget {
     );
   }
 
-  Future<void> _saveContact(BuildContext context, WidgetRef ref, PersonRow p, String e164) async {
+  Future<void> _saveContact(BuildContext context, WidgetRef ref, PersonRow p, String e164, InquiryBrief? inquiry) async {
     // Only a name that may be shown is offered: an unproven guess is not
-    // put into Contacts for the User.
+    // put into Contacts for the User. An inquiry's name was said by the
+    // caller in a turn it points to, so it may stand in.
     final shown = p.displayName != null && p.name == p.displayName ? p.displayName! : null;
-    final suggested = shown == null
+    final said = inquiry?.callerName?.text;
+    final suggested = shown != null
+        ? (p.role == null ? shown : '$shown - ${p.role!.split(' (').first}')
+        : said == null
         ? ''
-        : p.role == null
-        ? shown
-        : '$shown - ${p.role!.split(' (').first}';
+        : (inquiry?.company == null ? said : '$said - ${inquiry!.company!.text}');
     final ctrl = TextEditingController(text: suggested);
     final name = await showDialog<String>(
       context: context,

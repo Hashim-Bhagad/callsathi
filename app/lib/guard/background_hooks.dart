@@ -90,6 +90,8 @@ Future<void> drainJobQueue(MemoryDatabase db, {required Log log, SecretStore? se
       notifier: LocalNotifier(),
       widget: HomeScreenWidgetRefresher(),
       log: log,
+      // An Unsaved person's first calls get an inquiry brief.
+      inquiryBriefs: true,
     );
     final ran = await pipeline.drain(skipKinds: skipKinds);
     log.log('Jobs', LogLevel.info, 'job-queue drain: $ran jobs run');

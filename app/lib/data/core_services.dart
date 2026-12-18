@@ -114,6 +114,8 @@ final afterCallPipelineProvider = FutureProvider<AfterCallPipeline>((ref) async 
     notifier: notifier,
     widget: widget,
     log: log,
+    // An Unsaved person's first calls get an inquiry brief.
+    inquiryBriefs: true,
   );
 });
 

@@ -10,7 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:callsathi_core/memory.dart'
-    show DeletionResult, MemoryStore, TriageItem, digestPromptVersion, rankMissedCalls;
+    show DeletionResult, InquiryRow, MemoryStore, TriageItem, digestPromptVersion, rankMissedCalls;
 import 'package:callsathi_core/testing.dart' as fixtures show FakeEmbeddingApi, FakeLlmClient, removeSampleMemory, seedSampleMemory;
 
 import '../platform/adapters/notifier.dart' show LocalNotifier;
@@ -233,6 +233,11 @@ final notesProvider = Provider<List<NoteRow>>((ref) => ref.watch(memoryRepoProvi
 final jobsProvider = Provider<List<JobRow>>((ref) => ref.watch(memoryRepoProvider).jobs());
 final voiceScoresProvider = Provider<List<double>>((ref) => ref.watch(memoryRepoProvider).voiceScores());
 final latestBriefProvider = Provider<(CallerBrief, CallRow)?>((ref) => ref.watch(memoryRepoProvider).latestBrief());
+
+/// Inquiry briefs from Unsaved callers, newest first, "Not a lead" hidden.
+final inquiriesProvider = Provider<List<InquiryRow>>((ref) => ref.watch(memoryRepoProvider).inquiries());
+final newInquiryCountProvider = Provider<int>((ref) => ref.watch(memoryRepoProvider).newInquiryCount());
+final callInquiryProvider = Provider.family<InquiryRow?, int>((ref, callId) => ref.watch(memoryRepoProvider).inquiry(callId));
 
 /// Missed calls ranked by what is pending with each Person, not by time
 /// (SPEC story 86). Risky callers come last and are flagged.

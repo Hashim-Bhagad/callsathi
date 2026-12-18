@@ -248,6 +248,18 @@ void main() {
       expect(h.count('job', "kind = 'inquiry'"), 2);
     });
 
+    test('a call with scam signs is never checked', () async {
+      final h = InquiryHarness();
+      final digest = digestFor(inquiryTurns)
+        ..['scam_signals'] = [
+          {'category': 'credential_request', 'turn_idx': 2},
+        ];
+      h.llm.enqueueJson(digest);
+      await h.ingest(e164: raju, digests: const [], turns: inquiryTurns);
+      expect(h.llm.requests, hasLength(1));
+      expect(h.count('inquiry'), 0);
+    });
+
     test('a failed step never marks the Call failed', () async {
       final h = InquiryHarness();
       h.llm.enqueueJson(digestFor(inquiryTurns));

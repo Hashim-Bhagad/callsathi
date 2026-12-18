@@ -14,7 +14,7 @@ import 'dart:typed_data';
 import 'package:callsathi_core/ask.dart' show BlobScanIndex, likeSearch, passageLikeColumns, personLikeColumns;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart'
-    show DeletionResult, MemoryStore, PersonLifecycle, PrivateGate, privatePersonCandidates;
+    show DeletionResult, InquiryRow, InquiryState, MemoryStore, PersonLifecycle, PrivateGate, privatePersonCandidates;
 
 import '../platform/audio_vault.dart';
 import 'clock.dart';
@@ -416,6 +416,13 @@ class MemoryRepo {
     return rows.isEmpty ? null : _person(rows.first);
   }
 
+  /// Inquiry briefs, newest call first; "Not a lead" left out.
+  List<InquiryRow> inquiries({int limit = 200}) => _core.inquiries.list(limit: limit);
+
+  InquiryRow? inquiry(int callId) => _core.inquiries.byCall(callId);
+
+  int newInquiryCount() => _core.inquiries.countNew();
+
   PersonDetail? personDetail(int id) {
     final p = person(id);
     if (p == null) return null;
@@ -732,6 +739,9 @@ class MemoryRepo {
   /// "unknown" ones of a low-confidence Call), flips who owes each Promise,
   /// clears the review flags, re-runs the Task rules and refreshes the brief.
   void swapSpeakers(int callId) => _core.promises.swapSpeakers(callId);
+
+  /// New, Followed up or Not a lead. Not a lead takes it off the list.
+  void setInquiryState(int callId, InquiryState state) => _core.inquiries.setState(callId, state);
 
   void setPinned(int callId, bool pinned) => _core.calls.setPinned(callId, pinned);
 
