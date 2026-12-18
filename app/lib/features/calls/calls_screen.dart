@@ -126,11 +126,11 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
             icon: const Icon(Icons.compare_arrows),
             onPressed: () => context.push(Routes.pickQuotes()),
           ),
+          // Research: the one standalone entry until Today and Ask host it.
+          const ResearchAction(),
           const SettingsAction(),
           const SizedBox(width: 4),
         ],
-        // Research: the one standalone entry until Today and Ask host it.
-        actions: const [ResearchAction(), SettingsAction(), SizedBox(width: 4)],
       ),
       body: RefreshIndicator(
         color: Palette.amber500,
