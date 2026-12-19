@@ -250,6 +250,9 @@ void main() {
     await tester.pumpAndSettle();
     final tile = find.byKey(const Key('calendarTargetTile'));
     await tester.scrollUntilVisible(tile, 300, scrollable: find.byType(Scrollable).first);
+    // The Chats (Slack) section above can leave it built but just off-screen.
+    await tester.ensureVisible(tile);
+    await tester.pumpAndSettle();
     expect(find.text('Working hours for suggestions'), findsOneWidget);
     expect(find.textContaining('09:00 to 19:00'), findsOneWidget);
     await tester.tap(tile);

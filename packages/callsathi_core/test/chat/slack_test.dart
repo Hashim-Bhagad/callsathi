@@ -1,0 +1,485 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/chat.dart';
+import 'package:callsathi_core/memory.dart';
+import 'package:callsathi_core/src/memory/people.dart' show PersonRefresher;
+import 'package:callsathi_core/src/testing/fake_slack.dart';
+import 'package:callsathi_core/testing.dart';
+import 'package:test/test.dart';
+
+import '../memory/memory_builders.dart';
+
+const lakh = 100000 * 100;
+
+const _nothing = ChatResult(message: {'role': 'assistant', 'content': '{"facts": []}'}, toolCalls: [], content: '{"facts": []}');
+
+class Rig {
+  Rig() {
+    slack.addUser('UAMIT', 'Amit Shah', phone: '+91 98000 00000');
+    slack.addDm('DAMIT', 'UAMIT');
+    slack.addChannel('C1', 'website');
+  }
+  final mem = Mem();
+  final slack = FakeSlack();
+  final llm = FakeLlmClient();
+  final clock = FakeClock(istMs(2026, 12, 17, 12));
+  final tokens = FakeSlackTokenStore();
+  Set<String> privateNames = {};
+  MemoryDatabase get m => mem.m;
+  late final gate = PrivateGate.withKey(m, Uint8List(32));
+  late final store = ChatStore(m, gate: gate, clock: clock);
+  late final session = SlackSession(api: slack.api, store: tokens, memory: m, clock: clock, wait: Duration.zero);
+  late final sync = SlackSync(
+    store: store,
+    session: session,
+    extractor: ChatExtractor(llm),
+    privateNames: () async => privateNames,
+    clock: clock,
+  );
+
+  Future<void> connect() async {
+    final req = SlackSignInRequest(clientId: '1.2');
+    final done = await slack.api.finishSignIn(req, req.codeFrom(slack.approve(req.authorizeUrl)), nowMs: clock.nowMs());
+    tokens.tokens = done.tokens;
+    store.connect(
+      SlackAccount(teamId: done.teamId, teamName: done.teamName, userId: done.userId, url: await session.run(slack.api.workspaceUrl)),
+    );
+  }
+
+  void pick(String id, SlackChannelType type, {String? other}) =>
+      store.addSource(SlackChannel(id: id, name: id, type: type, otherUserId: other), name: id);
+  void pickDm() => pick('DAMIT', SlackChannelType.dm, other: 'UAMIT');
+
+  /// Amit, who agreed on the 15th to pay 4.5 lakh by the 17th.
+  ({int person, int promise}) amit({String? name = 'Amit Shah', int? amount = 45 * lakh ~/ 10, bool phone = true}) {
+    final p = mem.person(name: name);
+    if (phone) m.db.execute("INSERT INTO person_phone(e164, person_id) VALUES ('+919800000000', ?)", [p]);
+    final c = mem.call(p, istMs(2026, 12, 15, 18));
+    m.db.execute("INSERT INTO turn(call_id, idx, t_start_ms, t_end_ms, text_original) VALUES (?, 3, 42000, 45000, 'saadhe chaar lakh de dunga kal tak')", [c]);
+    final pr = mem.promise(c, p, owedBy: 'other', what: 'Pay 4.5 lakh for the website', amountPaise: amount, dueAt: endOfIstDayMs(DateTime.utc(2026, 12, 17)));
+    m.db.execute('UPDATE promise SET turn_idx = 3 WHERE id = ?', [pr]);
+    PersonRefresher(m, clock).refresh(p);
+    return (person: p, promise: pr);
+  }
+
+  Map<String, dynamic> fact(
+    int m, {
+    String kind = 'change',
+    String owedBy = 'other',
+    String quote = '',
+    String? amount,
+    int? paise,
+    String? due,
+    String? date,
+    int? about,
+    double confidence = 0.9,
+    String with_ = 'P1',
+  }) => {
+    'm': m, 'kind': kind, 'owed_by': owedBy, 'with': with_, 'what': 'Pay for the website', 'quote': quote, //
+    'amount_text': amount, 'amount_paise': paise, 'due_phrase': due, 'due_date': date, //
+    'confidence': confidence, 'about': about, 'about_confidence': about == null ? 0 : 0.95,
+  };
+  void answer(List<Map<String, dynamic>> facts) => llm.enqueueJson({'facts': facts});
+  Map<String, dynamic> asked([int i = -1]) =>
+      jsonDecode(llm.requests[i < 0 ? llm.requests.length + i : i].messages.last['content'] as String) as Map<String, dynamic>;
+  int count(String t) => m.db.select('SELECT count(*) AS n FROM $t').first['n'] as int;
+  Map<String, Object?> promise(int id) => m.db.select('SELECT * FROM promise WHERE id = ?', [id]).first;
+}
+
+void main() {
+  late Rig r;
+  setUp(() => r = Rig());
+
+  group('sign-in', () {
+    test('PKCE: user scopes only, the secret half stays here', () {
+      final q = SlackSignInRequest(clientId: '1.2').authorizeUrl.queryParameters;
+      expect(q['code_challenge_method'], 'S256');
+      expect(q['redirect_uri'], 'callsathislack://oauth');
+      expect(q['scope'], '');
+      expect(q['user_scope'], isNot(contains('write')));
+      expect(q.containsKey('code_verifier'), isFalse);
+      expect(SlackSignInRequest(clientId: '1').verifier.length, greaterThanOrEqualTo(43));
+    });
+
+    test('a "no", and a reply to some other request, are refused', () {
+      final req = SlackSignInRequest(clientId: '1.2');
+      expect(() => req.codeFrom(r.slack.approve(req.authorizeUrl, deny: true)), throwsA(isA<SlackError>()));
+      final other = SlackSignInRequest(clientId: '1.2');
+      expect(() => other.codeFrom(r.slack.approve(req.authorizeUrl)), throwsA(isA<SlackError>()));
+    });
+
+    test('connects, and the tokens are never in Memory or in text', () async {
+      await r.connect();
+      expect(r.store.account!.teamName, 'Demo');
+      expect(r.store.account!.url, 'https://demo.slack.com/');
+      expect('${r.tokens.tokens}', isNot(contains('xox')));
+      for (final row in r.m.db.select('SELECT value FROM meta')) {
+        expect('${row['value']}', isNot(contains('xox')));
+      }
+    });
+
+    test('a token near its end is renewed once, even by two engines at once', () async {
+      await r.connect();
+      r.clock.advance(const Duration(hours: 11, minutes: 58));
+      final second = SlackSession(api: r.slack.api, store: r.tokens, memory: r.m, clock: r.clock, wait: Duration.zero);
+      await Future.wait([r.session.run(r.slack.api.channels), second.run(r.slack.api.channels)]);
+      expect(r.slack.calls.where((c) => c.args['grant_type'] == 'refresh_token'), hasLength(1));
+    });
+
+    test('an expired answer renews and tries again; a revoked one does not', () async {
+      await r.connect();
+      r.slack.expired = true;
+      expect(await r.session.run(r.slack.api.channels), hasLength(2));
+      r.slack.revoked = true;
+      expect(() => r.session.run(r.slack.api.channels), throwsA(predicate((e) => e is SlackError && e.signedOut)));
+    });
+
+    test('signing out forgets the tokens even offline', () async {
+      await r.connect();
+      r.slack.offline = true;
+      expect(await r.session.signOut(), isFalse);
+      expect(r.tokens.tokens, isNull);
+    });
+  });
+
+  group('amounts and dates are read by code', () {
+    int? amount(String message, String? said, num? model) => chatAmountPaise(message: message, said: said, modelPaise: model);
+    test('how people type them', () {
+      expect(amount('final is 5.2L ok?', '5.2L', 52 * lakh ~/ 10), 52 * lakh ~/ 10);
+      expect(amount('final is 5.2 lk ok?', '5.2 lk', 52 * lakh ~/ 10), 52 * lakh ~/ 10);
+      expect(amount('₹5,20,000 by Friday', '₹5,20,000', 520000), 52 * lakh ~/ 10, reason: 'a model that answered in rupees');
+      expect(amount('45k tomorrow', '45k', 4500000), 4500000);
+    });
+    test('anything not certain is dropped', () {
+      expect(amount('final is 5.2L', '5.4L', 54 * lakh ~/ 10), isNull, reason: 'not in the message');
+      expect(amount('final is 5.2L', '5.2L', 52000000000), isNull, reason: 'the AI read another number');
+      expect(amount('send \$500 now', '500', 50000), isNull, reason: 'dollars');
+      expect(amount('it is 500 USD', '500', 50000), isNull);
+      expect(amount('total 15,000', '5,000', 500000), isNull, reason: 'cut out of a longer number');
+      expect(amount('total 5,000', '5', 500), isNull);
+      expect(amount('total 5,000', null, 500000), isNull);
+    });
+    test('terms differ only where both sides say something', () {
+      final noon = istMs(2026, 12, 17, 12), end = endOfIstDayMs(DateTime.utc(2026, 12, 17));
+      expect(compareTerms(callAmountPaise: 5, chatAmountPaise: null, callDueAt: noon, chatDueAt: end).any, isFalse);
+      expect(compareTerms(callAmountPaise: 5, chatAmountPaise: 6).amount, isTrue);
+      expect(compareTerms(callDueAt: noon, chatDueAt: istMs(2026, 12, 18)).due, isTrue);
+    });
+  });
+
+  group('a message that does not match the call', () {
+    late ({int person, int promise}) amit;
+    setUp(() async {
+      amit = r.amit();
+      await r.connect();
+      r.pickDm();
+    });
+
+    Future<SlackSyncResult> change([String text = 'Final is 5.2L, will pay tomorrow']) {
+      r.slack.post('DAMIT', 'UAMIT', text, istMs(2026, 12, 17, 10));
+      r.answer([r.fact(0, quote: text, amount: '5.2L', paise: 52 * lakh ~/ 10, due: 'tomorrow', date: '2026-12-18', about: amit.promise)]);
+      return r.sync.run();
+    }
+
+    test('gives one card with both quotes and a link to the message', () async {
+      final res = await change();
+      expect((res.status, res.messages, res.facts, res.mismatches), (SlackCheck.done, 1, 1, 1));
+      final x = r.store.mismatches().single;
+      expect((x.callAmountPaise, x.fact.amountPaise), (45 * lakh ~/ 10, 52 * lakh ~/ 10));
+      expect((x.difference.amount, x.difference.due), (true, true));
+      expect(x.callQuote, 'saadhe chaar lakh de dunga kal tak');
+      expect(x.fact.quote, 'Final is 5.2L, will pay tomorrow');
+      expect(x.fact.permalink, 'https://demo.slack.com/archives/DAMIT/p${msToSlackTs(istMs(2026, 12, 17, 10)).replaceAll('.', '')}');
+      expect(x.fact.personName, 'Amit Shah');
+      expect(r.store.openPromises(), isEmpty, reason: 'it is about the call Promise, not a second one');
+    });
+
+    test('is on the caller card, and gone from it after "Use call"', () async {
+      await change();
+      List<String> card() => briefForNumber(r.m, '9800000000').owedToYou;
+      expect(card().first, 'Slack, 17 Dec: ₹5,20,000 by 18 Dec. The call said ₹4,50,000 by 17 Dec');
+      r.store.useCall(r.store.mismatches().single.matchId);
+      expect(r.store.mismatches(), isEmpty);
+      expect(card().join(), isNot(contains('Slack')));
+    });
+
+    test('"Use Slack" changes the Promise, and Undo puts every word back', () async {
+      await change();
+      final before = r.promise(amit.promise);
+      final id = r.store.mismatches().single.matchId;
+      r.store.useChat(id);
+      final now = r.promise(amit.promise);
+      expect((now['amount_paise'], now['user_confirmed']), (52 * lakh ~/ 10, 1));
+      expect(formatDay(now['due_at']! as int), '18 Dec');
+      expect(now['what'], 'Pay for the website, ₹5,20,000', reason: '"Pay 4.5 lakh" would be wrong now');
+      expect(r.store.confirmedByChat().keys, [amit.promise]);
+      r.store.undo(id);
+      expect(r.promise(amit.promise), before);
+      expect(r.store.mismatches(), hasLength(1));
+    });
+
+    test('the same terms only mark the call Promise', () async {
+      r.slack.post('DAMIT', 'UAMIT', '4.5L by today, yes', istMs(2026, 12, 17, 10));
+      r.answer([r.fact(0, amount: '4.5L', paise: 45 * lakh ~/ 10, due: 'today', date: '2026-12-17', about: amit.promise)]);
+      expect((await r.sync.run()).mismatches, 0);
+      expect(r.store.confirmedByChat().keys, [amit.promise]);
+    });
+
+    test('the newest message wins, for the details it states', () async {
+      await change();
+      r.clock.advance(const Duration(hours: 1));
+      r.slack.post('DAMIT', 'UAMIT', 'ok 5L then', r.clock.nowMs() - 1000);
+      r.answer([r.fact(1, amount: '5L', paise: 5 * lakh, about: amit.promise)]);
+      await r.sync.run();
+      expect(r.store.mismatches().map((x) => x.fact.amountPaise), [5 * lakh, 52 * lakh ~/ 10], reason: 'the older one still has the date');
+      r.clock.advance(const Duration(hours: 1));
+      r.slack.post('DAMIT', 'UAMIT', '5L on Monday', r.clock.nowMs() - 1000);
+      r.answer([r.fact(2, amount: '5L', paise: 5 * lakh, due: 'Monday', date: '2026-12-21', about: amit.promise)]);
+      await r.sync.run();
+      expect(r.store.mismatches().single.fact.quote, '5L on Monday');
+    });
+
+    test('a message from before the call is never compared', () async {
+      r.slack.post('DAMIT', 'UAMIT', 'Final is 5.2L', istMs(2026, 12, 15, 9));
+      r.answer([r.fact(0, kind: 'promise', amount: '5.2L', paise: 52 * lakh ~/ 10, about: amit.promise)]);
+      await r.sync.run();
+      expect(r.asked()['call_promises'], isNotEmpty);
+      expect(r.store.mismatches(), isEmpty);
+    });
+
+    test('an unsure answer, an invented amount and another side are dropped', () async {
+      r.slack.post('DAMIT', 'UAMIT', 'maybe 5.2L, let me think', istMs(2026, 12, 17, 10));
+      r.answer([
+        r.fact(0, amount: '5.2L', paise: 52 * lakh ~/ 10, about: amit.promise, confidence: 0.5),
+        r.fact(0, amount: '6L', paise: 6 * lakh, about: amit.promise),
+        r.fact(0, kind: 'promise', owedBy: 'user', amount: '5.2L', paise: 52 * lakh ~/ 10, about: amit.promise),
+        r.fact(9, amount: '5.2L', paise: 52 * lakh ~/ 10, about: amit.promise),
+      ]);
+      await r.sync.run();
+      expect(r.store.mismatches(), isEmpty, reason: 'the User owing is not the Promise of Amit owing');
+    });
+
+    test('only new messages are read again, and an edit replaces what it said', () async {
+      await change();
+      expect((await r.sync.run()).messages, 0);
+      expect(r.llm.requests, hasLength(1), reason: 'nothing new costs nothing');
+      final ts = r.slack.messages['DAMIT']!.single['ts']! as String;
+      r.clock.advance(const Duration(hours: 1));
+      r.slack.edit('DAMIT', ts, 'Final is 4.5L', r.clock.nowMs() - 1000);
+      r.answer([r.fact(0, amount: '4.5L', paise: 45 * lakh ~/ 10, about: amit.promise)]);
+      await r.sync.run();
+      expect(r.count('chat_fact'), 1);
+      expect(r.store.mismatches(), isEmpty);
+    });
+
+    test('a message deleted in Slack is forgotten', () async {
+      await change();
+      r.slack.delete('DAMIT', r.slack.messages['DAMIT']!.single['ts']! as String);
+      await r.sync.run();
+      expect(r.count('chat_fact'), 0);
+      expect(briefForNumber(r.m, '9800000000').owedToYou.join(), isNot(contains('Slack')));
+    });
+
+    test('a failed AI request skips nothing', () async {
+      r.slack.post('DAMIT', 'UAMIT', 'Final is 5.2L', istMs(2026, 12, 17, 10));
+      r.llm.enqueueError(ApiError(412, 'no credit', retryable: false));
+      expect((await r.sync.run()).status, SlackCheck.failed);
+      r.answer([r.fact(0, amount: '5.2L', paise: 52 * lakh ~/ 10, about: amit.promise)]);
+      expect((await r.sync.run()).mismatches, 1);
+    });
+
+    test('a call that reaches Memory after the message is compared later', () async {
+      r.m.db.execute('DELETE FROM promise');
+      r.slack.post('DAMIT', 'UAMIT', 'Final is 5.2L', istMs(2026, 12, 17, 10));
+      r.answer([r.fact(0, amount: '5.2L', paise: 52 * lakh ~/ 10)]);
+      await r.sync.run();
+      final call = r.mem.call(amit.person, istMs(2026, 12, 16, 9));
+      final late = r.mem.promise(call, amit.person, owedBy: 'other', what: 'Pay', amountPaise: 4 * lakh);
+      // SQLite can give a new row the id of a deleted one.
+      r.m.db.execute('UPDATE promise SET id = 50 WHERE id = ?', [late]);
+      r.llm.enqueueJson({'links': [{'fact': 0, 'about': 50, 'about_confidence': 0.9}]});
+      expect((await r.sync.run()).mismatches, 1);
+      await r.sync.run();
+      expect(r.llm.requests, hasLength(2), reason: 'compared once');
+    });
+
+    test('unticking the channel, and disconnecting, delete everything from it', () async {
+      await change();
+      r.store.removeSource('DAMIT');
+      expect((r.count('chat_source'), r.count('chat_fact'), r.count('fact_match')), (0, 0, 0));
+      r.pickDm();
+      r.answer([r.fact(0, amount: '5.2L', paise: 52 * lakh ~/ 10, about: amit.promise)]);
+      await r.sync.run();
+      expect(r.count('fact_match'), 1);
+      r.store.disconnect();
+      for (final t in ['chat_source', 'chat_person', 'chat_fact', 'fact_match']) {
+        expect(r.count(t), 0, reason: t);
+      }
+      expect(r.store.account, isNull);
+      expect(briefForNumber(r.m, '9800000000').owedToYou.join(), isNot(contains('Slack')));
+      expect(r.promise(amit.promise)['amount_paise'], 45 * lakh ~/ 10);
+    });
+  });
+
+  group('who is who', () {
+    setUp(() async => r.connect());
+
+    test('a name alone is asked about, then compared', () async {
+      final amit = r.amit(name: 'Amit', phone: false);
+      r.pickDm();
+      r.slack.post('DAMIT', 'UAMIT', 'Final is 5.2L', istMs(2026, 12, 17, 10));
+      r.answer([r.fact(0, amount: '5.2L', paise: 52 * lakh ~/ 10)]);
+      await r.sync.run();
+      expect(r.asked().containsKey('call_promises'), isFalse, reason: 'not known to be him yet');
+      final q = r.store.questions().single;
+      expect((q.person.name, q.candidates.single.name), ('Amit Shah', 'Amit'));
+      r.store.answerPerson(q.person.id, amit.person);
+      r.llm.enqueueJson({'links': [{'fact': 0, 'about': amit.promise, 'about_confidence': 0.9}]});
+      expect((await r.sync.run()).mismatches, 1);
+      expect(r.store.questions(), isEmpty);
+    });
+
+    test('a "no" is remembered', () async {
+      r.amit(name: 'Amit', phone: false);
+      r.pickDm();
+      r.slack.post('DAMIT', 'UAMIT', 'I will send the logo tomorrow', istMs(2026, 12, 17, 10));
+      r.answer([r.fact(0, kind: 'promise', due: 'tomorrow', date: '2026-12-18')]);
+      await r.sync.run();
+      r.store.answerPerson(r.store.questions().single.person.id, null);
+      await r.sync.run();
+      expect(r.store.questions(), isEmpty);
+      expect(r.store.openPromises().single.personName, 'Amit Shah');
+    });
+
+    test('names', () {
+      expect(namesCouldMatch('Amit', 'amit shah'), isTrue);
+      expect(namesCouldMatch('Amit Shah', 'Amit Verma'), isFalse);
+      expect(namesCouldMatch('Amit', 'Amita'), isFalse);
+    });
+  });
+
+  group('Private people', () {
+    setUp(() async {
+      await r.connect();
+      r.slack.addUser('UPRI', 'Priya', phone: '9811111111');
+      r.slack.addDm('DPRI', 'UPRI');
+      r.pick('DPRI', SlackChannelType.dm, other: 'UPRI');
+      r.pick('C1', SlackChannelType.channel);
+      r.slack.post('DPRI', 'UPRI', 'secret words 1', istMs(2026, 12, 17, 9));
+      r.slack.post('C1', 'UPRI', 'secret words 2', istMs(2026, 12, 17, 9, 1));
+      r.slack.post('C1', 'UME', '<@UPRI> secret words 3', istMs(2026, 12, 17, 9, 2));
+      final t = r.slack.post('C1', 'UAMIT', 'logo tomorrow', istMs(2026, 12, 17, 9, 3));
+      r.slack.post('C1', 'UPRI', 'secret words 4', istMs(2026, 12, 17, 9, 4), thread: t);
+      r.slack.post('C1', 'UAMIT', 'for sure', istMs(2026, 12, 17, 9, 5), thread: t);
+      r.llm.responder = (_) => _nothing;
+    });
+    void expectDropped() {
+      final sent = r.llm.requests.map((q) => jsonEncode(q.messages)).join();
+      expect(sent, contains('logo tomorrow'));
+      expect(sent, isNot(contains('secret words')));
+      expect(r.m.db.select("SELECT 1 FROM chat_person WHERE external_id = 'UPRI'"), isEmpty);
+    }
+
+    test('by phone number: dropped before the AI', () async {
+      r.gate.addNumbers(['+919811111111']);
+      await r.sync.run();
+      expectDropped();
+    });
+
+    test('by the name of a Private contact', () async {
+      r.privateNames = {'priya'};
+      await r.sync.run();
+      expectDropped();
+    });
+
+    test('marked Private later: what was kept goes, and it stays so without a phone number', () async {
+      await r.sync.run();
+      final p = r.mem.person(name: 'Priya');
+      r.store.answerPerson(r.store.person('UPRI')!.id, p);
+      final life = PersonLifecycle(store: MemoryStore(r.m, gate: r.gate), files: const IoAudioFiles(), vectors: RecordingVectorIndex());
+      await life.markPrivate(p);
+      r.slack.addUser('UPRI', 'P.');
+      r.llm.requests.clear();
+      r.m.db.execute('UPDATE chat_source SET read_to = NULL');
+      await r.sync.run();
+      expectDropped();
+    });
+  });
+
+  group('channels', () {
+    setUp(() async {
+      await r.connect();
+      r.pick('C1', SlackChannelType.channel);
+      r.slack.addUser('UBOT', 'Deploy', bot: true);
+    });
+
+    test('threads are read with their first message; bots and join notices are not', () async {
+      final t = r.slack.post('C1', 'UME', 'Can you do the logo, <@UAMIT>?', istMs(2026, 12, 17, 9));
+      r.slack.post('C1', 'UBOT', 'deployed', istMs(2026, 12, 17, 9, 1));
+      r.slack.post('C1', 'UAMIT', 'has joined', istMs(2026, 12, 17, 9, 2), subtype: 'channel_join');
+      r.answer([]);
+      await r.sync.run();
+      expect((r.asked()['messages'] as List).map((m) => (m as Map)['text']), ['Can you do the logo, @Amit Shah?']);
+      r.clock.advance(const Duration(hours: 1));
+      final reply = r.slack.post('C1', 'UAMIT', 'yes, by tomorrow', r.clock.nowMs() - 1000, thread: t);
+      r.answer([r.fact(1, kind: 'promise', due: 'tomorrow', date: '2026-12-18')]);
+      await r.sync.run();
+      final asked = (r.asked()['messages'] as List).cast<Map<String, dynamic>>();
+      expect(asked.map((m) => m['new']), [null, true]);
+      expect(asked.last['reply_to'], 0);
+      final p = r.store.openPromises().single;
+      expect((p.what, p.owedBy, p.personName), ('Pay for the website', OwedBy.other, 'Amit Shah'));
+      expect(p.permalink, endsWith('p${reply.replaceAll('.', '')}?thread_ts=$t&cid=C1'));
+    });
+
+    test('a promise from one colleague cannot be put on another', () async {
+      r.slack.addUser('UBO', 'Bo');
+      r.slack.post('C1', 'UAMIT', 'I will send the logo', istMs(2026, 12, 17, 9));
+      r.slack.post('C1', 'UBO', 'ok', istMs(2026, 12, 17, 9, 1));
+      r.answer([r.fact(0, kind: 'promise', with_: 'P2')]);
+      await r.sync.run();
+      expect(r.count('chat_fact'), 0);
+    });
+
+    test('many messages go in parts, each once', () async {
+      for (var i = 0; i < 95; i++) {
+        r.slack.post('C1', 'UAMIT', 'line $i', istMs(2026, 12, 16, 9) + i * 60000);
+      }
+      r.llm.responder = (_) => _nothing;
+      expect((await r.sync.run()).messages, 95);
+      final fresh = [
+        for (var i = 0; i < r.llm.requests.length; i++)
+          for (final m in (r.asked(i)['messages'] as List).cast<Map<String, dynamic>>())
+            if (m['new'] == true) m['text'],
+      ];
+      expect(r.llm.requests, hasLength(3));
+      expect(fresh, [for (var i = 0; i < 95; i++) 'line $i']);
+    });
+
+    test('a channel that is gone does not stop the others; a pause and no network do, without losing anything', () async {
+      r.pick('CGONE', SlackChannelType.channel);
+      r.slack.post('C1', 'UAMIT', 'logo tomorrow', istMs(2026, 12, 17, 9));
+      r.slack.rateLimits = 1;
+      expect((await r.sync.run()).status, SlackCheck.paused);
+      r.slack.offline = true;
+      expect((await r.sync.run()).status, SlackCheck.failed);
+      r.slack.offline = false;
+      r.answer([r.fact(0, kind: 'promise', due: 'tomorrow', date: '2026-12-18')]);
+      final res = await r.sync.run();
+      expect((res.status, res.facts), (SlackCheck.done, 1));
+    });
+
+    test('when Slack ends the sign-in, what was found stays', () async {
+      r.slack.post('C1', 'UAMIT', 'logo tomorrow', istMs(2026, 12, 17, 9));
+      r.answer([r.fact(0, kind: 'promise', due: 'tomorrow', date: '2026-12-18')]);
+      await r.sync.run();
+      r.slack.revoked = true;
+      expect((await r.sync.run()).status, SlackCheck.signedOut);
+      expect(r.store.account!.signedOut, isTrue);
+      expect(r.store.openPromises(), hasLength(1));
+      expect((await r.sync.run()).status, SlackCheck.signedOut);
+    });
+  });
+}

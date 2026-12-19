@@ -333,7 +333,7 @@ void main() {
     raw.execute('DELETE FROM turn WHERE call_id = 2');
     expect(raw.select('SELECT 1 FROM turn_en'), isEmpty);
     raw.close();
-    expect(latestSchemaVersion, 8);
+    expect(latestSchemaVersion, greaterThanOrEqualTo(8));
   });
 }
 

@@ -110,6 +110,21 @@
             </intent-filter>
         </activity>
 
+        <!-- Slack sends the browser back here after the sign-in. The link holds
+             a one-time code that is useless without the secret half this app
+             kept (PKCE). -->
+        <activity
+            android:name="com.linusu.flutter_web_auth_2.CallbackActivity"
+            android:exported="true"
+            android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="callsathislack" />
+            </intent-filter>
+        </activity>
+
         <!-- Call screening (ROLE_CALL_SCREENING). Always allows the call. -->
         <service
             android:name=".screening.CallSathiScreeningService"

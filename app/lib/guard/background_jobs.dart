@@ -20,6 +20,7 @@ import '../platform/storage.dart';
 import '../research/queue.dart';
 import '../research/store.dart';
 import '../research/worker_client.dart';
+import '../slack/slack_service.dart' show runBackgroundSlackCheck;
 import 'background_hooks.dart';
 import 'daily_digest_job.dart';
 import 'guard_service.dart';
@@ -161,18 +162,34 @@ class GuardWatch {
     Future<bool> Function()? guardRunning,
     Future<bool> Function()? wanted,
     Future<void> Function()? drain,
+    Future<void> Function()? slack,
   }) : _digest = digest ?? (() => DailyDigestJob.maybeShow(log: log)),
        _guardRunning = guardRunning ?? (() => FlutterForegroundTask.isRunningService),
        _wanted = wanted ?? (() async => await SharedPreferencesAsync().getBool(GuardService.wantedPrefKey) ?? false),
-       _drain = drain ?? (() => _drainQueue(log));
+       _drain = drain ?? (() => _drainQueue(log)),
+       _slack = slack ?? (() => runBackgroundSlackCheck(log: log));
 
   final Log log;
   final Future<void> Function() _digest;
   final Future<bool> Function() _guardRunning;
   final Future<bool> Function() _wanted;
   final Future<void> Function() _drain;
+  final Future<void> Function() _slack;
 
   Future<void> tick() async {
+    try {
+      await _watch();
+    } finally {
+      // Last, and whether the Guard runs or not: the Guard does not read Slack.
+      try {
+        await _slack();
+      } on Object catch (e) {
+        log.log('CallSathiChat', LogLevel.warn, 'background Slack check failed: ${e.runtimeType}');
+      }
+    }
+  }
+
+  Future<void> _watch() async {
     // The 8 pm digest rides on this watch (see daily_digest_job.dart).
     try {
       await _digest();

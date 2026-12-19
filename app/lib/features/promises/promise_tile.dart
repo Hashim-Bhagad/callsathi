@@ -9,12 +9,14 @@ import '../../data/models.dart';
 import '../../data/providers.dart';
 import '../../platform/platform_api.dart';
 import '../../router/router.dart';
+import '../../slack/slack_service.dart' show slackConfirmedProvider;
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../data/clock.dart';
 import '../calendar/calendar_flow.dart';
+import '../slack/slack_cards.dart' show SlackChip;
 
 /// "Raju · 3 Dec · 02:14": opens the Call at that moment.
 class CitationChip extends StatelessWidget {
@@ -327,6 +329,11 @@ class PromiseTile extends ConsumerWidget {
                     if (link != null && p.isOpen && !moved) const Tag('On calendar', icon: Icons.event_available),
                   ],
                 ),
+                // A Slack message says the same, or the User took its terms.
+                if (ref.watch(slackConfirmedProvider)[p.id] case final fact?) ...[
+                  const SizedBox(height: 6),
+                  SlackChip(fact: fact, label: 'Also on Slack · ${formatDayMonth(fact.sentAt)}'),
+                ],
                 if (moved || closed) _CalendarChangeRow(promiseId: p.id, moved: moved, status: p.status),
                 if (showCitation && p.tStartMs != null) ...[
                   const SizedBox(height: 6),

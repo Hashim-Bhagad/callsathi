@@ -22,6 +22,7 @@ import '../features/settings/on_phone_ai_screen.dart';
 import '../features/settings/settings_screen.dart';
 import '../features/settings/voice_models_screen.dart';
 import '../features/shell.dart';
+import '../features/slack/slack_screen.dart';
 import '../research/research_action.dart' show researchRoute;
 import '../research/handoff.dart' show ResearchLinkScreen;
 import '../ui/common.dart';
@@ -58,6 +59,8 @@ abstract final class Routes {
       '/promises?side=${youOwe ? 'owe' : 'owed'}${promiseId == null ? '' : '&promise=$promiseId'}';
   static const settings = '/settings';
   static const onPhoneAi = '/settings/on-phone-ai';
+  static const slack = '/settings/slack';
+
   static const voiceModels = '/settings/on-phone-ai/voice-models';
 
   /// The Voice models screen with [modelId]'s card first and open.
@@ -180,6 +183,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: Routes.settings,
         builder: (_, _) => const SettingsScreen(),
         routes: [
+          GoRoute(path: 'slack', builder: (_, _) => const SlackScreen()),
           GoRoute(
             path: 'on-phone-ai',
             builder: (_, _) => const OnPhoneAiScreen(),
