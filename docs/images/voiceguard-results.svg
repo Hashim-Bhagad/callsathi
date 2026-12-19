@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 360" width="1280" height="360" role="img" aria-label="What VoiceGuard catches in the app, and how fast">
+<title>What VoiceGuard catches in the app, and how fast</title>
+<rect width="1280" height="360" rx="20" fill="#0B0B0C"/>
+<text x="24" y="44" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="26" fill="#EDEDED" font-weight="700" text-anchor="start">What it means in the app</text>
+<text x="24" y="70" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#8E8E93" font-weight="400" text-anchor="start">The app&#x27;s rule: 2 of the last 3 pieces over the bar. Held-out test, our internal test, not final.</text>
+<circle cx="130" cy="170" r="62" fill="none" stroke="#2A2A2E" stroke-width="14"/>
+<circle cx="130" cy="170" r="62" fill="none" stroke="#FFB224" stroke-width="14" stroke-linecap="round" stroke-dasharray="374.0 389.6" transform="rotate(-90 130 170)"/>
+<text x="130" y="182" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="34" fill="#FFB224" font-weight="700" text-anchor="middle">96%</text>
+<text x="130" y="270" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#EDEDED" font-weight="600" text-anchor="middle">AI calls caught</text>
+<text x="130" y="290" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="middle">real loudspeaker recordings</text>
+<circle cx="340" cy="170" r="62" fill="none" stroke="#2A2A2E" stroke-width="14"/>
+<text x="340" y="182" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="34" fill="#7FD1B9" font-weight="700" text-anchor="middle">0%</text>
+<text x="340" y="270" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#EDEDED" font-weight="600" text-anchor="middle">Real callers flagged</text>
+<text x="340" y="290" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="middle">same recordings, 630 calls</text>
+<circle cx="550" cy="170" r="62" fill="none" stroke="#2A2A2E" stroke-width="14"/>
+<circle cx="550" cy="170" r="62" fill="none" stroke="#F5E663" stroke-width="14" stroke-linecap="round" stroke-dasharray="344.4 389.6" transform="rotate(-90 550 170)"/>
+<text x="550" y="182" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="34" fill="#F5E663" font-weight="700" text-anchor="middle">88%</text>
+<text x="550" y="270" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#EDEDED" font-weight="600" text-anchor="middle">AI calls caught</text>
+<text x="550" y="290" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="middle">simulated speakerphone and speaker-then-call</text>
+<text x="780" y="118" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="18" fill="#EDEDED" font-weight="700" text-anchor="start">Speed per 4-second window</text>
+<text x="780" y="140" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">Qualcomm AI Hub, Snapdragon 8 Elite Extreme Gen 6 (iQOO 16 chip)</text>
+<text x="780" y="172" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#EDEDED" font-weight="400" text-anchor="start">CPU, int8</text>
+<rect x="780" y="182" width="330.0" height="26" rx="7" fill="#5A5A60"/>
+<text x="1120.0" y="202" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" fill="#EDEDED" font-weight="700" text-anchor="start">376 ms</text>
+<text x="780" y="238" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#EDEDED" font-weight="400" text-anchor="start">Hexagon NPU, FP16</text>
+<rect x="780" y="248" width="64.06914893617021" height="26" rx="7" fill="#FFB224"/>
+<text x="854.0691489361702" y="268" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" fill="#FFB224" font-weight="700" text-anchor="start">73 ms</text>
+<rect x="780" y="300" width="438.59999999999997" height="36" rx="18" fill="#101012" stroke="#FFB224" stroke-width="1.5"/>
+<text x="999.3" y="324" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#FFB224" font-weight="700" text-anchor="middle">5x faster on the NPU</text>
+</svg>

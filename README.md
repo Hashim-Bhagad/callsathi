@@ -31,6 +31,13 @@
   <a href="#documentation">Docs</a>
 </p>
 
+<p>
+  <a href="https://github.com/Hashim-Bhagad/callsathi/releases/download/v0.2.100/callsathi-v0.2.100-arm64-download.apk"><img src="https://img.shields.io/badge/Download%20APK-v0.2.100-FFB224?style=for-the-badge&labelColor=111111" alt="Download the APK, v0.2.100"></a>
+  <a href="https://github.com/Hashim-Bhagad/callsathi/releases/tag/v0.2.100"><img src="https://img.shields.io/badge/Release%20notes-both%20APKs-7FD1B9?style=for-the-badge&labelColor=111111" alt="Release page with both APKs"></a>
+</p>
+
+<img src="docs/images/stats.svg" alt="CallSathi at a glance: 100 of 100 user stories, 21 features, a 461 million weight voice model, 0.09 percent error on clean audio, 73 ms on the NPU" width="100%">
+
 </div>
 
 ---
@@ -44,19 +51,61 @@ Across India, shop owners, brokers, contractors, delivery coordinators, recruite
 
 **CallSathi handles both halves in one Android app.** While you talk, a live **Trust check** scores the Other party's voice on the phone and flags scam talk with quoted reasons. After the call, every conversation becomes encrypted **Memory** on your phone: searchable by role or topic, with Promises both ways, draft Tasks, WhatsApp recaps, Proof clips, and cited answers.
 
+<div align="center">
+  <img src="docs/images/call-flow.svg" alt="What CallSathi does before, during and after a call" width="100%">
+</div>
+
 ---
 
 ## Demo and Screens
 
-> **Try the app:** each [**release**](https://github.com/Hashim-Bhagad/callsathi/releases) has two arm64 APKs for phones with Android 10 or newer. The release page lists what to allow on first run.
+> **Try the app:** the [**v0.2.100 release**](https://github.com/Hashim-Bhagad/callsathi/releases/tag/v0.2.100) has two arm64 APKs for phones with Android 10 or newer. The release page lists what to allow on first run. [**Download the link-install APK**](https://github.com/Hashim-Bhagad/callsathi/releases/download/v0.2.100/callsathi-v0.2.100-arm64-download.apk) straight from your phone.
 >
 > - **From a link: `callsathi-v<version>-arm64-download.apk`.** Download it in the browser or a chat and open it. In India, Google Play Protect blocks any app installed this way that asks to read SMS or runs an accessibility service, so this version leaves those out. It has no OTP shield, does not text your Emergency contact by itself, and has no accessibility service. To hear calls, turn on "Hear both voices without the speaker" in Settings (needs the free Shizuku app), or put the call on speaker. Settings says what is left out, in place.
 > - **Over USB: `callsathi-v<version>-arm64.apk`, the full version.** Everything, including the OTP shield and the SMS to your Emergency contact. Play Protect blocks it when it is opened from a download, so install it from a computer: `adb install callsathi-v<version>-arm64.apk`.
 >
 > Both are the same app with the same signing key: install one over the other to switch, and Memory stays.
+
+<div align="center">
+  <img src="docs/images/apk-choice.svg" alt="Two APKs: install from a link, or over USB" width="100%">
+</div>
+
 >
 > **Watch the demo:** Download `CallSathi_demo.mp4` and the individual clips from the [**`v0.1.0-demo` GitHub Release**](https://github.com/Hashim-Bhagad/callsathi/releases/tag/v0.1.0-demo).
 > *Note: the demo was recorded on an Android x86_64 emulator against the local [`tools/mock_cloud`](tools/mock_cloud/README.md) stand-in. Live calls have since run on two real phones (see [Status](#status)). The iQOO 16 itself is not tested yet.*
+
+### Demo walkthrough
+
+Frames from the full demo video: one shop owner, one working day. Every shot is labelled *"Recorded on an Android emulator. Sample data and scripted test calls."*
+
+<table align="center">
+  <tr>
+    <td align="center" width="33%"><img src="docs/images/demo/inquiry-brief.jpg" alt="A new inquiry with a brief and a call-back time"><br><sub><b>New inquiry</b><br>Brief, budget and a call-back at 3:30</sub></td>
+    <td align="center" width="33%"><img src="docs/images/demo/ask-with-sources.jpg" alt="Ask: 12,000 rupees for 20 boxes, with sources"><br><sub><b>Ask, with sources</b><br>"₹12,000 for 20 boxes", linked to the call</sub></td>
+    <td align="center" width="33%"><img src="docs/images/demo/rate-change.jpg" alt="Rate-change card: earlier rate 60 rupees per kg"><br><sub><b>Rate-change alert</b><br>"Earlier ₹60/kg" on the live card</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="33%"><img src="docs/images/demo/compare-quotes.jpg" alt="Compare quotes: two steel suppliers 4,000 rupees apart"><br><sub><b>Compare quotes</b><br>Two suppliers, ₹4,000 apart, freight flagged</sub></td>
+    <td align="center" width="33%"><img src="docs/images/demo/why-flagged.jpg" alt="Why was this call flagged: quoted scam reasons"><br><sub><b>Why was this call flagged?</b><br>Likely scam, with the caller's own words</sub></td>
+    <td align="center" width="33%"><img src="docs/images/demo/voice-models.jpg" alt="Voice models screen showing VoiceGuard Pair v0.4"><br><sub><b>VoiceGuard Pair v0.4</b><br>Pick the model, see its numbers</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="33%"><img src="docs/images/demo/slack-mismatch.jpg" alt="Slack says 6,000 rupees, the call said 5,000"><br><sub><b>₹5,000 or ₹6,000?</b><br>Slack vs the call, with an Ask Ramesh draft</sub></td>
+    <td align="center" width="33%"><img src="docs/images/demo/calendar-review.jpg" alt="Three dates to review before adding to Google Calendar"><br><sub><b>Google Calendar</b><br>You review the dates before anything is added</sub></td>
+    <td align="center" width="33%"><img src="docs/images/demo/home-widget.jpg" alt="Home screen widget: one promise due today, Call Vikram"><br><sub><b>Home screen widget</b><br>One promise due, Call Vikram in one tap</sub></td>
+  </tr>
+</table>
+
+<details>
+<summary><b>Two more frames:</b> two prices in one call, and the first voice warning</summary>
+<br>
+<table align="center">
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/demo/two-prices-one-call.jpg" alt="Two prices picked out of one call"><br><sub><b>Two prices in one call</b><br>Tiles ₹59/sq ft and steel ₹60/kg</sub></td>
+    <td align="center" width="50%"><img src="docs/images/demo/unusual-voice.jpg" alt="Unusual voice warning preview"><br><sub><b>Unusual voice</b><br>The first, softer warning level (simulated state)</sub></td>
+  </tr>
+</table>
+</details>
 
 ### During the call: live Trust check and safety
 
@@ -138,8 +187,14 @@ Across India, shop owners, brokers, contractors, delivery coordinators, recruite
 - **Unsaved person recognition.** Numbers you never saved still surface as *"Probably: Raju, courier (2 calls, last on Dec 3)"*.
 - **Private person gate first.** Family and friends chosen as Private people are checked by `HMAC-SHA256` before anything starts: no overlay, no mic capture, no database row, and no upload.
 - **Missed-call triage.** Missed calls are ranked by what is pending with each Person, not just by timestamp.
+- **New inquiries and call-backs.** A first call from someone new becomes an inquiry: live text shows while the summary is still on its way, then a brief, a call-back time, and a place on today's call-back list.
 
 ### During the call: the Trust check
+
+<div align="center">
+  <img src="docs/images/trust-levels.svg" alt="The three Trust levels: Looks real, Be careful, Likely scam" width="100%">
+</div>
+
 - **VoiceGuard on the phone.** Scores contiguous 4.04 s (64,600-sample) windows of loudspeaker audio on the phone using ONNX Runtime, behind energy VAD, clipping, and 400 Hz ringback gates with k-of-n smoothing. Runs on every non-Private call, including Saved contacts, and keeps running offline.
 - **Scam-talk check.** On calls with an Unsaved person (or when you tap *"Check what they're saying"* on a Saved contact per [ADR-0007](docs/adr/0007-user-can-stream-a-saved-contact.md)), live codemix speech-to-text from Sarvam passes through a local lexicon and a second-stage Fireworks GLM 5.3 Flash check (4 s budget). Things you say yourself (*"I will never share my OTP"*) never count against the Other party.
 - **16 scam scenarios in the live check.** App install, job fee, investment, power bill, digital arrest, KYC and more.
@@ -158,12 +213,18 @@ Across India, shop owners, brokers, contractors, delivery coordinators, recruite
 - **Live check.** One tap shows 4 random digits and a colour word for the Other party to repeat within 30 s, returning *Passed*, *Failed*, or *Inconclusive*. Passing clears a voice-only *Be careful*; failing raises at most *Be careful*.
 - **OTP shield and Emergency contact.** When an OTP SMS arrives during a risky call (or a financial OTP arrives on a call with an Unsaved person), a full-screen warning with strong alarm-usage vibration tells you not to read it out. Delivery and parcel OTPs are ignored, and OTP codes are never stored or forwarded. If *Likely scam* holds for 5 s, CallSathi sends one SMS to your chosen Emergency contact.
 - **Detail chips and Pitch mode.** Amounts, dates, quantities, and phone numbers appear as one-tap save chips during the call. With Pitch mode on, your pitch Notes highlight the section matching the conversation, alongside one-tap **Quick answer** from Memory.
+- **Two voice warning levels.** A soft *Unusual voice* prompt asks you to check who is calling; the stronger *Be careful* level follows when the voice evidence is firmer. Each shows why in plain words.
+- **Rate-change alert and rate lookup.** When a price differs from an earlier call, the live card shows it (*"Earlier ₹60/kg"*). For a public rate (for example TMT steel in Pune), CallSathi suggests a lookup and runs it only if you say yes. The result is a cited price range, or an honest *no answer*.
+- **Hear both voices without the speaker.** An optional Settings switch ("Hear both voices without the speaker") uses the free Shizuku app; without it, put the call on speaker.
 
 ### After the call: Memory, Promises, Tasks, Notes, and Ask
 - **Diarized transcript and digest.** CallSathi finds the dialer's recording (or falls back to live capture), sends it to Sarvam Batch for speaker-separated turns in Hindi, English, Marathi, Tamil, or mixed language, chunks it into 20 to 45 s Passages, and runs one Fireworks DeepSeek V4.1 Flash call for English rewrites, a 3-line summary, entities, Promises, and a ready-to-send WhatsApp recap. Original transcripts stay verbatim for quotes ([ADR-0002](docs/adr/0002-memory-indexed-in-english.md)).
 - **Promises, Tasks, and clash checks.** Tracks Promises both ways (*You owe* vs *Owed to you*), warns when Promises clash on the same day, powers a home-screen Promises widget, and turns Promises you owe into draft **Tasks** for your calendar or to-do list only when you tap confirm.
 - **Notes and Proof clips.** Write Notes directly into Memory (and mark them as Pitch Notes). From any Call that still has audio, cut a lossless 10 s **Proof clip** (`MediaExtractor` + `MediaMuxer`) with its transcript quote; creating a Proof clip pins that Call so its audio is kept past 30 days.
 - **Ask with citations.** Ask across all calls and Notes by text or voice (*"What did the tile guy quote?"*). A plain-Dart agent loop (up to 4 rounds, 8 s, 9 tools) runs hybrid search (SQLite FTS5 BM25 + `sqlite-vec` KNN fused with RRF, `k = 60`). Every answer cites `[[p:ID]]` or `[[n:ID]]` from tool results; uncited ids and numbers are rejected. Every action tool (`create_task`, `add_event`, `draft_message`) produces a preview card the User confirms.
+- **Compare quotes.** Two suppliers side by side: price per kg, the total for the quantity, and what each one did not mention (freight, GST). *"₹4,000 apart. What about freight?"*
+- **Slack check.** When Slack is connected, CallSathi compares what was said in chat with what was said on the call. A mismatch (₹5,000 on the call, ₹6,000 in Slack) shows a card and an *Ask Ramesh* draft that you copy and send yourself. The demo uses a clearly labelled sample.
+- **Google Calendar.** *Add upcoming to Google Calendar* lists dated Promises and Tasks for review. Only the ones you tick are added, after you grant calendar permission.
 
 ### Privacy and data boundaries
 
@@ -244,14 +305,60 @@ sequenceDiagram
 
 ## Models and Measurements
 
-### VoiceGuard (on-phone AI-voice detector)
+### VoiceGuard Pair v0.4 (on-phone AI-voice detector)
 
-VoiceGuard (`xlsr-aasist-indic-v0.1`) is an XLS-R + AASIST anti-spoofing model fine-tuned on 5 languages: **Hindi, English, Marathi, Tamil, and Bengali** (voice-clone detection has been tested in **English and Hindi only**).
+<div align="center">
+  <img src="docs/images/voiceguard-pair.svg" alt="How VoiceGuard Pair v0.4 scores a call: Spectra-AASIST and w2v-BERT, averaged" width="100%">
+</div>
 
-- **Shipping model:** dynamically quantised int8 ONNX (`356,479,443 bytes`, ~356 MB), downloaded once on Wi-Fi from [Hugging Face (`Hashim-Bhagad/voiceguard-xlsr-aasist-indic`)](https://huggingface.co/Hashim-Bhagad/voiceguard-xlsr-aasist-indic), pinned to commit `ad9f1a070b0a9c75579e74c425c75f037b088594` and SHA-256 `b2bc16f41eee06a4a345bdd549d6ec85f3945695f28660447181668ba2511f65`, with ranged resume.
-- **Bundled fallback:** `aasist-l-indic-v0.1` (`0.77 MB`, 85,306 parameters) ships in [`app/assets/models/`](app/assets/models/aasist-l-indic-v0.1.json) to cover the first-run download wait or slower devices.
+VoiceGuard Pair is two detectors that score the same 4.04 s window, with their scores averaged. **Spectra-AASIST** is an XLS-R 300M speech encoder (24 transformer layers) with an AASIST classifier head. **w2v-BERT 2.0**, cut down to 6 layers, has its own classifier head. Together they hold about **461 M weights**.
 
-*Our internal test, not final.* These numbers come from our own test sets and hosted chips. On Dec 18, 2026, cloned voices played through a loudspeaker into a real call were rated as human; a retrain on real loudspeaker recordings is in progress.
+- **Shipping model (default):** `voiceguard-pair-v0.4-int8.onnx` (`635,151,801 bytes`, ~635 MB), downloaded once on Wi-Fi from [Hugging Face (`Hashim-Bhagad/voiceguard-xlsr-aasist-indic`)](https://huggingface.co/Hashim-Bhagad/voiceguard-xlsr-aasist-indic), pinned to commit `e4f829c9b4fbd8236738197ce26ef47312a01808` and SHA-256 `e300d14264ba23187c010d63d039a471ca098db9434d66a3120c837ac11dce14`, with ranged resume. It runs on the phone CPU.
+- **NPU build:** the same pair compiled to FP16 for the Hexagon NPU (QAIRT 2.53, `model.bin` `989,261,824 bytes`). It is on by default on the iQOO 16's SM8975, with fallback to the int8 CPU file. It reads the same as the CPU model (no offset), so both use the same thresholds.
+- **Earlier models stay as fallbacks:** XLS-R + AASIST int8 (356 MB) and the bundled `aasist-l-indic-v0.1` (0.77 MB). Settings has a *Voice models* screen to switch between them.
+- **Licence:** CC-BY-NC-4.0 (trained partly on non-commercial datasets). A commercial release needs retraining on commercially licensed data.
+
+*Our internal test, not final.* These numbers come from our own held-out test sets and hosted chips. Whole AI tools, whole datasets and whole speakers were kept out of training and used only for testing. Team voices and our own voice clones are test only.
+
+#### How we trained it
+
+<div align="center">
+  <img src="docs/images/voiceguard-training.svg" alt="Training data grew from 6,646 clips in v0.1 to 78,573 in v0.4" width="100%">
+</div>
+
+v0.4 fine-tunes the v0.2 pair on **78,573 clips (59,940 for training)**, adding real loudspeaker re-recordings (ReplayDF and EchoFake) and real call-app audio (RTCFake). We simulate the phone line (AMR, G.711 and Opus codecs, packet loss, WebRTC noise suppression) and the loudspeaker. Five rounds ran on Google Colab (L4 and T4) and Kaggle GPUs, about 58 Colab units for v0.4. The model sees 4 s of each clip, which is about **67 hours** of audio as the model sees it (we did not measure the full length of the source clips; ReplayDF alone is 132 h and EchoFake 126 h).
+
+#### How well it works
+
+<div align="center">
+  <img src="docs/images/voiceguard-eer.svg" alt="Error rate on eight test sets for v0.2 and v0.4, and the still-open real over-the-air calls" width="100%">
+</div>
+
+| Test (EER, lower is better) | v0.2 | **v0.4** |
+|---|---:|---:|
+| Clean audio | 0.36% | **0.09%** |
+| Phone codec | 1.78% | **0.96%** |
+| Real loudspeaker re-recording (ReplayDF) | 7.0% | **3.3%** |
+| Real loudspeaker (EchoFake) | 3.9% | **3.3%** |
+| Simulated speakerphone | 9.1% | **6.4%** |
+| Simulated mobile call | 14.4% | **8.5%** |
+| ElevenLabs v4, unseen voices, speaker then call | 33.1% | **7.6%** |
+| Real app calls (RTCFake) | 3.8% | **3.7%** |
+| Real phone-to-phone over the air, speakerphone (RealComm, test only) | 39.7% | 35.3% |
+
+<div align="center">
+  <img src="docs/images/voiceguard-results.svg" alt="With the app rule, 96 percent of AI calls caught on real loudspeaker recordings and 0 percent of real callers flagged; 73 ms on the NPU against 376 ms on the CPU" width="100%">
+</div>
+
+- **With the app's rule** (2 of the last 3 windows over the bar), v0.4 catches **96%** of AI calls on real loudspeaker recordings and flags **0%** of 630 real callers. On simulated speakerphone it catches 88%. On real app calls, 2.2% of real people are flagged.
+- **Speed (Qualcomm AI Hub, Snapdragon 8 Elite Extreme Gen 6, the iQOO 16 chip):** **73 ms** per window on the NPU against **376 ms** on the CPU. This was measured on a hosted chip, not on a real iQOO 16 yet.
+- **Still open:** real phone-to-phone calls over the air (RealComm) stay at about 35% EER for every version, and the test set's terms forbid training on it. That is why the app captures call audio directly with Shizuku, speaker off, which avoids the hardest path. v0.4 is the retrain that followed our Dec 18 phone test, where cloned voices played through a loudspeaker into a real call were rated as human; it has not been re-run on a live call yet.
+
+<details>
+<summary><b>Earlier builds:</b> XLS-R + AASIST v0.1 measurements</summary>
+<br>
+
+The first model, `xlsr-aasist-indic-v0.1`, is an XLS-R + AASIST anti-spoofing model fine-tuned on 5 languages: **Hindi, English, Marathi, Tamil, and Bengali** (voice-clone detection was tested in **English and Hindi only**). Its int8 build is `356,479,443 bytes` (~356 MB), pinned to commit `ad9f1a070b0a9c75579e74c425c75f037b088594` and SHA-256 `b2bc16f41eee06a4a345bdd549d6ec85f3945695f28660447181668ba2511f65`.
 
 | Build | Where measured | Result | Notes |
 |---|---|---|---|
@@ -259,6 +366,8 @@ VoiceGuard (`xlsr-aasist-indic-v0.1`) is an XLS-R + AASIST anti-spoofing model f
 | **VoiceGuard int8** (shipping phone build) | Paired evaluation set | **5.42% EER**, **13 / 16** team clones | 332-clip paired set; runs on phone CPU now. Note: int8 reads lower on x86 (emulator/Colab) than on ARM phone CPU, so final thresholds must be fitted on real phone recordings. |
 | **VoiceGuard int8 (CPU baseline)** | Qualcomm AI Hub hosted Snapdragon 8 Elite Extreme Gen 6 | **274 ms** / 4 s window, **580 MB** peak | Measured on hosted chip, not on a phone yet |
 | **VoiceGuard FP16 (NPU, QNN HTP)** | Qualcomm AI Hub hosted Snapdragon 8 Elite Extreme Gen 6 | **60 ms** / 4 s window, **139 MB** peak (QAIRT 2.53 build) | **In the app, not yet run on a phone.** On by default on the SM8975, with fallback to int8 on the CPU. All 1,265 layers run on the NPU; scored 8/8 AI voices &ge; 0.8 and 0/17 real speakers &ge; 0.5 on a 27-window check; ~0.9 logit offset vs fp32 so it needs its own fitted thresholds. |
+
+</details>
 
 ### Speech and language models (cloud APIs)
 
@@ -278,7 +387,7 @@ VoiceGuard (`xlsr-aasist-indic-v0.1`) is an XLS-R + AASIST anti-spoofing model f
 | **App & UI** | Flutter `3.50.3`, Dart `3.14.3`, Riverpod 3 (no codegen), `go_router`, Geist / Geist Mono / Geist Pixel fonts ([`BRAND.md`](BRAND.md)) |
 | **Pure Dart core** | [`packages/callsathi_core`](packages/callsathi_core/pubspec.yaml): brain, Trust check, Memory, ingestion, hybrid retrieval, Ask agent (zero `package:flutter` imports) |
 | **Android native (Kotlin)** | `CallScreeningService`, `CallMicService` (accessibility mic exemption), `AccessibilityOverlay` (opt-in fallback), `AudioClipper` (`MediaExtractor`/`MediaMuxer`), `MicBridge` (opt-in `AudioRecord`), `SmsBridge`, `CallLogReader`, `Buzzer`, `BootReceiver`, `PromisesWidgetProvider` ([ADR-0004](docs/adr/0004-flutter.md)) |
-| **On-phone AI** | ONNX Runtime with the QNN execution provider (`onnxruntime-android-qnn` 1.29.0, `qnn-runtime` 2.53.0): VoiceGuard FP16 on the Hexagon NPU through a Kotlin host, int8 XLS-R + AASIST and AASIST-L on the CPU through `flutter_onnxruntime` |
+| **On-phone AI** | ONNX Runtime with the QNN execution provider (`onnxruntime-android-qnn` 1.29.0, `qnn-runtime` 2.53.0): VoiceGuard Pair v0.4 in FP16 on the Hexagon NPU through a Kotlin host, and as int8 on the CPU (with the earlier XLS-R + AASIST and AASIST-L as fallbacks) through `flutter_onnxruntime` |
 | **Encrypted Memory & audio** | `sqlite3` + `SQLite3MultipleCiphers`, FTS5 (with LIKE fallback), `sqlite-vec` (`vec0` KNN with `BlobScanIndex` fallback, [ADR-0008](docs/adr/0008-vector-search-with-sqlite-vec.md)), AES-256-GCM audio vault (`cryptography_flutter`), Android Keystore |
 | **Cloud APIs** | Sarvam Saaras v4 (realtime WS + Batch), Fireworks AI (`langchain_openai` + `openai_dart` HTTP clients only) |
 | **Testing & CI** | GitHub Actions ([`ci.yml`](.github/workflows/ci.yml)), offline deterministic test doubles, recorded Sarvam/Fireworks fixtures, accessibility & 200% font-scale tests, golden screenshots, [`tools/mock_cloud`](tools/mock_cloud/README.md) |
@@ -287,7 +396,7 @@ VoiceGuard (`xlsr-aasist-indic-v0.1`) is an XLS-R + AASIST anti-spoofing model f
 
 ## Status
 
-> **Honest status check (Dec 19, 2026):** "Built" in the table below means coded, wired into the app, and tested off-device. **Real phones so far:** on Dec 16, 2026, a real call on a vivo phone (Android 13) captured call audio with the speaker off through Shizuku. On Dec 18, 2026, real calls on a OnePlus phone (Android 16) ran the full live flow, and the on-phone AI-voice check scored windows on real call audio. Cloned voices played through a loudspeaker into a call were rated as human, so a retrain on real loudspeaker recordings is in progress. **New since then:** 16 scam scenarios in the live check, automatic detection of which audio channel carries the caller, and the "payment details changed" pattern. **The iQOO 16 itself is not tested yet.** The demo video ran on an x86_64 emulator against `tools/mock_cloud`. Full line-by-line evidence is in [`audit/FEATURE_STATUS.md`](audit/FEATURE_STATUS.md).
+> **Honest status check (Dec 19, 2026):** "Built" in the table below means coded, wired into the app, and tested off-device. **Real phones so far:** on Dec 16, 2026, a real call on a vivo phone (Android 13) captured call audio with the speaker off through Shizuku. On Dec 18, 2026, real calls on a OnePlus phone (Android 16) ran the full live flow, and the on-phone AI-voice check scored windows on real call audio. Cloned voices played through a loudspeaker into a call were rated as human, so a retrain on real loudspeaker recordings is in progress. **New since then:** 16 scam scenarios in the live check, automatic detection of which audio channel carries the caller, and the "payment details changed" pattern. **Release v0.2.100** ships two APKs (link-install and full USB). **VoiceGuard Pair v0.4** is the default model. **The iQOO 16 itself is not tested yet.** The demo video ran on an x86_64 emulator against `tools/mock_cloud`. Full line-by-line evidence is in [`audit/FEATURE_STATUS.md`](audit/FEATURE_STATUS.md).
 
 ### Audit counts
 
@@ -306,8 +415,8 @@ VoiceGuard (`xlsr-aasist-indic-v0.1`) is an XLS-R + AASIST anti-spoofing model f
 - **Reviewed and fixed:** three read-only area reviews (screens, live call, after-call and Memory) found 4 Critical and 30 High problems. All of them are fixed in PRs #11 to #15, each with a test. The few items left open need a frozen file, a decision or a phone; [`audit/FEATURE_STATUS.md`](audit/FEATURE_STATUS.md) lists them.
 
 ### Still partial or waiting on a real phone
-- **VoiceGuard on the NPU (QNN HTP):** built into the app and on by default on the iQOO 16's chip, with fallback to the CPU. Measured on Qualcomm AI Hub at 60 ms per window on the NPU against 274 ms on the CPU. It has not run on a phone yet, and it needs its own fitted thresholds.
-- **Loudspeaker threshold calibration:** the mechanism, Debug override, CSV export, and [`fit_thresholds.dart`](packages/callsathi_core/tool/fit_thresholds.dart) are built; seed thresholds ship for now. On real calls, cloned voices played through a loudspeaker were rated as human, and a retrain on real loudspeaker recordings is in progress.
+- **VoiceGuard on the NPU (QNN HTP):** built into the app and on by default on the iQOO 16's chip, with fallback to the CPU. For Pair v0.4, Qualcomm AI Hub measured 73 ms per window on the NPU against 376 ms on the CPU. It has not run on a phone yet.
+- **Loudspeaker threshold calibration:** the mechanism, Debug override, CSV export, and [`fit_thresholds.dart`](packages/callsathi_core/tool/fit_thresholds.dart) are built; seed thresholds ship for now. On Dec 18, cloned voices played through a loudspeaker into a real call were rated as human; Pair v0.4 is the retrain on real loudspeaker recordings, and it still needs a live-call re-test.
 - **On-device checks still to run on the iQOO 16:** live mic capture during a real call (`record` vs Kotlin `AudioRecord`), overlay over the OEM dialer (normal vs accessibility overlay), dialer recording discovery, Keystore + audio vault + Wi-Fi model download, p50/p95 latency, idle CPU (`dumpsys batterystats`), and the Live check second stage against the real API on a device.
 
 ---
