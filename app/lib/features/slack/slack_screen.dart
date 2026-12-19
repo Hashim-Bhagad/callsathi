@@ -121,7 +121,7 @@ class _ConnectState extends ConsumerState<_Connect> {
             ],
           ),
         ),
-        if (SlackPrefs.builtInClientId.isEmpty) ...[
+        if (ref.watch(slackBuiltInClientIdProvider).isEmpty) ...[
           const SizedBox(height: 16),
           TextField(
             key: const Key('slackClientId'),

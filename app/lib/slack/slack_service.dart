@@ -33,8 +33,15 @@ abstract final class SlackPrefs {
 
   /// Public by design: PKCE sign-in has no client secret.
   static const clientId = 'slack_client_id';
+
+  /// Set by the release build (`--dart-define=SLACK_CLIENT_ID=...`). When it
+  /// is set, connecting is one tap: no ID to paste, no setup help. Read it
+  /// through [slackBuiltInClientIdProvider] so tests can set it.
   static const builtInClientId = String.fromEnvironment('SLACK_CLIENT_ID');
 }
+
+/// The client ID this build ships with, or '' when the User pastes their own.
+final slackBuiltInClientIdProvider = Provider<String>((ref) => SlackPrefs.builtInClientId.trim());
 
 /// The tokens in Android Keystore storage, apart from Memory's own keys.
 class KeystoreSlackTokenStore implements SlackTokenStore {
@@ -255,9 +262,9 @@ class SlackController extends Notifier<SlackState> {
 
   ChatStore get _store => ref.read(chatStoreProvider);
 
-  String get clientId => SlackPrefs.builtInClientId.isNotEmpty
-      ? SlackPrefs.builtInClientId
-      : ref.read(sharedPrefsProvider).getString(SlackPrefs.clientId) ?? '';
+  String get _builtIn => ref.read(slackBuiltInClientIdProvider);
+
+  String get clientId => _builtIn.isNotEmpty ? _builtIn : ref.read(sharedPrefsProvider).getString(SlackPrefs.clientId) ?? '';
 
   /// Signs in with Slack in the browser. True when it is connected.
   Future<bool> connect(String clientId) async {
@@ -265,14 +272,15 @@ class SlackController extends Notifier<SlackState> {
     state = const SlackState(busy: SlackBusy.connecting);
     String? problem;
     try {
-      final request = SlackSignInRequest(clientId: clientId.trim());
+      // A built-in ID always wins: the screen shows no field for it.
+      final request = SlackSignInRequest(clientId: _builtIn.isNotEmpty ? _builtIn : clientId.trim());
       final reply = await ref.read(slackBrowserProvider)(request.authorizeUrl);
       final api = ref.read(slackApiProvider);
       final done = await api.finishSignIn(request, request.codeFrom(Uri.parse(reply)), nowMs: appNow().millisecondsSinceEpoch);
       await ref.read(slackTokenStoreProvider).write(done.tokens);
       final url = await session.run(api.workspaceUrl);
       _store.connect(SlackAccount(teamId: done.teamId, teamName: done.teamName, userId: done.userId, url: url));
-      if (SlackPrefs.builtInClientId.isEmpty) {
+      if (_builtIn.isEmpty) {
         await ref.read(sharedPrefsProvider).setString(SlackPrefs.clientId, clientId.trim());
       }
     } on PlatformException catch (e) {
@@ -280,6 +288,8 @@ class SlackController extends Notifier<SlackState> {
     } on SlackError catch (e) {
       problem = switch (e.code) {
         'access_denied' => 'You said no in Slack, so nothing is connected.',
+        'invalid_client_id' || 'bad_client_secret' when _builtIn.isNotEmpty =>
+          "Slack doesn't know this version of CallSathi. Update the app and try again.",
         'invalid_client_id' || 'bad_client_secret' => "Slack doesn't know this client ID. Check it and try again.",
         _ => 'Slack did not accept the sign-in (${e.code}).',
       };

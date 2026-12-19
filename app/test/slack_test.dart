@@ -28,7 +28,7 @@ int _ms(int d, int h) => DateTime(2026, 12, d, h).millisecondsSinceEpoch;
 /// Amit agreed on the 15th to 4.5 lakh by the 17th, then writes "5.2L" in a
 /// direct message on the 17th.
 class _Rig {
-  _Rig({this.name = 'Amit Shah', this.phone = '+91 98000 00000'}) {
+  _Rig({this.name = 'Amit Shah', this.phone = '+91 98000 00000', this.builtInId = ''}) {
     db.db.execute("INSERT INTO person(display_name, name_source, contact_lookup_key, updated_at) VALUES (?, 'saved', 'lk', 0)", [name]);
     db.db.execute("INSERT INTO person_phone(e164, person_id) VALUES ('+919800000000', 1)");
     db.db.execute(
@@ -49,6 +49,10 @@ class _Rig {
   }
   final String name;
   final String? phone;
+
+  /// The release build's SLACK_CLIENT_ID; '' is a build without one.
+  final String builtInId;
+  final authorizeUrls = <Uri>[];
   final db = MemoryDatabase.inMemory();
   final slack = FakeSlack();
   final llm = FakeLlmClient();
@@ -76,7 +80,11 @@ class _Rig {
         memoryDatabaseProvider.overrideWithValue(db),
         slackApiProvider.overrideWithValue(slack.api),
         slackTokenStoreProvider.overrideWithValue(tokens),
-        slackBrowserProvider.overrideWithValue((url) async => '${slack.approve(url, deny: deny)}'),
+        slackBuiltInClientIdProvider.overrideWithValue(builtInId),
+        slackBrowserProvider.overrideWithValue((url) async {
+          authorizeUrls.add(url);
+          return '${slack.approve(url, deny: deny)}';
+        }),
         slackLlmProvider.overrideWithValue(llm),
         openLinkProvider.overrideWithValue((url) async {
           opened.add(url);
@@ -132,6 +140,35 @@ void main() {
     expect(tester.widgetList<CheckboxListTile>(find.byType(CheckboxListTile)).map((t) => t.value), everyElement(isFalse));
     expect(r.llm.requests, isEmpty, reason: 'nothing is read before a choice');
     expectNoFakeWord(tester);
+  });
+
+  testWidgets('a build with its own client ID connects in one tap, and disconnects', (tester) async {
+    final r = _Rig(builtInId: '111.222')..answer();
+    final c = await r.pump(tester);
+    c.read(routerProvider).push(Routes.slack);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('go to Fireworks AI'), findsOneWidget);
+    expect(find.byKey(const Key('slackClientId')), findsNothing);
+    expect(find.byKey(const Key('slackHelp')), findsNothing);
+    expect(find.byKey(const Key('copyManifest')), findsNothing);
+    expect(tester.widget<FilledButton>(find.byType(FilledButton)).onPressed, isNotNull);
+    expectNoFakeWord(tester);
+
+    await r.tap(tester, find.byKey(const Key('connectSlack')));
+    expect(r.authorizeUrls.single.queryParameters['client_id'], '111.222');
+    expect(r.tokens.tokens?.clientId, '111.222');
+    expect(c.read(sharedPrefsProvider).getString(SlackPrefs.clientId), isNull, reason: 'nothing to remember');
+    expect(find.text('Demo'), findsOneWidget);
+    await r.tap(tester, find.byKey(const Key('slack-DAMIT')));
+    await r.tap(tester, find.byKey(const Key('slackCheckNow')));
+    expect(c.read(slackMismatchesProvider), hasLength(1));
+
+    await r.tap(tester, find.byKey(const Key('slackDisconnect')));
+    await r.tap(tester, find.text('Disconnect and delete').last);
+    expect(r.slack.revoked, isTrue);
+    expect(r.tokens.tokens, isNull);
+    expect(find.byKey(const Key('connectSlack')), findsOneWidget);
+    expect(find.byKey(const Key('slackClientId')), findsNothing);
   });
 
   testWidgets('a "no" in Slack connects nothing and says so', (tester) async {

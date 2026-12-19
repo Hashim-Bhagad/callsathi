@@ -104,6 +104,9 @@ jobs:
           APP_TOKEN: ${{ secrets.APP_TOKEN }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           CALLSATHI_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          # A repo variable, not a secret: a PKCE client ID is public. Empty
+          # keeps the paste box in Settings > Slack.
+          SLACK_CLIENT_ID: ${{ vars.SLACK_CLIENT_ID }}
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version must look like 0.1.2"; exit 1; }
           [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "::error::build_number must be a whole number"; exit 1; }
@@ -116,7 +119,7 @@ jobs:
           base64 -d <<< "$KEYSTORE_BASE64" > "$CALLSATHI_KEYSTORE"
           # The Worker takes the same app token for both providers.
           jq -n '{CLOUD_BASE_URL: env.CLOUD_BASE_URL, FIREWORKS_API_KEY: env.APP_TOKEN, SARVAM_API_KEY: env.APP_TOKEN,
-            APP_VERSION: (env.VERSION + "+" + env.BUILD_NUMBER)}' > "$RUNNER_TEMP/defines.json"
+            APP_VERSION: (env.VERSION + "+" + env.BUILD_NUMBER), SLACK_CLIENT_ID: (env.SLACK_CLIENT_ID // "")}' > "$RUNNER_TEMP/defines.json"
           flutter build apk --release --target-platform android-arm64 \
             --build-name "$VERSION" --build-number "$BUILD_NUMBER" \
             --dart-define-from-file="$RUNNER_TEMP/defines.json"
