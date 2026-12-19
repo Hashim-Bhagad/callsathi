@@ -16,7 +16,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
-import 'package:callsathi_core/trust.dart' show voicePairModelId;
+import 'package:callsathi_core/trust.dart' show voicePairModelId, voicePairV04ModelId;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 
@@ -45,6 +45,50 @@ abstract final class ModelFiles {
     defaultValue: '3088db91e74ec9b76b555afad9a6d45e8d9299e4f51acfed02d22d101275ea69',
   );
   static const aasistAsset = 'assets/models/$aasistId.onnx';
+
+  // --- The v0.4 pair (loudspeaker retrain). A SLOT ONLY: while its pin is a
+  // placeholder nothing finds, downloads or runs it, and [resolve] keeps
+  // the v0.2 pair. Override with --dart-define=PAIR_V04_SHA256=<hex>.
+  // TODO(v0.4): fill from export report: file name, size and SHA-256 (the
+  // URL with its Hugging Face commit is `ModelDownload.pairV04Url`).
+
+  static const pairV04Id = voicePairV04ModelId;
+
+  // TODO(v0.4): the exported file name, if it is not `<id>.onnx`.
+  static const pairV04FileName = '$pairV04Id.onnx';
+
+  // TODO(v0.4): exact size in bytes. 0 = unknown (placeholder).
+  static const pairV04Bytes = 0;
+
+  // TODO(v0.4): 64 lowercase hex. Empty = placeholder: never found or downloaded.
+  static const _pairV04Pin = '';
+  static const expectedPairV04Sha256 = String.fromEnvironment('PAIR_V04_SHA256', defaultValue: _pairV04Pin);
+
+  /// A real SHA-256 (64 hex), not a placeholder.
+  static bool isRealPin(String sha256Hex) => RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(sha256Hex);
+
+  /// The v0.4 pair has a real pin, so it may be found or downloaded.
+  static bool get pairV04Pinned => isRealPin(expectedPairV04Sha256);
+
+  /// Where a downloaded v0.4 pair goes (app-private).
+  static Future<File> pairV04DownloadTarget() async => File('${(await modelsDir()).path}/$pairV04FileName');
+
+  /// The v0.4 pair on the phone, matching its pinned size and hash, or null.
+  /// Always null while the pin is a placeholder. Not used by [resolve] yet.
+  static Future<File?> findPairV04({void Function(String)? onWarning, List<Directory>? dirs}) async {
+    if (!pairV04Pinned) return null;
+    for (final dir in dirs ?? [await modelsDir(), await externalModelsDir()].nonNulls) {
+      final f = File('${dir.path}/$pairV04FileName');
+      if (!f.existsSync()) continue;
+      if (pairV04Bytes > 0 && f.lengthSync() != pairV04Bytes) {
+        onWarning?.call('the v0.4 pair file has the wrong size; not using it');
+        continue;
+      }
+      if (await sha256Of(f.path) == expectedPairV04Sha256.toLowerCase()) return f;
+      onWarning?.call('the v0.4 pair file does not match its pinned hash; not using it');
+    }
+    return null;
+  }
 
   /// The pinned hash of the int8 file on Hugging Face (override with
   /// `--dart-define=XLSR_SHA256=<hex>`). A mismatch rejects the file and

@@ -94,8 +94,24 @@ void main() {
       home: Scaffold(body: SafeArea(child: Align(alignment: Alignment.topCenter, child: child))),
     );
 
+    // The soft voice level ("Voice sounds unusual. Check who this is.").
+    const soft = TrustState(
+      level: TrustLevel.beCareful,
+      reasons: [TrustReason(code: 'voice_unsure', text: 'Voice sounds unusual. Check who this is.')],
+      meter: [0.3, 0.6, 0.6],
+    );
     for (final (name, widget) in [
       ('pill', OverlayPill(view: const LiveCallView(trust: scam, streaming: true, speakerOn: true), haptics: false)),
+      ('soft pill', OverlayPill(view: const LiveCallView(trust: soft, speakerOn: true), haptics: false)),
+      (
+        'soft card',
+        OverlayCard(
+          view: const LiveCallView(trust: soft, speakerOn: true),
+          now: () => DateTime(2026, 12, 15, 12),
+          haptics: false,
+          onCallBackTrusted: () {},
+        ),
+      ),
       (
         'card',
         OverlayCard(
@@ -235,6 +251,52 @@ void main() {
                 width: 260,
                 height: 72,
                 child: OverlayPill(view: const LiveCallView(trust: scam, streaming: true, speakerOn: true), haptics: false),
+              ),
+            ),
+          ),
+        ));
+        await tester.pumpAndSettle();
+        at('overlay pill, soft voice level');
+        await tester.pumpWidget(MaterialApp(
+          theme: buildCallSathiTheme(),
+          home: const Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 260,
+                height: 72,
+                child: OverlayPill(
+                  view: LiveCallView(
+                    trust: TrustState(
+                      level: TrustLevel.beCareful,
+                      reasons: [TrustReason(code: 'voice_unsure', text: 'Voice sounds unusual. Check who this is.')],
+                    ),
+                    speakerOn: true,
+                  ),
+                  haptics: false,
+                ),
+              ),
+            ),
+          ),
+        ));
+        await tester.pumpAndSettle();
+        at('overlay card, soft voice level');
+        await tester.pumpWidget(MaterialApp(
+          theme: buildCallSathiTheme(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: OverlayCard(
+                view: const LiveCallView(
+                  trust: TrustState(
+                    level: TrustLevel.beCareful,
+                    reasons: [TrustReason(code: 'voice_unsure', text: 'Voice sounds unusual. Check who this is.')],
+                  ),
+                  speakerOn: true,
+                  otherPartyName: 'Ravi',
+                ),
+                now: () => DateTime(2026, 12, 15, 12),
+                haptics: false,
+                onCallBackTrusted: () {},
               ),
             ),
           ),

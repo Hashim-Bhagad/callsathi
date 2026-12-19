@@ -14,6 +14,10 @@ abstract final class BuzzPatterns {
   /// The OTP shield's, from FINAL_PLAN.
   static const otpShield = [0, 400, 200, 400];
 
+  /// The soft voice level ("Voice sounds unusual"): one short, light tap.
+  /// Never the Be careful or Likely scam pattern.
+  static const softVoice = [0, 60];
+
   /// Be careful: two short taps.
   static const beCareful = [0, 120, 120, 120];
 

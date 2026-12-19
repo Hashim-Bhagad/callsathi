@@ -108,6 +108,41 @@ abstract final class ModelDownload {
   /// Size of the XLS-R int8 file, shown before the User allows mobile data.
   static const xlsrMegabytes = 356;
 
+  /// The v0.4 pair's pinned file URL (a Hugging Face commit, never a branch).
+  /// Empty: no download. A SLOT ONLY until the export is pinned; nothing
+  /// calls [ensurePairV04] yet and v0.2 stays the pair the app runs.
+  // TODO(v0.4): https://huggingface.co/<repo>/resolve/<commit>/<file>.onnx
+  static const pairV04Url = String.fromEnvironment('PAIR_V04_URL', defaultValue: '');
+
+  /// Both the URL and a real pin are set ([ModelFiles.pairV04Pinned]).
+  static bool get pairV04Configured =>
+      ModelFiles.pairV04Pinned && isConfigured(pairV04Url, ModelFiles.expectedPairV04Sha256);
+
+  static Future<File?>? _pairV04InFlight;
+
+  /// Downloads the v0.4 pair once it is configured. Returns null (and
+  /// touches nothing) while its URL or pin is a placeholder.
+  static Future<File?> ensurePairV04({void Function(ModelDownloadProgress)? onProgress, bool allowMobileData = false}) {
+    if (!pairV04Configured) return Future.value();
+    return _pairV04InFlight ??= () async {
+      try {
+        return await ensureFile(
+          url: Uri.parse(pairV04Url),
+          sha256Hex: ModelFiles.expectedPairV04Sha256,
+          existing: ModelFiles.findPairV04,
+          target: ModelFiles.pairV04DownloadTarget,
+          allowMobileData: allowMobileData,
+          onUnmeteredNetwork: onWifi,
+          onProgress: onProgress,
+          expectedBytes: ModelFiles.pairV04Bytes > 0 ? ModelFiles.pairV04Bytes : null,
+          freeBytes: () async => const NpuChannel().freeBytes((await modelsDir()).path),
+        );
+      } finally {
+        _pairV04InFlight = null;
+      }
+    }();
+  }
+
   static Future<File?>? _inFlight;
 
   /// Downloads XLS-R if it is configured and not on the phone yet. Returns
