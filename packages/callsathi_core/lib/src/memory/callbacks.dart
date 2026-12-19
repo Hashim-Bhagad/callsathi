@@ -139,6 +139,7 @@ class CallbackRow {
     required this.canDial,
     required this.trustLevel,
     required this.inquiryCallIds,
+    this.softVoice = false,
   });
   final int personId;
 
@@ -164,6 +165,10 @@ class CallbackRow {
 
   /// This Person's inquiries that are New or Followed up (for "Not a lead").
   final List<int> inquiryCallIds;
+
+  /// [trustLevel] comes from a missed call that was only the soft voice
+  /// level: shown as "Unusual voice on the last call", never Be careful.
+  final bool softVoice;
 
   CallbackItem get primary => items.first;
   bool get overdue => primary.group == 0;
@@ -315,9 +320,11 @@ List<CallbackRow> callbacksToday(MemoryDatabase m, {required int nowMs, bool inc
   // 4. Missed calls, in triage order.
   final triage = rankMissedCalls(m, nowMs: nowMs, window: todayMissedWindow, includeSample: includeSample);
   final trustOf = <int, TrustLevel>{};
+  final softOf = <int, bool>{};
   for (final (i, t) in triage.indexed) {
     if (handledSince(t.personId, t.lastMissedAt)) continue;
     trustOf[t.personId] = t.trustLevel;
+    softOf[t.personId] = t.softVoice;
     final last = m.db.select(
       "SELECT id FROM call WHERE person_id = ? AND direction = 'missed' AND started_at = ? ORDER BY id DESC LIMIT 1",
       [t.personId, t.lastMissedAt],
@@ -353,6 +360,7 @@ List<CallbackRow> callbacksToday(MemoryDatabase m, {required int nowMs, bool inc
       e164: e164,
       canDial: !scamCall && RegExp(r'^\+?\d{3,15}$').hasMatch(e164),
       trustLevel: trustOf[personId] ?? TrustLevel.notChecked,
+      softVoice: softOf[personId] ?? false,
       inquiryCallIds: [
         for (final r in m.db.select(
           'SELECT i.call_id FROM inquiry i JOIN call c ON c.id = i.call_id '

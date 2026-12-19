@@ -210,6 +210,18 @@ void main() {
     expect(rows[4].canDial, isFalse, reason: 'no one-tap call back to a Likely scam number');
   });
 
+  test('a missed soft voice level call: risky, flagged soft, never "Be careful"', () {
+    final b = TodayMem();
+    final p = b.person(saved: false);
+    final c = b.call(p, istMs(2026, 12, 19, 10), direction: 'missed', trust: 'be_careful');
+    b.m.db.execute('UPDATE call SET trust_reasons_json = ? WHERE id = ?', ['[{"code":"voice_unsure","text":"Voice sounds unusual. Check who this is.","strong":false}]', c]);
+    final row = b.today().single;
+    expect(row.risky, isTrue);
+    expect(row.softVoice, isTrue);
+    expect(row.primary.reason, 'Called once');
+    expect(row.canDial, isTrue);
+  });
+
   test('a Likely scam call is never a lead; sample and replay calls stay out unless the User set a time', () {
     final b = TodayMem();
     final scammer = b.person(saved: false);

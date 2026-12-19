@@ -70,6 +70,9 @@ abstract final class SoftVoice {
   /// The overlay pill and compact badges: the pill window is 260 x 72 dp.
   static const short = 'Unusual voice';
 
+  /// Today and "Needs you": a Person whose last call was the soft level.
+  static const lastCall = 'Unusual voice on the last call. Check who this is.';
+
   /// The one line of advice under [title].
   static const advice = 'Check who this is. Call back on a number you already have before you pay or share anything.';
 }
