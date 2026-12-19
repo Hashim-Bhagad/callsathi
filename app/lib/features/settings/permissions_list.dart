@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../platform/build_variant.dart';
 import '../../platform/platform_api.dart';
 import '../calls/calls_screen.dart' show overlayMissingProvider;
 import '../../theme/tokens.dart';
@@ -208,8 +209,10 @@ class _PermissionsListState extends ConsumerState<PermissionsList> with WidgetsB
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
+    // The download APK does not declare SMS or Accessibility: never shown, never asked.
+    final missing = ref.watch(buildVariantProvider).missingPermissions;
     final items = PermissionItem.values
-        .where((p) => !widget.exclude.contains(p))
+        .where((p) => !widget.exclude.contains(p) && !missing.contains(p))
         .where((p) => widget.callAudio || !PermissionsList.callAudioOnly.contains(p))
         .toList();
     final grouped = {..._oneTap, ..._settingsPages};

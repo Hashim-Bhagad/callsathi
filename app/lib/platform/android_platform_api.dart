@@ -24,6 +24,7 @@ import 'adapters/contacts_source.dart';
 import 'adapters/device_calendar_channel.dart';
 import 'adapters/recording_source.dart';
 import 'accessibility_channel.dart';
+import 'build_variant.dart';
 import 'adapters/npu_voiceguard_engine.dart';
 import 'adapters/voiceguard_engine.dart';
 import 'local_log.dart';
@@ -67,6 +68,8 @@ class AndroidPlatformApi implements PlatformApi {
   };
 
   Future<PermissionStatusView> _status(PermissionItem item) async {
+    // Not in the download APK's manifest: nothing to read or ask for.
+    if (BuildVariant.current.missingPermissions.contains(item)) return PermissionStatusView.notApplicable;
     try {
       return switch (item) {
         PermissionItem.phone => _map(await Permission.phone.status),
@@ -155,6 +158,7 @@ class AndroidPlatformApi implements PlatformApi {
 
   @override
   Future<PermissionStatusView> request(PermissionItem item) async {
+    if (BuildVariant.current.missingPermissions.contains(item)) return PermissionStatusView.notApplicable;
     final Permission? runtime = switch (item) {
       PermissionItem.phone => Permission.phone,
       PermissionItem.contacts => Permission.contacts,

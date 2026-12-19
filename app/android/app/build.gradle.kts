@@ -7,6 +7,22 @@ plugins {
 // CALLSATHI_EMULATOR=1 keeps x86_64 for an emulator test build (see packaging below).
 val emulatorBuild = System.getenv("CALLSATHI_EMULATOR") == "1"
 
+// The download APK: `flutter build apk --dart-define=CALLSATHI_DOWNLOAD_BUILD=true`.
+// One switch for both sides: Dart reads it with bool.fromEnvironment
+// (lib/platform/build_variant.dart) and Gradle reads it here from the
+// dart-defines Flutter passes (-Pdart-defines, each entry base64 of KEY=VALUE,
+// --dart-define-from-file included). Without it this is the full APK, as before.
+// The download APK merges src/download/AndroidManifest.xml, which removes the
+// SMS permissions and the accessibility service that Google Play Protect
+// blocks when an app is installed from a link. Same applicationId and
+// signing key, so both are the same app.
+val downloadBuild: Boolean = (findProperty("dart-defines") as String?)
+    .orEmpty()
+    .split(',')
+    .filter { it.isNotBlank() }
+    .map { String(java.util.Base64.getDecoder().decode(it), Charsets.UTF_8) }
+    .any { it == "CALLSATHI_DOWNLOAD_BUILD=true" }
+
 // VoiceGuard on the NPU (QNN HTP). The phone build swaps the plugin's
 // onnxruntime-android 1.28.0 for the QNN build of the same runtime: the same
 // ai.onnxruntime Java API and libonnxruntime.so, plus the QNN execution
@@ -117,6 +133,16 @@ android {
     buildTypes {
         release {
             signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
+        }
+    }
+
+    // A build type's manifest outranks src/main's, so its tools:node="remove"
+    // entries take out what main and the plugins declare.
+    if (downloadBuild) {
+        sourceSets.configureEach {
+            if (name in setOf("debug", "profile", "release")) {
+                manifest.srcFile("src/download/AndroidManifest.xml")
+            }
         }
     }
 }

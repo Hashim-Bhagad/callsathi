@@ -15,6 +15,7 @@ import '../../guard/mic_capture.dart' show MicInput;
 import '../../platform/accessibility_channel.dart';
 import '../../platform/adapters/npu_voiceguard_engine.dart';
 import '../../platform/adapters/overlay_sink.dart' show OverlayPath;
+import '../../platform/build_variant.dart';
 import '../../platform/platform_api.dart';
 import '../../router/router.dart';
 import '../../theme/theme.dart';
@@ -226,6 +227,8 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
               ),
             ),
           ],
+          // The download APK has no accessibility service to draw it.
+          if (!BuildVariant.current.isDownload) ...[
           const SizedBox(height: 12),
           SectionCard(
             child: SwitchListTile(
@@ -245,6 +248,7 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
               },
             ),
           ),
+          ],
           const SizedBox(height: 12),
           const NpuDebugCard(),
           const SizedBox(height: 12),

@@ -9,6 +9,7 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import '../overlay/overlay_protocol.dart';
 import '../platform/adapters/notifier.dart';
 import '../platform/adapters/overlay_sink.dart';
+import '../platform/build_variant.dart';
 import '../platform/dev_log.dart';
 import '../research/handoff.dart' show researchOpenLink;
 import 'call_detector.dart';
@@ -65,12 +66,15 @@ class GuardTaskHandler extends TaskHandler {
       await brain.startGuard(snapshot);
       if (_destroyed) return;
       _calls = _detector.events.listen(brain.onCallEvent);
-      _sms = SmsEvents.signals().listen(
-        brain.onSms,
-        onError: (Object _) {
-          _log.log('Guard', LogLevel.warn, 'SMS events failed');
-        },
-      );
+      // The download APK cannot receive SMS: no OTP shield there.
+      if (!BuildVariant.current.isDownload) {
+        _sms = SmsEvents.signals().listen(
+          brain.onSms,
+          onError: (Object _) {
+            _log.log('Guard', LogLevel.warn, 'SMS events failed');
+          },
+        );
+      }
       FlutterForegroundTask.sendDataToMain({GuardMsg.type: GuardMsg.started});
       unawaited(ProtectionReminder.clear());
       _scheduleDigest();
