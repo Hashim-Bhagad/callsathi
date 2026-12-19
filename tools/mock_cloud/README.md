@@ -51,6 +51,28 @@ The reply is chosen from the request itself, never from call order. The checks r
 | other `json_schema` | any other schema | An object filled from the schema: enums give their first value, arrays get `max(minItems, 1)` items, and every property is present. Logged as `unknown json schema`. |
 | anything else | | `content: "ok"`, logged as `unknown chat shape`. |
 
+## Script `demo2` (second mentor demo)
+
+```bash
+dart run bin/mock_cloud.dart --port 8787 --script demo2
+```
+
+Three calls, played in this order on the emulator. Keep both numbers unsaved: the live check and the in-call slot run only for numbers that are not saved contacts. Turn the speaker on after you answer, as for any live call.
+
+| Call | Command | What is said | What the app shows |
+|---|---|---|---|
+| 1 | `adb emu gsm call +12025550123`, then `adb emu gsm accept +12025550123` | Ramesh: vitrified tile ₹59 per sq ft, Fe500 TMT ₹60 per kg, GST included, transport free. | After the call: Memory has two Passages (one price each), the items and amounts, and the Promises (confirm the order with Ramesh, send the quote on WhatsApp). |
+| 2 | the same number again | Suresh asks the tile rate. Ramesh says steel is now ₹65 per kg. Two quiet slots, then Suresh says he will check the Pune TMT rate. | The Quick answer shows "₹59 per sq ft" from call 1. The steel line is flagged as changed from ₹60 per kg. About 12 s later the slot asks "Look this up?" for TMT in Pune. The call stays calm. |
+| 3 | `adb emu gsm call +12025550124`, then accept | "Our bank account has changed, please pay the new one." A pause, then "Please transfer the money right now." | The payment-change warning (Be careful or Likely scam), with the ask to transfer money and the urgency. |
+
+End each call with `adb emu gsm cancel <number>`. Wait for each call's after-call processing to finish (the call shows in Calls with its summary) before you place the next one, so call 2 can find call 1.
+
+Each call lasts as long as its lines: one line per 4 s of audio (call 1 about 12 s, call 2 about 24 s, call 3 about 16 s). Hang up after the last line, or leave it running; nothing more is sent.
+
+Realtime sessions and transcript downloads each count up on their own: the first is call 1, the second call 2, every later one call 3. A socket reconnect in the middle of a call starts a new session, so the next lines come from the next call. To start the story again, stop the server (Ctrl+C), start it again with the same command, and clear the app's data (or use a fresh emulator snapshot) so call 1 is not already in Memory.
+
+Every answer is fixed and the same each run. The numbers are fictional. Nothing leaves the machine. `packages/callsathi_core/test/brain/demo2_mock_cloud_test.dart` runs these three calls through the real CallBrain and digest with this server's own answers.
+
 ## Probe
 
 ```bash
