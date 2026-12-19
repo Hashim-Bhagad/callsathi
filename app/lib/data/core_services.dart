@@ -12,6 +12,7 @@ import 'package:callsathi_core/memory.dart'
         AfterCallPipeline,
         AudioFiles,
         EnglishStatus,
+        JobKind,
         MemoryStore,
         PersonLifecycle,
         PrivateGate,
@@ -20,13 +21,14 @@ import 'package:callsathi_core/memory.dart'
         TranscriptTranslator;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../platform/adapters/notifier.dart' show LocalNotifier;
 import '../platform/adapters/vault_stt.dart';
 import '../platform/audio_vault.dart';
-import '../platform/platform_api.dart' show RecordingPickHooks;
+import '../platform/platform_api.dart' show RecordingPickHooks, platformApiProvider;
 import '../platform/providers.dart';
 import 'api_keys.dart';
 import 'cloud_clients.dart';
-import 'providers.dart' show memoryDatabaseProvider, usingSampleProvider;
+import 'providers.dart' show memoryDatabaseProvider, profileProvider, usingSampleProvider;
 
 /// Builds the core PersonLifecycle. Files are the absolute paths Memory
 /// stores (app-private audio under `audioDir()`, Proof clips); a dialer
@@ -75,7 +77,18 @@ final askServiceProvider = FutureProvider<AskService>((ref) async {
   final connectivity = tryReadPort(ref, connectivityProvider);
   final log = ref.watch(logProvider);
   final index = await ref.watch(vectorIndexProvider.future);
-  return AskService(db: db, index: index, embeddings: fireworks, llm: fireworks, connectivity: connectivity, log: log);
+  // check_calendar and add_event's Free or Busy read the phone's calendar
+  // only when the User has allowed it; Ask never asks for the permission.
+  final calendar = ref.watch(platformApiProvider).calendar;
+  return AskService(
+    db: db,
+    index: index,
+    embeddings: fireworks,
+    llm: fireworks,
+    connectivity: connectivity,
+    log: log,
+    calendar: calendar,
+  );
 });
 
 // ------------------------------------------------------------ English transcript
@@ -158,8 +171,16 @@ final afterCallPipelineProvider = FutureProvider<AfterCallPipeline>((ref) async 
     log: log,
     // An Unsaved person's first calls get an inquiry brief.
     inquiryBriefs: true,
+    // With call audio off, no drain started here runs a step made from call
+    // audio, the same filter WorkManager uses (`backgroundSkipKinds`).
+    skipKindsNow: () => callAudioAllowed(ref) ? null : JobKind.fromCallAudio,
   );
 });
+
+/// Whether the User allows steps made from call audio right now (the
+/// recording opt-in), read at the moment of the action, not when the
+/// pipeline was built.
+bool callAudioAllowed(Ref ref) => ref.read(profileProvider).recordingOptIn;
 
 /// "Pick the recording" and "Try again" over [afterCallPipelineProvider]: the
 /// core's `candidatesForPick`, `pickRecording`, `skipPick` and `retryFailed`.
@@ -172,8 +193,14 @@ RecordingPickHooks recordingPickHooks(Ref ref) => RecordingPickHooks(
       (await ref.read(afterCallPipelineProvider.future)).pickRecording(callId, chosen, waitForQueue: false),
   onSkip: (callId) async => (await ref.read(afterCallPipelineProvider.future)).skipPick(callId, waitForQueue: false),
   tryAgain: (callId) async {
+    // Call audio turned off while a retry waits: nothing made from it runs.
+    if (!callAudioAllowed(ref)) return false;
     final pipeline = await ref.read(afterCallPipelineProvider.future);
+    // A Call waiting to try a step again runs it now ("Try again now").
+    if (await pipeline.retryNow(callId)) return true;
     if (!pipeline.retryFailed(callId)) return false;
+    // It is being tried again: its failure notice is out of date.
+    unawaited(LocalNotifier.cancelFailed(callId));
     // The Guard's drain also picks the job up; one shared run either way.
     unawaited(pipeline.drain().then((_) {}, onError: (Object _) {}));
     return true;

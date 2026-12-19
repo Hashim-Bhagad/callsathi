@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../overlay/overlay_protocol.dart';
 import 'buzzer.dart';
+import 'warning_alerts.dart';
 
 enum OverlayPath {
   plugin('normal overlay'),
@@ -28,15 +29,18 @@ enum OverlayPath {
 /// - The normal overlay needs "Display over other apps" permission; otherwise the
 ///   Caller brief then shows in the Calls tab (user story 16).
 /// - The OTP code itself is never passed here.
-/// - Buzzes when the OTP shield opens, and the first time a call turns
-///   Likely scam (once per call).
+/// - Buzzes when the OTP shield opens. Each rise to Be careful or Likely
+///   scam buzzes in that level's pattern and posts a heads-up notice
+///   ([WarningAlerter]), even when the window cannot open.
 class OverlayWindowSink implements OverlaySink {
   OverlayWindowSink({
     this.minInterval = const Duration(milliseconds: 200),
     Log log = const NullLog(),
     this.buzzer = const ChannelBuzzer(),
+    WarningAlerter? warnings,
     this.onChanged,
-  }) : _log = log; // ignore: prefer_initializing_formals
+  }) : _log = log, // ignore: prefer_initializing_formals
+       warnings = warnings ?? WarningAlerter(buzzer: buzzer);
 
   static const _window = MethodChannel('callsathi/accessibility_overlay');
   final void Function(OverlayPath?)? onChanged;
@@ -72,8 +76,8 @@ class OverlayWindowSink implements OverlaySink {
   final Log _log;
   final Buzzer buzzer;
 
-  /// The call the Likely scam buzz already went off for.
-  String? _buzzedFor;
+  /// Rise-only warning buzz and notice, per call.
+  final WarningAlerter warnings;
 
   static const _tag = 'OverlaySink';
 
@@ -135,11 +139,13 @@ class OverlayWindowSink implements OverlaySink {
   Future<void> show(LiveCallView view) async {
     final frame = _frame(view);
     final generation = _viewGeneration;
+    // Before the window opens: with the phone at the ear, or without overlay
+    // permission, the buzz and the notice are how the User learns of it.
+    _warn(view, frame['token'] as String?);
     if (!await _ensureShown()) return;
     // Dismissed while the window opened: this call is over.
     if (generation != _viewGeneration) return;
     _sendNow(frame);
-    _buzzOnScam(view, frame['token'] as String?);
   }
 
   @override
@@ -147,14 +153,14 @@ class OverlayWindowSink implements OverlaySink {
     if (!_shown) return show(view);
     final frame = _frame(view);
     _queue(frame);
-    _buzzOnScam(view, frame['token'] as String?);
+    _warn(view, frame['token'] as String?);
   }
 
-  /// Once per call. Not while the OTP shield is up: it buzzed already.
-  void _buzzOnScam(LiveCallView view, String? token) {
-    if (token == null || token == _buzzedFor || _shield || view.trust.level != TrustLevel.likelyScam) return;
-    _buzzedFor = token;
-    unawaited(buzzer.buzz());
+  /// Once per rise. While the OTP shield is up it has buzzed already, so
+  /// only the notice goes out.
+  void _warn(LiveCallView view, String? token) {
+    if (token == null) return;
+    warnings.onFrame(token, view, shieldUp: _shield);
   }
 
   /// The call ended. Its view goes, but an OTP shield stays up: a code that

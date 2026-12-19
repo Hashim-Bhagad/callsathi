@@ -8,7 +8,9 @@ import 'dart:convert';
 
 import '../dto/dtos.dart';
 import '../dto/enums.dart';
+import '../ingest/live_transcript.dart';
 import '../ports/ports.dart';
+import 'callbacks.dart' show callbackKey;
 import 'database.dart';
 import 'inquiries.dart';
 import 'jobs.dart';
@@ -748,12 +750,22 @@ String userSpeakersKey(int callId) => 'user_speaker_by_user:$callId';
 /// `meta` key of the live capture's `CallSides`, until its text is named.
 String callSidesKey(int callId) => 'call_sides:$callId';
 
+/// `meta` key of the stored "Read quote details" answer for one Call
+/// (`ingest/quote_read.dart`).
+String quoteDetailsKey(int callId) => 'quote_details:$callId';
+
 /// Drops what `meta` keeps for one Call: a reused id must not inherit it.
-void deleteCallMeta(MemoryDatabase m, int callId) => m.db.execute('DELETE FROM meta WHERE key IN (?, ?, ?)', [
-  ProofClipRepository.clipPinKey(callId),
-  userSpeakersKey(callId),
-  callSidesKey(callId),
-]);
+void deleteCallMeta(MemoryDatabase m, int callId) {
+  final keys = [
+    ProofClipRepository.clipPinKey(callId),
+    userSpeakersKey(callId),
+    callSidesKey(callId),
+    liveTranscriptKey(callId),
+    callbackKey(callId),
+    quoteDetailsKey(callId),
+  ];
+  m.db.execute('DELETE FROM meta WHERE key IN (${List.filled(keys.length, '?').join(', ')})', keys);
+}
 
 class TaskRepository {
   TaskRepository._(this._s);

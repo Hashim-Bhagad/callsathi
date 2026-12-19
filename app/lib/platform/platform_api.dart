@@ -9,6 +9,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:callsathi_core/calendar.dart' show CalendarAccess, DeviceCalendar, InMemoryCalendar;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart' show SkipPickResult;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -259,6 +260,12 @@ abstract interface class PlatformApi {
     bool allowMobileData = false,
   });
 
+  // --- The phone's calendar ---
+  /// The calendar provider on the phone (CalendarContract): "Add to Google
+  /// Calendar" writes here and Google Calendar syncs it. Without the
+  /// permission, [openCalendarDraft] is the fallback.
+  DeviceCalendar get calendar;
+
   // --- Actions the User confirms (draft cards) ---
   Future<bool> openCalendarDraft({required String title, required DateTime start, DateTime? end, String? description});
   Future<bool> openWhatsApp({required String e164, required String text});
@@ -308,6 +315,10 @@ abstract interface class PlatformApi {
   /// One event each time the Guard wrote to Memory (`memoryChanged`). The
   /// app re-reads its providers on each event.
   Stream<void> get memoryChanged;
+
+  /// Every message the Guard sent to the app engine (`{type: ...}`), e.g.
+  /// the in-call research suggestions (`researchSuggestion`, `researchOpen`).
+  Stream<Map<String, Object?>> get guardMessages;
 }
 
 /// Container extension a Proof clip keeps, so it is cut without re-encoding:
@@ -339,8 +350,9 @@ class RecordingPickHooks {
   /// Returns what the core did, once it is saved.
   final Future<SkipPickResult> Function(int callId)? onSkip;
 
-  /// "Try again" on a failed Call. False when there is nothing to try again
-  /// from (no transcript and no audio).
+  /// "Try again" on a failed Call, or "Try again now" on one waiting to try
+  /// a step again. False when there is nothing to try again from (no
+  /// transcript and no audio).
   final Future<bool> Function(int callId)? tryAgain;
 }
 
@@ -518,6 +530,12 @@ class FakePlatformApi implements PlatformApi {
     return fetchResult;
   }
 
+  /// The phone's calendar, held in memory. Unavailable by default, as on a
+  /// phone with no calendar provider: "Add to calendar" opens the draft.
+  /// Tests set [InMemoryCalendar.state] to granted or denied.
+  @override
+  final InMemoryCalendar calendar = InMemoryCalendar(state: CalendarAccess.unavailable, grantOnRequest: false);
+
   /// Calendar composers opened, oldest first.
   final List<({String title, DateTime start, DateTime? end})> calendarDrafts = [];
 
@@ -635,4 +653,10 @@ class FakePlatformApi implements PlatformApi {
 
   @override
   Stream<void> get memoryChanged => memoryChangedController.stream;
+
+  final StreamController<Map<String, Object?>> guardMessagesController =
+      StreamController<Map<String, Object?>>.broadcast();
+
+  @override
+  Stream<Map<String, Object?>> get guardMessages => guardMessagesController.stream;
 }

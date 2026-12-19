@@ -3,8 +3,10 @@ import 'dart:async';
 import '../../callsathi_core.dart';
 import '../../trust.dart';
 import '../ingest/call_sides.dart';
+import '../ingest/live_transcript.dart';
 import '../retrieval/pitch_matcher.dart';
 import '../retrieval/quote_matcher.dart';
+import 'assist.dart';
 import 'ports.dart';
 import 'store.dart';
 
@@ -74,6 +76,38 @@ class LiveSession {
   /// summary at hang-up. Memory only; capped at the summarizer's input size.
   final liveText = <String>[];
   int liveTextChars = 0;
+
+  /// Every final segment with its time from the start of talk, kept at
+  /// hang-up as the Call's live text until the batch transcript replaces it.
+  /// Capped at [maxLiveTranscriptChars].
+  final liveLines = <LiveLine>[];
+  int liveLineChars = 0;
+  /// In-call assist: the last two finals and when they arrived (monotonic
+  /// ms), kept apart from [liveText]. Memory only; cleared on disconnect.
+  final assistFinals = <({int atMs, String text})>[];
+
+  /// Bumped by every final and every clear: a debounced lookup or an expiry
+  /// for an older one does nothing.
+  int assistSequence = 0;
+  void Function()? assistTimer;
+  void Function()? assistExpiry;
+
+  /// What the Quick answer slot shows now, by [AssistAnswer.key] or research id.
+  String? assistShown;
+  AssistLookup? assistLookup;
+
+  /// The Memory revision [assistLookup] read.
+  int assistLookupRevision=-1;
+
+  /// Local answers by Person, question and Memory revision, with when they
+  /// were found (monotonic ms).
+  final assistCache = <String, ({int atMs, AssistAnswer? answer})>{};
+
+  /// Research suggestions already made on this call, by their fields.
+  final researchKeys = <String>{};
+
+  /// The prior quote shown as a verified difference, if any.
+  LastQuote? changedQuote;
   RealtimeTranscriber? socket;
 
   /// The transcriber stopped for good (bad key, fatal error): no new socket

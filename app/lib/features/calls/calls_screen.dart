@@ -14,10 +14,12 @@ import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
+import '../../research/research_action.dart' show openResearch;
 import '../../ui/format.dart';
 import '../../ui/pixel/pixel_morph.dart';
 import '../../ui/trust.dart';
 import 'needs_you.dart';
+import '../today/today_screen.dart' show TodayEntry;
 import 'protection_strip.dart';
 import '../shell.dart';
 import '../../data/clock.dart';
@@ -117,7 +119,25 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const CallSathiLogo(size: 24, withWordmark: true),
-        actions: const [SettingsAction(), SizedBox(width: 4)],
+        actions: [
+          // Two labelled tools in one menu, so the logo keeps its room at
+          // large text sizes. Research is also on Today, beside Ask and
+          // behind "Look this up" on a call; Compare also on Call detail.
+          PopupMenuButton<String>(
+            key: const Key('callsTools'),
+            tooltip: 'More',
+            onSelected: (v) => switch (v) {
+              'compare' => context.push(Routes.pickQuotes()),
+              _ => openResearch(context),
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(key: Key('compareQuotes'), value: 'compare', child: Text('Compare quotes')),
+              PopupMenuItem(key: Key('checkRate'), value: 'research', child: Text('Check a rate')),
+            ],
+          ),
+          const SettingsAction(),
+          const SizedBox(width: 4),
+        ],
       ),
       body: RefreshIndicator(
         color: Palette.amber500,
@@ -138,6 +158,7 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
                       CallerBriefCard(brief: brief.$1, call: brief.$2, missing: missing),
                       const SizedBox(height: 12),
                     ],
+                    if (filter == CallFilter.all) const TodayEntry(),
                     if (filter == CallFilter.all)
                       NeedsYouCard(
                         onRisky: () => ref.read(_filterProvider.notifier).set(CallFilter.risky),
@@ -497,6 +518,10 @@ class IngestLabel extends StatelessWidget {
   const IngestLabel({super.key, required this.state});
   final IngestState state;
 
+  /// The state's words. The digest step reads "Summarizing": the words are
+  /// already text by then.
+  static String textFor(IngestState s) => s == IngestState.digesting ? 'Summarizing' : s.label;
+
   static IconData iconFor(IngestState s) => switch (s) {
     IngestState.needsRecordingPick => Icons.touch_app_outlined,
     IngestState.queuedOffline => Icons.cloud_off_outlined,
@@ -526,7 +551,7 @@ class IngestLabel extends StatelessWidget {
         const SizedBox(width: 4),
         Flexible(
           child: Text(
-            state.label,
+            textFor(state),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(color: color),

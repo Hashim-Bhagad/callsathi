@@ -5,13 +5,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:callsathi_core/calendar.dart' show CalendarAccess, CalendarAddStatus, CalendarEventSpec;
 import 'package:callsathi_core/callsathi_core.dart' show AgentStep;
 
 import '../../data/ask_backend.dart';
+import '../../data/clock.dart';
 import '../../data/models.dart' show PersonRow;
 import '../../data/providers.dart';
 import '../../platform/platform_api.dart';
 import '../../platform/voice_ask.dart';
+import '../../research/research_action.dart' show openResearchForm;
 import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -19,6 +22,7 @@ import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/pixel/pixel_morph.dart';
 import '../../ui/pixel_voice_bars.dart';
+import '../calendar/calendar_flow.dart' show addToGoogleCalendar, calendarSyncProvider;
 import '../promises/promise_tile.dart';
 import '../shell.dart';
 import 'ask_controller.dart';
@@ -306,6 +310,15 @@ class _AskScreenState extends ConsumerState<AskScreen> {
                     padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
                     child: Row(
                       children: [
+                        // Public rates go through Research's own form and
+                        // confirm sheet, never through Ask or its tools.
+                        IconButton(
+                          key: const Key('askResearch'),
+                          tooltip: 'Check a rate on the web',
+                          icon: const Icon(Icons.travel_explore),
+                          onPressed: () => openResearchForm(context),
+                        ),
+                        const SizedBox(width: 4),
                         Expanded(
                           child: voice
                               // While the mic is on, the hint says what to do next.
@@ -982,6 +995,54 @@ class _DraftCardState extends ConsumerState<DraftCard> {
   }
 
   Future<void> _confirm() async {
+    final d = widget.draft;
+    // An event goes straight onto Google Calendar when the phone's calendar
+    // can be used (asked the first time); the calendar app's draft otherwise.
+    if (d.kind == DraftKind.calendar && !ref.read(usingSampleProvider)) {
+      final access = await ref.read(platformApiProvider).calendar.access();
+      if (!mounted) return;
+      if (access != CalendarAccess.unavailable) return _confirmToCalendar();
+    }
+    return _confirmDraft();
+  }
+
+  /// The add_event preview card confirmed: one calendar confirm card (title,
+  /// time, reminder, Free or Busy), then a direct write, once.
+  Future<void> _confirmToCalendar() async {
+    final d = widget.draft;
+    // Re-read the event from Memory first, as for every draft.
+    final check = await ref.read(askBackendProvider).confirm(d);
+    if (!mounted) return;
+    if (!check.ok) {
+      _snack(context, check.problem ?? "Couldn't confirm this draft.");
+      return;
+    }
+    final payload = check.payload ?? const <String, Object?>{};
+    final sync = ref.read(calendarSyncProvider);
+    final taskId = payload['task_id'] as int?;
+    final promiseId = (taskId == null ? null : sync.promiseIdForTask(taskId)) ?? d.promiseId;
+    final startMs =
+        payload['start_at'] as int? ?? d.dueAtMs ?? appNow().add(const Duration(hours: 1)).millisecondsSinceEpoch;
+    final endMs = payload['end_at'] as int? ?? startMs + CalendarEventSpec.defaultLength.inMilliseconds;
+    final title = payload['title'] as String? ?? d.title;
+    // The Promise's own plain line when there is one; never the model's text.
+    final base = promiseId == null ? null : sync.specForPromise(promiseId);
+    final spec = (base ?? CalendarEventSpec(title: title, startMs: startMs, endMs: endMs))
+        .copyWith(title: title, startMs: startMs, endMs: endMs);
+    final status = await addToGoogleCalendar(
+      context,
+      ref,
+      spec: spec,
+      write: (c) => promiseId != null
+          ? sync.addPromise(promiseId, title: c.title, startMs: c.startMs, endMs: c.endMs)
+          : sync.add('ask:${spec.startMs}:${spec.title.hashCode}', spec.copyWith(title: c.title, startMs: c.startMs, endMs: c.endMs)),
+      fallbackDraft: _confirmDraft,
+    );
+    if (!mounted) return;
+    if (status == CalendarAddStatus.added || status == CalendarAddStatus.alreadyAdded) setState(() => _done = true);
+  }
+
+  Future<void> _confirmDraft() async {
     final d = widget.draft;
     final edited = _isMessage && _body != d.body ? _body : null;
     final ok = await showDialog<bool>(

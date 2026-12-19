@@ -5,6 +5,7 @@ import 'package:add_2_calendar/add_2_calendar.dart';
 import 'package:android_intent_plus/android_intent.dart';
 import 'package:app_settings/app_settings.dart';
 import 'package:callsathi_core/brain.dart' show replayPcm;
+import 'package:callsathi_core/calendar.dart' show DeviceCalendar;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:file_picker/file_picker.dart';
@@ -20,6 +21,7 @@ import '../guard/guard_protocol.dart';
 import '../guard/guard_service.dart';
 import 'audio_clip.dart';
 import 'adapters/contacts_source.dart';
+import 'adapters/device_calendar_channel.dart';
 import 'adapters/recording_source.dart';
 import 'accessibility_channel.dart';
 import 'adapters/npu_voiceguard_engine.dart';
@@ -466,6 +468,9 @@ class AndroidPlatformApi implements PlatformApi {
   // ---------------------------------------------------------------------------
 
   @override
+  final DeviceCalendar calendar = const ChannelDeviceCalendar();
+
+  @override
   Future<bool> openCalendarDraft({
     required String title,
     required DateTime start,
@@ -598,4 +603,7 @@ class AndroidPlatformApi implements PlatformApi {
 
   @override
   Stream<void> get memoryChanged => GuardService.memoryChanged;
+
+  @override
+  Stream<Map<String, Object?>> get guardMessages => GuardService.messages;
 }

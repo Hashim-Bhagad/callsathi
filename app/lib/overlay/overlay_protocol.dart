@@ -34,6 +34,11 @@ abstract final class OverlayMsg {
 
   /// Guard -> overlay: `{type: 'quickAnswer', token, answer: QuickAnswerView.toJson()}`.
   static const quickAnswer = 'quickAnswer';
+
+  /// Guard -> overlay: `{type: 'assist', token, assist: LiveAssist.toJson()}`.
+  /// The automatic Quick answer slot (a local answer or "Look this up?"), its
+  /// clear, and the verified changed quote (callsathi_core brain/assist.dart).
+  static const assist = 'assist';
 }
 
 /// Pitch mode "Quick answer" (FINAL_PLAN 2.2): what the overlay shows after
@@ -83,4 +88,12 @@ abstract final class OverlayActions {
 
   /// Pitch mode: answer what the caller just asked from Memory (5 s).
   static const quickAnswer = 'quickAnswer';
+
+  /// "Call back on the saved number" on a payment-change warning: after the
+  /// User hangs up, the Guard opens the dialer with the saved number or the
+  /// contact picker. Never dials, never ends the call.
+  static const callBackTrusted = 'callBackTrusted';
+  /// "Look this up" on a research suggestion in the Quick answer slot. The
+  /// Guard hands the suggestion to the app's Research form. data: {id: String}
+  static const research = 'research';
 }

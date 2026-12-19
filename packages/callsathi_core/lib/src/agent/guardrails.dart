@@ -309,6 +309,8 @@ class AnswerGuard {
       if (s is (String, int)) chipFor(s, claimAt(i));
     }
     final verifiedTimes = {
+      // Clock times check_calendar or add_event read from the calendar.
+      ...ctx.calendarTimes,
       for (final h in citedHits) offsetLabel(h.tStartMs),
       for (final c in chips.values)
         if (c.tStartMs != null) offsetLabel(c.tStartMs!),

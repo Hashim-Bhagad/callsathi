@@ -24,6 +24,11 @@ enum ScamCategory {
   jobFee('job_fee', true, 'Offered a job for a fee'),
   guaranteedReturns('guaranteed_returns', true, 'Promised guaranteed returns'),
   powerCut('power_cut', true, 'Threatened to cut your electricity'),
+  // A payment-detail change is strong so tier 2 checks who said it, but
+  // fusion gives Likely scam only with a second sign
+  // (`ScamTaxonomy.secondSignCodes`): genuine suppliers do change banks.
+  paymentChange('payment_change', true, 'Said their bank account or UPI ID has changed'),
+  overpaymentRefund('overpayment_refund', true, 'Said they paid you extra by mistake and want it back'),
   urgency('urgency', false, 'Rushed you'),
   secrecy('secrecy', false, 'Asked you to keep it secret'),
   authority('authority', false, 'Claimed to be an official'),
@@ -31,7 +36,8 @@ enum ScamCategory {
   moneyRequest('money_request', false, 'Asked for money'),
   jobOffer('job_offer', false, 'Offered work from home or paid tasks'),
   investmentTip('investment_tip', false, 'Offered trading tips or big returns'),
-  powerBill('power_bill', false, 'Warned about your electricity bill');
+  powerBill('power_bill', false, 'Warned about your electricity bill'),
+  newNumber('new_number', false, 'Said they are calling from a new number');
 
   const ScamCategory(this.code, this.strong, this.reasonText);
   final String code;
@@ -439,6 +445,195 @@ abstract final class ScamLexicon {
     'अभी भुगतान',
   ];
 
+  // Payment details changed: the business email or phone compromise. A
+  // supplier, client or "the boss on a new number" says the account or UPI
+  // ID changed and asks to pay there. Sharing details for the first time
+  // ("my account number is...", "is account mein bhejo") is normal and never
+  // matches: a change word must be there.
+
+  /// Change wording that is a hit on its own. "Into" the new or other
+  /// account only: "dusre account se bhejta hoon" (paying from another
+  /// account of one's own) is normal.
+  static const paymentChangePhrases = <String>[
+    'new account number',
+    'new account details',
+    'new bank account',
+    'new bank details',
+    'new upi',
+    'new upi id',
+    'to the new account',
+    'to my new account',
+    'in the new account',
+    'into the new account',
+    'to another account',
+    'to a different account',
+    'to my other account',
+    'to the other account',
+    'naya account',
+    'naya account number',
+    'naye account mein',
+    'naye account me',
+    'naye account pe',
+    'naye account par',
+    'nayi upi',
+    'naya upi',
+    'naye upi',
+    'naya khata',
+    'naye khate mein',
+    'dusre account mein',
+    'dusre account me',
+    'dusre account pe',
+    'doosre account mein',
+    'doosre account me',
+    'doosre account pe',
+    'purana account band',
+    'purana account bandh',
+    'purane account mein mat',
+    'purane account me mat',
+    'purane account pe mat',
+    'old account is closed',
+    'old account closed',
+    'old account is not working',
+    'not to the old account',
+    'नया खाता',
+    'नए खाते में',
+    'नये खाते में',
+    'नया अकाउंट',
+    'नए अकाउंट में',
+    'नई यूपीआई',
+    'नया यूपीआई',
+    'दूसरे खाते में',
+    'दूसरे अकाउंट में',
+    'पुराना खाता बंद',
+    'पुराना अकाउंट बंद',
+    'पुराने खाते में मत',
+    'पुराने अकाउंट में मत',
+  ];
+
+  /// "has changed" said of payment details ([paymentDetailTerms]), within
+  /// [changeProximityTokens]. A bare "change" is left out: in Hinglish it is
+  /// also loose money ("change nahi hai, UPI kar do").
+  static const paymentChangeVerbs = <String>[
+    'changed',
+    'has changed',
+    'change ho gaya',
+    'change ho gayi',
+    'change ho gaye',
+    'change ho chuka',
+    'change kar diya',
+    'change kar diye',
+    'change kar liya',
+    'change kiya',
+    'change hua',
+    'badal gaya',
+    'badal gayi',
+    'badal gaye',
+    'badal diya',
+    'badal liya',
+    'badla hai',
+    'badli hai',
+    'बदल गया',
+    'बदल गई',
+    'बदल गए',
+    'बदल दिया',
+    'बदल लिया',
+    'चेंज हो गया',
+    'चेंज हो गई',
+    'चेंज कर दिया',
+  ];
+
+  static const paymentDetailTerms = <String>[
+    'account',
+    'account number',
+    'account no',
+    'bank account',
+    'bank details',
+    'account details',
+    'upi',
+    'upi id',
+    'ifsc',
+    'gpay number',
+    'phonepe number',
+    'paytm number',
+    'khata',
+    'khaata',
+    'खाता',
+    'खाते',
+    'अकाउंट',
+    'यूपीआई',
+    'आईएफएससी',
+  ];
+
+  static const changeProximityTokens = 5;
+
+  static const _changeNegations = <String>{'nahi', 'nahin', 'nhi', 'never', 'na', 'नहीं', 'नही'};
+  static const _sameWords = <String>{'same', 'wahi', 'vahi', 'unchanged', 'वही'};
+
+  /// "open a new account" is a bank's sales call, not a change.
+  static const accountOpeningTerms = <String>['open', 'opening', 'khol', 'kholiye', 'kholna', 'kholo', 'खोल'];
+
+  /// "I paid you extra by mistake, send it back".
+  static const overpaymentTerms = <String>[
+    'by mistake',
+    'mistakenly',
+    'accidentally',
+    'wrongly sent',
+    'wrong transfer',
+    'paid extra',
+    'extra payment',
+    'excess payment',
+    'galti se',
+    'galati se',
+    'zyada payment',
+    'jyada payment',
+    'zyada paise',
+    'jyada paise',
+    'zyada bhej',
+    'jyada bhej',
+    'गलती से',
+    'ज़्यादा पैसे',
+    'ज्यादा पैसे',
+    'ज़्यादा पेमेंट',
+    'ज्यादा पेमेंट',
+  ];
+
+  static const sendBackTerms = <String>[
+    'wapas',
+    'vapas',
+    'waapas',
+    'send back',
+    'send it back',
+    'pay back',
+    'return it',
+    'return the',
+    'refund',
+    'lauta',
+    'lautao',
+    'lauta do',
+    'वापस',
+    'लौटा',
+    'रिफंड',
+  ];
+
+  static const newNumberTerms = <String>[
+    'new number',
+    'my new number',
+    'calling from a new number',
+    'naya number',
+    'mera naya number',
+    'naye number se',
+    'dusre number se',
+    'doosre number se',
+    'mera number change',
+    'mera number badal',
+    'my number changed',
+    'my number has changed',
+    'नया नंबर',
+    'नए नंबर',
+    'दूसरे नंबर से',
+    'मेरा नंबर बदल',
+  ];
+
   static const kycTerms = <String>['kyc', 'केवाईसी', 'கேஒய்சி'];
 
   static const kycThreats = <String>[
@@ -505,6 +700,21 @@ abstract final class ScamLexicon {
       'लगेच',
       'உடனே',
       'உடனடி',
+      // Pressure to pay today.
+      'aaj hi bhejo',
+      'aaj hi bhej do',
+      'aaj hi bhejna',
+      'aaj hi payment karo',
+      'aaj hi payment kar do',
+      'aaj hi transfer karo',
+      'aaj hi transfer kar do',
+      'pay today',
+      'pay it today',
+      'transfer today',
+      'आज ही भेजो',
+      'आज ही भेज दो',
+      'आज ही पेमेंट',
+      'आज ही ट्रांसफर',
     ],
     ScamCategory.secrecy: [
       "don't tell anyone",
@@ -537,6 +747,11 @@ abstract final class ScamLexicon {
       'income tax',
       'ceo bol raha hu',
       'boss ka order',
+      'boss here',
+      'this is your boss',
+      'boss bol raha',
+      'aapka boss',
+      'malik bol raha',
       'bank se bol raha',
       'अधिकारी',
       'सीईओ',
@@ -620,6 +835,9 @@ abstract final class ScamLexicon {
       'bill not updated',
       'बिल अपडेट',
     ],
+    // A caller who says they changed numbers is claiming to be someone the
+    // User already knows. Weak alone; a second sign with a payment change.
+    ScamCategory.newNumber: newNumberTerms,
   };
 
   /// A strong hit hides the weak hit of its own kind in the same segment.
@@ -668,6 +886,12 @@ abstract final class ScamLexicon {
   static final _compiledInvestment = _CompiledTerms(investmentTerms);
   static final _compiledPowerThreats = _CompiledTerms(powerCutThreats);
   static final _compiledPowerActions = _CompiledTerms(powerCutActions);
+  static final _compiledPaymentChange = _CompiledTerms(paymentChangePhrases);
+  static final _compiledChangeVerbs = _CompiledTerms(paymentChangeVerbs);
+  static final _compiledPaymentDetails = _CompiledTerms(paymentDetailTerms);
+  static final _compiledAccountOpening = _CompiledTerms(accountOpeningTerms);
+  static final _compiledOverpayment = _CompiledTerms(overpaymentTerms);
+  static final _compiledSendBack = _CompiledTerms(sendBackTerms);
   static final List<(ScamCategory, _CompiledTerms)> _compiledWeak = [
     for (final e in weakTerms.entries) (e.key, _CompiledTerms(e.value)),
   ];
@@ -780,6 +1004,36 @@ abstract final class ScamLexicon {
     _pair(text, textAscii, _compiledReturns, _compiledInvestment, (a, b) => add(ScamCategory.guaranteedReturns, a, b));
     _pair(text, textAscii, _compiledPowerThreats, _compiledPowerActions, (a, b) => add(ScamCategory.powerCut, a, b));
 
+    // A bank's "open a new account" is not a change of payment details.
+    if (_compiledAccountOpening.find(text, textAscii).isEmpty) {
+      final phrase = _compiledPaymentChange.find(text, textAscii);
+      if (phrase.isNotEmpty) {
+        add(ScamCategory.paymentChange, phrase.first);
+      } else {
+        // "has not changed", "account details same hain": no change.
+        _pairNear(
+          tokens,
+          [
+            for (final v in _compiledChangeVerbs.find(text, textAscii))
+              if (!_near(tokens, v, _negationsBefore.union(_changeNegations), before: 2)) v,
+          ],
+          [
+            for (final d in _compiledPaymentDetails.find(text, textAscii))
+              if (!_near(tokens, d, _sameWords, after: 2)) d,
+          ],
+          changeProximityTokens,
+          (a, b) => add(ScamCategory.paymentChange, a, b),
+        );
+      }
+    }
+    _pair(
+      text,
+      textAscii,
+      _compiledOverpayment,
+      _compiledSendBack,
+      (a, b) => add(ScamCategory.overpaymentRefund, a, b),
+    );
+
     for (final (cat, compiled) in _compiledWeak) {
       final found = compiled.find(text, textAscii);
       if (found.isNotEmpty) add(cat, found.first);
@@ -787,6 +1041,9 @@ abstract final class ScamLexicon {
     for (final e in _weakSibling.entries) {
       if (hits.containsKey(e.key)) hits.remove(e.value);
     }
+    // "purana account band hai" is the supplier's old account, not a threat
+    // to the User's own.
+    if (hits.containsKey(ScamCategory.paymentChange)) hits.remove(ScamCategory.accountBlock);
 
     final out = hits.values.toList()..sort((a, b) => a.category.index.compareTo(b.category.index));
     return out;
@@ -819,6 +1076,45 @@ abstract final class ScamLexicon {
       if (!overlaps) {
         onPair(a.first, s);
         return;
+      }
+    }
+  }
+
+  /// A token of [words] within [before] tokens before [s] or [after]
+  /// tokens after it (Latin tokens compared lower-case, Indic as written).
+  static bool _near(List<_Token> tokens, _Span s, Set<String> words, {int before = 0, int after = 0}) {
+    final first = tokens.indexWhere((t) => t.end > s.start);
+    final last = tokens.lastIndexWhere((t) => t.start < s.end);
+    if (first < 0 || last < 0) return false;
+    for (var i = math.max(0, first - before); i < first; i++) {
+      if (words.contains(tokens[i].lower)) return true;
+    }
+    for (var i = last + 1; i <= math.min(tokens.length - 1, last + after); i++) {
+      if (words.contains(tokens[i].lower)) return true;
+    }
+    return false;
+  }
+
+  /// The first pair of non-overlapping spans of [a] and [b] at most
+  /// [maxTokens] tokens apart.
+  static void _pairNear(
+    List<_Token> tokens,
+    List<_Span> a,
+    List<_Span> b,
+    int maxTokens,
+    void Function(_Span, _Span) onPair,
+  ) {
+    if (a.isEmpty || b.isEmpty) return;
+    int first(_Span s) => tokens.indexWhere((t) => t.end > s.start);
+    int last(_Span s) => tokens.lastIndexWhere((t) => t.start < s.end);
+    for (final x in a) {
+      for (final y in b) {
+        if (y.start < x.end && x.start < y.end) continue;
+        final gap = y.start >= x.end ? first(y) - last(x) : first(x) - last(y);
+        if (gap <= maxTokens) {
+          onPair(x, y);
+          return;
+        }
       }
     }
   }

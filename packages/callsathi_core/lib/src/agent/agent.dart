@@ -381,6 +381,20 @@ class _Turn {
       emit(AgentStepKind.answer, 'Dropped ${g.droppedCitationIds.length} unknown citations',
           detail: {'dropped': g.droppedCitationIds});
     }
+    if (!g.hasCitation && ctx.calendarChecks.isNotEmpty) {
+      // A calendar question: the answer is made from the calendar itself,
+      // so no time in it is the model's own.
+      final text = {for (final c in ctx.calendarChecks) c.answer()}.join('\n');
+      emit(AgentStepKind.answer, 'Answer ready from your calendar', detail: {'drafts': ctx.drafts.length});
+      return AskAnswer(
+        outcome: AskOutcome.answered,
+        text: text,
+        parts: [TextPart(text)],
+        drafts: _liveDrafts(),
+        offline: ctx.offline,
+        evidencePeople: _people(),
+      );
+    }
     if (!g.hasCitation) {
       emit(AgentStepKind.answer, 'Nothing in your calls supports an answer');
       return _sourcesAnswer(AskOutcome.notFound, AskAnswer.notFoundText, limit: 3, offline: ctx.offline);

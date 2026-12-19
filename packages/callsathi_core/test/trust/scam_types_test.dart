@@ -504,7 +504,7 @@ void main() {
         expect(ScamTaxonomy.fallbackCodes, isNot(contains(s.code)));
       }
       // Every other strong lexicon code can still fall back.
-      const broad = {'job_fee', 'guaranteed_returns', 'power_cut'};
+      const broad = {'job_fee', 'guaranteed_returns', 'power_cut', 'payment_change', 'overpayment_refund'};
       for (final c in ScamCategory.values.where((c) => c.strong && !broad.contains(c.code))) {
         expect(ScamTaxonomy.fallbackCodes, contains(c.code));
       }
@@ -589,7 +589,8 @@ void main() {
       final s = ScamConfirmer.schema;
       final props = s['properties'] as Map;
       expect(s['required'], containsAll(['scenario', 'ask', 'tactics', 'confidence', 'reason']));
-      expect((props['scenario'] as Map)['enum'], hasLength(17));
+      // 17 stories (payment_change since Dec 19) and unknown.
+      expect((props['scenario'] as Map)['enum'], hasLength(18));
       expect((props['scenario'] as Map)['enum'], contains('unknown'));
       expect(((props['ask'] as Map)['properties'] as Map)['code'], containsPair('enum', contains('none')));
       expect((props['ask'] as Map)['additionalProperties'], false);
