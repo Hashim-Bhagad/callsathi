@@ -37,6 +37,16 @@ String workdayText(DemoWorkdayStatus s) => switch (s) {
     'Memory has your own calls, so nothing was added. Use a test phone with no calls of its own.',
 };
 
+/// What Debug says after Add supplier examples.
+String supplierExamplesText(({int added, bool showing}) r) {
+  final head = r.added > 0
+      ? 'Added 2 Sample calls: Balaji Steel and Om Steel Traders quote Fe500 TMT.'
+      : 'The supplier examples are already there.';
+  return r.showing
+      ? '$head Open Calls, then More, then Compare quotes.'
+      : '$head They show only while the app shows the Sample, so remove the demo workday first.';
+}
+
 /// The two voice warning levels, as the Guard sends them during a replay.
 /// Simulated states for a preview, not a measured result.
 enum WarningPreview {
@@ -192,6 +202,19 @@ class _DemoToolsCardState extends ConsumerState<DemoToolsCard> {
           Text('Preview warning', style: t.titleSmall),
           for (final p in WarningPreview.values)
             _button('demoPreview_${p.name}', p.label, Icons.record_voice_over_outlined, () => _preview(p)),
+          const SizedBox(height: 12),
+          Text('Compare quotes', style: t.titleSmall),
+          const SizedBox(height: 4),
+          Text(
+            'Two Sample calls in which two steel suppliers quote Fe500 TMT for 2 tons. Added to the Sample only.',
+            style: t.bodySmall,
+          ),
+          _button(
+            'demoSupplierExamples',
+            'Add supplier examples',
+            Icons.compare_arrows,
+            () => _run(() async => supplierExamplesText(ref.read(demoDataProvider).addSupplierExamples())),
+          ),
           const SizedBox(height: 12),
           Text('Demo workday', style: t.titleSmall),
           const SizedBox(height: 4),

@@ -18,6 +18,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/cloud_clients.dart' show CloudClients;
 import '../../data/core_services.dart' show fireworksClientProvider, personLifecycleProvider;
 import '../../data/providers.dart';
+import '../../data/sample_data.dart' show addSampleSupplierExamples;
 import '../../platform/providers.dart' show privateGateProvider;
 
 export 'package:callsathi_core/testing.dart' show DemoWorkdayStatus, sampleSlackSourceName;
@@ -79,6 +80,15 @@ class DemoData {
       }
       return ids.length;
     });
+  }
+
+  /// Debug "Add supplier examples": two Sample steel quotes in the
+  /// throwaway sample store, never the User's Memory. [showing] is whether
+  /// the screens show the Sample now (Memory has no calls of its own).
+  ({int added, bool showing}) addSupplierExamples() {
+    final added = addSampleSupplierExamples(_ref.read(sampleDatabaseProvider));
+    _ref.read(memoryActionsProvider).refresh();
+    return (added: added, showing: _ref.read(usingSampleProvider));
   }
 }
 

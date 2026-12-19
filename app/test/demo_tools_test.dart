@@ -1,6 +1,8 @@
 // Debug → Demo tools: set up a mentor demo on a test phone. Every tool is
 // labelled on screen and touches no real call, contact or message.
 import 'package:callsathi/data/providers.dart';
+import 'package:callsathi/data/quote_compare.dart' show quoteComparisonProvider;
+import 'package:callsathi/data/sample_data.dart' show SupplierExampleKeys;
 import 'package:callsathi/features/debug/demo_data.dart';
 import 'package:callsathi/features/debug/demo_tools.dart';
 import 'package:callsathi/features/slack/slack_cards.dart';
@@ -9,6 +11,7 @@ import 'package:callsathi/platform/providers.dart' show widgetRefresherProvider;
 import 'package:callsathi/slack/slack_service.dart' show slackMismatchesProvider;
 import 'package:callsathi/theme/theme.dart';
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
+import 'package:callsathi_core/memory.dart' show QuoteField;
 import 'package:callsathi_core/testing.dart' as fx show RecordingWidgetRefresher;
 import 'package:callsathi_core/trust.dart' show SoftVoice;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -53,6 +56,15 @@ void main() {
       expect(api.demos, [GuardDemo.supplier]);
       expect(find.text('Turn on call protection first, then try again.'), findsOneWidget);
     });
+  });
+
+  testWidgets('Add supplier examples says where to look', (tester) async {
+    await pumpCard(tester);
+    await tester.ensureVisible(find.byKey(const Key('demoSupplierExamples')));
+    await tester.tap(find.byKey(const Key('demoSupplierExamples')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Open Calls, then More, then Compare quotes.'), findsOneWidget);
+    expectNoFakeWord(tester);
   });
 
   group('Preview warning', () {
@@ -148,6 +160,31 @@ void main() {
       expect(c.read(slackMismatchesProvider), isEmpty);
       await pumpEventQueue();
       expect(widget.last?.youOwe, 0);
+    });
+
+    test('Add supplier examples: two Sample steel quotes Compare quotes reads, in the Sample only', () async {
+      expect(c.read(demoDataProvider).addSupplierExamples(), (added: 2, showing: true));
+      expect(db.db.select('SELECT 1 FROM call'), isEmpty, reason: "never the User's own Memory");
+      final sample = c.read(sampleDatabaseProvider);
+      final ids = [
+        for (final k in [SupplierExampleKeys.first, SupplierExampleKeys.second])
+          sample.db.select('SELECT id FROM call WHERE source_key = ? AND is_sample = 1', [k]).single['id'] as int,
+      ];
+      expect(c.read(memoryRepoProvider).calls(limit: 150).map((x) => x.id), containsAll(ids), reason: 'in the picker');
+      final q = c.read(quoteComparisonProvider(ids.join(',')));
+      final (a, b) = (q.columns[0], q.columns[1]);
+      expect([a[QuoteField.item]?.text, b[QuoteField.item]?.text], ['Fe500 TMT', 'Fe500 TMT']);
+      expect([a[QuoteField.quantity]?.text, b[QuoteField.quantity]?.text], ['2 tons', '2 tons']);
+      expect([a[QuoteField.unitPrice]?.text, b[QuoteField.unitPrice]?.text], ['₹65 per kg', '₹63 per kg']);
+      expect(a[QuoteField.freight]?.text, 'Free delivery');
+      expect(b[QuoteField.freight], isNull, reason: 'only one freight term: the other is a question');
+      expect(q.unitPrice.lowest, {ids[1]});
+      expect(q.columns.every((x) => x.isSample && !x.canRead), isTrue, reason: 'Read quote details skips the Sample');
+      expect(c.read(demoDataProvider).addSupplierExamples(), (added: 0, showing: true));
+
+      await c.read(demoDataProvider).loadWorkday();
+      expect(c.read(demoDataProvider).addSupplierExamples().showing, isFalse);
+      expect(supplierExamplesText((added: 0, showing: false)), contains('remove the demo workday first'));
     });
 
     testWidgets('the mismatch card says Sample Slack comparison', (tester) async {

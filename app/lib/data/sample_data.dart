@@ -831,3 +831,92 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
     brief(demo, CallerBrief.newNumber);
   });
 }
+
+/// Debug "Add supplier examples": two finished Sample calls in which two
+/// steel suppliers quote the same Fe500 TMT for the same 2 tons, so Compare
+/// quotes has a matched pair. One includes transport, the other does not
+/// say. Only into the throwaway sample store; every row has `is_sample = 1`.
+/// Returns the calls added: 0 when they are already there.
+abstract final class SupplierExampleKeys {
+  static const first = 'sample:steel-1';
+  static const second = 'sample:steel-2';
+}
+
+int addSampleSupplierExamples(MemoryDatabase db, {DateTime? now}) {
+  if (db.db.select('SELECT 1 FROM call WHERE source_key = ?', [SupplierExampleKeys.first]).isNotEmpty) return 0;
+  final nowMs = (now ?? appNow()).millisecondsSinceEpoch;
+  final x = db.db;
+  const ask = 'Fe500 TMT ka rate batao, 2 ton chahiye.';
+  final examples = [
+    (
+      key: SupplierExampleKeys.first,
+      name: 'Balaji Steel',
+      e164: '+12025550131',
+      agoMin: 50,
+      turns: [
+        ('other', 'Namaste ji, Balaji Steel se bol raha hoon.'),
+        ('user', ask),
+        ('other', 'Fe500 TMT 65 rupaye kilo, GST included. Transport free.'),
+      ],
+      summary: ['Balaji Steel quoted Fe500 TMT steel.', '₹65 per kg, GST included, transport free.'],
+      rewrite: 'Balaji Steel quotes Fe500 TMT at ₹65 per kg for 2 tons, GST included, transport free.',
+    ),
+    (
+      key: SupplierExampleKeys.second,
+      name: 'Om Steel Traders',
+      e164: '+12025550132',
+      agoMin: 35,
+      turns: [
+        ('other', 'Haan ji, Om Steel Traders.'),
+        ('user', ask),
+        ('other', 'Fe500 TMT 63 rupaye kilo, GST included.'),
+      ],
+      summary: ['Om Steel Traders quoted Fe500 TMT steel.', '₹63 per kg, GST included.'],
+      rewrite: 'Om Steel Traders quotes Fe500 TMT at ₹63 per kg for 2 tons, GST included.',
+    ),
+  ];
+  db.transaction(() {
+    for (final e in examples) {
+      const role = 'steel supplier';
+      x.execute(
+        '''INSERT INTO person(display_name, name_source, name_confidence, role, role_confidence, role_source,
+             aliases_json, profile_text, is_sample, updated_at)
+           VALUES (?, 'inferred', 0.9, ?, 0.8, 'inferred', '[]', ?, 1, ?)''',
+        [e.name, role, '${e.name}, a steel supplier.', nowMs],
+      );
+      final person = x.lastInsertRowId;
+      x.execute('INSERT INTO person_phone(e164, person_id) VALUES (?, ?)', [e.e164, person]);
+      x.execute(
+        'INSERT INTO person_fts(rowid, display_name, role, org, aliases, profile_text) VALUES (?, ?, ?, ?, ?, ?)',
+        [person, e.name, role, null, '', '${e.name}, a steel supplier.'],
+      );
+      final started = nowMs - e.agoMin * 60000;
+      const durationS = 15;
+      x.execute(
+        '''INSERT INTO call(person_id, source_key, e164, direction, started_at, ended_at, duration_s, trust_level,
+             trust_reasons_json, audio_source, speaker_confidence, summary_en, ingest_state, is_sample, is_replay)
+           VALUES (?, ?, ?, 'in', ?, ?, ?, 'looks_real', '[]', 'none', 0.86, ?, 'indexed', 1, 0)''',
+        [person, e.key, e.e164, started, started + durationS * 1000, durationS, jsonEncode(e.summary)],
+      );
+      final call = x.lastInsertRowId;
+      for (final (i, (who, text)) in e.turns.indexed) {
+        x.execute(
+          'INSERT INTO turn(call_id, idx, speaker, t_start_ms, t_end_ms, text_original) VALUES (?, ?, ?, ?, ?, ?)',
+          [call, i, who, i * 5000, i * 5000 + 4000, text],
+        );
+      }
+      final said = e.turns.map((t) => t.$2).join(' ');
+      x.execute(
+        '''INSERT INTO passage(call_id, person_id, idx, turn_from, turn_to, t_start_ms, t_end_ms, text_original, rewrite_en, keywords_en, embed_ver)
+           VALUES (?, ?, 0, 0, ?, 0, ?, ?, ?, 'steel tmt fe500 rate', 'sample')''',
+        [call, person, e.turns.length - 1, (e.turns.length - 1) * 5000 + 4000, said, e.rewrite],
+      );
+      x.execute(
+        'INSERT INTO passage_fts(rowid, rewrite_en, keywords_en, person_text, text_original) VALUES (?, ?, ?, ?, ?)',
+        [x.lastInsertRowId, e.rewrite, 'steel tmt fe500 rate', e.name, said],
+      );
+      x.execute("INSERT INTO entity(call_id, turn_idx, kind, raw_text) VALUES (?, 2, 'item', 'Fe500 TMT')", [call]);
+    }
+  });
+  return examples.length;
+}
