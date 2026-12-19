@@ -1,12 +1,20 @@
 // Debug → Demo tools: set up a mentor demo on a test phone. Every tool is
 // labelled on screen and touches no real call, contact or message.
+import 'package:callsathi/data/providers.dart';
+import 'package:callsathi/features/debug/demo_data.dart';
 import 'package:callsathi/features/debug/demo_tools.dart';
+import 'package:callsathi/features/slack/slack_cards.dart';
 import 'package:callsathi/platform/platform_api.dart';
+import 'package:callsathi/platform/providers.dart' show widgetRefresherProvider;
+import 'package:callsathi/slack/slack_service.dart' show slackMismatchesProvider;
 import 'package:callsathi/theme/theme.dart';
+import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
+import 'package:callsathi_core/testing.dart' as fx show RecordingWidgetRefresher;
 import 'package:callsathi_core/trust.dart' show SoftVoice;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'helpers.dart';
 
@@ -77,6 +85,85 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('The voice sounds AI-made'), findsWidgets);
       expect(find.text(warningPreviewLabel), findsOneWidget);
+      expectNoFakeWord(tester);
+    });
+  });
+
+  group('Demo workday', () {
+    late MemoryDatabase db;
+    late fx.RecordingWidgetRefresher widget;
+    late ProviderContainer c;
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      db = MemoryDatabase.inMemory();
+      widget = fx.RecordingWidgetRefresher();
+      c = ProviderContainer(
+        overrides: [
+          sharedPrefsProvider.overrideWithValue(prefs),
+          memoryDatabaseProvider.overrideWithValue(db),
+          widgetRefresherProvider.overrideWithValue(widget),
+        ],
+      );
+    });
+    tearDown(() {
+      c.dispose();
+      db.close();
+    });
+
+    test('loads ordinary rows the screens and widget treat as the User\'s own, once', () async {
+      expect(c.read(usingSampleProvider), isTrue);
+      expect(await c.read(demoDataProvider).loadWorkday(), DemoWorkdayStatus.added);
+      expect(c.read(usingSampleProvider), isFalse, reason: 'not the Sample: ordinary rows');
+      final owe = c.read(openPromisesProvider).where((p) => p.owedBy == OwedBy.user).map((p) => p.what).toList();
+      expect(owe, containsAll(['Send Vikram the flooring quote', "Visit Vikram's site", 'Send ₹5,000 advance to Ramesh']));
+      await pumpEventQueue();
+      expect(widget.last?.youOwe, 3, reason: 'the home screen widget is redrawn');
+      expect(await c.read(demoDataProvider).loadWorkday(), DemoWorkdayStatus.alreadyThere);
+    });
+
+    test('refuses when Memory has a call of the User\'s own', () async {
+      final store = db.db;
+      store.execute("INSERT INTO person(display_name, name_source, updated_at) VALUES ('Real', 'saved', 0)");
+      store.execute(
+        "INSERT INTO call(person_id, source_key, e164, direction, started_at, duration_s) VALUES (?, 'log:1', '+12025550199', 'in', 0, 30)",
+        [db.db.lastInsertRowId],
+      );
+      expect(await c.read(demoDataProvider).loadWorkday(), DemoWorkdayStatus.realCallsExist);
+      expect(db.db.select("SELECT 1 FROM call WHERE source_key LIKE 'demo:%'"), isEmpty);
+      expect(await c.read(demoDataProvider).removeWorkday(), 0);
+      expect(db.db.select('SELECT 1 FROM call'), hasLength(1), reason: 'the real call stays');
+    });
+
+    test('the Slack sample shows on Promises labelled, and Remove takes everything away', () async {
+      expect(await c.read(demoDataProvider).addSlackSample(), isFalse);
+      await c.read(demoDataProvider).loadWorkday();
+      expect(await c.read(demoDataProvider).addSlackSample(), isTrue);
+      final x = c.read(slackMismatchesProvider).single;
+      expect((x.callAmountPaise, x.fact.amountPaise), (500000, 600000));
+      expect(x.fact.sourceName, sampleSlackSourceName);
+      expect(await c.read(demoDataProvider).removeWorkday(), 2);
+      expect(db.db.select('SELECT 1 FROM call'), isEmpty);
+      expect(db.db.select('SELECT 1 FROM chat_source'), isEmpty);
+      expect(c.read(slackMismatchesProvider), isEmpty);
+      await pumpEventQueue();
+      expect(widget.last?.youOwe, 0);
+    });
+
+    testWidgets('the mismatch card says Sample Slack comparison', (tester) async {
+      await tester.runAsync(() async {
+        await c.read(demoDataProvider).loadWorkday();
+        await c.read(demoDataProvider).addSlackSample();
+      });
+      await usePhone(tester);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: c,
+          child: themed(MismatchCard(mismatch: c.read(slackMismatchesProvider).single)),
+        ),
+      );
+      expect(find.byKey(const Key('sampleSlackTag')), findsOneWidget);
+      expect(find.text('Ask Ramesh'), findsOneWidget);
       expectNoFakeWord(tester);
     });
   });

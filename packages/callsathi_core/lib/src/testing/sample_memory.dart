@@ -11,6 +11,7 @@ library;
 import 'dart:convert';
 import 'dart:math' as math;
 
+import '../chat/chat_store.dart';
 import '../dto/dtos.dart';
 import '../dto/enums.dart';
 import '../ingest/chunker.dart';
@@ -23,6 +24,7 @@ import '../memory/lifecycle.dart';
 import '../memory/database.dart';
 import '../memory/private_gate.dart';
 import '../memory/repositories.dart';
+import '../memory/tx.dart';
 import '../memory/values.dart';
 import '../memory/vector_index.dart';
 import '../ports/ports.dart';
@@ -192,6 +194,271 @@ Future<int> removeSampleMemory(
   if (widget != null) await store.promises.refreshWidget(widget);
   return n;
 }
+
+// ---------------------------------------------------------------------------
+// Demo workday (Debug only)
+// ---------------------------------------------------------------------------
+
+/// Source keys of the Debug demo workday's Calls. Nothing else uses them.
+const demoWorkdaySourcePrefix = 'demo:workday:';
+
+/// Contact lookup keys of its People.
+const demoWorkdayContactPrefix = 'demo:';
+
+/// What [seedDemoWorkday] did.
+enum DemoWorkdayStatus {
+  /// The Calls and confirmed Promises are in Memory.
+  added,
+
+  /// Every demo Call was already there. Nothing changed.
+  alreadyThere,
+
+  /// Memory has the User's own calls. Nothing was written.
+  realCallsExist,
+}
+
+/// The demo People: fictional names and NANP 555 numbers.
+const _demoPeople = {
+  'vikram': _Who(
+    '+12025550111',
+    SavedContactInfo(lookupKey: '${demoWorkdayContactPrefix}vikram', displayName: 'Vikram', numbersE164: ['+12025550111']),
+  ),
+  'ramesh': _Who(
+    '+12025550112',
+    SavedContactInfo(lookupKey: '${demoWorkdayContactPrefix}ramesh', displayName: 'Ramesh', numbersE164: ['+12025550112']),
+  ),
+};
+
+/// True when Memory holds a Call that is neither Sample, Replay nor part of
+/// the demo workday: the User's own data, which the demo must never join.
+bool hasRealCalls(MemoryDatabase m) => m.db.select(
+  "SELECT 1 FROM call WHERE is_sample = 0 AND is_replay = 0 AND source_key NOT LIKE '$demoWorkdaySourcePrefix%' LIMIT 1",
+).isNotEmpty;
+
+/// Debug "Load demo workday": two fictional Calls from earlier today, run
+/// through the same digest commit as a real Call, with ordinary rows
+/// (`is_sample = 0`), so the Promises screen, the home-screen widget,
+/// Calendar import and Slack matching treat them as the User's own. The
+/// User (Suresh) owes Vikram the flooring quote today, a site visit
+/// tomorrow, and Ramesh a ₹5,000 advance the day after; all three are
+/// confirmed. Refuses when Memory has real Calls. [llm] and [embeddings]
+/// are fakes: nothing leaves the phone.
+Future<({DemoWorkdayStatus status, List<int> callIds, List<int> promiseIds})> seedDemoWorkday(
+  MemoryStore s, {
+  required FakeLlmClient llm,
+  EmbeddingApi? embeddings,
+}) async {
+  const none = <int>[];
+  if (hasRealCalls(s.m)) return (status: DemoWorkdayStatus.realCallsExist, callIds: none, promiseIds: none);
+  final pipeline = AfterCallPipeline(
+    store: s,
+    recordings: FakeRecordingSource(),
+    stt: FakeSttBatch(),
+    llm: llm,
+    embeddings: embeddings ?? FakeEmbeddingApi(),
+    vectors: RecordingVectorIndex(),
+    connectivity: FakeConnectivity(),
+    notifier: RecordingNotifier(),
+    widget: RecordingWidgetRefresher(),
+    files: FakeAudioFiles(),
+  );
+  final now = s.clock.nowMs();
+  // Earlier today in IST, so "aaj" is today and "kal" tomorrow.
+  final dayStart = istDayTimeMs(istDate(now), 0);
+  final firstStart = math.max(dayStart + 60000, now - 3 * 3600000);
+  final callIds = <int>[];
+  for (final (i, sc) in _demoWorkday.indexed) {
+    final key = '$demoWorkdaySourcePrefix$i';
+    if (s.calls.bySourceKey(key) != null) continue;
+    final who = _demoPeople[sc.who]!;
+    final personId = s.people.ensureForNumber(who.e164, contact: who.contact);
+    final built = _build(sc);
+    final startedAt = firstStart + i * ((now - firstStart) ~/ 3);
+    final durationS = (built.turns.last.endMs / 1000).ceil() + 2;
+    final callId = s.tx(() {
+      final id = s.calls.insertCall(
+        personId: personId,
+        sourceKey: key,
+        e164: who.e164,
+        direction: sc.dir,
+        startedAtMs: startedAt,
+        endedAtMs: startedAt + durationS * 1000,
+        durationS: durationS,
+        speakerOnS: durationS,
+        trustLevel: sc.trust,
+        ingestState: IngestState.digesting,
+      );
+      s.refresher.refresh(personId);
+      return id;
+    });
+    callIds.add(callId);
+    final rev = s.calls.byId(callId)!.ingestRev;
+    if (!pipeline.committer.storeTurns(callId, rev, built.turns)) throw StateError('demo call $i: turns not stored');
+    final input = DigestInput(
+      callStartMs: startedAt,
+      direction: sc.dir,
+      turns: [
+        for (final (k, t) in built.turns.indexed) DigestTurn(idx: k, speakerId: t.speakerId, startMs: t.startMs, endMs: t.endMs, text: t.text)
+      ],
+      chunks: chunkTurns([
+        for (final (k, t) in built.turns.indexed) ChunkTurn(idx: k, startMs: t.startMs, endMs: t.endMs, text: t.text, speakerId: t.speakerId)
+      ]),
+    );
+    final digestText = jsonEncode(built.digest(input.chunks));
+    validateDigest(digestText, input);
+    llm.enqueueText(digestText);
+    if (!await pipeline.digestCall(callId, queueEmbed: false, notify: false)) {
+      throw StateError('demo call $i: digest not committed');
+    }
+  }
+  if (callIds.isEmpty) return (status: DemoWorkdayStatus.alreadyThere, callIds: none, promiseIds: none);
+  // The User already said yes to these: confirmed, as after "Keep".
+  final promiseIds = [
+    for (final r in s.m.db.select(
+      "SELECT id FROM promise WHERE owed_by = 'user' AND call_id IN (${callIds.join(',')}) ORDER BY due_at, id",
+    ))
+      r['id'] as int,
+  ];
+  for (final id in promiseIds) {
+    s.promises.confirm(id);
+  }
+  return (status: DemoWorkdayStatus.added, callIds: callIds, promiseIds: promiseIds);
+}
+
+/// The chat source name that marks the local Slack sample. The Promises
+/// screen labels any mismatch from it "Sample Slack comparison".
+const sampleSlackSourceName = 'Sample Slack comparison';
+const _sampleSlackAccount = 'sample';
+
+/// Debug "Add sample Slack comparison": when no test Slack workspace is at
+/// hand, a local message from the demo Ramesh says ₹6,000 for the advance
+/// the call put at ₹5,000, on the same date. It goes through the same
+/// match and compare as a read Slack message, so "Doesn't match" shows both
+/// amounts. Needs the demo workday. Returns false when its advance Promise
+/// is not there; pressing it again changes nothing.
+bool seedSampleSlackComparison(MemoryStore s) {
+  final rows = s.m.db.select(
+    'SELECT pr.id, pr.person_id, pr.due_at, pr.due_phrase FROM promise pr JOIN call c ON c.id = pr.call_id '
+    "JOIN person p ON p.id = pr.person_id WHERE c.source_key LIKE '$demoWorkdaySourcePrefix%' AND p.contact_lookup_key = ? "
+    "AND pr.owed_by = 'user' AND pr.amount_paise = 500000 AND pr.status = 'open' LIMIT 1",
+    ['${demoWorkdayContactPrefix}ramesh'],
+  );
+  if (rows.isEmpty) return false;
+  final p = rows.first;
+  final chat = ChatStore(s.m, clock: s.clock);
+  final now = s.clock.nowMs();
+  final sourceId = s.tx(() {
+    s.m.db.execute(
+      'INSERT INTO chat_source(kind, account_id, external_id, name, type, created_at) VALUES (?, ?, ?, ?, ?, ?) '
+      'ON CONFLICT(kind, account_id, external_id) DO NOTHING',
+      ['slack', _sampleSlackAccount, 'sample-channel', sampleSlackSourceName, 'channel', now],
+    );
+    s.m.db.execute(
+      'INSERT INTO chat_person(kind, account_id, external_id, display_name, person_id, state, matched_by, updated_at) '
+      "VALUES (?, ?, ?, ?, ?, 'linked', 'user', ?) ON CONFLICT(kind, account_id, external_id) DO NOTHING",
+      ['slack', _sampleSlackAccount, 'sample-ramesh', 'Ramesh', p['person_id'], now],
+    );
+    return s.m.db.select(
+      'SELECT id FROM chat_source WHERE kind = ? AND account_id = ? AND external_id = ?',
+      ['slack', _sampleSlackAccount, 'sample-channel'],
+    ).first['id'] as int;
+  });
+  final chatPerson = s.m.db.select(
+    'SELECT id FROM chat_person WHERE kind = ? AND account_id = ? AND external_id = ?',
+    ['slack', _sampleSlackAccount, 'sample-ramesh'],
+  ).first['id'] as int;
+  chat.commitRead(
+    sourceId,
+    facts: [
+      NewChatFact(
+        chatPersonId: chatPerson,
+        messageId: 'sample-1',
+        sentAtMs: now,
+        byUser: false,
+        kind: 'promise',
+        owedBy: OwedBy.user,
+        what: 'Send ₹6,000 advance to Ramesh',
+        amountPaise: 600000,
+        dueAt: p['due_at'] as int?,
+        duePhrase: p['due_phrase'] as String?,
+        quote: 'Suresh bhai, advance 6000 bhejna parso tak',
+        confidence: 0.9,
+        key: 'sample-slack:advance',
+        promiseId: p['id'] as int,
+      ),
+    ],
+    rereadIds: const {},
+    readTo: null,
+    comparedUpto: chat.newestPromiseId,
+  );
+  return true;
+}
+
+/// Takes the local Slack sample out: its channel, person and message.
+void clearSampleSlackComparison(MemoryDatabase m) => inTx(m, () {
+  m.db.execute('DELETE FROM chat_source WHERE kind = ? AND account_id = ?', ['slack', _sampleSlackAccount]);
+  m.db.execute('DELETE FROM chat_person WHERE kind = ? AND account_id = ?', ['slack', _sampleSlackAccount]);
+});
+
+final List<_Call> _demoWorkday = [
+  // 0. Vikram wants the flooring quote today and a site visit tomorrow.
+  _Call('vikram', 0, CallDirection.incoming,
+      blocks: [
+        [
+          ('o', 'Suresh bhai, flooring ka quote aaj shaam tak bhej doge?'),
+          ('u', 'Haan Vikram ji, aaj shaam tak quote bhej dunga'),
+          ('o', 'Aur kal subah site pe aa jaana, naap le lena'),
+          ('u', 'Theek hai, kal subah site pe aata hoon'),
+        ]
+      ],
+      summary: [
+        'Vikram, a customer, wants a flooring quote.',
+        'Suresh sends the quote this evening.',
+        "Suresh visits Vikram's site tomorrow morning to measure.",
+      ],
+      rewrites: [
+        (
+          "Vikram asks Suresh to send the flooring quote by this evening (aaj shaam tak). Suresh agrees. Vikram asks him to come to the site tomorrow morning (kal subah) to take measurements; Suresh will come.",
+          ['flooring', 'quote', 'site visit', 'measurement', 'aaj shaam', 'kal subah', 'customer']
+        )
+      ],
+      entities: [(0, 'item', 'flooring', null, null), (2, 'place', 'site', null, null)],
+      promises: [
+        ('user', 'Send Vikram the flooring quote', 1, null, 'aaj shaam tak', 0.92),
+        ('user', "Visit Vikram's site", 3, null, 'kal subah', 0.9),
+      ],
+      name: 'Vikram',
+      role: 'customer',
+      evidence: 1,
+      otherConf: 0.85,
+      recap: 'As discussed: flooring quote this evening, site visit tomorrow morning.'),
+  // 1. Suresh owes Ramesh a ₹5,000 advance the day after tomorrow.
+  _Call('ramesh', 0, CallDirection.outgoing,
+      blocks: [
+        [
+          ('u', 'Ramesh bhai, tiles ka order pakka. Parso tak 5000 advance bhej dunga'),
+          ('o', 'Theek hai, advance aate hi dispatch kar dunga'),
+        ]
+      ],
+      summary: [
+        'Ramesh, the tile supplier.',
+        'Suresh confirmed the tile order and sends ₹5,000 advance by the day after tomorrow.',
+        'Ramesh dispatches once the advance arrives.',
+      ],
+      rewrites: [
+        (
+          'Suresh confirms the tile order with Ramesh and will send ₹5,000 advance by the day after tomorrow (parso tak). Ramesh will dispatch once the advance arrives.',
+          ['advance', 'payment', 'tiles', 'order', 'dispatch', 'parso', 'supplier']
+        )
+      ],
+      entities: [(0, 'amount', '5000', 500000, 'paise'), (0, 'item', 'tiles', null, null)],
+      promises: [('user', 'Send ₹5,000 advance to Ramesh', 0, 500000, 'parso tak', 0.92)],
+      name: 'Ramesh',
+      role: 'tile supplier',
+      evidence: 0,
+      otherConf: 0.8,
+      recap: 'As discussed: ₹5,000 advance by the day after tomorrow, dispatch after that.'),
+];
 
 // ---------------------------------------------------------------------------
 // Fixture

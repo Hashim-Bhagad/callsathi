@@ -12,6 +12,7 @@ import '../../platform/platform_api.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/overlay/overlay_widgets.dart';
+import 'demo_data.dart';
 
 /// What Debug says after a demo request to the Guard.
 String demoOutcomeText(GuardDemo action, ReplayOutcome outcome) => switch (outcome) {
@@ -24,6 +25,16 @@ String demoOutcomeText(GuardDemo action, ReplayOutcome outcome) => switch (outco
   ReplayOutcome.busy => 'Call protection is busy with a call or a replay. Try again when it ends.',
   ReplayOutcome.noReply => 'Call protection did not answer within ${replayReplyWait.inSeconds} seconds.',
   _ => "Call protection couldn't do that. Try again.",
+};
+
+/// What Debug says after Load demo workday.
+String workdayText(DemoWorkdayStatus s) => switch (s) {
+  DemoWorkdayStatus.added =>
+    'Demo workday loaded. Suresh owes Vikram the flooring quote today, a site visit tomorrow, '
+        'and Ramesh a ₹5,000 advance. The home screen widget is updated.',
+  DemoWorkdayStatus.alreadyThere => 'The demo workday is already there.',
+  DemoWorkdayStatus.realCallsExist =>
+    'Memory has your own calls, so nothing was added. Use a test phone with no calls of its own.',
 };
 
 /// The two voice warning levels, as the Guard sends them during a replay.
@@ -181,6 +192,39 @@ class _DemoToolsCardState extends ConsumerState<DemoToolsCard> {
           Text('Preview warning', style: t.titleSmall),
           for (final p in WarningPreview.values)
             _button('demoPreview_${p.name}', p.label, Icons.record_voice_over_outlined, () => _preview(p)),
+          const SizedBox(height: 12),
+          Text('Demo workday', style: t.titleSmall),
+          const SizedBox(height: 4),
+          Text(
+            'Fictional calls with Vikram and Ramesh from today, and three Promises Suresh owes. '
+            'Only on a phone with no calls of its own.',
+            style: t.bodySmall,
+          ),
+          _button(
+            'demoLoadWorkday',
+            'Load demo workday',
+            Icons.work_outline,
+            () => _run(() async => workdayText(await ref.read(demoDataProvider).loadWorkday())),
+          ),
+          _button(
+            'demoSlackSample',
+            'Add $sampleSlackSourceName',
+            Icons.tag,
+            () => _run(
+              () async => await ref.read(demoDataProvider).addSlackSample()
+                  ? '$sampleSlackSourceName added. Open Promises to see it.'
+                  : 'Load the demo workday first.',
+            ),
+          ),
+          _button(
+            'demoRemoveWorkday',
+            'Remove demo workday',
+            Icons.delete_outline,
+            () => _run(() async {
+              final n = await ref.read(demoDataProvider).removeWorkday();
+              return n == 0 ? 'There is no demo workday.' : 'Demo workday removed. Your own calls are unchanged.';
+            }),
+          ),
         ],
       ),
     );
