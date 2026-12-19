@@ -634,7 +634,7 @@ class _OverlayCardState extends State<OverlayCard> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Flexible(child: Text('AI-VOICE METER', style: label)),
+                      Flexible(child: Text('VOICE METER', style: label)),
                       if (check != null) ...[
                         const SizedBox(width: Space.sm),
                         Flexible(

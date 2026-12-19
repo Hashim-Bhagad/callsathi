@@ -327,7 +327,7 @@ class _TriageRow extends ConsumerWidget {
         children: [
           if (it.risky)
             TextSpan(
-              text: '${it.trustLevel.label} on the last call',
+              text: lastCallWords(it.trustLevel, soft: it.softVoice),
               style: TextStyle(color: trust, fontWeight: FontWeight.w500),
             ),
           if (it.risky) const TextSpan(text: ' · '),
@@ -338,7 +338,8 @@ class _TriageRow extends ConsumerWidget {
       overflow: TextOverflow.ellipsis,
       style: t.bodySmall,
     );
-    final spoken = it.risky ? '$title. ${it.trustLevel.label} on the last call. ${it.reason}' : '$title. ${it.reason}';
+    final why = lastCallWords(it.trustLevel, soft: it.softVoice);
+    final spoken = it.risky ? '$title. ${why.endsWith('.') ? why : '$why.'} ${it.reason}' : '$title. ${it.reason}';
     return Semantics(
       container: true,
       button: true,
@@ -360,7 +361,7 @@ class _TriageRow extends ConsumerWidget {
                         Padding(
                           padding: const EdgeInsets.only(top: 1),
                           child: Icon(
-                            it.risky ? trustIcon(it.trustLevel) : Icons.phone_missed_outlined,
+                            it.risky ? lastCallIcon(it.trustLevel, soft: it.softVoice) : Icons.phone_missed_outlined,
                             size: 18,
                             color: it.risky ? trust : Palette.grey500,
                           ),

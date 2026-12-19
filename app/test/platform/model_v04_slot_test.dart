@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:callsathi/features/settings/voice_models.dart';
 import 'package:callsathi/platform/adapters/model_switch.dart';
 import 'package:callsathi/platform/model_download.dart';
 import 'package:callsathi/platform/model_files.dart';
@@ -33,6 +34,17 @@ void main() {
     expect(ModelFiles.isRealPin(''), isFalse);
     expect(ModelFiles.isRealPin('TODO'), isFalse);
     expect(ModelFiles.isRealPin('a' * 64), isTrue);
+  });
+
+  test('the catalog hides the v0.4 entry until its pin is real', () {
+    expect(voiceModels.map((m) => m.key), ['pair', 'xlsr', 'lite']);
+    expect(voiceModels, isNot(contains(voicePairV04)));
+    expect(lookupVoiceModel(ModelFiles.pairV04Id), isNull);
+    // Once pinned it leads the list, newest first.
+    expect(voiceModelCatalog(v04Pinned: true).map((m) => m.key), ['pair-v04', 'pair', 'xlsr', 'lite']);
+    expect(voicePairV04.id, ModelFiles.pairV04Id);
+    expect(voicePairV04.limitMs, SlowModelSwitch.pairLimitMs);
+    expect(voicePairV04.inTest, isFalse, reason: 'TODO(v0.4): no numbers yet');
   });
 
   test('the v0.4 pair gets the pair time limit and its own thresholds', () {

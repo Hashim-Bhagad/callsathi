@@ -57,6 +57,14 @@ bool isRisky(TrustLevel level) => level == TrustLevel.beCareful || level == Trus
 /// careful, with a voice icon, and its advice replaces the call-back banner.
 bool isSoftVoice(TrustState s) => WarningStrength.of(s) == WarningStrength.soft;
 
+/// Today and "Needs you": why a Person's last call is flagged. A soft voice
+/// level call reads "Unusual voice on the last call. Check who this is.",
+/// never "Be careful".
+String lastCallWords(TrustLevel level, {bool soft = false}) => soft ? SoftVoice.lastCall : '${level.label} on the last call';
+
+/// The icon beside [lastCallWords].
+IconData lastCallIcon(TrustLevel level, {bool soft = false}) => soft ? Icons.record_voice_over_outlined : trustIcon(level);
+
 /// The level icon, or the voice icon for the soft level.
 IconData trustStateIcon(TrustState s) => isSoftVoice(s) ? Icons.record_voice_over_outlined : trustIcon(s.level);
 

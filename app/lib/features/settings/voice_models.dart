@@ -253,8 +253,35 @@ const voicePair = VoiceModel(
   ],
 );
 
-/// Newest first.
-const voiceModels = [voicePair, voiceXlsr, voiceLite];
+/// The v0.4 pair (loudspeaker retrain). HIDDEN while its pin is a
+/// placeholder ([ModelFiles.pairV04Pinned]): the catalog lists it only once
+/// the real file is pinned.
+// TODO(v0.4): fill from export report: size, speeds, scores (and inTest:
+// true once there are numbers), and an NPU variant if the export has one.
+const voicePairV04 = VoiceModel(
+  key: 'pair-v04',
+  name: 'VoiceGuard Pair v0.4',
+  description: 'The pair, trained again for calls on the loudspeaker.',
+  id: ModelFiles.pairV04Id,
+  size: '',
+  runsOn: 'Phone CPU, int8',
+  baseModels: 'Spectra-AASIST with XLS-R inside, and a 6-layer w2v-BERT.',
+  licence: 'Trained partly on CC BY-NC datasets: non-commercial use only.',
+  speeds: [],
+  limitMs: pairLimitMs,
+  inTest: false,
+);
+
+/// Every entry, newest first, [voicePairV04] included when [v04Pinned].
+List<VoiceModel> voiceModelCatalog({required bool v04Pinned}) => [
+  if (v04Pinned) voicePairV04,
+  voicePair,
+  voiceXlsr,
+  voiceLite,
+];
+
+/// Newest first: the models this build can have.
+List<VoiceModel> get voiceModels => voiceModelCatalog(v04Pinned: ModelFiles.pairV04Pinned);
 
 /// The model (and the variant, for the NPU build) behind [modelId], or null
 /// for an id the catalog does not know.

@@ -22,11 +22,9 @@ const strong = TrustState(
 );
 const callBack = 'Hang up and call back on the official number';
 
-/// The card's meter keeps its name ("AI-VOICE METER") on every level; the
-/// soft level's own words never say AI.
+/// Nothing the soft level shows says AI, the meter's name included.
 void expectNoAiWord(WidgetTester tester) {
   for (final s in visibleStrings(tester)) {
-    if (s == 'AI-VOICE METER') continue;
     expect(RegExp(r'\bAI\b').hasMatch(s), isFalse, reason: 'soft copy says AI: $s');
   }
   expectNoFakeWord(tester);

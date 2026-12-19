@@ -163,7 +163,7 @@ class TodayRowTile extends ConsumerWidget {
     final it = row.primary;
     final spoken = [
       title,
-      if (row.risky) '${row.trustLevel.label} on the last call',
+      if (row.risky) lastCallWords(row.trustLevel, soft: row.softVoice).replaceFirst(RegExp(r'\.$'), ''),
       it.reason,
       if (row.overdue) 'Overdue',
     ].join('. ');
@@ -188,7 +188,7 @@ class TodayRowTile extends ConsumerWidget {
                         Padding(
                           padding: const EdgeInsets.only(top: 2),
                           child: Icon(
-                            row.risky ? trustIcon(row.trustLevel) : _icon(it.kind),
+                            row.risky ? lastCallIcon(row.trustLevel, soft: row.softVoice) : _icon(it.kind),
                             size: 18,
                             color: row.risky ? trust : (row.overdue ? Palette.amber500 : Palette.grey500),
                           ),
@@ -213,7 +213,7 @@ class TodayRowTile extends ConsumerWidget {
                               const SizedBox(height: Space.xxs),
                               if (row.risky)
                                 Text(
-                                  '${row.trustLevel.label} on the last call',
+                                  lastCallWords(row.trustLevel, soft: row.softVoice),
                                   style: t.bodySmall?.copyWith(color: trust, fontWeight: FontWeight.w500),
                                 ),
                               Text(it.reason, maxLines: 3, overflow: TextOverflow.ellipsis, style: t.bodySmall),
