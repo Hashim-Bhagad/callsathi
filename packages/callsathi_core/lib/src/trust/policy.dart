@@ -50,6 +50,16 @@ class ModelThresholds {
 /// fp32, so it has its own thresholds and is never fitted together with int8.
 const npuXlsrModelId = 'xlsr-aasist-indic-v0.1-fp16-npu';
 
+/// Spectra-AASIST and w2v-BERT in one int8 file; the logit is the average of
+/// the two (a test build, not downloaded by the app).
+const voicePairModelId = 'voiceguard-pair-v0.2-int8';
+
+/// First levels for the pair, from held-out test clips scored with the fp32
+/// models: an average of 2.5 is T_lo (about 3 to 5% of real voices reach it)
+/// and 5 is T_hi (about 1%; 2% on quiet app calls). To be fitted again on
+/// phone recordings.
+const pairSeed = ModelThresholds(tLo: 0.5, tHi: 0.92, offset: 2.5);
+
 @immutable
 class TrustPolicy {
   const TrustPolicy({this.byModel = const {}, this.fallback = ModelThresholds.seed});
@@ -60,7 +70,7 @@ class TrustPolicy {
   /// T_hi 0.8, c 0): on Qualcomm AI Hub's hosted SM8975 it scored 27 test
   /// windows with all 8 AI voices at p >= 0.8 and none of 17 real people at
   /// p >= 0.5 (highest 0.355), so the int8 seeds already separate them.
-  static const seed = TrustPolicy(byModel: {npuXlsrModelId: ModelThresholds.seed});
+  static const seed = TrustPolicy(byModel: {npuXlsrModelId: ModelThresholds.seed, voicePairModelId: pairSeed});
 
   final Map<String, ModelThresholds> byModel;
 

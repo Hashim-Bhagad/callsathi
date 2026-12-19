@@ -9,6 +9,7 @@ import 'package:meta/meta.dart';
 import '../dto/dtos.dart';
 import '../dto/enums.dart';
 import 'lexicon.dart';
+import 'scenario.dart';
 
 /// Reason texts shown to the User. Never the word "fake", no em dashes.
 abstract final class TrustReasons {
@@ -78,6 +79,8 @@ class FusionInput {
     this.confirmedCredential,
     this.livenessFailed = false,
     this.livenessPassed = false,
+    this.asks = const [],
+    this.tactics = const {},
   });
 
   final PartyKind party;
@@ -119,6 +122,13 @@ class FusionInput {
   final bool livenessFailed;
   final bool livenessPassed;
 
+  /// What tier 2 says the Other party asked the User to do (never an ask
+  /// only the User made), one report per ask.
+  final List<AskEvidence> asks;
+
+  /// Pressure tactics tier 2 attributed to the Other party, with quotes.
+  final Map<ScamTactic, TrustReason> tactics;
+
   /// Saved contacts and offline calls: only the voice rows apply.
   bool get talkCounts => party == PartyKind.unsavedPerson && online;
 }
@@ -142,8 +152,9 @@ abstract final class TrustFusion {
     final talk = i.talkCounts;
 
     if (talk) {
-      // Likely scam needs scam talk from the Other party.
-      likely.addAll(i.confirmedStrong);
+      // Likely scam needs scam talk from the Other party. A payment-detail
+      // change needs a second sign as well (below).
+      likely.addAll(i.confirmedStrong.where((r) => !ScamTaxonomy.secondSignCodes.contains(r.code)));
       final ask = i.confirmedCredential ?? i.confirmedMoney;
       if (i.aiSeenStrong && ask != null) {
         likely
@@ -155,6 +166,34 @@ abstract final class TrustFusion {
       if (urgency != null && secrecy != null && i.confirmedMoney != null) {
         likely.addAll([urgency, secrecy, i.confirmedMoney!]);
       }
+
+      // Payment details changed (business email or phone compromise). Said
+      // by the Other party it is Be careful; with a second sign they gave
+      // (urgency, secrecy, a threat, a new number) it is Likely scam. The
+      // boss "on a new number" asking for money counts as the change too.
+      final change = [
+        for (final r in i.confirmedStrong)
+          if (ScamTaxonomy.secondSignCodes.contains(r.code)) r,
+      ];
+      final newNumber = i.confirmedWeak[ScamCategory.newNumber];
+      final second = secondSigns(i, withNewNumber: change.isNotEmpty);
+      if (change.isEmpty && newNumber != null && i.confirmedMoney != null) {
+        change.addAll([newNumber, i.confirmedMoney!]);
+      }
+      if (change.isNotEmpty) (second.isEmpty ? careful : likely).addAll([...change, ...second]);
+
+      // What the caller wants the User to do. A dangerous ask the Other
+      // party made, with a quote and medium or high confidence, is Likely
+      // scam; an uncertain one (low confidence, no quote, a story we do not
+      // know) is Be careful, so an unknown scam still warns.
+      for (final e in i.asks) {
+        if (likelyAsk(e, i.tactics.keys, secondSign: second.isNotEmpty)) {
+          likely.add(e.toReason(strong: true));
+        } else {
+          careful.add(e.toReason(strong: false));
+        }
+      }
+      if (i.tactics.length >= 2 || (i.tactics.isNotEmpty && i.asks.isNotEmpty)) careful.addAll(i.tactics.values);
 
       careful.addAll(i.unconfirmedStrong);
       if (i.weak.length >= 2) careful.addAll(i.weak.values);
@@ -190,6 +229,36 @@ abstract final class TrustFusion {
     return const FusionResult(TrustLevel.checking, []);
   }
 
+  /// A dangerous ask by the Other party gives Likely scam when it is
+  /// attributed (said by the Other party, quote found), the model is at
+  /// least medium sure, and either the ask is one legitimate callers do not
+  /// make (codes, control of the phone, approving a collect request), the
+  /// story is a known scam, or it is a payment demand with a threat or
+  /// secrecy (coercive).
+  ///
+  /// A story genuine callers also tell ([ScamScenario.needsSecondSign], a
+  /// payment-detail change) needs [secondSign] or a pressure tactic too.
+  static bool likelyAsk(AskEvidence e, Iterable<ScamTactic> tactics, {bool secondSign = false}) {
+    if (!e.attributed || !e.confidence.atLeastMedium) return false;
+    if (e.ask.alwaysDangerous) return true;
+    if (e.scenario.needsSecondSign) {
+      return secondSign || tactics.any(ScamTaxonomy.secondSignTactics.contains);
+    }
+    if (e.scenario != ScamScenario.unknown) return true;
+    final coercive = tactics.contains(ScamTactic.threat) || tactics.contains(ScamTactic.secrecyIsolation);
+    return e.ask.isMoney && coercive;
+  }
+
+  /// The second signs for a payment-detail change, all attributed to the
+  /// Other party: urgency or secrecy tier 2 confirmed, a pressure tactic,
+  /// and ([withNewNumber]) a new number. Lexicon words alone never count:
+  /// the User may say "aaj hi bhej dunga" themselves.
+  static List<TrustReason> secondSigns(FusionInput i, {required bool withNewNumber}) => [
+    for (final c in ScamTaxonomy.secondSigns)
+      if (i.confirmedWeak[c] case final r? when withNewNumber || c != ScamCategory.newNumber) r,
+    for (final t in ScamTaxonomy.secondSignTactics) ?i.tactics[t],
+  ];
+
   /// Any scam talk fusion can see. Saved contacts and offline calls use the
   /// voice rows only, so their talk is not counted here either.
   static bool _anySignal(FusionInput i) =>
@@ -199,7 +268,9 @@ abstract final class TrustFusion {
           i.weak.isNotEmpty ||
           i.confirmedWeak.isNotEmpty ||
           i.confirmedMoney != null ||
-          i.confirmedCredential != null);
+          i.confirmedCredential != null ||
+          i.asks.isNotEmpty ||
+          i.tactics.isNotEmpty);
 
   /// Strong reasons first; one reason per (code, quote).
   static List<TrustReason> _merge(List<TrustReason> rs) {

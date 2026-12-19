@@ -1,8 +1,10 @@
+import 'package:callsathi_core/calendar.dart' show CalendarChangeKind;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/memory_repo.dart';
 import '../../data/models.dart';
 import '../../data/providers.dart';
 import '../../platform/platform_api.dart';
@@ -13,6 +15,7 @@ import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../data/clock.dart';
+import '../calendar/calendar_flow.dart';
 import '../slack/slack_cards.dart' show SlackChip;
 
 /// "Raju · 3 Dec · 02:14": opens the Call at that moment.
@@ -97,44 +100,65 @@ class PromiseTile extends ConsumerWidget {
   /// a "Possible Promises" heading already says so.
   final bool markPossible;
 
-  Future<void> _confirm(BuildContext context, WidgetRef ref) async {
+  /// "Add to Google Calendar": written straight into the phone's calendar
+  /// after one confirm card (title, time, reminder, free or busy), once per
+  /// Promise. Sample Promises, and a phone without calendar permission, get
+  /// the calendar app's own draft instead.
+  Future<void> _addToCalendar(BuildContext context, WidgetRef ref) async {
     final p = promise;
-    final toCalendar = p.dueAt != null;
+    if (p.isSample) return _addToCalendarDraft(context, ref);
+    final sync = ref.read(calendarSyncProvider);
+    final actions = ref.read(memoryActionsProvider);
+    final spec = sync.specForPromise(p.id);
+    if (spec == null) return _addToCalendarDraft(context, ref);
+    await addToGoogleCalendar(
+      context,
+      ref,
+      spec: spec,
+      write: (c) => sync.addPromise(p.id, title: c.title, startMs: c.startMs, endMs: c.endMs),
+      fallbackDraft: () => _addToCalendarDraft(context, ref),
+      onAdded: () {
+        // The core already marked its Task; this also lifts a Possible one
+        // and refreshes the Caller brief.
+        if (p.owedBy == OwedBy.user) actions.run((r) => r.confirmTask(p.id, toCalendar: true));
+      },
+    );
+  }
+
+  /// A dated Task goes to the calendar, which leaves the app, so what will
+  /// be added is shown again first (user story 75).
+  Future<void> _addToCalendarDraft(BuildContext context, WidgetRef ref) async {
+    final p = promise;
     // Read before the dialog: this tile may be gone when it closes.
     final actions = ref.read(memoryActionsProvider);
     final api = ref.read(platformApiProvider);
-    // Re-check what will be added before anything happens (user story 75).
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Confirm this Task?'),
+        title: const Text('Add to your calendar?'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(p.what, style: Theme.of(ctx).textTheme.titleMedium),
-            if (p.dueAt != null) ...[
-              const SizedBox(height: 6),
-              Text(
-                isDateOnlyDue(p.dueAt!)
-                    ? 'Due ${formatDueDay(p.dueAt!)}'
-                    : 'Due ${formatDueDay(p.dueAt!)} ${formatClock(p.dueAt!)}',
-                style: CsType.of(ctx).mono,
-              ),
-            ],
+            const SizedBox(height: 6),
+            Text(
+              isDateOnlyDue(p.dueAt!)
+                  ? 'Due ${formatDueDay(p.dueAt!)}'
+                  : 'Due ${formatDueDay(p.dueAt!)} ${formatClock(p.dueAt!)}',
+              style: CsType.of(ctx).mono,
+            ),
             const SizedBox(height: 10),
             Text(
-              toCalendar
-                  ? p.isSample
-                        ? 'This is a Sample. Your calendar opens with it filled in, and nothing is added unless you save it there.'
-                        : 'Your calendar opens with this filled in. You save it there.'
-                  : 'It is added to your Tasks here.',
+              p.isSample
+                  ? 'This is a Sample. Your calendar opens with it filled in, and nothing is added unless you save it there.'
+                  : 'Your calendar opens with this filled in. You save it there.',
             ),
           ],
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text(toCalendar ? 'Open calendar' : 'Add Task')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Open calendar')),
         ],
       ),
     );
@@ -142,14 +166,6 @@ class PromiseTile extends ConsumerWidget {
     // The Task is saved here first; it counts as on the calendar only once
     // the calendar actually opened with it.
     actions.run((r) => r.confirmTask(p.id, toCalendar: false));
-    if (!toCalendar) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(const SnackBar(content: Text('Task added.')));
-      }
-      return;
-    }
     final slot = calendarSlot(p.dueAt!);
     final opened = await api.openCalendarDraft(
       title: p.what,
@@ -165,14 +181,42 @@ class PromiseTile extends ConsumerWidget {
     }
   }
 
-  /// "Yes, they agreed": a Possible Promise the Other party owes joins
-  /// "Owed to you".
-  void _confirmOwed(BuildContext context, WidgetRef ref) {
-    ref.read(memoryActionsProvider).run((r) => r.confirmPromise(promise.id));
+  /// Runs a one-tap change and offers Undo, which puts the Promise and its
+  /// Task back exactly as they were.
+  void _withUndo(BuildContext context, WidgetRef ref, String message, void Function(MemoryRepo r) change) {
+    final actions = ref.read(memoryActionsProvider);
+    final before = ref.read(memoryRepoProvider).promiseUndo(promise.id);
+    actions.run(change);
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(const SnackBar(content: Text('Confirmed. It is in Owed to you.')));
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          action: before == null
+              ? null
+              : SnackBarAction(label: 'Undo', onPressed: () => actions.run((r) => r.undoPromise(before))),
+        ),
+      );
   }
+
+  /// An undated Task stays in the app: nothing leaves the phone, so one tap
+  /// and an Undo instead of a re-check.
+  void _addToTasks(BuildContext context, WidgetRef ref) =>
+      _withUndo(context, ref, 'Added to your Tasks.', (r) => r.confirmTask(promise.id, toCalendar: false));
+
+  /// "Yes, this was agreed" on a Possible Promise or one whose side was
+  /// unclear: it joins the firm ones. One the User owes then offers its
+  /// Task actions.
+  void _keep(BuildContext context, WidgetRef ref) => _withUndo(
+    context,
+    ref,
+    promise.owedBy == OwedBy.user ? 'Kept. It is in You owe.' : 'Kept. It is in Owed to you.',
+    (r) => r.confirmPromise(promise.id),
+  );
+
+  /// "This was never agreed": cancelled, its draft Task removed.
+  void _notAgreed(BuildContext context, WidgetRef ref) =>
+      _withUndo(context, ref, 'Removed. It was not agreed.', (r) => r.setPromiseStatus(promise.id, 'cancelled'));
 
   void _markDone(BuildContext context, WidgetRef ref) {
     final actions = ref.read(memoryActionsProvider);
@@ -216,11 +260,24 @@ class PromiseTile extends ConsumerWidget {
     final done = p.status == 'done';
     final cancelled = p.status == 'cancelled';
     final confirmed = p.taskState == 'confirmed' || p.taskState == 'done' || p.userConfirmed;
+    // Not known to be agreed yet (Possible), or who owes it is unclear:
+    // the User settles it with Keep or Not agreed before anything else.
+    final unsettled = p.isOpen && (p.isPossible || p.needsCheck);
+    // A firm Task the User owes that is not on a list yet: it can go to the
+    // calendar (dated) or the Tasks here, or simply be marked done.
+    final draftTask = p.isTask && p.isOpen && !unsettled && !confirmed;
     // Said in words, not only by the arrow: "You owe" on a call or Person
     // page, where the name is already in the header.
     final who = p.owedBy == OwedBy.user
         ? (showPerson ? 'You owe ${p.personName}' : 'You owe')
         : '${p.personName} owes you';
+    // On the User's calendar already (their own Memory only, never a Sample).
+    ref.watch(memoryRevisionProvider);
+    final link = p.isSample ? null : ref.read(calendarSyncProvider).linkFor('promise:${p.id}');
+    final moved = link != null && p.isOpen && p.dueAt != null && p.dueAt != link.sourceDueAt;
+    final closed = link != null && !p.isOpen && !link.kept;
+    // One owed to the User can go on the calendar too, as a follow-up.
+    final addOwed = !p.isSample && p.owedBy == OwedBy.other && p.isOpen && p.dueAt != null && link == null && !unsettled;
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
@@ -269,6 +326,7 @@ class PromiseTile extends ConsumerWidget {
                     // A Possible one already says it needs checking.
                     if (p.isOpen && p.needsCheck && !p.isPossible) const Tag('Check who owes'),
                     if (p.isSample) const Tag.sample(),
+                    if (link != null && p.isOpen && !moved) const Tag('On calendar', icon: Icons.event_available),
                   ],
                 ),
                 // A Slack message says the same, or the User took its terms.
@@ -276,6 +334,7 @@ class PromiseTile extends ConsumerWidget {
                   const SizedBox(height: 6),
                   SlackChip(fact: fact, label: 'Also on Slack · ${formatDayMonth(fact.sentAt)}'),
                 ],
+                if (moved || closed) _CalendarChangeRow(promiseId: p.id, moved: moved, status: p.status),
                 if (showCitation && p.tStartMs != null) ...[
                   const SizedBox(height: 6),
                   // The row already names the Person, so the chip keeps the room
@@ -287,19 +346,73 @@ class PromiseTile extends ConsumerWidget {
                     tStartMs: p.tStartMs!,
                   ),
                 ],
+                if (unsettled || draftTask || addOwed) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      if (unsettled) ...[
+                        CommitBurst(
+                          child: PressScale(
+                            child: OutlinedButton(
+                              key: ValueKey('keep-${p.id}'),
+                              onPressed: () => _keep(context, ref),
+                              child: const Text('Keep'),
+                            ),
+                          ),
+                        ),
+                        PressScale(
+                          child: TextButton(
+                            key: ValueKey('notAgreed-${p.id}'),
+                            // The quieter of the two: amber is for "act here".
+                            style: TextButton.styleFrom(foregroundColor: Palette.grey500),
+                            onPressed: () => _notAgreed(context, ref),
+                            child: const Text('Not agreed'),
+                          ),
+                        ),
+                      ] else if (p.dueAt != null)
+                        CommitBurst(
+                          child: PressScale(
+                            child: OutlinedButton.icon(
+                              key: ValueKey('addToCalendar-${p.id}'),
+                              onPressed: () => _addToCalendar(context, ref),
+                              icon: const Icon(Icons.event_outlined, size: 18),
+                              label: const Text('Add to calendar'),
+                            ),
+                          ),
+                        )
+                      else
+                        CommitBurst(
+                          child: PressScale(
+                            child: OutlinedButton.icon(
+                              key: ValueKey('addToTasks-${p.id}'),
+                              onPressed: () => _addToTasks(context, ref),
+                              icon: const Icon(Icons.playlist_add, size: 18),
+                              label: const Text('Add to Tasks'),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
           const SizedBox(width: 8),
-          if (p.isTask && p.isOpen && !confirmed)
-            OutlinedButton(onPressed: () => _confirm(context, ref), child: const Text('Confirm'))
-          else if (p.isOpen && (p.isPossible || p.needsCheck))
-            OutlinedButton(onPressed: () => _confirmOwed(context, ref), child: const Text('Confirm'))
+          if (unsettled)
+            // Its actions sit under the text: nothing to tick off yet.
+            const SizedBox.shrink()
           else if (p.isOpen)
-            IconButton(
-              tooltip: 'Mark done',
-              icon: const Icon(Icons.check_circle_outline),
-              onPressed: () => _markDone(context, ref),
+            CommitBurst(
+              child: PressScale(
+                child: IconButton(
+                  key: ValueKey('done-${p.id}'),
+                  tooltip: 'Mark done',
+                  icon: const Icon(Icons.check_circle_outline),
+                  onPressed: () => _markDone(context, ref),
+                ),
+              ),
             )
           else if (cancelled)
             const Padding(
@@ -307,13 +420,74 @@ class PromiseTile extends ConsumerWidget {
               child: Icon(Icons.cancel_outlined, size: 20, color: Palette.grey500, semanticLabel: 'Cancelled'),
             )
           else
-            IconButton(
-              // A done Promise can be opened again after the Undo is gone.
-              key: ValueKey('reopen-${p.id}'),
-              tooltip: 'Done. Tap to open it again',
-              icon: const Icon(Icons.check_circle, size: 20, color: Palette.grey500),
-              onPressed: () => _reopen(context, ref),
+            PressScale(
+              child: IconButton(
+                // A done Promise can be opened again after the Undo is gone.
+                key: ValueKey('reopen-${p.id}'),
+                tooltip: 'Done. Tap to open it again',
+                icon: const Icon(Icons.check_circle, size: 20, color: Palette.grey500),
+                onPressed: () => _reopen(context, ref),
+              ),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+/// "The date changed. Update the calendar event?" or "Done. Remove it from
+/// your calendar?" under a Promise whose event CallSathi wrote.
+class _CalendarChangeRow extends ConsumerWidget {
+  const _CalendarChangeRow({required this.promiseId, required this.moved, required this.status});
+  final int promiseId;
+  final bool moved;
+  final String status;
+
+  Future<void> _act(BuildContext context, WidgetRef ref, {required bool apply}) async {
+    final sync = ref.read(calendarSyncProvider);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final source = 'promise:$promiseId';
+    final change = await sync.changeFor(promiseId);
+    String? said;
+    if (change == null) {
+      // Nothing left to ask about.
+    } else if (!apply) {
+      change.kind == CalendarChangeKind.moved ? sync.dismissMove(change) : sync.keep(source);
+    } else if (change.kind == CalendarChangeKind.moved) {
+      said = await sync.applyMove(change) ? 'Calendar event moved.' : "Couldn't change the event. Allow Calendar in Settings.";
+    } else {
+      said = await sync.remove(source) ? 'Removed from your calendar.' : "Couldn't remove it. Allow Calendar in Settings.";
+    }
+    ref.read(memoryActionsProvider).refresh();
+    if (said != null) messenger?.showSnackBar(SnackBar(content: Text(said)));
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = Theme.of(context).textTheme;
+    final text = moved
+        ? 'The date changed. Update the calendar event?'
+        : status == 'done'
+        ? 'Done. Remove it from your calendar?'
+        : 'Not agreed. Remove it from your calendar?';
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 4,
+        children: [
+          Text(text, style: t.bodySmall),
+          TextButton(
+            key: ValueKey('calendarApply-$promiseId'),
+            onPressed: () => _act(context, ref, apply: true),
+            child: Text(moved ? 'Update' : 'Remove'),
+          ),
+          TextButton(
+            key: ValueKey('calendarKeep-$promiseId'),
+            style: TextButton.styleFrom(foregroundColor: Palette.grey500),
+            onPressed: () => _act(context, ref, apply: false),
+            child: const Text('Keep'),
+          ),
         ],
       ),
     );

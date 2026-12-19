@@ -37,4 +37,10 @@ void main() {
     expect(uri.path, '/speech-to-text-realtime/ws');
     expect(uri.queryParameters['keyterms'], '["test term"]');
   });
+
+  test('only the Worker has a backup for speech-to-text', () {
+    final backup = CloudClients.sttBackup();
+    addTearDown(() => backup?.close());
+    expect(backup?.baseUrl, origin);
+  });
 }

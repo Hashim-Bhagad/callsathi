@@ -14,7 +14,16 @@ import 'dart:typed_data';
 import 'package:callsathi_core/ask.dart' show BlobScanIndex, likeSearch, passageLikeColumns, personLikeColumns;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart'
-    show DeletionResult, MemoryStore, PersonLifecycle, PrivateGate, privatePersonCandidates;
+    show
+        DeletionResult,
+        InquiryRow,
+        InquiryState,
+        JobQueue,
+        MemoryStore,
+        PersonLifecycle,
+        PrivateGate,
+        privatePersonCandidates,
+        readLiveTranscript;
 
 import '../platform/audio_vault.dart';
 import 'clock.dart';
@@ -328,6 +337,13 @@ class MemoryRepo {
           cutting: r['file_path'] == null && _cutting.contains(r['id'] as int),
         ),
     ];
+    // A step that failed on its last run and waits to run again (the
+    // newest), for "Trying again" ([JobQueue.retrying]).
+    final waiting = memory.db.select(
+      "SELECT attempts, next_run_at FROM job WHERE call_id = ? AND state = 'queued' AND last_error IS NOT NULL "
+      'ORDER BY id DESC LIMIT 1',
+      [id],
+    );
     return CallDetail(
       call: c,
       turns: turns,
@@ -335,6 +351,17 @@ class MemoryRepo {
       promises: promises(callId: id, includeClosed: true),
       events: events,
       proofClips: clips,
+      // Only until the batch transcript is in.
+      liveLines: turns.isNotEmpty
+          ? const []
+          : [for (final l in readLiveTranscript(memory, id)) LiveTextLine(startMs: l.startMs, text: l.text)],
+      retry: waiting.isEmpty
+          ? null
+          : RetryInfo(
+              tries: waiting.first['attempts'] as int,
+              nextRunAt: waiting.first['next_run_at'] as int,
+              parked: (waiting.first['next_run_at'] as int) >= JobQueue.parkedAt,
+            ),
     );
   }
 
@@ -415,6 +442,16 @@ class MemoryRepo {
     final rows = memory.db.select('SELECT $_personCols FROM person p WHERE p.id = ?', [id]);
     return rows.isEmpty ? null : _person(rows.first);
   }
+
+  /// Inquiry briefs, newest call first; "Not a lead" left out.
+  List<InquiryRow> inquiries({int limit = 200}) => _core.inquiries.list(limit: limit);
+
+  InquiryRow? inquiry(int callId) => _core.inquiries.byCall(callId);
+
+  int newInquiryCount() => _core.inquiries.countNew();
+
+  /// The stored English line for each turn of a Call (schema v8), by turn idx.
+  Map<int, String> turnEnglish(int callId) => _core.turnsEn.forCall(callId);
 
   PersonDetail? personDetail(int id) {
     final p = person(id);
@@ -728,10 +765,61 @@ class MemoryRepo {
     });
   }
 
+  /// What a one-tap Promise action ("Keep", "Not agreed", "Add to Tasks")
+  /// is about to change, so its Undo puts back exactly that. Null when the
+  /// Promise is gone.
+  PromiseUndo? promiseUndo(int promiseId) {
+    final p = memory.db.select('SELECT status, user_confirmed, needs_review FROM promise WHERE id = ?', [promiseId]);
+    if (p.isEmpty) return null;
+    final t = memory.db.select('SELECT state, target, external_ref FROM task WHERE promise_id = ?', [promiseId]);
+    return PromiseUndo._(
+      promiseId,
+      status: p.first['status'] as String,
+      userConfirmed: p.first['user_confirmed'] as int,
+      needsReview: p.first['needs_review'] as int,
+      task: t.isEmpty
+          ? null
+          : (
+              state: t.first['state'] as String,
+              target: t.first['target'] as String,
+              externalRef: t.first['external_ref'] as String?,
+            ),
+    );
+  }
+
+  /// Undo for [promiseUndo]: the Promise and its Task as they were, and the
+  /// Caller brief rebuilt.
+  void undoPromise(PromiseUndo u) {
+    memory.transaction(() {
+      final owner = memory.db.select('SELECT person_id, what, due_at FROM promise WHERE id = ?', [u.promiseId]);
+      if (owner.isEmpty) return;
+      memory.db.execute(
+        'UPDATE promise SET status = ?, user_confirmed = ?, needs_review = ? WHERE id = ?',
+        [u.status, u.userConfirmed, u.needsReview, u.promiseId],
+      );
+      _taskStateBeforeDone.remove(u.promiseId);
+      final task = u.task;
+      if (task == null) {
+        memory.db.execute('DELETE FROM task WHERE promise_id = ?', [u.promiseId]);
+      } else {
+        memory.db.execute(
+          '''INSERT INTO task(promise_id, title, due_at, state, target, external_ref) VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(promise_id) DO UPDATE SET state = excluded.state, target = excluded.target,
+               external_ref = excluded.external_ref''',
+          [u.promiseId, owner.first['what'], owner.first['due_at'], task.state, task.target, task.externalRef],
+        );
+      }
+      _core.refresher.refresh(owner.first['person_id'] as int);
+    });
+  }
+
   /// "Swap speakers", the core's one update: relabels the turns (also the
   /// "unknown" ones of a low-confidence Call), flips who owes each Promise,
   /// clears the review flags, re-runs the Task rules and refreshes the brief.
   void swapSpeakers(int callId) => _core.promises.swapSpeakers(callId);
+
+  /// New, Followed up or Not a lead. Not a lead takes it off the list.
+  void setInquiryState(int callId, InquiryState state) => _core.inquiries.setState(callId, state);
 
   void setPinned(int callId, bool pinned) => _core.calls.setPinned(callId, pinned);
 
@@ -884,4 +972,21 @@ class MemoryRepo {
       return const {};
     }
   }
+}
+
+/// A Promise and its Task before a one-tap action, for its Undo
+/// ([MemoryRepo.promiseUndo]).
+class PromiseUndo {
+  const PromiseUndo._(
+    this.promiseId, {
+    required this.status,
+    required this.userConfirmed,
+    required this.needsReview,
+    required this.task,
+  });
+  final int promiseId;
+  final String status;
+  final int userConfirmed;
+  final int needsReview;
+  final ({String state, String target, String? externalRef})? task;
 }

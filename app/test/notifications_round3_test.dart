@@ -176,9 +176,9 @@ void main() {
   });
 
   group('Jobs M5: an erase takes the digest down too', () {
-    test('cancelCalls cancels the recap, the warning and the digest', () async {
+    test('cancelCalls cancels the recap, the warning, the failure notice and the digest', () async {
       await LocalNotifier.cancelCalls([42]);
-      expect(cancelled(), [421, 422, DailyDigestJob.notificationId]);
+      expect(cancelled(), [421, 422, 423, DailyDigestJob.notificationId]);
     });
   });
 

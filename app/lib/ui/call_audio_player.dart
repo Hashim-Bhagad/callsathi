@@ -12,11 +12,13 @@ import 'format.dart';
 
 /// Plays a call's audio (a file path or a content:// URI) with just_audio.
 /// With [seekToMs] (opened from a citation chip) it seeks to that moment
-/// minus 1 s and starts playing (SPEC story 67: "plays from that moment").
+/// minus 1 s and starts playing (SPEC story 67: "plays from that moment"),
+/// unless [autoplay] is off.
 class CallAudioPlayer extends StatefulWidget {
-  const CallAudioPlayer({super.key, required this.source, this.seekToMs, this.controller});
+  const CallAudioPlayer({super.key, required this.source, this.seekToMs, this.autoplay = true, this.controller});
   final String source;
   final int? seekToMs;
+  final bool autoplay;
   final CallAudioController? controller;
 
   @override
@@ -43,7 +45,7 @@ class _CallAudioPlayerState extends State<CallAudioPlayer> {
   void initState() {
     super.initState();
     widget.controller?._state = this;
-    if (widget.seekToMs != null) _pendingSeek = (ms: widget.seekToMs!, play: true);
+    if (widget.seekToMs != null) _pendingSeek = (ms: widget.seekToMs!, play: widget.autoplay);
     unawaited(_load());
   }
 
@@ -55,7 +57,7 @@ class _CallAudioPlayerState extends State<CallAudioPlayer> {
       widget.controller?._state = this;
     }
     if (widget.seekToMs != null && widget.seekToMs != old.seekToMs) {
-      unawaited(_seek(widget.seekToMs!, play: true));
+      unawaited(_seek(widget.seekToMs!, play: widget.autoplay));
     }
   }
 

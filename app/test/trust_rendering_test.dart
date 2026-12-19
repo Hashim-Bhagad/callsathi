@@ -157,6 +157,7 @@ void main() {
     );
     expect(find.text('Do not read this code out.'), findsOneWidget);
     expect(find.text('Banks never ask for it.'), findsOneWidget);
+    await tester.pumpAndSettle(); // past OtpShield.armAfter
     await tester.tap(find.text('Dismiss'));
     expect(dismissed, isTrue);
     expectNoFakeWord(tester);

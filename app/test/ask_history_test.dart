@@ -184,7 +184,8 @@ void main() {
     expect(find.text('A recent question'), findsOneWidget);
     expect(find.text('An old question'), findsNothing);
     expect(find.textContaining("I couldn't find that in your calls"), findsOneWidget);
-    expect(find.text('1 STEP · 0.0 s'), findsOneWidget);
+    // A Sample backend's steps are canned: no time is shown for them.
+    expect(find.text('1 STEP · SAMPLE'), findsOneWidget);
     expect(c.read(askControllerProvider.notifier).conversationId, 'recent');
     expect(backend.resumed?.map((t) => t.question), ['A recent question']);
 

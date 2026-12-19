@@ -10,7 +10,7 @@ import '../../data/memory_repo.dart';
 import '../../data/models.dart';
 import '../../data/providers.dart';
 import '../../guard/guard_service.dart' show GuardService;
-import '../../guard/call_audio.dart' show CallAudio;
+import '../../guard/call_audio.dart' show CallAudio, CallerSide, LearnedSide;
 import '../../guard/mic_capture.dart' show MicInput;
 import '../../platform/accessibility_channel.dart';
 import '../../platform/adapters/npu_voiceguard_engine.dart';
@@ -25,6 +25,13 @@ import '../../ui/trust.dart';
 import '../settings/on_phone_ai_screen.dart';
 
 final _activeMicProvider = StreamProvider.autoDispose<String?>((ref) => GuardService.watchMic());
+
+/// The side learned on this phone. The Guard engine writes it, so read it fresh.
+final _learnedSideProvider = FutureProvider.autoDispose<CallerSide?>((ref) async {
+  final prefs = ref.watch(sharedPrefsProvider);
+  await prefs.reload();
+  return LearnedSide.of(prefs.getInt(CallAudio.sideVotesPrefKey) ?? 0);
+});
 
 final _activeOverlayProvider = StreamProvider.autoDispose<String?>((ref) => GuardService.watchOverlay());
 final _overlayConnectedProvider = FutureProvider.autoDispose<bool>((ref) {
@@ -188,17 +195,33 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
           if (callAudio) ...[
             const SizedBox(height: 12),
             SectionCard(
-              child: SwitchListTile(
-                key: const Key('callAudioSwapSwitch'),
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Swap the two sides'),
-                subtitle: const Text('Call audio: the Other party is on the left unless this is on.'),
-                value: prefs.getBool(CallAudio.swapPrefKey) == true,
-                onChanged: (enabled) async {
-                  await prefs.setBool(CallAudio.swapPrefKey, enabled);
-                  GuardService.settingsChanged();
-                  if (mounted) setState(() {});
-                },
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Other party in call audio', style: t.titleMedium),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Auto picks the side with more speech on each call. '
+                    'Learned on this phone: ${ref.watch(_learnedSideProvider).value?.name ?? 'not yet'}.',
+                    style: t.bodySmall,
+                  ),
+                  const SizedBox(height: 8),
+                  SegmentedButton<CallerSide>(
+                    key: const Key('callAudioSideButtons'),
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(value: CallerSide.auto, label: Text('Auto')),
+                      ButtonSegment(value: CallerSide.left, label: Text('Left')),
+                      ButtonSegment(value: CallerSide.right, label: Text('Right')),
+                    ],
+                    selected: {CallAudio.side(prefs)},
+                    onSelectionChanged: (picked) async {
+                      await CallAudio.setSide(prefs, picked.single);
+                      GuardService.settingsChanged();
+                      if (mounted) setState(() {});
+                    },
+                  ),
+                ],
               ),
             ),
           ],
@@ -414,7 +437,7 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
                   child: OutlinedButton.icon(
                     key: const Key('exportLog'),
                     onPressed: _exportLog,
-                    icon: const Icon(Icons.ios_share, size: 18),
+                    icon: const Icon(Icons.share_outlined, size: 18),
                     label: const Text('Export log'),
                   ),
                 ),
@@ -499,7 +522,7 @@ class _MistakesCard extends StatelessWidget {
           TextButton.icon(
             key: const Key('exportCalibration'),
             onPressed: onExport,
-            icon: const Icon(Icons.ios_share, size: 18),
+            icon: const Icon(Icons.share_outlined, size: 18),
             label: const Text('Export all trust checks (CSV)'),
           ),
         ],

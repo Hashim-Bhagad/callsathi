@@ -362,6 +362,7 @@ void main() {
         final box = tester.getRect(button);
         expect(box.bottom, lessThanOrEqualTo(size.height));
         expect(box.height, greaterThanOrEqualTo(48));
+        await tester.pumpAndSettle(); // past OtpShield.armAfter
         await tester.tap(button);
         expect(dismissed(), isTrue);
       });
@@ -382,6 +383,7 @@ void main() {
           home: OtpShield(onDismiss: () => count++, haptics: false),
         ),
       );
+      await tester.pumpAndSettle(); // past OtpShield.armAfter
       await tester.binding.handlePopRoute();
       await _back(tester);
       await tester.tap(find.byKey(const Key('otpShieldDismiss')));
@@ -396,7 +398,7 @@ void main() {
           home: OtpShield(onDismiss: () => count++, haptics: false),
         ),
       );
-      await tester.pump();
+      await tester.pumpAndSettle(); // past OtpShield.armAfter
       await _back(tester);
       expect(count, 1);
     });

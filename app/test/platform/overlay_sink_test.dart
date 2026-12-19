@@ -2,16 +2,32 @@ import 'dart:async';
 
 import 'package:callsathi/platform/adapters/buzzer.dart';
 import 'package:callsathi/platform/adapters/overlay_sink.dart';
+import 'package:callsathi/platform/adapters/warning_alerts.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _CountingBuzzer implements Buzzer {
-  int count = 0;
+  final patterns = <List<int>>[];
+  int get count => patterns.length;
 
   @override
-  Future<void> buzz() async => count++;
+  Future<void> buzz({List<int> pattern = BuzzPatterns.otpShield}) async => patterns.add(pattern);
 }
+
+class _Notices implements WarningNotices {
+  final shown = <String>[];
+
+  @override
+  Future<void> show({required String title, required String body}) async => shown.add(title);
+}
+
+/// A sink whose warning buzz shares [buzzer], with the setting on.
+OverlayWindowSink _sink(_CountingBuzzer buzzer, {_Notices? notices, bool vibrate = true}) => OverlayWindowSink(
+  minInterval: Duration.zero,
+  buzzer: buzzer,
+  warnings: WarningAlerter(buzzer: buzzer, notices: notices ?? _Notices(), vibrateOnWarnings: () async => vibrate),
+);
 
 /// How [OverlayWindowSink] opens the window, seen at the plugin channel.
 void main() {
@@ -95,40 +111,71 @@ void main() {
     expect(calls.map((c) => c.method), contains('closeOverlay'));
   });
 
-  test('buzzes once per call on the first Likely scam, and when the OTP shield opens', () async {
+  test('buzzes once per rise in each level\'s pattern, and when the OTP shield opens', () async {
     final buzzer = _CountingBuzzer();
+    final notices = _Notices();
     var token = 'call-1';
-    final sink = OverlayWindowSink(minInterval: Duration.zero, buzzer: buzzer)
-      ..scope = () => (token: token, challengeId: null, pitchMode: false);
+    final sink = _sink(buzzer, notices: notices)..scope = () => (token: token, challengeId: null, pitchMode: false);
     LiveCallView at(TrustLevel level) => LiveCallView(trust: TrustState(level: level));
+    Future<void> settle() => Future<void>.delayed(Duration.zero);
 
     await sink.show(at(TrustLevel.checking));
     await sink.update(at(TrustLevel.beCareful));
-    expect(buzzer.count, 0);
+    await settle();
+    expect(buzzer.patterns, [BuzzPatterns.beCareful]);
+    await sink.update(at(TrustLevel.beCareful));
     await sink.update(at(TrustLevel.likelyScam));
-    expect(buzzer.count, 1);
+    await settle();
+    expect(buzzer.patterns, [BuzzPatterns.beCareful, BuzzPatterns.likelyScam]);
     await sink.update(at(TrustLevel.likelyScam));
-    expect(buzzer.count, 1, reason: 'once per call');
+    await settle();
+    expect(buzzer.count, 2, reason: 'never while the level holds');
+    expect(notices.shown, ['Be careful on this call', 'Likely scam on this call']);
 
     await sink.showOtpShield();
-    expect(buzzer.count, 2);
+    expect(buzzer.patterns.last, BuzzPatterns.otpShield);
 
     await sink.dismissShield();
     await sink.dismiss();
     token = 'call-2';
     await sink.show(at(TrustLevel.likelyScam));
-    expect(buzzer.count, 3, reason: 'a new call buzzes again');
+    await settle();
+    expect(buzzer.patterns.last, BuzzPatterns.likelyScam, reason: 'a new call buzzes again');
   });
 
-  test('no Likely scam buzz while the OTP shield is up', () async {
+  test('no warning buzz while the OTP shield is up, but the notice still goes out', () async {
     final buzzer = _CountingBuzzer();
-    final sink = OverlayWindowSink(minInterval: Duration.zero, buzzer: buzzer)
+    final notices = _Notices();
+    final sink = _sink(buzzer, notices: notices)
       ..scope = () => (token: 'call-1', challengeId: null, pitchMode: false);
     await sink.showOtpShield();
     await sink.update(const LiveCallView(trust: TrustState(level: TrustLevel.likelyScam)));
+    await Future<void>.delayed(Duration.zero);
     expect(buzzer.count, 1);
-    await sink.dismissShield();
+    expect(notices.shown, ['Likely scam on this call']);
+  });
+
+  test('"Vibrate on warnings" off: no warning buzz, the notice still shows, the OTP shield still buzzes', () async {
+    final buzzer = _CountingBuzzer();
+    final notices = _Notices();
+    final sink = _sink(buzzer, notices: notices, vibrate: false)
+      ..scope = () => (token: 'call-1', challengeId: null, pitchMode: false);
+    await sink.show(const LiveCallView(trust: TrustState(level: TrustLevel.beCareful)));
     await sink.update(const LiveCallView(trust: TrustState(level: TrustLevel.likelyScam)));
-    expect(buzzer.count, 2, reason: 'after the shield, the scam still buzzes once');
+    await Future<void>.delayed(Duration.zero);
+    expect(buzzer.count, 0);
+    expect(notices.shown, hasLength(2));
+    await sink.showOtpShield();
+    expect(buzzer.patterns, [BuzzPatterns.otpShield]);
+  });
+
+  test('the warning goes out even when the window cannot open', () async {
+    final binary = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    binary.setMockMethodCallHandler(channel, (call) async => call.method == 'checkPermission' ? false : true);
+    final buzzer = _CountingBuzzer();
+    final sink = _sink(buzzer)..scope = () => (token: 'call-1', challengeId: null, pitchMode: false);
+    await sink.update(const LiveCallView(trust: TrustState(level: TrustLevel.likelyScam)));
+    await Future<void>.delayed(Duration.zero);
+    expect(buzzer.patterns, [BuzzPatterns.likelyScam]);
   });
 }

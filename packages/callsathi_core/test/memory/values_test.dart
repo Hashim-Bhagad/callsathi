@@ -87,6 +87,28 @@ void main() {
       expect(formatRupees(12000000), '₹1,20,000');
       expect(formatRupees(1200050), '₹12,000.50');
     });
+
+    test('Devanagari digits and non-descending multiplier scales', () {
+      expect(parseAmountPaise('१२ हजार'), 1200000);
+      expect(parseAmountPaise('५००० रुपये'), 500000);
+      expect(parseAmountPaise('₹१२,०००'), 1200000);
+      expect(parseAmountPaise('12 hazaar 5000'), isNull);
+      expect(parseAmountPaise('12 hazaar aur 5000'), isNull);
+      expect(parseAmountPaise('do hazaar paanch lakh'), isNull);
+      expect(parseAmountPaise('12 hazaar 500'), 1250000);
+    });
+
+    test('extractNumbers normalises words, multipliers, Devanagari digits and keeps precision', () {
+      expect(extractNumbers('20 box ka barah hazaar hoga'), {'20', '12000'});
+      expect(extractNumbers('12 hazaar aur 5000 advance'), {'12000', '5000'});
+      expect(extractNumbers('12 hazaar 5000 advance'), {'12000', '5000'});
+      expect(extractNumbers('do hazaar aur paanch sau'), {'2500'});
+      expect(extractNumbers('१२ हजार, ५००, 1.5 lakh, 12k'), {'12000', '500', '150000'});
+      expect(extractNumbers('Raju ke saath ₹1,20,000.00 aur ₹68.50'), {'120000', '68.5'});
+      expect(extractNumbers('Order 123456789012345678'), {'123456789012345678'});
+      expect(extractNumbers('will do paint tin one-time', skipAmbiguousStandalone: true), isEmpty);
+      expect(extractNumbers('do hazaar', skipAmbiguousStandalone: true), {'2000'});
+    });
   });
 
   group('Feat L3: a time said in the due phrase', () {

@@ -10,6 +10,7 @@ import '../overlay/overlay_protocol.dart';
 import '../platform/adapters/notifier.dart';
 import '../platform/adapters/overlay_sink.dart';
 import '../platform/dev_log.dart';
+import '../research/handoff.dart' show researchOpenLink;
 import 'call_detector.dart';
 import 'daily_digest_job.dart';
 import 'guard_brain.dart';
@@ -125,6 +126,16 @@ class GuardTaskHandler extends TaskHandler {
             final data = msg['data'];
             final id = data is Map ? data['personId'] : null;
             if (id is int) FlutterForegroundTask.launchApp('/memory?person=$id');
+          case OverlayActions.openCall:
+            final data = msg['data'];
+            final id = data is Map ? data['callId'] : null, at = data is Map ? data['atMs'] : null;
+            if (id is int && at is int) FlutterForegroundTask.launchApp('/calls/$id?at=$at');
+          case OverlayActions.research:
+            // "Look this up": the brain checks the suggestion is this live
+            // call's and tells the app; the link brings the app forward and
+            // carries the typed fields, so a cold start opens the same sheet.
+            final s = _brain?.openResearch(msg);
+            if (s != null) FlutterForegroundTask.launchApp(researchOpenLink(s));
           default:
             _brain?.onAction(msg);
         }

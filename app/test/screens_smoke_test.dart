@@ -28,7 +28,7 @@ void main() {
     await pumpApp(tester);
     await tester.tap(find.text('Memory'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('People'));
+    await tester.tap(find.byKey(const Key('askPeople')));
     await tester.pumpAndSettle();
     expect(find.byType(PeopleScreen), findsOneWidget);
     await tester.tap(find.text('Ramesh, tile supplier'));
@@ -46,10 +46,12 @@ void main() {
 
     await tester.pageBack();
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Notes'));
+    // Notes is its own tab now.
+    await tester.tap(find.text('Notes'));
     await tester.pumpAndSettle();
     expect(find.byType(NotesScreen), findsOneWidget);
     expect(find.text('Tile pitch'), findsOneWidget);
+    expect(find.byKey(const Key('notesPitchModeSwitch')), findsOneWidget);
   });
 
   testWidgets('Settings, On-phone AI, and Debug behind a long-press', (tester) async {
@@ -91,15 +93,16 @@ void main() {
     expect(prefs.getBool(MicInput.prefKey), isFalse);
     expect(find.textContaining('Next call: record plugin'), findsOneWidget);
     // Only with call audio on.
-    final swap = find.byKey(const Key('callAudioSwapSwitch'));
-    expect(swap, findsNothing);
+    final sides = find.byKey(const Key('callAudioSideButtons'));
+    expect(sides, findsNothing);
     await prefs.setBool(CallAudio.prefKey, true);
     await tester.tap(mic);
     await tester.pumpAndSettle();
     expect(find.textContaining('Next call: call audio if ready, else Android AudioRecord'), findsOneWidget);
-    await tester.tap(swap);
+    expect(find.textContaining('Learned on this phone: not yet'), findsOneWidget);
+    await tester.tap(find.descendant(of: sides, matching: find.text('Right')));
     await tester.pumpAndSettle();
-    expect(prefs.getBool(CallAudio.swapPrefKey), isTrue);
+    expect(CallAudio.side(prefs), CallerSide.right);
     // The labelled sample's job queue shows while Memory is empty.
     await tester.scrollUntilVisible(find.text('match_recording'), 200, scrollable: find.byType(Scrollable).first);
     expect(find.text('match_recording'), findsOneWidget);

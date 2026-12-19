@@ -39,9 +39,11 @@ Future<GuardBrain> createGuardBrain({
   DeviceConnectivity? network;
   FireworksClient? fireworks;
   SarvamBatchClient? batch;
+  SttBackupClient? backup;
   Future<void> close() async {
     fireworks?.close();
     batch?.close();
+    backup?.close();
     try {
       await network?.dispose();
     } finally {
@@ -57,6 +59,7 @@ Future<GuardBrain> createGuardBrain({
     final connectivity = network = DeviceConnectivity();
     final client = fireworks = CloudClients.fireworks();
     final stt = batch = CloudClients.sarvamBatch();
+    final sttBackup = backup = CloudClients.sttBackup();
     final llm = ApiKeys.hasFireworks ? client : _UnavailableLlm();
     RealtimeTranscriber realtime() {
       if (!ApiKeys.hasSarvam) throw StateError('Transcription unavailable');
@@ -67,6 +70,7 @@ Future<GuardBrain> createGuardBrain({
       store: store,
       recordings: _GuardRecordings(prefs),
       stt: VaultStt(stt, AudioVault.device),
+      sttBackup: sttBackup == null ? null : VaultSttBackup(sttBackup, AudioVault.device),
       files: AudioVault.device,
       llm: llm,
       embeddings: CloudClients.embeddings(client),
@@ -75,6 +79,8 @@ Future<GuardBrain> createGuardBrain({
       notifier: LocalNotifier(),
       widget: HomeScreenWidgetRefresher(),
       log: log,
+      // An Unsaved person's first calls get an inquiry brief.
+      inquiryBriefs: true,
     );
     final guard = GuardBrain(
       pipeline: pipeline,
@@ -94,7 +100,7 @@ Future<GuardBrain> createGuardBrain({
         await prefs.reload();
         return guardSettings(prefs, db);
       },
-      pcm: GuardPcmSource(prefs),
+      pcm: GuardPcmSource(prefs, log: log),
       speaker: SpeakerWatch(),
       sendToApp: sendToApp,
       log: log,
@@ -130,6 +136,7 @@ GuardSettings guardSettings(SharedPreferences prefs, MemoryDatabase db) {
       // streamed call with an Unsaved person; its replies also fill the chips.
       periodicConfirm: true,
       pitchMode: prefs.getBool(ProfileKeys.pitchMode) ?? false,
+      liveCheckAllCalls: prefs.getBool(ProfileKeys.liveCheckAllCalls) ?? false,
     ),
   );
 }

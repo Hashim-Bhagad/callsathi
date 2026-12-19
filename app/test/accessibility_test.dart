@@ -45,9 +45,13 @@ void main() {
       Routes.calls,
       Routes.call(1),
       Routes.memory,
+      // Bound to a Person: the labelled row adds "New question".
+      '${Routes.memory}?person=1',
       Routes.people,
       Routes.person(1),
       Routes.notes,
+      // A cited section opens the list over Ask.
+      Routes.noteSection(1),
       Routes.promises,
       Routes.settings,
       Routes.onPhoneAi,
@@ -55,6 +59,11 @@ void main() {
       await _go(tester, route);
       failures.addAll(await _check(tester, route));
     }
+    // How a Pitch Note shows on a call.
+    await _go(tester, Routes.notes);
+    await tester.tap(find.text('See it on a call').first);
+    await tester.pumpAndSettle();
+    failures.addAll(await _check(tester, 'Pitch Note preview'));
     // The detail routes really opened (sample ids 1).
     await _go(tester, Routes.call(1));
     expect(find.byType(CallDetailScreen), findsOneWidget);
@@ -166,17 +175,32 @@ void main() {
           Routes.call(1),
           Routes.call(2),
           Routes.memory,
+          '${Routes.memory}?person=1',
           Routes.people,
           Routes.person(1),
           Routes.notes,
+          Routes.noteSection(1),
           Routes.promises,
           Routes.settings,
           Routes.onPhoneAi,
+          Routes.voiceModels,
+          Routes.voiceModel('xlsr-aasist-indic-v0.1-int8'),
+          Routes.voiceModel('voiceguard-pair-v0.2-int8'),
         ]) {
           at(route);
           await _go(tester, route);
           await scrollThrough(tester);
         }
+        at('Pitch Note preview');
+        await _go(tester, Routes.notes);
+        // Further down at this size.
+        await tester.scrollUntilVisible(find.text('See it on a call'), 300, scrollable: find.byType(Scrollable).first);
+        await tester.ensureVisible(find.text('See it on a call'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('See it on a call'));
+        await tester.pumpAndSettle();
+        expect(find.text('On a call'), findsOneWidget);
+        await scrollThrough(tester);
       });
       expect(errors, isEmpty, reason: errors.join('\n'));
     });

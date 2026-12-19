@@ -5,11 +5,13 @@ import android.app.role.RoleManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsAnimation
 import com.callsathi.app.a11y.AccessibilityBridge
 import com.callsathi.app.audio.AudioClipper
+import com.callsathi.app.calendar.CalendarBridge
 import com.callsathi.app.callaudio.CallAudioBridge
 import com.callsathi.app.calllog.CallLogReader
 import com.callsathi.app.screening.ScreeningBridge
@@ -89,6 +91,8 @@ class MainActivity : FlutterActivity() {
         ScreeningBridge.attach(messenger)
         AudioClipper.attach(messenger)
         CallLogReader.attach(this, messenger)
+        // "Add to Google Calendar" and free or busy (app engine only).
+        CalendarBridge.attach(this, messenger)
         AccessibilityBridge.attach(this, messenger)
         CallAudioBridge.attach(this, messenger)
         // The model check and the Debug screen run in this engine.
@@ -98,6 +102,13 @@ class MainActivity : FlutterActivity() {
                 "isRoleHeld" -> result.success(isScreeningRoleHeld())
                 "isRoleAvailable" -> result.success(roleManager()?.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING) == true)
                 "requestRole" -> requestScreeningRole(result)
+                else -> result.notImplemented()
+            }
+        }
+        // Battery saver: the app's pixel effects hold still while it is on.
+        MethodChannel(messenger, DEVICE_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "isPowerSaveMode" -> result.success(getSystemService(PowerManager::class.java)?.isPowerSaveMode == true)
                 else -> result.notImplemented()
             }
         }
@@ -152,6 +163,7 @@ class MainActivity : FlutterActivity() {
         routeChannel = null
         ScreeningBridge.detach(flutterEngine.dartExecutor.binaryMessenger)
         CallLogReader.detach(flutterEngine.dartExecutor.binaryMessenger)
+        CalendarBridge.detach(flutterEngine.dartExecutor.binaryMessenger)
         AccessibilityBridge.detach(flutterEngine.dartExecutor.binaryMessenger)
         CallAudioBridge.detach(flutterEngine.dartExecutor.binaryMessenger)
         VoiceGuardNpu.detach(flutterEngine.dartExecutor.binaryMessenger)
@@ -194,6 +206,7 @@ class MainActivity : FlutterActivity() {
         const val REQUEST_SMS = 0xC512
         const val SMS_PERMISSIONS_CHANNEL = "callsathi/sms_permissions"
         const val ROUTE_CHANNEL = "callsathi/route"
+        const val DEVICE_CHANNEL = "callsathi/device"
         const val EXTRA_ROUTE = "route"
     }
 }

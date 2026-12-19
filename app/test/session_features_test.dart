@@ -23,7 +23,8 @@ void main() {
   testWidgets('Calls: "Call back first" puts Sunita on top (you owe her a delivery) and opens her Person page',
       (tester) async {
     final (_, api) = await pumpApp(tester);
-    expect(find.text('CALL BACK FIRST'), findsOneWidget);
+    // "Call back first" rows sit in the one Needs you card.
+    expect(find.text('NEEDS YOU'), findsOneWidget);
     final row = find.byWidgetPredicate((w) => w.key is ValueKey<String> && (w.key! as ValueKey<String>).value.startsWith('triage-'));
     expect(row, findsOneWidget);
     // Titled like her Call row: her name was inferred, so "Probably: ".
@@ -44,7 +45,7 @@ void main() {
     await pumpApp(tester);
     await tester.tap(find.text('Memory'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('People'));
+    await tester.tap(find.byKey(const Key('askPeople')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('+91 90045 21132'));
     await tester.pumpAndSettle();
@@ -75,7 +76,7 @@ void main() {
     await pumpApp(tester, overrides: instant);
     await tester.tap(find.text('Memory'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('People'));
+    await tester.tap(find.byKey(const Key('askPeople')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Ramesh, tile supplier'));
     await tester.pumpAndSettle();
@@ -155,7 +156,7 @@ void main() {
       final row = find.ancestor(of: find.text(what), matching: find.byType(PromiseTile));
       await tester.ensureVisible(row);
       await tester.pumpAndSettle();
-      await tester.tap(find.descendant(of: row, matching: find.widgetWithText(OutlinedButton, 'Confirm')));
+      await tester.tap(find.descendant(of: row, matching: find.widgetWithText(OutlinedButton, 'Add to calendar')));
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(TextButton, 'Open calendar'));
       await tester.pumpAndSettle();

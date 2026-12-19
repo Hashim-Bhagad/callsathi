@@ -51,7 +51,7 @@ Across India, shop owners, brokers, contractors, delivery coordinators, recruite
 > **Try the app:** install the arm64 APK from the [**latest release**](https://github.com/Hashim-Bhagad/callsathi/releases) on a phone with Android 10 or newer. The release page lists what to allow on first run.
 >
 > **Watch the demo:** Download `CallSathi_demo.mp4` and the individual clips from the [**`v0.1.0-demo` GitHub Release**](https://github.com/Hashim-Bhagad/callsathi/releases/tag/v0.1.0-demo).
-> *Note: the demo was recorded on an Android x86_64 emulator against the local [`tools/mock_cloud`](tools/mock_cloud/README.md) stand-in. The app installs and opens on an Android 13 phone, but live calls have not been tested on a real phone yet.*
+> *Note: the demo was recorded on an Android x86_64 emulator against the local [`tools/mock_cloud`](tools/mock_cloud/README.md) stand-in. Live calls have since run on two real phones (see [Status](#status)). The iQOO 16 itself is not tested yet.*
 
 ### During the call: live Trust check and safety
 
@@ -137,13 +137,17 @@ Across India, shop owners, brokers, contractors, delivery coordinators, recruite
 ### During the call: the Trust check
 - **VoiceGuard on the phone.** Scores contiguous 4.04 s (64,600-sample) windows of loudspeaker audio on the phone using ONNX Runtime, behind energy VAD, clipping, and 400 Hz ringback gates with k-of-n smoothing. Runs on every non-Private call, including Saved contacts, and keeps running offline.
 - **Scam-talk check.** On calls with an Unsaved person (or when you tap *"Check what they're saying"* on a Saved contact per [ADR-0007](docs/adr/0007-user-can-stream-a-saved-contact.md)), live codemix speech-to-text from Sarvam passes through a local lexicon and a second-stage Fireworks GLM 5.3 Flash check (4 s budget). Things you say yourself (*"I will never share my OTP"*) never count against the Other party.
+- **16 scam scenarios in the live check.** App install, job fee, investment, power bill, digital arrest, KYC and more.
+- **"Payment details changed" pattern.** A caller who says their bank account or UPI ID has changed gets *Be careful*. With urgency, secrecy, pressure to pay today, or a new number claiming to be someone you know, it becomes *Likely scam*. A first-time share of payment details, such as a supplier sending their UPI ID for an invoice, does not count.
+- **Call back on a number you already trust.** On these warnings the overlay offers *"Call Ramesh on the saved number"* for a Saved contact, or *"Call back on a number you already trust"* otherwise. After you hang up it opens your dialer with the saved number, or your contacts to pick from. CallSathi never dials for you and never ends your call.
+- **Feel it at your ear.** Two short taps when the level rises to *Be careful*, three long ones for *Likely scam*, once per rise. A heads-up notification shows the level and one short plain reason, never words from the call. Turn the taps off with *Vibrate on warnings* in Settings.
 - **Three Trust levels on the overlay:**
 
 | Trust level | Colour | Rule |
 |---|---|---|
 | **Looks real** | Mint (`#7FD1B9`) | Voice and talk show no scam signs so far. CallSathi keeps checking. |
 | **Be careful** | Yellow (`#F5E663`) | AI voice alone (*"Many genuine businesses use AI voices"*), urgency or secrecy alone, or a Saved contact whose voice sounds AI-made. |
-| **Likely scam** | Red (`#FF4D4D`) | Strong scam talk from the Other party: an OTP/PIN/password request, an arrest threat, a remote-access app, a KYC expiry scam, urgency + secrecy + money, or an AI voice + money/credentials. |
+| **Likely scam** | Red (`#FF4D4D`) | Strong scam talk from the Other party: an OTP/PIN/password request, an arrest threat, a remote-access app, a KYC expiry scam, urgency + secrecy + money, changed payment details + urgency, secrecy or a new number, or an AI voice + money/credentials. |
 
   Every Trust level is shown with its words, an icon, and quoted reasons (never colour alone). CallSathi never ends your call and always suggests hanging up and calling back on the official number on yellow and red states.
 - **Live check.** One tap shows 4 random digits and a colour word for the Other party to repeat within 30 s, returning *Passed*, *Failed*, or *Inconclusive*. Passing clears a voice-only *Be careful*; failing raises at most *Be careful*.
@@ -161,11 +165,11 @@ Across India, shop owners, brokers, contractors, delivery coordinators, recruite
 | Data | Where it lives / goes | How it is protected |
 |---|---|---|
 | **Memory** (calls, transcripts, rewrites, vectors, People, Promises, Notes, Ask history) | **On the phone only.** There is no cloud database ([ADR-0006](docs/adr/0006-memory-stored-only-on-phone.md)). | One encrypted SQLite file (`SQLite3MultipleCiphers`); key stored in Android Keystore. |
-| **Call audio & Proof clips** | **On the phone only** (except Sarvam transcription below). | Encrypted at rest in an AES-256-GCM audio vault (64 KiB authenticated records; key in Android Keystore). Auto-deleted after 30 days unless pinned. |
+| **Call audio & Proof clips** | **On the phone only** (except speech-to-text below). | Encrypted at rest in an AES-256-GCM audio vault (64 KiB authenticated records; key in Android Keystore). Auto-deleted after 30 days unless pinned. |
 | **VoiceGuard AI-voice check** | **On the phone** ([ADR-0005](docs/adr/0005-only-voiceguard-runs-on-device.md)). | Runs locally via ONNX Runtime; works offline (capped at *Be careful*). |
-| **Speech-to-text** | **Sarvam API** (`saaras:v4`, [ADR-0003](docs/adr/0003-speech-to-text-via-sarvam-api.md)). | Live audio only for Unsaved persons (or Pitch mode / explicit tap on Saved contacts); after-call audio for diarized transcription. Disclosed on first run. |
-| **Summaries, scam confirmation, Ask & embeddings** | **Fireworks AI** (text only, [ADR-0009](docs/adr/0009-language-models-via-fireworks.md)). | Zero-data-retention default for open models. CallSathi never calls Fireworks' Batch or Responses APIs. |
-| **The key proxy in public builds** | **A Cloudflare Worker** ([`tools/cloud_proxy`](tools/cloud_proxy/README.md)) passes the two kinds of request above to Sarvam and Fireworks, so the APK holds no provider keys. | It keeps no request content: it stores only a daily request count per provider, and logs only the route type, status and time taken. After-call audio goes straight to Sarvam's storage, not through the Worker. |
+| **Speech-to-text** | **Sarvam API** (`saaras:v4`, [ADR-0003](docs/adr/0003-speech-to-text-via-sarvam-api.md)). | Live audio only for Unsaved persons (or Pitch mode / explicit tap on Saved contacts); after-call audio for diarized transcription. Disclosed on first run. When Sarvam is down or out of credit, public builds send after-call audio through the key proxy and the gateway below to Microsoft `mai-transcribe-2.5`, then ElevenLabs `scribe-v2`, asking for hosts that don't keep it. |
+| **Summaries, scam confirmation, Ask & embeddings** | **Open models online** (text only, [ADR-0009](docs/adr/0009-language-models-via-fireworks.md)): the hackathon's AI gateway (Reskilll, OpenRouter) first, then Fireworks AI, then Cloudflare Workers AI for chat. | Gateway requests only go to hosts that say they neither store nor train on the text. Fireworks stores nothing for open models by default. What the gateway itself logs is not known. |
+| **The key proxy in public builds** | **A Cloudflare Worker** ([`tools/cloud_proxy`](tools/cloud_proxy/README.md)) passes the two kinds of request above to Sarvam and the AI services, so the APK holds no provider keys. | It keeps no request content: it stores only a daily request count per provider, and logs only the route type, status and time taken. After-call audio goes straight to Sarvam's storage. Only a recording for the backup speech-to-text passes through the Worker, which does not store it. |
 | **Consent & Private people** | **Opt-in on first run** (aligned with India's DPDP Act 2023). | Private people (starred contacts pre-ticked) are skipped at `HMAC-SHA256` before any capture. Deleting a Person cascades across SQLite, FTS5, `vec0`, and Ask history. |
 
 ---
@@ -242,6 +246,8 @@ VoiceGuard (`xlsr-aasist-indic-v0.1`) is an XLS-R + AASIST anti-spoofing model f
 - **Shipping model:** dynamically quantised int8 ONNX (`356,479,443 bytes`, ~356 MB), downloaded once on Wi-Fi from [Hugging Face (`Hashim-Bhagad/voiceguard-xlsr-aasist-indic`)](https://huggingface.co/Hashim-Bhagad/voiceguard-xlsr-aasist-indic), pinned to commit `ad9f1a070b0a9c75579e74c425c75f037b088594` and SHA-256 `b2bc16f41eee06a4a345bdd549d6ec85f3945695f28660447181668ba2511f65`, with ranged resume.
 - **Bundled fallback:** `aasist-l-indic-v0.1` (`0.77 MB`, 85,306 parameters) ships in [`app/assets/models/`](app/assets/models/aasist-l-indic-v0.1.json) to cover the first-run download wait or slower devices.
 
+*Our internal test, not final.* These numbers come from our own test sets and hosted chips. On Dec 18, 2026, cloned voices played through a loudspeaker into a real call were rated as human; a retrain on real loudspeaker recordings is in progress.
+
 | Build | Where measured | Result | Notes |
 |---|---|---|---|
 | **VoiceGuard fp32** (trained model) | Computer (held-out set) | **2.97% EER**, **0.996 ROC-AUC** | 3,733 held-out test clips |
@@ -253,7 +259,7 @@ VoiceGuard (`xlsr-aasist-indic-v0.1`) is an XLS-R + AASIST anti-spoofing model f
 
 | Role | Provider & Model | Notes |
 |---|---|---|
-| Live & after-call STT | **Sarvam** `saaras:v4` | Codemix realtime WebSocket + Batch with speaker diarization ([ADR-0003](docs/adr/0003-speech-to-text-via-sarvam-api.md)) |
+| Live & after-call STT | **Sarvam** `saaras:v4` | Codemix realtime WebSocket + Batch with speaker diarization ([ADR-0003](docs/adr/0003-speech-to-text-via-sarvam-api.md)). After-call backups: Microsoft `mai-transcribe-2.5`, ElevenLabs `scribe-v2` |
 | Post-call digest & Ask agent | **Fireworks AI** `DeepSeek V4.1 Flash` | OpenAI-compatible chat via `langchain_openai` HTTP client only; plain-Dart agent loop & guardrails ([ADR-0009](docs/adr/0009-language-models-via-fireworks.md)) |
 | Live scam confirmation & chips | **Fireworks AI** `GLM 5.3 Flash` | Structured JSON within 4 s budget (1.9 s in recorded API check with low reasoning effort) |
 | Semantic search embeddings | **Fireworks AI** `Qwen3 Embedding 8B` | 768-d normalised vectors via `openai_dart` (task instruction on queries only) |
@@ -276,7 +282,7 @@ VoiceGuard (`xlsr-aasist-indic-v0.1`) is an XLS-R + AASIST anti-spoofing model f
 
 ## Status
 
-> **Honest status check (Dec 15, 2026):** "Built" in the table below means coded, wired into the app, and tested off-device. **The app installs and opens on an Android 13 phone, but live calls have not been tested on a real phone yet.** The demo video ran on an x86_64 emulator against `tools/mock_cloud`. Full line-by-line evidence is in [`audit/FEATURE_STATUS.md`](audit/FEATURE_STATUS.md).
+> **Honest status check (Dec 19, 2026):** "Built" in the table below means coded, wired into the app, and tested off-device. **Real phones so far:** on Dec 16, 2026, a real call on a vivo phone (Android 13) captured call audio with the speaker off through Shizuku. On Dec 18, 2026, real calls on a OnePlus phone (Android 16) ran the full live flow, and the on-phone AI-voice check scored windows on real call audio. Cloned voices played through a loudspeaker into a call were rated as human, so a retrain on real loudspeaker recordings is in progress. **New since then:** 16 scam scenarios in the live check, automatic detection of which audio channel carries the caller, and the "payment details changed" pattern. **The iQOO 16 itself is not tested yet.** The demo video ran on an x86_64 emulator against `tools/mock_cloud`. Full line-by-line evidence is in [`audit/FEATURE_STATUS.md`](audit/FEATURE_STATUS.md).
 
 ### Audit counts
 
@@ -291,13 +297,13 @@ VoiceGuard (`xlsr-aasist-indic-v0.1`) is an XLS-R + AASIST anti-spoofing model f
 
 - **SPEC:** 224 of 233 built (**96%**), including all **100 / 100** user stories.
 - **Plan, ADRs, and Decision log:** all **219** active items built, 0 partial, 0 missing.
-- **Verified on GitHub CI:** `callsathi_core` passes `dart analyze` and **822 tests**; `app` passes `flutter analyze` and **567 tests** (including tap-target, contrast, 200% text-scale, and golden screenshot checks). The arm64 profile APK with the NPU runtime builds on every merge. The public APK is a signed release build that holds no Fireworks or Sarvam keys: it calls them through the [Cloudflare Worker](tools/cloud_proxy/README.md). It installs and opens on an Android 13 phone; live calls have not been tested on one yet.
+- **Verified on GitHub CI:** `callsathi_core` passes `dart analyze` and **822 tests**; `app` passes `flutter analyze` and **567 tests** (including tap-target, contrast, 200% text-scale, and golden screenshot checks). The arm64 profile APK with the NPU runtime builds on every merge. The public APK is a signed release build that holds no Fireworks or Sarvam keys: it calls them through the [Cloudflare Worker](tools/cloud_proxy/README.md). Live calls have run on a vivo phone (Android 13) and a OnePlus phone (Android 16), not yet on the iQOO 16.
 - **Reviewed and fixed:** three read-only area reviews (screens, live call, after-call and Memory) found 4 Critical and 30 High problems. All of them are fixed in PRs #11 to #15, each with a test. The few items left open need a frozen file, a decision or a phone; [`audit/FEATURE_STATUS.md`](audit/FEATURE_STATUS.md) lists them.
 
 ### Still partial or waiting on a real phone
 - **VoiceGuard on the NPU (QNN HTP):** built into the app and on by default on the iQOO 16's chip, with fallback to the CPU. Measured on Qualcomm AI Hub at 60 ms per window on the NPU against 274 ms on the CPU. It has not run on a phone yet, and it needs its own fitted thresholds.
-- **Loudspeaker threshold calibration:** the mechanism, Debug override, CSV export, and [`fit_thresholds.dart`](packages/callsathi_core/tool/fit_thresholds.dart) are built; seed thresholds ship until real loudspeaker call recordings are collected.
-- **On-device checks still to run on a phone:** live mic capture during a real call (`record` vs Kotlin `AudioRecord`), overlay over the OEM dialer (normal vs accessibility overlay), dialer recording discovery, Keystore + audio vault + Wi-Fi model download, p50/p95 latency, idle CPU (`dumpsys batterystats`), and the Live check second stage against the real API on a device.
+- **Loudspeaker threshold calibration:** the mechanism, Debug override, CSV export, and [`fit_thresholds.dart`](packages/callsathi_core/tool/fit_thresholds.dart) are built; seed thresholds ship for now. On real calls, cloned voices played through a loudspeaker were rated as human, and a retrain on real loudspeaker recordings is in progress.
+- **On-device checks still to run on the iQOO 16:** live mic capture during a real call (`record` vs Kotlin `AudioRecord`), overlay over the OEM dialer (normal vs accessibility overlay), dialer recording discovery, Keystore + audio vault + Wi-Fi model download, p50/p95 latency, idle CPU (`dumpsys batterystats`), and the Live check second stage against the real API on a device.
 
 ---
 

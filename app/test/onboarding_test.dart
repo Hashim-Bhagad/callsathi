@@ -1,6 +1,7 @@
 import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/features/calls/calls_screen.dart';
 import 'package:callsathi/features/onboarding/onboarding_screen.dart';
+import 'package:callsathi/features/settings/permissions_list.dart';
 import 'package:callsathi/platform/platform_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -14,15 +15,24 @@ Future<void> tapAction(WidgetTester tester, String label) async {
   await tester.pumpAndSettle();
 }
 
+Future<void> tapKey(WidgetTester tester, String key) async {
+  final f = find.byKey(Key(key));
+  await tester.ensureVisible(f);
+  await tester.pumpAndSettle();
+  await tester.tap(f);
+  await tester.pumpAndSettle();
+}
+
 void main() {
-  testWidgets('first launch runs the 7 onboarding steps in order and starts protection', (tester) async {
+  testWidgets('first launch with call audio runs the 7 steps in order and starts protection', (tester) async {
     final (prefs, api) = await pumpApp(tester, onboarded: false);
     expect(find.byType(OnboardingScreen), findsOneWidget);
 
     // 1. Hero and consent.
     expect(find.text("Knows who's real."), findsOneWidget);
+    await tester.scrollUntilVisible(find.textContaining('Sarvam'), 200, scrollable: find.byType(Scrollable).first);
     expect(find.textContaining('Sarvam'), findsOneWidget);
-    expect(find.textContaining("Fireworks AI, which doesn't store it"), findsOneWidget);
+    expect(find.textContaining("AI hosts that say they don't store it"), findsOneWidget);
     expect(find.textContaining('encrypted on this phone'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.textContaining('DPDP Act 2023'),
@@ -31,13 +41,19 @@ void main() {
     );
     expect(find.textContaining('30 days unless you pin'), findsOneWidget);
     expect(find.textContaining('DPDP Act 2023'), findsOneWidget);
-    await tester.scrollUntilVisible(find.byType(SwitchListTile), 200, scrollable: find.byType(Scrollable).first);
     expectNoFakeWord(tester);
-    // Recording is opt-in: off until the User turns it on.
-    expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value, isFalse);
-    await tester.tap(find.byType(SwitchListTile));
-    await tester.pumpAndSettle();
-    await tapAction(tester, 'I agree, continue');
+    // The choice is two equal buttons, no switch and nothing picked for the User.
+    expect(find.byType(SwitchListTile), findsNothing);
+    final use = find.byKey(const Key('consentUseAudio'));
+    final skip = find.byKey(const Key('consentNoAudio'));
+    expect(tester.getSize(use), tester.getSize(skip));
+    expect(find.descendant(of: use, matching: find.byType(FilledButton)), findsOneWidget);
+    expect(find.descendant(of: skip, matching: find.byType(OutlinedButton)), findsOneWidget);
+    expect(find.text("Don't use call audio"), findsOneWidget);
+    expect(find.text('No voice checks. Memory keeps only who called and when.'), findsOneWidget);
+    expect(prefs.getBool(ProfileKeys.recordingOptIn), isNull);
+    await tapKey(tester, 'consentUseAudio');
+    expect(prefs.getBool(ProfileKeys.recordingOptIn), isTrue);
 
     // 2. You.
     expect(find.text('About you'), findsOneWidget);
@@ -51,29 +67,15 @@ void main() {
     expect(prefs.getString(ProfileKeys.name), 'Asad');
     expect(prefs.getStringList(ProfileKeys.terms), ['Kajaria']);
 
-    // 3. Private people: Contacts is asked here first, then starred are pre-ticked.
-    expect(find.text('Private people'), findsOneWidget);
-    expect(find.byType(CheckboxListTile), findsNothing);
-    expect(find.text('Allow Contacts to pick them'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('privateAllowContacts')));
-    await tester.pumpAndSettle();
-    expect(api.statuses[PermissionItem.contacts], PermissionStatusView.granted);
-    final mummy = tester.widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, 'Mummy'));
-    final mehta = tester.widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, 'Mehta ji'));
-    expect(mummy.value, isTrue);
-    expect(mehta.value, isFalse);
-    await tapAction(tester, 'Continue');
-    expect(prefs.getStringList(ProfileKeys.privateKeys), ['mum']);
-
-    // 4. Permissions with live status: reading SMS is asked here, sending is not.
+    // 3. Permissions, grouped by how Android grants them; reading SMS is asked
+    // here, sending is not, and there is no warning before anything is asked.
     expect(find.text('Permissions'), findsOneWidget);
+    expect(find.text('Allow in one tap'), findsOneWidget);
     expect(find.text('Send SMS'), findsNothing);
+    expect(find.byKey(const Key('otpShieldOff')), findsNothing);
+    expect(find.textContaining('OTP shield'), findsNothing, reason: 'no warning before anything is asked');
     expect(find.byKey(const ValueKey('perm-sms')), findsOneWidget);
-    // Without Read SMS the User is told the OTP shield is off.
-    expect(find.byKey(const Key('otpShieldOff')), findsOneWidget);
-    expect(find.text('Allow restricted settings'), findsOneWidget);
-    // Honest progress from the live statuses.
-    expect(find.textContaining(RegExp(r'^(\d+ of \d+|All \d+) allowed$')), findsOneWidget);
+    expect(find.text('Get warned before you read out an OTP'), findsOneWidget, reason: 'rows say what they unlock');
     final mic = find.byKey(const ValueKey('perm-microphone'));
     await tester.ensureVisible(mic);
     await tester.pumpAndSettle();
@@ -82,24 +84,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.descendant(of: mic, matching: find.text('Allowed')), findsOneWidget);
     expect(api.statuses[PermissionItem.microphone], PermissionStatusView.granted);
-    final sms = find.byKey(const ValueKey('perm-sms'));
-    await tester.ensureVisible(sms);
-    await tester.pumpAndSettle();
-    await tester.tap(sms);
-    await tester.pumpAndSettle();
-    expect(api.statuses[PermissionItem.sms], PermissionStatusView.granted);
+    // One button asks for every one-tap row left, one system box after another.
+    await tapKey(tester, 'permissionsAllowAll');
+    for (final p in [PermissionItem.phone, PermissionItem.contacts, PermissionItem.sms, PermissionItem.battery]) {
+      expect(api.statuses[p], PermissionStatusView.granted, reason: p.name);
+    }
     expect(api.statuses[PermissionItem.smsSend], PermissionStatusView.denied);
-    await tester.drag(find.byType(Scrollable).first, const Offset(0, 3000));
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, -3000));
     await tester.pumpAndSettle();
-    expect(find.textContaining(RegExp(r'^(\d+ of \d+|All \d+) allowed$')), findsOneWidget);
-    expect(find.byKey(const Key('otpShieldOff')), findsNothing);
+    expect(find.text('Turn on in Android Settings'), findsOneWidget);
+    expect(find.text('Allow restricted settings'), findsOneWidget);
     await tapAction(tester, 'Continue');
 
-    // 5. Dialer recording check.
+    // 4. Private people, right after Contacts was allowed: starred are pre-ticked.
+    expect(find.text('Private people'), findsOneWidget);
+    final mummy = tester.widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, 'Mummy'));
+    final mehta = tester.widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, 'Mehta ji'));
+    expect(mummy.value, isTrue);
+    expect(mehta.value, isFalse);
+    await tapAction(tester, 'Continue');
+    expect(prefs.getStringList(ProfileKeys.privateKeys), ['mum']);
+
+    // 5. Dialer recording check, with no second call-audio switch.
     expect(find.text('Dialer recordings'), findsOneWidget);
-    // The same opt-in, turned on in step 1.
-    expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value, isTrue);
-    expect(find.text('On. Call audio goes to Sarvam to be turned into text.'), findsOneWidget);
+    expect(find.byType(SwitchListTile), findsNothing);
     await tester.tap(find.text('Find my newest recording'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Call recording Raju_241203.m4a'), findsOneWidget);
@@ -114,17 +122,17 @@ void main() {
     expect(api.statuses[PermissionItem.smsSend], PermissionStatusView.granted);
     expect(prefs.getString(ProfileKeys.emergencyE164), '+919800000002');
 
-    // 7. Model check, then protection starts.
-    expect(find.text('Model check'), findsOneWidget);
-    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Start call protection')).onPressed, isNull);
-    expect(find.text('Run the model check first.'), findsOneWidget);
-    await tester.tap(find.text('Run model check'));
-    await tester.pumpAndSettle();
-    expect(find.text('42'), findsOneWidget);
-    expect(find.text('CPU'), findsOneWidget);
+    // 7. The voice check ran by itself on the bundled model, named in words,
+    // and the bigger model's download started in the background on Wi-Fi only.
+    expect(find.text('Voice check'), findsOneWidget);
+    expect(api.quickChecks, 1);
+    expect(find.text('Run model check'), findsNothing);
+    expect(find.text('Voice check works on this phone: 42 ms a check with VoiceGuard Lite.'), findsOneWidget);
+    expect(find.text('VoiceGuard Lite'), findsOneWidget);
+    expect(find.text('aasist-l-indic-v0.1'), findsNothing);
     expect(find.text('Runs on the CPU.'), findsOneWidget);
+    expect(api.downloads, [false], reason: 'mobile data only when the User taps it');
     expect(api.running, isFalse);
-    expect(find.text('Run the model check first.'), findsNothing);
     await tapAction(tester, 'Start call protection');
 
     expect(api.running, isTrue);
@@ -132,24 +140,65 @@ void main() {
     expect(find.byType(CallsScreen), findsOneWidget);
   });
 
-  testWidgets('Emergency contact can be skipped; recording can still be turned on at the dialer step', (tester) async {
-    final (prefs, _) = await pumpApp(tester, onboarded: false);
-    await tapAction(tester, 'I agree, continue');
+  testWidgets('without call audio: no Microphone or call-audio rows, no recording or Emergency step, '
+      'no protection start', (tester) async {
+    // As on a phone without the Microphone allowed: Android refuses to start protection.
+    final (prefs, api) = await pumpApp(tester, onboarded: false, platform: FakePlatformApi()..canStart = false);
+    await tapKey(tester, 'consentNoAudio');
+    expect(prefs.getBool(ProfileKeys.recordingOptIn), isFalse);
     await tapAction(tester, 'Continue');
+
+    // Permissions: nothing that serves only call audio.
+    expect(find.text('Permissions'), findsOneWidget);
+    for (final p in PermissionsList.callAudioOnly) {
+      expect(find.byKey(ValueKey('perm-${p.name}')), findsNothing, reason: p.name);
+    }
+    await tapKey(tester, 'permissionsAllowAll');
+    expect(api.statuses[PermissionItem.microphone], PermissionStatusView.denied);
+    expect(api.statuses[PermissionItem.audioFiles], PermissionStatusView.denied);
+    expect(api.statuses[PermissionItem.contacts], PermissionStatusView.granted);
     await tapAction(tester, 'Continue');
+
+    // Private people, then straight to the voice check.
+    expect(find.text('Private people'), findsOneWidget);
     await tapAction(tester, 'Continue');
-    // Skipped on the first screen: the dialer step says it is off and offers it.
-    expect(find.text('Dialer recordings'), findsOneWidget);
-    expect(find.text('Off. No voice checks, and Memory keeps only who called and when.'), findsOneWidget);
-    expect(find.textContaining('once you turn this on'), findsOneWidget);
-    expect(find.text('Find my newest recording'), findsNothing, reason: 'nothing to set up while it is off');
-    await tester.tap(find.byType(SwitchListTile));
+    expect(find.text('Dialer recordings'), findsNothing);
+    expect(find.text('Emergency contact'), findsNothing);
+    expect(find.text('Voice check'), findsOneWidget);
+    expect(find.bySemanticsLabel('Step 5 of 5'), findsOneWidget, reason: 'the cells count only these steps');
+    expect(find.textContaining('turn on call audio in Settings'), findsOneWidget);
+    expect(api.downloads, isEmpty, reason: 'no 356 MB model without call audio');
+
+    // Back skips the steps this User never saw.
+    await tester.tap(find.byTooltip('Back'));
     await tester.pumpAndSettle();
+    expect(find.text('Private people'), findsOneWidget);
+    await tapAction(tester, 'Continue');
+
+    await tapAction(tester, 'Go to my calls');
+    expect(prefs.getBool(ProfileKeys.onboarded), isTrue);
+    expect(api.running, isFalse);
+    expect(api.statuses[PermissionItem.microphone], PermissionStatusView.denied, reason: 'never asked');
+    expect(find.byKey(const Key('protectionOffNotice')), findsNothing);
+    expect(find.byKey(const Key('micMissingSnack')), findsNothing, reason: 'no nudge towards the Microphone');
+    expect(find.byType(CallsScreen), findsOneWidget);
+  });
+
+  testWidgets('the choice can be changed by going back to the first step', (tester) async {
+    final (prefs, _) = await pumpApp(tester, onboarded: false);
+    await tapKey(tester, 'consentNoAudio');
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    await tapKey(tester, 'consentUseAudio');
     expect(prefs.getBool(ProfileKeys.recordingOptIn), isTrue);
-    expect(find.text('Find my newest recording'), findsOneWidget);
+    await tapAction(tester, 'Continue');
+    expect(find.byKey(const ValueKey('perm-microphone')), findsOneWidget);
+    await tapAction(tester, 'Continue');
+    await tapAction(tester, 'Continue');
+    expect(find.text('Dialer recordings'), findsOneWidget);
     await tapAction(tester, 'Continue');
     await tester.tap(find.text('Skip for now'));
     await tester.pumpAndSettle();
-    expect(find.text('Model check'), findsOneWidget);
+    expect(find.text('Voice check'), findsOneWidget);
   });
 }

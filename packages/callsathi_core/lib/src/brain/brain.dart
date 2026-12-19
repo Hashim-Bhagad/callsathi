@@ -14,6 +14,8 @@ import '../../memory.dart';
 import '../../trust.dart';
 import '../ingest/live_draft.dart' show LiveDraftSummarizer;
 import '../retrieval/pitch_matcher.dart';
+import '../retrieval/quote_matcher.dart';
+import 'assist.dart';
 import 'model_lifecycle.dart';
 import 'overlay_throttle.dart';
 import 'ports.dart';
@@ -52,6 +54,9 @@ final class CallBrain {
     if(afterCall!=null && !identical(afterCall!.store,memory)) {
       throw ArgumentError('The pipeline must share Guard Memory');
     }
+    // A drain still running when a call starts finishes its job in hand,
+    // but starts no new one (an upload) until the call ends.
+    afterCall?.holdNewJobs=()=>_current!=null;
   }
 
   final BrainScheduler scheduler;
@@ -82,6 +87,22 @@ final class CallBrain {
   Stream<TrustState> get trustStates=>_states.stream;
   Stream<LiveCallView> get liveViews=>_views.stream;
   Stream<CallEnded> get endedCalls=>_ended.stream;
+
+  final _assists=StreamController<LiveAssist>.broadcast();
+  final _research=StreamController<ResearchSuggestion>.broadcast();
+
+  /// In-call assist for the overlay's Quick answer slot: local answers,
+  /// research prompts, clears and verified quote differences. Each carries
+  /// the call's token and a per-call sequence (see assist.dart).
+  Stream<LiveAssist> get assists=>_assists.stream;
+
+  /// Local research suggestions (the contract at the top of assist.dart).
+  Stream<ResearchSuggestion> get researchSuggestions=>_research.stream;
+  int _researchSequence=0;
+
+  /// Bumped by every Memory commit: a cached local answer from before a
+  /// commit is read again.
+  int _memoryRevision=0;
 
   BrainPhase _phase=BrainPhase.idle;
   BrainPhase get phase=>_phase;
@@ -157,7 +178,7 @@ final class CallBrain {
       if(a!=null && _active(a)) _syncSocket(a);
     }));
     // A write may have queued a job: look at the queue on the next tick.
-    _commits=_store.m.db.commits.listen((_){ _nextDrain=0; });
+    _commits=_store.m.db.commits.listen((_){ _nextDrain=0; _memoryRevision++; });
     _loop();
     await _safe(reconcileCallLog);
   }
@@ -271,6 +292,25 @@ final class CallBrain {
 
   /// The most of the latest words a Quick answer sends.
   static const quickAnswerMaxChars=300;
+
+  /// In-call assist timing (design 19 Dec): wait this long after a final
+  /// for a split turn, read the finals of this window, hide an answer
+  /// after this long, and reuse a local answer for this long.
+  static const assistDebounceMs=350, assistWindowMs=8000, assistShowMs=12000, assistCacheMs=30000;
+
+  /// At most this many research suggestions per call.
+  static const maxResearchPerCall=3;
+
+  /// The local Memory answer for the latest question on the live call
+  /// [token] names, for the manual Quick answer when Ask is offline, slow or
+  /// finds nothing. Null for another call, a replay, a Private or suppressed
+  /// call, or nothing found.
+  AssistAnswer? localAnswerFor(String token) {
+    final a=_current;
+    if(a==null || a.replay || a.live?.ref.token!=token || !_active(a)) return null;
+    final question=_assistQuestion(a.live!,requireQuestion:false);
+    return question==null ? null : _assistLookup(a,question);
+  }
 
   void onCallEvent(CallEvent event)=>_dispatch(()=>_phone(event));
 
@@ -432,7 +472,12 @@ final class CallBrain {
           _queuedCaptures.remove(path);
         }
         _shield.removeWhere((w)=>!_store.valid(w.call));
-        if(a!=null && a.live!=null) _allowed(a);
+        // The past call a quote came from may be the one just deleted.
+        final live=a?.live, shown=live?.lastQuote!=null;
+        live?..quotes=null..lastQuote=null;
+        // A local answer may come from the call just deleted.
+        if(a!=null && live!=null) _clearAssist(a,live);
+        if(a!=null && live!=null && _allowed(a) && shown) _present(a);
         if(a!=null && _phase==BrainPhase.identifying && a.number!=null &&
             (_store.isPrivate(a.number!) || _store.erased(a.number!,a.start))) { _suppress(a); }
         return;
@@ -504,6 +549,8 @@ final class CallBrain {
     await Future.wait([_mic,_overlay.idle,_model.dispose(),..._closing]);
     await _states.close();
     await _views.close();
+    await _assists.close();
+    await _research.close();
     await _ended.close();
   }
 

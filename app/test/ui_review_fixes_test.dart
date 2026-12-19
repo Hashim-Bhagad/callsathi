@@ -15,6 +15,7 @@ import 'package:callsathi/router/router.dart';
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
 import 'package:callsathi_core/memory.dart' show endOfIstDayMs;
 import 'package:callsathi_core/testing.dart' show RecordingWidgetRefresher;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -138,14 +139,14 @@ void main() {
       await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
       final c = _containerOf(tester);
       expect(c.read(usingSampleProvider), isTrue);
-      c.read(routerProvider).push(Routes.notes);
+      c.read(routerProvider).go(Routes.notes);
       await tester.pumpAndSettle();
       // The sample Notes are tagged and cannot be edited.
       expect(find.text('Tile pitch'), findsOneWidget);
       expect(find.text('SAMPLE'), findsWidgets);
       expect(find.textContaining('Notes you write are saved in your own Memory'), findsOneWidget);
 
-      await tester.tap(find.byTooltip('New Note'));
+      await tester.tap(find.text('New Note'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const Key('noteBody')), 'Fitter charges ₹500 a day');
       await tester.tap(find.text('Pitch Note'));
@@ -175,7 +176,7 @@ void main() {
       final id = MemoryRepo(real).addNote(body: 'Old text', title: 'Rates');
       await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
       final c = _containerOf(tester);
-      c.read(routerProvider).push(Routes.notes);
+      c.read(routerProvider).go(Routes.notes);
       await tester.pumpAndSettle();
 
       await tester.tap(find.byKey(ValueKey('noteMenu-$id')));
@@ -306,11 +307,41 @@ void main() {
       }
     });
 
-    test('M13: the widget fits 3 lines by default and TalkBack hears every line', () {
+    test('M13: the widget fits its rows by default and TalkBack hears every row', () {
       final info = File('android/app/src/main/res/xml/promises_widget_info.xml').readAsStringSync();
       expect(info, contains('android:minHeight="180dp"'));
       final kt = File('android/app/src/main/kotlin/com/callsathi/app/widget/PromisesWidgetProvider.kt').readAsStringSync();
-      expect(kt, contains('listOf(counts) + visible'));
+      // Each row, count and line is its own tap target with its own words
+      // (who, what, when), so none hides another.
+      for (final words in ['R.string.widget_row_description', 'R.string.widget_count_description', 'R.string.widget_mark_done']) {
+        expect(kt, contains(words));
+      }
+    });
+
+    test('the call button fills in the number in the phone app and never calls by itself', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final saved = <String, Object?>{};
+      const channel = MethodChannel('home_widget');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final args = call.arguments as Map;
+        if (call.method == 'saveWidgetData') saved[args['id'] as String] = args['data'];
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final kt = File('android/app/src/main/kotlin/com/callsathi/app/widget/PromisesWidgetProvider.kt').readAsStringSync();
+      await HomeScreenWidgetRefresher().setCallBack((e164: '+919812345602', name: 'Ramesh'));
+      expect(saved.values, ['+919812345602', 'Ramesh']);
+      for (final key in saved.keys) {
+        expect(kt, contains('"$key"'), reason: 'the widget reads what the app saves');
+      }
+      await HomeScreenWidgetRefresher().setCallBack(null);
+      expect(saved.values, ['', '']);
+
+      expect(kt, contains('Intent.ACTION_DIAL'));
+      expect(kt, isNot(contains('ACTION_CALL')));
+      expect(File('android/app/src/main/AndroidManifest.xml').readAsStringSync(), isNot(contains('permission.CALL_PHONE')));
     });
   });
 
@@ -440,7 +471,7 @@ void main() {
       expect(slot.start.day, DateTime.fromMillisecondsSinceEpoch(due).day);
     });
 
-    testWidgets('M2: Confirm on a date-only Promise does not say 23:59', (tester) async {
+    testWidgets('M2: Add to calendar on a date-only Promise does not say 23:59', (tester) async {
       final real = _realMemory();
       addTearDown(real.close);
       final due = endOfIstDayMs(DateTime.now().toUtc().add(const Duration(days: 3)));
@@ -449,7 +480,7 @@ void main() {
       await pumpApp(tester, platform: api, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
       await tester.tap(find.text('Promises'));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(OutlinedButton, 'Confirm'));
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Add to calendar'));
       await tester.pumpAndSettle();
       expect(find.textContaining('23:59'), findsNothing);
       expect(find.textContaining(RegExp(r'^Due ')), findsWidgets);

@@ -36,6 +36,20 @@ void main() {
     expect(AndroidPlatformApi.treeUriToPath(Uri.parse('content://com.android.externalstorage.documents/tree/1234-ABCD%3AMusic')), isNull);
   });
 
+  test('whatsAppUri keeps line breaks and rupee symbols percent-encoded', () {
+    const text = 'As discussed:\r\nItem: floor tiles\nRate: ₹68 per sq ft\nPayment: ₹10,000 advance';
+    final uri = AndroidPlatformApi.whatsAppUri(e164: '+91 98200 11111', text: text);
+    expect(uri.scheme, 'https');
+    expect(uri.host, 'wa.me');
+    expect(uri.path, '/919820011111');
+    expect(uri.toString(), contains('%0A'));
+    expect(uri.toString(), isNot(contains('%0D')));
+    expect(
+      uri.queryParameters['text'],
+      'As discussed:\nItem: floor tiles\nRate: ₹68 per sq ft\nPayment: ₹10,000 advance',
+    );
+  });
+
   group('Guard phone edges', () {
     late StreamController<CallEvent> screening;
     late StreamController<PhoneState> phone;

@@ -1,13 +1,15 @@
 // After-call and Memory: "Try again" on a failed call, Promises that need a
 // check, editing an Ask message draft, sharing a Proof clip, voice scores.
 import 'package:callsathi/data/ask_backend.dart';
+import 'package:callsathi/data/core_services.dart' show recordingPickHooks;
 import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/data/sample_data.dart' show SampleKeys;
 import 'package:callsathi/features/promises/promise_tile.dart' show PromiseTile;
 import 'package:callsathi/platform/platform_api.dart';
 import 'package:callsathi/router/router.dart';
 import 'package:callsathi_core/ask.dart' show ConfirmCheck;
-import 'package:callsathi_core/memory.dart' show SkipPickResult;
+import 'package:callsathi_core/memory.dart' show LiveLine, SkipPickResult, writeLiveTranscript;
+import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -76,6 +78,106 @@ void main() {
     await _openCall(tester, c, empty);
     expect(find.byKey(const Key('tryAgain')), findsNothing);
     expect(find.text("Processing didn't finish, and there is no audio left to try again."), findsOneWidget);
+  });
+
+  testWidgets('with call audio off, a failed or retrying call offers no Try again, and the hook refuses one', (tester) async {
+    final tried = <int>[];
+    await pumpApp(
+      tester,
+      overrides: [
+        recordingPickHooksProvider.overrideWithValue(
+          RecordingPickHooks(
+            tryAgain: (id) async {
+              tried.add(id);
+              return true;
+            },
+          ),
+        ),
+      ],
+    );
+    final c = _container(tester);
+    expect(c.read(profileProvider).recordingOptIn, isFalse);
+    final memory = c.read(memoryRepoProvider).memory;
+    // The User's own call (not a Sample), with words saved.
+    final failed = _callId(c, SampleKeys.ramesh);
+    memory.db.execute("UPDATE call SET ingest_state = 'failed', is_sample = 0 WHERE id = ?", [failed]);
+    await _openCall(tester, c, failed);
+    expect(find.byKey(const Key('tryAgain')), findsNothing);
+    expect(find.text("Processing didn't finish. Call audio is off in Settings, so it is not tried again."), findsOneWidget);
+    expectNoFakeWord(tester);
+
+    final waiting = _callId(c, SampleKeys.rameshPending);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    memory.db.execute("UPDATE call SET ingest_state = 'digesting', is_sample = 0 WHERE id = ?", [waiting]);
+    memory.db.execute(
+      "INSERT INTO job(kind, call_id, state, attempts, next_run_at, payload_json, created_at, last_error) "
+      "VALUES ('digest', ?, 'queued', 1, ?, '{}', ?, 'ApiTimeout')",
+      [waiting, now + 60000, now],
+    );
+    await _openCall(tester, c, waiting);
+    expect(find.byKey(const Key('tryNow')), findsNothing);
+    expect(tried, isEmpty);
+
+    // The real hook checks the setting at the moment of the tap, before it
+    // touches the queue.
+    final hooks = c.read(Provider((ref) => recordingPickHooks(ref)));
+    expect(await hooks.tryAgain!(failed), isFalse);
+  });
+
+  testWidgets('a call whose summary is retrying says so, offers Try again now, and shows its live text', (tester) async {
+    final tried = <int>[];
+    await pumpApp(
+      tester,
+      overrides: [
+        recordingPickHooksProvider.overrideWithValue(
+          RecordingPickHooks(
+            tryAgain: (id) async {
+              tried.add(id);
+              return true;
+            },
+          ),
+        ),
+      ],
+    );
+    final c = _container(tester);
+    final memory = c.read(memoryRepoProvider).memory;
+    final id = _callId(c, SampleKeys.rameshPending);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    memory.db.execute("UPDATE call SET ingest_state = 'digesting' WHERE id = ?", [id]);
+    memory.db.execute(
+      "INSERT INTO job(kind, call_id, state, attempts, next_run_at, payload_json, created_at, last_error) "
+      "VALUES ('digest', ?, 'queued', 1, ?, '{}', ?, 'ApiTimeout')",
+      [id, now + 60000, now],
+    );
+    writeLiveTranscript(memory, id, const [
+      LiveLine(startMs: 2000, endMs: 5000, text: 'Ramesh bol raha hoon'),
+      LiveLine(startMs: 65000, endMs: 68000, text: 'kal tak bhej dunga'),
+    ]);
+    await _openCall(tester, c, id);
+
+    expect(find.text('Trying again'), findsOneWidget);
+    expect(find.textContaining('tries again on its own'), findsOneWidget);
+    expect(find.byKey(const Key('liveText')), findsOneWidget);
+    expect(find.text('Live text. A cleaner version is on its way.'), findsOneWidget);
+    expect(find.text('kal tak bhej dunga'), findsOneWidget);
+    expect(find.text('01:05'), findsOneWidget);
+    expectNoFakeWord(tester);
+
+    await tester.ensureVisible(find.byKey(const Key('tryNow')));
+    await tester.tap(find.byKey(const Key('tryNow')));
+    await tester.pumpAndSettle();
+    expect(tried, [id]);
+
+    // Once the batch transcript is in, the live text goes.
+    memory.db.execute(
+      "INSERT INTO turn(call_id, idx, speaker_id, speaker, t_start_ms, t_end_ms, text_original) VALUES (?, 0, '0', 'user', 0, 3000, 'Namaste')",
+      [id],
+    );
+    memory.db.execute("UPDATE job SET state = 'done' WHERE call_id = ?", [id]);
+    await _openCall(tester, c, id);
+    expect(find.byKey(const Key('liveText')), findsNothing);
+    expect(find.text('Trying again'), findsNothing);
+    expect(find.text('Summarizing'), findsOneWidget);
   });
 
   testWidgets('a call waiting for a pick offers No recording, which skips the pick through the core', (tester) async {
@@ -157,7 +259,7 @@ void main() {
     expect(find.descendant(of: tile, matching: find.text('CHECK WHO OWES')), findsOneWidget);
     // The other firm Promises carry no such tag.
     expect(find.text('CHECK WHO OWES'), findsOneWidget);
-    await tester.tap(find.descendant(of: tile, matching: find.widgetWithText(OutlinedButton, 'Confirm')));
+    await tester.tap(find.descendant(of: tile, matching: find.widgetWithText(OutlinedButton, 'Keep')));
     await tester.pumpAndSettle();
     expect(db.select('SELECT needs_review, user_confirmed FROM promise WHERE id = ?', [promise]).single, {
       'needs_review': 0,
@@ -253,5 +355,94 @@ void main() {
     await dragUntilFound(tester, line, find.byType(Scrollable).first);
     expect(line, findsOneWidget);
     expect(find.textContaining('Highest AI-voice reading 0.12 out of 1.'), findsOneWidget);
+  });
+
+  testWidgets('multi-line recap shows lines, edits up to 8 lines, copies and opens WhatsApp with line breaks, fits 2x text', (
+    tester,
+  ) async {
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (MethodCall call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+
+    final (_, api) = await pumpApp(tester);
+    final c = _container(tester);
+    final db = c.read(memoryRepoProvider).memory.db;
+    final id = _callId(c, SampleKeys.ramesh);
+    const recap = 'As discussed:\n'
+        'Item: floor tiles\n'
+        'Rate: ₹68 per sq ft\n'
+        'Quantity: 500 sq ft\n'
+        'Delivery: Dec 20\n'
+        'Payment: ₹10,000 advance by Dec 18';
+    db.execute('UPDATE call SET recap_draft = ? WHERE id = ?', [recap, id]);
+    await _openCall(tester, c, id);
+
+    final scroll = find.byType(Scrollable).first;
+    await dragUntilFound(tester, find.text('Send on WhatsApp'), scroll);
+    await dragUntilFound(tester, find.text('WHATSAPP RECAP'), scroll, dy: 200);
+    await tester.pumpAndSettle();
+
+    // Each line renders as its own Text line, and the single-line caption remains.
+    for (final line in recap.split('\n')) {
+      expect(find.text(line), findsOneWidget);
+    }
+
+    // Copy keeps line breaks.
+    await tester.ensureVisible(find.byTooltip('Copy recap'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Copy recap'));
+    await tester.pumpAndSettle();
+    expect(copied, recap);
+
+    // Edit dialog grows to 8 lines, scrolls, and keeps line breaks on save.
+    await tester.tap(find.byTooltip('Edit recap'));
+    await tester.pumpAndSettle();
+    final dialog = tester.widget<AlertDialog>(find.byType(AlertDialog));
+    expect(dialog.scrollable, isTrue);
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.maxLines, 8);
+    expect(field.decoration?.helperMaxLines, greaterThanOrEqualTo(2));
+    const edited = '$recap\nLoading included';
+    await tester.enterText(find.byType(TextField), edited);
+    await tester.pump();
+    await tester.tap(find.widgetWithText(TextButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('Loading included'), findsOneWidget);
+
+    // Send on WhatsApp keeps line breaks.
+    final send = find.text('Send on WhatsApp');
+    await dragUntilFound(tester, send, scroll);
+    await tester.ensureVisible(send);
+    await tester.pumpAndSettle();
+    await tester.tap(send);
+    await tester.pumpAndSettle();
+    expect(api.messages.single.channel, 'whatsapp');
+    expect(api.messages.single.text, edited);
+    expectNoFakeWord(tester);
+
+    // 2x text size: both the 7-line card and its open edit dialog lay out cleanly.
+    tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final errors = <String>[];
+    final previous = FlutterError.onError;
+    FlutterError.onError = (d) => errors.add(d.exceptionAsString().split('\n').first);
+    try {
+      await tester.pumpAndSettle();
+      await dragUntilFound(tester, find.byTooltip('Edit recap'), scroll, dy: 250);
+      await tester.ensureVisible(find.byTooltip('Edit recap'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Edit recap'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+    } finally {
+      FlutterError.onError = previous;
+    }
+    expect(errors, isEmpty, reason: errors.join('\n'));
   });
 }

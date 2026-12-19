@@ -10,7 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:callsathi_core/memory.dart'
-    show DeletionResult, MemoryStore, TriageItem, digestPromptVersion, rankMissedCalls;
+    show DeletionResult, InquiryRow, MemoryStore, TriageItem, digestPromptVersion, rankMissedCalls;
 import 'package:callsathi_core/testing.dart' as fixtures show FakeEmbeddingApi, FakeLlmClient, removeSampleMemory, seedSampleMemory;
 
 import '../platform/adapters/notifier.dart' show LocalNotifier;
@@ -234,6 +234,31 @@ final jobsProvider = Provider<List<JobRow>>((ref) => ref.watch(memoryRepoProvide
 final voiceScoresProvider = Provider<List<double>>((ref) => ref.watch(memoryRepoProvider).voiceScores());
 final latestBriefProvider = Provider<(CallerBrief, CallRow)?>((ref) => ref.watch(memoryRepoProvider).latestBrief());
 
+/// Inquiry briefs from Unsaved callers, newest first, "Not a lead" hidden.
+final inquiriesProvider = Provider<List<InquiryRow>>((ref) => ref.watch(memoryRepoProvider).inquiries());
+final newInquiryCountProvider = Provider<int>((ref) => ref.watch(memoryRepoProvider).newInquiryCount());
+final callInquiryProvider = Provider.family<InquiryRow?, int>((ref, callId) => ref.watch(memoryRepoProvider).inquiry(callId));
+final turnEnglishProvider = Provider.family<Map<int, String>, int>(
+  (ref, callId) => ref.watch(memoryRepoProvider).turnEnglish(callId),
+);
+
+/// Whether transcripts open in English (the default) or as spoken. One
+/// choice for the whole app, kept across restarts.
+final transcriptEnglishProvider = NotifierProvider<TranscriptEnglishPref, bool>(TranscriptEnglishPref.new);
+
+class TranscriptEnglishPref extends Notifier<bool> {
+  static const key = 'transcript_english';
+
+  @override
+  bool build() => ref.watch(sharedPrefsProvider).getBool(key) ?? true;
+
+  void set(bool english) {
+    if (english == state) return;
+    state = english;
+    unawaited(ref.read(sharedPrefsProvider).setBool(key, english));
+  }
+}
+
 /// Missed calls ranked by what is pending with each Person, not by time
 /// (SPEC story 86). Risky callers come last and are flagged.
 final missedTriageProvider = Provider<List<TriageItem>>(
@@ -264,6 +289,7 @@ class UserProfile {
     this.emergencyE164,
     this.recordingFolder,
     this.pitchMode = false,
+    this.liveCheckAllCalls = false,
   });
 
   final bool onboarded;
@@ -287,6 +313,9 @@ class UserProfile {
   /// Pitch mode (SPEC story 46): during a call, the best section of the
   /// User's pitch Notes is highlighted as the other party speaks.
   final bool pitchMode;
+
+  /// Check what is said live on every call, Saved contacts too.
+  final bool liveCheckAllCalls;
 
   static const maxTerms = 20;
 
@@ -328,6 +357,7 @@ abstract final class ProfileKeys {
   static const recordingFolder = 'recording_folder_uri';
   static const memoryMetaKey = 'user_profile';
   static const pitchMode = 'pitch_mode';
+  static const liveCheckAllCalls = 'live_check_all_calls';
 
   /// The onboarding step to reopen on, until onboarding finishes.
   static const onboardingStep = 'onboarding_step';
@@ -352,11 +382,18 @@ class ProfileNotifier extends Notifier<UserProfile> {
       emergencyE164: p.getString(ProfileKeys.emergencyE164),
       recordingFolder: p.getString(ProfileKeys.recordingFolder),
       pitchMode: p.getBool(ProfileKeys.pitchMode) ?? false,
+      liveCheckAllCalls: p.getBool(ProfileKeys.liveCheckAllCalls) ?? false,
     );
   }
 
   Future<void> setPitchMode(bool v) async {
     await _p.setBool(ProfileKeys.pitchMode, v);
+    ref.invalidateSelf();
+    GuardService.settingsChanged();
+  }
+
+  Future<void> setLiveCheckAllCalls(bool v) async {
+    await _p.setBool(ProfileKeys.liveCheckAllCalls, v);
     ref.invalidateSelf();
     GuardService.settingsChanged();
   }

@@ -13,6 +13,7 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
+import '../calendar/calendar_flow.dart' show suggestTimeFor;
 import '../calls/calls_screen.dart';
 import '../promises/promise_tile.dart';
 import '../slack/slack_cards.dart';
@@ -92,6 +93,15 @@ class PersonScreen extends ConsumerWidget {
               // "Ask about +91 98111 22233" only repeats the title.
               label: Text(p.name == p.displayName ? 'Ask about ${p.name}' : 'Ask about this number'),
             ),
+            // Free times from the phone's calendar, ready to send. Not on
+            // the sample.
+            if (!p.isSample)
+              OutlinedButton.icon(
+                key: const Key('suggestTime'),
+                onPressed: () => suggestTimeFor(context, ref, e164: p.numbers.firstOrNull),
+                icon: const Icon(Icons.event_available_outlined, size: 18),
+                label: const Text('Suggest a time'),
+              ),
           ],
         ),
         // Only the lines the header and the call list do not already say.
@@ -209,9 +219,11 @@ class PersonScreen extends ConsumerWidget {
             // Unsaved person with no name.
             ListenableBuilder(
               listenable: Listenable.merge([name, role]),
-              builder: (_, _) => TextButton(
-                onPressed: canSavePersonEdit(p, name.text, role.text) ? () => Navigator.pop(ctx, true) : null,
-                child: const Text('Save'),
+              builder: (_, _) => CommitBurst(
+                child: TextButton(
+                  onPressed: canSavePersonEdit(p, name.text, role.text) ? () => Navigator.pop(ctx, true) : null,
+                  child: const Text('Save'),
+                ),
               ),
             ),
           ],

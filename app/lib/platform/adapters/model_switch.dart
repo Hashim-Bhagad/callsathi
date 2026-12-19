@@ -35,7 +35,7 @@ class PrefsSlowModelMemory implements SlowModelMemory {
   Future<int?> xlsrTooSlowMs() async {
     final raw = await _prefs.getString(key);
     if (raw == null) return null;
-    final file = await ModelFiles.findXlsr();
+    final file = await ModelFiles.findBig();
     if (file == null) return null;
     try {
       final j = (jsonDecode(raw) as Map).cast<String, Object?>();
@@ -50,7 +50,7 @@ class PrefsSlowModelMemory implements SlowModelMemory {
 
   @override
   Future<void> rememberXlsrTooSlow(int ms) async {
-    final file = await ModelFiles.findXlsr();
+    final file = await ModelFiles.findBig();
     if (file == null) return;
     await _prefs.setString(
       key,
@@ -82,6 +82,11 @@ class SlowModelSwitch implements VoiceGuardEngine {
 
   /// FINAL_PLAN 8: "if XLS-R exceeds 4 s a window".
   static const limitMs = 4000;
+
+  /// The pair runs two models, so a slower phone gets more time for it. The
+  /// window cadence already stretches to 1.25 x the measured time.
+  static const pairLimitMs = 15000;
+  static int limitFor(String modelId) => modelId == ModelFiles.pairId ? pairLimitMs : limitMs;
   static const _tag = 'VoiceGuard';
 
   final EngineFactory _create;
@@ -150,7 +155,7 @@ class SlowModelSwitch implements VoiceGuardEngine {
       _factsDue = false;
       await _saveFacts(ms);
     }
-    if (measured && !_inner.isWeakFallback && ms > limitMs) await _switch(ms);
+    if (measured && !_inner.isWeakFallback && ms > limitFor(modelId)) await _switch(ms);
     return logit;
   }
 
@@ -168,7 +173,7 @@ class SlowModelSwitch implements VoiceGuardEngine {
     _slowMs = ms;
     _warm = false;
     _factsDue = true;
-    log.log(_tag, LogLevel.warn, 'XLS-R took $ms ms a window (limit $limitMs); using AASIST-L');
+    log.log(_tag, LogLevel.warn, 'XLS-R took $ms ms a window (limit ${limitFor(old.modelId)}); using AASIST-L');
     try {
       await old.unload();
     } on Object catch (e) {

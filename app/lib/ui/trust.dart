@@ -29,6 +29,12 @@ IconData reasonIcon(String code) => switch (code) {
   'collect_request' || 'money_request' => Icons.currency_rupee,
   'urgency' => Icons.timer_outlined,
   'secrecy' => Icons.visibility_off_outlined,
+  'app_install' => Icons.install_mobile_outlined,
+  'job_fee' || 'job_offer' => Icons.work_outline,
+  'guaranteed_returns' || 'investment_tip' => Icons.trending_up,
+  'power_cut' || 'power_bill' => Icons.bolt_outlined,
+  'payment_change' || 'overpayment_refund' => Icons.account_balance_outlined,
+  'new_number' => Icons.contact_phone_outlined,
   'ai_voice' || 'voice_unsure' || 'saved_contact_voice' => Icons.record_voice_over_outlined,
   'liveness_failed' || 'liveness_passed' => Icons.pin_outlined,
   'speaker_off' => Icons.volume_off_outlined,
@@ -400,13 +406,40 @@ class TrustBannerView extends StatelessWidget {
         child: InfoBanner(icon: icon, text: banner.text, iconColor: Palette.grey500, busy: true),
       ),
       TrustBannerKind.offline => InfoBanner(icon: icon, text: banner.text, iconColor: Palette.grey500),
-      TrustBannerKind.callBack => InfoBanner(
-        icon: icon,
+      TrustBannerKind.callBack => CallBackStep(
         text: banner.text,
         color: isRisky(level) ? TrustColors.of(context).forLevel(level) : Palette.paper,
-        emphasis: true,
       ),
     };
+  }
+}
+
+/// The safe next step ("Hang up and call back on the official number"). It
+/// is advice, not something to tap, so it is drawn as words with a leading
+/// icon and no box: a boxed line read as a button that did nothing.
+class CallBackStep extends StatelessWidget {
+  const CallBackStep({super.key, required this.text, this.color = Palette.paper});
+  final String text;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Theme.of(context).textTheme.bodyMedium?.copyWith(color: color, fontWeight: FontWeight.w600);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: Space.xs),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            // Centres the icon on the first line of text.
+            padding: const EdgeInsets.only(top: 1),
+            child: ExcludeSemantics(child: Icon(bannerIcon(TrustBannerKind.callBack), size: 18, color: color)),
+          ),
+          const SizedBox(width: 10),
+          Expanded(child: Text(text, style: style)),
+        ],
+      ),
+    );
   }
 }
 

@@ -24,79 +24,6 @@ const Migration _v6 = [
   'CREATE UNIQUE INDEX call_recording_uri ON call(recording_uri_hmac) WHERE recording_uri_hmac IS NOT NULL',
 ];
 
-/// v7: chats (Slack now, exported WhatsApp chats later) beside the calls.
-/// Only adds tables: calls and Promises are untouched. Memory keeps the short
-/// quote a fact came from, never a whole channel. Slack tokens are not here;
-/// they live in the Android Keystore store.
-const Migration _v7 = [
-  '''
-CREATE TABLE chat_source(
-  id            INTEGER PRIMARY KEY,
-  kind          TEXT NOT NULL CHECK(kind IN ('slack','whatsapp')),
-  account_id    TEXT NOT NULL,          -- the Slack workspace
-  external_id   TEXT NOT NULL,          -- the channel
-  name          TEXT NOT NULL,
-  type          TEXT NOT NULL CHECK(type IN ('channel','private_channel','group','dm')),
-  other_user_id TEXT,                   -- the other side of a direct message
-  read_to       TEXT,                   -- the newest message time already read
-  checked_at    INTEGER,
-  created_at    INTEGER NOT NULL,
-  UNIQUE(kind, account_id, external_id)
-)''',
-  '''
-CREATE TABLE chat_person(
-  id           INTEGER PRIMARY KEY,
-  kind         TEXT NOT NULL CHECK(kind IN ('slack','whatsapp')),
-  account_id   TEXT NOT NULL,
-  external_id  TEXT NOT NULL,
-  display_name TEXT NOT NULL,
-  person_id    INTEGER REFERENCES person(id) ON DELETE CASCADE,
-  state        TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open','linked','no')), -- 'no': not anyone in Memory
-  matched_by   TEXT CHECK(matched_by IS NULL OR matched_by IN ('phone','user')),
-  updated_at   INTEGER NOT NULL,
-  UNIQUE(kind, account_id, external_id)
-)''',
-  'CREATE INDEX chat_person_person ON chat_person(person_id) WHERE person_id IS NOT NULL',
-  '''
-CREATE TABLE chat_fact(
-  id             INTEGER PRIMARY KEY,
-  source_id      INTEGER NOT NULL REFERENCES chat_source(id) ON DELETE CASCADE,
-  chat_person_id INTEGER NOT NULL REFERENCES chat_person(id) ON DELETE CASCADE,
-  message_id     TEXT NOT NULL,
-  thread_id      TEXT,
-  sent_at        INTEGER NOT NULL,
-  by_user        INTEGER NOT NULL DEFAULT 0, -- the User wrote the message
-  kind           TEXT NOT NULL CHECK(kind IN ('promise','change')),
-  owed_by        TEXT NOT NULL CHECK(owed_by IN ('user','other')),
-  what           TEXT NOT NULL,
-  amount_paise   INTEGER,
-  due_at         INTEGER,
-  due_phrase     TEXT,
-  quote          TEXT NOT NULL,
-  permalink      TEXT,
-  status         TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','done','cancelled')),
-  confidence     REAL NOT NULL,
-  linked_upto    INTEGER NOT NULL DEFAULT 0, -- the newest Promise id already compared with this fact
-  extraction_key TEXT NOT NULL UNIQUE
-)''',
-  'CREATE INDEX chat_fact_source ON chat_fact(source_id, message_id)',
-  'CREATE INDEX chat_fact_person ON chat_fact(chat_person_id, sent_at)',
-  '''
-CREATE TABLE fact_match(
-  id                INTEGER PRIMARY KEY,
-  fact_id           INTEGER NOT NULL UNIQUE REFERENCES chat_fact(id) ON DELETE CASCADE,
-  promise_id        INTEGER NOT NULL REFERENCES promise(id) ON DELETE CASCADE,
-  state             TEXT NOT NULL CHECK(state IN ('agrees','differs','use_call','use_chat','superseded')),
-  call_amount_paise INTEGER,            -- what the call said, kept for Undo
-  call_due_at       INTEGER,
-  call_due_phrase   TEXT,
-  call_what         TEXT,
-  call_confirmed    INTEGER NOT NULL DEFAULT 0,
-  decided_at        INTEGER
-)''',
-  'CREATE INDEX fact_match_promise ON fact_match(promise_id, state)',
-];
-
 const List<Migration> migrations = [
   _v1,
   _v2,
@@ -105,6 +32,8 @@ const List<Migration> migrations = [
   _v5,
   _v6,
   _v7,
+  _v8,
+  _v9,
 ];
 
 int get latestSchemaVersion => migrations.length;
@@ -442,4 +371,115 @@ CREATE TABLE ask_turn(
   'CREATE INDEX ask_turn_conversation ON ask_turn(conversation_id, created_at, id)',
   'CREATE INDEX ask_turn_created ON ask_turn(created_at DESC, id DESC)',
   'CREATE INDEX ask_turn_person ON ask_turn(person_id) WHERE person_id IS NOT NULL',
+];
+
+/// v7: inquiry briefs. One row per Call where an Unsaved person asked about
+/// the User's work: the card (each field with the turn idx it came from) and
+/// the state the User gave it. Keyed by Call, so a Person merge never moves
+/// it and erasing a Person (or marking them Private) removes it with their
+/// Calls.
+const Migration _v7 = [
+  '''
+CREATE TABLE inquiry(
+  call_id      INTEGER PRIMARY KEY REFERENCES call(id) ON DELETE CASCADE,
+  brief_json   TEXT NOT NULL CHECK(CASE WHEN json_valid(brief_json) THEN json_type(brief_json) = 'object' ELSE 0 END),
+  state        TEXT NOT NULL DEFAULT 'new' CHECK(state IN ('new','followed_up','not_lead')),
+  proc_version TEXT NOT NULL,
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL
+)''',
+  'CREATE INDEX inquiry_state ON inquiry(state)',
+];
+
+/// v8: English transcript lines. One row per transcript turn, made on demand
+/// the first time the User reads a Call's transcript in English, so it is
+/// never paid for twice. A line that failed the number check stores its
+/// original words. Keyed to the turn itself (call_id, idx): erasing a Call
+/// (or its Person, or marking them Private) removes it, and so does a fresh
+/// transcription that rewrites the turns.
+const Migration _v8 = [
+  '''
+CREATE TABLE turn_en(
+  call_id      INTEGER NOT NULL REFERENCES call(id) ON DELETE CASCADE,
+  idx          INTEGER NOT NULL,
+  text_en      TEXT NOT NULL,
+  proc_version TEXT NOT NULL,
+  created_at   INTEGER NOT NULL,
+  PRIMARY KEY(call_id, idx),
+  FOREIGN KEY(call_id, idx) REFERENCES turn(call_id, idx) ON DELETE CASCADE
+)''',
+];
+
+/// v9: chats (Slack now, exported WhatsApp chats later) beside the calls.
+/// Only adds tables: calls and Promises are untouched. Memory keeps the short
+/// quote a fact came from, never a whole channel. Slack tokens are not here;
+/// they live in the Android Keystore store. (Written as v7 on feat/slack and
+/// renumbered to follow main's v7 inquiry and v8 turn_en.)
+const Migration _v9 = [
+  '''
+CREATE TABLE chat_source(
+  id            INTEGER PRIMARY KEY,
+  kind          TEXT NOT NULL CHECK(kind IN ('slack','whatsapp')),
+  account_id    TEXT NOT NULL,          -- the Slack workspace
+  external_id   TEXT NOT NULL,          -- the channel
+  name          TEXT NOT NULL,
+  type          TEXT NOT NULL CHECK(type IN ('channel','private_channel','group','dm')),
+  other_user_id TEXT,                   -- the other side of a direct message
+  read_to       TEXT,                   -- the newest message time already read
+  checked_at    INTEGER,
+  created_at    INTEGER NOT NULL,
+  UNIQUE(kind, account_id, external_id)
+)''',
+  '''
+CREATE TABLE chat_person(
+  id           INTEGER PRIMARY KEY,
+  kind         TEXT NOT NULL CHECK(kind IN ('slack','whatsapp')),
+  account_id   TEXT NOT NULL,
+  external_id  TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  person_id    INTEGER REFERENCES person(id) ON DELETE CASCADE,
+  state        TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open','linked','no')), -- 'no': not anyone in Memory
+  matched_by   TEXT CHECK(matched_by IS NULL OR matched_by IN ('phone','user')),
+  updated_at   INTEGER NOT NULL,
+  UNIQUE(kind, account_id, external_id)
+)''',
+  'CREATE INDEX chat_person_person ON chat_person(person_id) WHERE person_id IS NOT NULL',
+  '''
+CREATE TABLE chat_fact(
+  id             INTEGER PRIMARY KEY,
+  source_id      INTEGER NOT NULL REFERENCES chat_source(id) ON DELETE CASCADE,
+  chat_person_id INTEGER NOT NULL REFERENCES chat_person(id) ON DELETE CASCADE,
+  message_id     TEXT NOT NULL,
+  thread_id      TEXT,
+  sent_at        INTEGER NOT NULL,
+  by_user        INTEGER NOT NULL DEFAULT 0, -- the User wrote the message
+  kind           TEXT NOT NULL CHECK(kind IN ('promise','change')),
+  owed_by        TEXT NOT NULL CHECK(owed_by IN ('user','other')),
+  what           TEXT NOT NULL,
+  amount_paise   INTEGER,
+  due_at         INTEGER,
+  due_phrase     TEXT,
+  quote          TEXT NOT NULL,
+  permalink      TEXT,
+  status         TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','done','cancelled')),
+  confidence     REAL NOT NULL,
+  linked_upto    INTEGER NOT NULL DEFAULT 0, -- the newest Promise id already compared with this fact
+  extraction_key TEXT NOT NULL UNIQUE
+)''',
+  'CREATE INDEX chat_fact_source ON chat_fact(source_id, message_id)',
+  'CREATE INDEX chat_fact_person ON chat_fact(chat_person_id, sent_at)',
+  '''
+CREATE TABLE fact_match(
+  id                INTEGER PRIMARY KEY,
+  fact_id           INTEGER NOT NULL UNIQUE REFERENCES chat_fact(id) ON DELETE CASCADE,
+  promise_id        INTEGER NOT NULL REFERENCES promise(id) ON DELETE CASCADE,
+  state             TEXT NOT NULL CHECK(state IN ('agrees','differs','use_call','use_chat','superseded')),
+  call_amount_paise INTEGER,            -- what the call said, kept for Undo
+  call_due_at       INTEGER,
+  call_due_phrase   TEXT,
+  call_what         TEXT,
+  call_confirmed    INTEGER NOT NULL DEFAULT 0,
+  decided_at        INTEGER
+)''',
+  'CREATE INDEX fact_match_promise ON fact_match(promise_id, state)',
 ];

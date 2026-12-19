@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:isolate';
 import 'dart:ui';
 
+import 'package:callsathi_core/brain.dart' show LiveAssist, LiveAssistKind, ResearchSuggestion;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show WidgetsBinding, WidgetsBindingObserver;
@@ -22,6 +23,10 @@ class OverlayFrame {
     this.pitchMode = false,
     this.quickAnswer,
     this.shieldId,
+    this.stampVerdict = false,
+    this.assist,
+    this.changedQuote,
+    this.assistSequence = 0,
   });
 
   final LiveCallView? view;
@@ -41,12 +46,49 @@ class OverlayFrame {
   /// Which OTP shield is up, as the Guard numbered it.
   final int? shieldId;
 
+  /// True only on the frame where this call first turned Likely scam: the
+  /// card stamps its verdict once. Any later frame drops it, so collapsing
+  /// and opening the card again does not replay it.
+  final bool stampVerdict;
+
+  /// The automatic item in the Quick answer slot (a local answer or "Look
+  /// this up?"), for this call. A tapped Quick answer wins over it.
+  final LiveAssist? assist;
+
+  /// The prior quote when the price just said is a verified change.
+  final LastQuote? changedQuote;
+
+  /// The newest assist sequence applied for this call; older ones are late.
+  final int assistSequence;
+
+  /// The same frame with the assist slot or the changed quote replaced.
+  OverlayFrame withAssist({
+    required int sequence,
+    LiveAssist? assist,
+    bool keepAssist = false,
+    LastQuote? changedQuote,
+    bool keepQuote = true,
+  }) => OverlayFrame(
+    view: view,
+    token: token,
+    challengeId: challengeId,
+    otpShield: otpShield,
+    expanded: expanded,
+    pitchMode: pitchMode,
+    quickAnswer: quickAnswer,
+    shieldId: shieldId,
+    assist: keepAssist ? this.assist : assist,
+    changedQuote: keepQuote ? this.changedQuote : changedQuote,
+    assistSequence: sequence,
+  );
+
   OverlayFrame copyWith({
     LiveCallView? view,
     bool? otpShield,
     bool? expanded,
     QuickAnswerView? quickAnswer,
     int? shieldId,
+    bool stampVerdict = false,
   }) => OverlayFrame(
     view: view ?? this.view,
     token: token,
@@ -56,6 +98,10 @@ class OverlayFrame {
     pitchMode: pitchMode,
     quickAnswer: quickAnswer ?? this.quickAnswer,
     shieldId: shieldId ?? this.shieldId,
+    stampVerdict: stampVerdict,
+    assist: assist,
+    changedQuote: changedQuote,
+    assistSequence: assistSequence,
   );
 }
 
@@ -151,6 +197,9 @@ class OverlayController {
               pitchMode: msg['pitchMode'] == true,
               quickAnswer: same ? frame.value.quickAnswer : null,
               shieldId: frame.value.shieldId,
+              assist: same ? frame.value.assist : null,
+              changedQuote: same ? frame.value.changedQuote : null,
+              assistSequence: same ? frame.value.assistSequence : 0,
             );
             _alertOnScam(token);
           } on Object {
@@ -176,21 +225,60 @@ class OverlayController {
         if (answer != null && msg['token'] == frame.value.token && frame.value.token != null) {
           frame.value = frame.value.copyWith(quickAnswer: answer);
         }
+      case OverlayMsg.assist:
+        _onAssist(msg);
     }
+  }
+
+  /// Only for the call on screen, and never an older one than shown.
+  void _onAssist(Map<String, Object?> msg) {
+    final f = frame.value;
+    final a = LiveAssist.fromJson(msg['assist']);
+    if (a == null || f.token == null || a.token != f.token || msg['token'] != f.token) return;
+    if (a.sequence <= f.assistSequence) return;
+    frame.value = switch (a.kind) {
+      LiveAssistKind.answer || LiveAssistKind.research => f.withAssist(sequence: a.sequence, assist: a),
+      LiveAssistKind.clear => f.withAssist(sequence: a.sequence),
+      LiveAssistKind.quote => f.withAssist(
+        sequence: a.sequence,
+        keepAssist: true,
+        keepQuote: false,
+        changedQuote: a.changedQuote,
+      ),
+    };
+  }
+
+  /// The User hides the automatic item; the Pitch highlight comes back.
+  void dismissAssist() {
+    final f = frame.value;
+    if (f.assist == null) return;
+    frame.value = f.withAssist(sequence: f.assistSequence);
+  }
+
+  /// "Look this up": the Guard hands the suggestion to the app's Research form.
+  void openResearch(ResearchSuggestion s) {
+    final f = frame.value;
+    if (f.token == null) return;
+    sendAction(OverlayActions.research, {'id': s.id}, f);
+    dismissAssist();
   }
 
   /// The call the Likely scam alert already went off for.
   String? _alerted;
 
   /// The first time a call turns Likely scam, the card opens by itself, so
-  /// the reasons and "Hang up and call back" are in view without a tap (the
-  /// Guard's sink buzzes the phone at the same moment). Once per call: a
-  /// User who closes the card again keeps it closed. Not over the OTP shield.
+  /// the reasons and "Hang up and call back" are in view without a tap, and
+  /// stamps its verdict once. The Guard's sink buzzes the phone at the same
+  /// moment; that is the one vibration (the widgets add none for it). Once
+  /// per call: a User who closes the card again keeps it closed. Not over
+  /// the OTP shield.
   void _alertOnScam(String? token) {
     final f = frame.value;
     if (token == null || _alerted == token || f.otpShield || f.view?.trust.level != TrustLevel.likelyScam) return;
     _alerted = token;
+    // setExpanded updates the frame before its first await.
     if (!f.expanded) unawaited(setExpanded(true));
+    frame.value = frame.value.copyWith(stampVerdict: true);
   }
 
   /// Pitch mode "Quick answer": shows "working" at once, then the Guard's answer.

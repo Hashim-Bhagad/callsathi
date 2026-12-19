@@ -1,13 +1,16 @@
 import 'dart:async';
 
+import 'package:callsathi_core/calendar.dart' show MeetingTime;
 import 'package:callsathi_core/callsathi_core.dart';
-import 'package:callsathi_core/memory.dart' show SkipPickResult, scamAfterCallWarning, speakerConfidenceThreshold;
-import 'package:callsathi_core/trust.dart' show ScamCategory;
+import 'package:callsathi_core/memory.dart'
+    show EnglishStatus, InquiryBrief, SkipPickResult, scamAfterCallWarning, speakerConfidenceThreshold;
+import 'package:callsathi_core/trust.dart' show ScamCategory, ScamTaxonomy;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/core_services.dart' show ensureEnglishProvider;
 import '../../data/memory_repo.dart' show MemoryRepo;
 import '../../data/models.dart';
 import '../../data/providers.dart';
@@ -19,17 +22,27 @@ import '../../theme/tokens.dart';
 import '../../ui/call_audio_player.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
+import '../../ui/pixel/verdict_stamp.dart';
 import '../../ui/trust.dart';
+import '../calendar/calendar_flow.dart' show suggestTimeFor;
+import '../calendar/meeting_times_card.dart';
+import '../inquiries/inquiries_screen.dart' show InquiryCard;
+import '../today/today_screen.dart' show CallBackTodayAction;
 import '../promises/promise_tile.dart';
+import '../settings/voice_models.dart' show voiceModelName;
 import 'calls_screen.dart' show IngestLabel;
 
 class CallDetailScreen extends ConsumerStatefulWidget {
-  const CallDetailScreen({super.key, required this.callId, this.seekToMs});
+  const CallDetailScreen({super.key, required this.callId, this.seekToMs, this.autoplay = true});
   final int callId;
 
   /// A citation's t_start_ms: the player starts 1 s before it and the
   /// transcript scrolls to the turn.
   final int? seekToMs;
+
+  /// False when opened during a call ("See that call"): the Other party would
+  /// hear it.
+  final bool autoplay;
 
   @override
   ConsumerState<CallDetailScreen> createState() => _CallDetailScreenState();
@@ -38,7 +51,10 @@ class CallDetailScreen extends ConsumerStatefulWidget {
 enum _TranscriptView { original, english }
 
 class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
-  _TranscriptView _view = _TranscriptView.original;
+  /// The English transcript run for this Call: null until it is asked for,
+  /// then how it ended. "Try again" sets it back to null.
+  EnglishStatus? _english;
+  bool _translating = false;
   final _player = CallAudioController();
   final _focusKey = GlobalKey();
   final _scroll = ScrollController();
@@ -141,6 +157,23 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
     _snack('Speakers swapped. Promises follow the new labels.', undo: () => actions.run((r) => r.swapSpeakers(c.id)));
   }
 
+  /// Makes the English lines once, the first time this Call is read in
+  /// English. The original lines show meanwhile.
+  Future<void> _translate(int callId) async {
+    EnglishStatus status;
+    try {
+      status = await ref.read(ensureEnglishProvider)(callId);
+    } on Object {
+      status = EnglishStatus.failed;
+    }
+    if (!mounted) return;
+    ref.invalidate(turnEnglishProvider(callId));
+    setState(() {
+      _translating = false;
+      _english = status;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final detail = ref.watch(callDetailProvider(widget.callId));
@@ -162,12 +195,34 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
     // Scam signs read in the transcript of a call nobody checked live (the
     // speaker was off): the page leads with them, as with a risky result.
     final risky = isRisky(c.trustLevel) || _scamAfter(c);
+    // The User has call audio off: only call details are kept, and nothing
+    // made from call audio is tried again.
+    final audioOff = !ref.watch(profileProvider).recordingOptIn && !c.isSample;
     // A missed call was never heard: there is no Trust check to show.
     final unheard = c.direction == CallDirection.missed && c.trustLevel == TrustLevel.notChecked;
     // Likely scam: no recap to send them and no one-tap call back to the same
     // number. The banner says to call the official number instead.
     final scam = (c.trustLevel == TrustLevel.likelyScam || _scamAfter(c)) && !c.trustMistake;
     final trust = _TrustSection(detail: detail);
+    // Never on a likely scam: a scammer asking for a quote is not a lead.
+    final inquiry = scam ? null : ref.watch(callInquiryProvider(c.id));
+    final inEnglish = ref.watch(transcriptEnglishProvider);
+    // A Sample Call shows its own English (the Passage rewrites) and is
+    // never sent; a real Call gets one English line per turn, made once.
+    final english = c.isSample ? const <int, String>{} : ref.watch(turnEnglishProvider(c.id));
+    // Meeting times said on a real call, read on the phone. Never on a
+    // sample or a likely scam.
+    final meetings = c.isSample || scam
+        ? const <MeetingTime>[]
+        : upcomingMeetingTimes(detail.turns.map((t) => t.text), callStartedAt: c.startedAt);
+    if (inEnglish &&
+        !c.isSample &&
+        !_translating &&
+        _english == null &&
+        detail.turns.any((turn) => !english.containsKey(turn.idx))) {
+      _translating = true;
+      Future.microtask(() => _translate(c.id));
+    }
     const gap = SizedBox(height: 12);
 
     return Scaffold(
@@ -194,11 +249,15 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
                   _swap(c);
                 case 'person':
                   context.push(Routes.person(c.person.id));
+                case 'compare':
+                  context.push(Routes.pickQuotes(withCall: c.id));
               }
             },
             itemBuilder: (_) => [
               if (detail.turns.isNotEmpty) const PopupMenuItem(value: 'swap', child: Text('Swap speakers')),
               const PopupMenuItem(value: 'person', child: Text('Open Person')),
+              if (c.direction != CallDirection.missed && !c.inProgress)
+                const PopupMenuItem(value: 'compare', child: Text('Compare quotes')),
             ],
           ),
         ],
@@ -207,8 +266,35 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
         controller: _scroll,
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
         children: [
-          _Header(call: c, showTrust: !risky && !unheard, callBack: !scam && !c.inProgress),
+          _Header(call: c, showTrust: !risky && !unheard, callBack: !scam && !c.inProgress, saveContact: !scam),
           const SizedBox(height: 16),
+          // Puts this Person on Today with this Call as the reason. Never on
+          // a Likely scam: no call back to the number that called.
+          if (!scam && !c.inProgress) ...[CallBackTodayAction(callId: c.id), gap],
+          // Next to "Save contact": what this Unsaved caller asked for.
+          if (inquiry != null) ...[
+            InquiryCard(
+              row: inquiry,
+              onEvidence: c.hasAudio
+                  ? (idx) {
+                      final turn = detail.turns.where((t) => t.idx == idx).firstOrNull;
+                      if (turn != null) _player.seekTo(turn.tStartMs);
+                    }
+                  : null,
+            ),
+            // A new lead usually wants a visit or a call back: offer free times.
+            if (!c.isSample)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  key: const Key('inquirySuggestTime'),
+                  onPressed: () => suggestTimeFor(context, ref, e164: c.e164),
+                  icon: const Icon(Icons.event_available_outlined, size: 18),
+                  label: const Text('Suggest a time'),
+                ),
+              ),
+            gap,
+          ],
           // A risky call leads with why; every other call leads with what was said.
           if (risky) ...[trust, gap],
           // A missed call never has audio, so "No recording" would say nothing.
@@ -217,14 +303,19 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
             _StatusCard(
               state: c.ingestState,
               inProgress: c.inProgress,
-              audioOff: !ref.watch(profileProvider).recordingOptIn && !c.isSample,
+              audioOff: audioOff,
               noCloudKeys: !ref.watch(cloudKeysProvider) && !c.isSample,
               busy: _busy,
               onPick: c.ingestState == IngestState.needsRecordingPick ? () => _pickRecording(c) : null,
               onSkip: c.ingestState == IngestState.needsRecordingPick && ref.watch(recordingPickHooksProvider).onSkip != null
                   ? () => _skipPick(c)
                   : null,
-              onTryAgain: c.ingestState == IngestState.failed && (c.hasAudio || detail.turns.isNotEmpty)
+              // With call audio off nothing made from it runs again.
+              onTryAgain: !audioOff && c.ingestState == IngestState.failed && (c.hasAudio || detail.turns.isNotEmpty)
+                  ? () => _tryAgain(c)
+                  : null,
+              retry: c.ingestState == IngestState.failed ? null : detail.retry,
+              onTryNow: !audioOff && c.ingestState != IngestState.failed && detail.retry != null && !detail.retry!.parked
                   ? () => _tryAgain(c)
                   : null,
             ),
@@ -268,7 +359,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
                         tilePadding: EdgeInsets.zero,
                         childrenPadding: EdgeInsets.zero,
                         title: Text('Possible Promises (${possible.length})', style: t.titleSmall),
-                        subtitle: Text('Not sure these were agreed. Confirm only if they were.', style: t.bodySmall),
+                        subtitle: Text('Not sure these were agreed. Keep only the ones that were.', style: t.bodySmall),
                         children: [
                           for (final p in possible) PromiseTile(promise: p, showCitation: false, markPossible: false),
                         ],
@@ -279,7 +370,8 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
             ),
             gap,
           ],
-          if (c.recapDraft != null && !scam) ...[_Recap(call: c), gap],
+          if (meetings.isNotEmpty) ...[MeetingTimesCard(callId: c.id, times: meetings), gap],
+          if (c.recapDraft != null && c.recapDraft!.trim().isNotEmpty && !scam) ...[_Recap(call: c), gap],
           if (!risky && !unheard) ...[trust, gap],
           // With no audio, the status card above already says why; the Audio
           // card stays for done calls, where it says the audio is gone.
@@ -302,6 +394,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
                       key: ValueKey(c.audioPath),
                       source: c.audioPath!,
                       seekToMs: widget.seekToMs,
+                      autoplay: widget.autoplay,
                       controller: _player,
                     )
                   else
@@ -314,11 +407,28 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
             ),
             gap,
           ],
+          if (detail.turns.isEmpty && detail.liveLines.isNotEmpty) ...[
+            _LiveText(
+              lines: detail.liveLines,
+              cleanerComing: const {
+                IngestState.awaitingRecording,
+                IngestState.needsRecordingPick,
+                IngestState.queuedOffline,
+                IngestState.transcribing,
+                IngestState.digesting,
+              }.contains(c.ingestState),
+            ),
+            gap,
+          ],
           if (detail.turns.isNotEmpty) ...[
             _Transcript(
               detail: detail,
-              view: _view,
-              onView: (v) => setState(() => _view = v),
+              view: inEnglish ? _TranscriptView.english : _TranscriptView.original,
+              onView: (v) => ref.read(transcriptEnglishProvider.notifier).set(v == _TranscriptView.english),
+              english: english,
+              translating: _translating,
+              englishFailed: _english == EnglishStatus.failed || _english == EnglishStatus.offline,
+              onRetryEnglish: () => setState(() => _english = null),
               focusMs: widget.seekToMs,
               focusKey: _focusKey,
               onTapTurn: c.hasAudio ? (turn) => _player.seekTo(turn.tStartMs + 1000) : null,
@@ -625,8 +735,12 @@ String speakerLabel(TurnRow turn, PersonRow person, List<TurnRow> turns) {
 }
 
 class _Header extends ConsumerWidget {
-  const _Header({required this.call, required this.showTrust, required this.callBack});
+  const _Header({required this.call, required this.showTrust, required this.callBack, required this.saveContact});
   final CallRow call;
+
+  /// Not on a Likely scam: a saved number would make its next call look
+  /// like a Saved contact. The Trust card's call-back step leads instead.
+  final bool saveContact;
 
   /// The Trust level at a glance when the Trust card sits further down.
   final bool showTrust;
@@ -686,9 +800,9 @@ class _Header extends ConsumerWidget {
                 icon: const Icon(Icons.call_outlined, size: 18),
                 label: const Text('Call back'),
               ),
-            if (!p.isSaved)
+            if (!p.isSaved && saveContact)
               OutlinedButton.icon(
-                onPressed: () => _saveContact(context, ref, p, call.e164),
+                onPressed: () => _saveContact(context, ref, p, call.e164, ref.read(callInquiryProvider(call.id))?.brief),
                 icon: const Icon(Icons.person_add_alt, size: 18),
                 label: const Text('Save contact'),
               ),
@@ -698,15 +812,17 @@ class _Header extends ConsumerWidget {
     );
   }
 
-  Future<void> _saveContact(BuildContext context, WidgetRef ref, PersonRow p, String e164) async {
+  Future<void> _saveContact(BuildContext context, WidgetRef ref, PersonRow p, String e164, InquiryBrief? inquiry) async {
     // Only a name that may be shown is offered: an unproven guess is not
-    // put into Contacts for the User.
+    // put into Contacts for the User. An inquiry's name was said by the
+    // caller in a turn it points to, so it may stand in.
     final shown = p.displayName != null && p.name == p.displayName ? p.displayName! : null;
-    final suggested = shown == null
+    final said = inquiry?.callerName?.text;
+    final suggested = shown != null
+        ? (p.role == null ? shown : '$shown - ${p.role!.split(' (').first}')
+        : said == null
         ? ''
-        : p.role == null
-        ? shown
-        : '$shown - ${p.role!.split(' (').first}';
+        : (inquiry?.company == null ? said : '$said - ${inquiry!.company!.text}');
     final ctrl = TextEditingController(text: suggested);
     final name = await showDialog<String>(
       context: context,
@@ -796,8 +912,16 @@ class _StatusCard extends StatelessWidget {
     this.audioOff = false,
     this.noCloudKeys = false,
     this.busy = false,
+    this.retry,
+    this.onTryNow,
   });
   final IngestState state;
+
+  /// A step failed and waits to run again: the card says so.
+  final RetryInfo? retry;
+
+  /// "Try again now" while [retry] waits for its time.
+  final VoidCallback? onTryNow;
 
   /// The pick or the retry is running: its button waits, with a spinner.
   final bool busy;
@@ -824,9 +948,17 @@ class _StatusCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     // The title is the state's name, the same words as on the Calls list.
-    final title = inProgress ? 'On a call now' : state.label;
+    final waiting = retry;
+    final retrying = !inProgress && waiting != null && !waiting.parked && state != IngestState.queuedOffline;
+    final title = inProgress
+        ? 'On a call now'
+        : retrying
+        ? 'Trying again'
+        : IngestLabel.textFor(state);
     final body = inProgress
         ? 'This page fills in after the call.'
+        : retrying
+        ? 'It is taking longer than usual. CallSathi tries again on its own at ${formatClock(waiting.nextRunAt)}.'
         : switch (state) {
             IngestState.awaitingRecording => 'Your dialer saves it after the call. It is picked up on its own.',
             IngestState.needsRecordingPick =>
@@ -844,9 +976,11 @@ class _StatusCard extends StatelessWidget {
             IngestState.needsReprocessing =>
               'The words are saved and searchable. The summary is made again when CallSathi gets a newer model.',
             IngestState.failed =>
-              onTryAgain == null
-                  ? "Processing didn't finish, and there is no audio left to try again."
-                  : "Processing didn't finish. Tap Try again to start it over.",
+              onTryAgain != null
+                  ? "Processing didn't finish. Tap Try again to start it over."
+                  : audioOff
+                  ? "Processing didn't finish. Call audio is off in Settings, so it is not tried again."
+                  : "Processing didn't finish, and there is no audio left to try again.",
             IngestState.indexed => '',
           };
     final color = onPick == null ? Palette.grey500 : Palette.amber500;
@@ -859,11 +993,7 @@ class _StatusCard extends StatelessWidget {
             children: [
               Padding(
                 padding: const EdgeInsets.only(top: 2),
-                child: Icon(
-                  inProgress ? Icons.phone_in_talk_outlined : IngestLabel.iconFor(state),
-                  size: 18,
-                  color: color,
-                ),
+                child: IngestLabel.mark(state, inProgress: inProgress, color: color),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -913,6 +1043,65 @@ class _StatusCard extends StatelessWidget {
               ),
             ),
           ],
+          if (retrying && onTryNow != null) ...[
+            const SizedBox(height: 12),
+            Padding(
+              padding: const EdgeInsets.only(left: 30),
+              child: OutlinedButton.icon(
+                key: const Key('tryNow'),
+                onPressed: busy ? null : onTryNow,
+                icon: busy ? const _ButtonSpinner() : const Icon(Icons.refresh, size: 18),
+                label: const Text('Try again now'),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// The live text heard during a streamed call, until the batch transcript
+/// (with who said what) replaces it. Labelled as live text: it has no
+/// speakers and may mishear.
+class _LiveText extends StatelessWidget {
+  const _LiveText({required this.lines, required this.cleanerComing});
+  final List<LiveTextLine> lines;
+
+  /// The batch transcript is still on its way.
+  final bool cleanerComing;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return SectionCard(
+      key: const Key('liveText'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Eyebrow('Transcript', trailing: Tag('Live text')),
+          const SizedBox(height: 6),
+          Text(
+            cleanerComing
+                ? 'Live text. A cleaner version is on its way.'
+                : 'Live text, heard during the call. It may have mistakes.',
+            style: t.bodySmall,
+          ),
+          const SizedBox(height: 10),
+          for (final l in lines)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: 44,
+                    child: Text(formatOffset(l.startMs), style: CsType.of(context).label),
+                  ),
+                  Expanded(child: Text(l.text, style: t.bodyMedium)),
+                ],
+              ),
+            ),
         ],
       ),
     );
@@ -963,6 +1152,17 @@ class _TrustSection extends ConsumerWidget {
         children: [
           const Eyebrow('Trust check'),
           const SizedBox(height: 10),
+          // Only where the voice check ran: the stamp is the heard audio.
+          if (maxVoice != null && VerdictStamp.stamps(c.trustState.level)) ...[
+            VerdictStamp(
+              level: c.trustState.level,
+              seed: c.id,
+              callId: c.id,
+              levels: c.trustState.meter,
+              rigid: maxVoice >= 0.5,
+            ),
+            const SizedBox(height: 12),
+          ],
           // After the call there is nothing to hang up: the call-back step
           // says so, and goes once the User marked the result a mistake.
           TrustPanel(c.trustState, afterCall: !c.inProgress, hideCallBack: c.trustMistake),
@@ -983,11 +1183,11 @@ class _TrustSection extends ConsumerWidget {
           if (voice.isNotEmpty) ...[
             const SizedBox(height: 10),
             Text(
-              'Voice checked in ${voice.length} ${voice.length == 1 ? 'part' : 'parts'} of the call'
-              '${c.modelId == null ? '' : ' by ${c.modelId}'}. '
+              'Voice checked in ${voice.length} ${voice.length == 1 ? 'part' : 'parts'} of the call. '
               'Highest AI-voice reading ${maxVoice!.toStringAsFixed(2)} out of 1.',
               style: t.bodySmall,
             ),
+            if (c.modelId case final id?) _CheckedBy(id),
           ],
           if (timeline.isNotEmpty) ...[
             const SizedBox(height: 14),
@@ -1012,6 +1212,48 @@ class _TrustSection extends ConsumerWidget {
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+/// "Checked by VoiceGuard Lite": the model that scored this call's voice,
+/// by its readable name (the raw id when the app does not know it). Opens
+/// the Voice models screen on that model.
+class _CheckedBy extends StatelessWidget {
+  const _CheckedBy(this.modelId);
+  final String modelId;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return InkWell(
+      key: const Key('checkedBy'),
+      onTap: () => context.push(Routes.voiceModel(modelId)),
+      borderRadius: BorderRadius.circular(Shape.radiusSmall),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: Shape.minTouch),
+        child: Row(
+          children: [
+            const Icon(Icons.graphic_eq, size: 16, color: Palette.grey500),
+            const SizedBox(width: Space.sm),
+            Expanded(
+              child: Text.rich(
+                TextSpan(
+                  children: [
+                    const TextSpan(text: 'Checked by '),
+                    TextSpan(
+                      text: voiceModelName(modelId),
+                      style: const TextStyle(color: Palette.paper, fontWeight: FontWeight.w500),
+                    ),
+                  ],
+                ),
+                style: t.bodySmall,
+              ),
+            ),
+            const Icon(Icons.chevron_right, size: 18, color: Palette.grey500),
+          ],
+        ),
       ),
     );
   }
@@ -1042,7 +1284,7 @@ class _ScamSignRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(ScamCategory.fromCode(category)?.reasonText ?? 'Scam sign', style: t.bodyMedium),
+                Text(ScamTaxonomy.signText(category) ?? 'Scam sign', style: t.bodyMedium),
                 if (turn != null) Text('"${turn.text}"', style: t.bodySmall),
               ],
             ),
@@ -1179,6 +1421,10 @@ class _Transcript extends StatelessWidget {
     required this.detail,
     required this.view,
     required this.onView,
+    required this.english,
+    required this.translating,
+    required this.englishFailed,
+    required this.onRetryEnglish,
     required this.focusMs,
     required this.focusKey,
     required this.onTapTurn,
@@ -1188,6 +1434,16 @@ class _Transcript extends StatelessWidget {
   final CallDetail detail;
   final _TranscriptView view;
   final ValueChanged<_TranscriptView> onView;
+
+  /// The English line of each turn, by idx (empty for a Sample Call).
+  final Map<int, String> english;
+
+  /// The English lines are being made: the original shows meanwhile.
+  final bool translating;
+
+  /// They could not be made (offline, or the AI failed).
+  final bool englishFailed;
+  final VoidCallback onRetryEnglish;
   final int? focusMs;
   final GlobalKey focusKey;
   final ValueChanged<TurnRow>? onTapTurn;
@@ -1201,7 +1457,10 @@ class _Transcript extends StatelessWidget {
     // Below 0.7 the speakers are stored as unknown (SPEC, FINAL_PLAN 4.1).
     final lowConfidence = (detail.call.speakerConfidence ?? 1) < speakerConfidenceThreshold;
     final focus = focusTurn(detail.turns, focusMs);
-    final hasEnglish = detail.passages.any((p) => p.rewriteEn != null);
+    final inEnglish = view == _TranscriptView.english;
+    // A Sample Call's own English: its Passage rewrites. It is never sent.
+    final sampleEnglish = inEnglish && detail.call.isSample && detail.passages.any((p) => p.rewriteEn != null);
+    bool holdsFocus(PassageRow p) => focus != null && focus.idx >= p.turnFrom && focus.idx <= p.turnTo;
 
     return SectionCard(
       child: Column(
@@ -1219,9 +1478,9 @@ class _Transcript extends StatelessWidget {
                 const Eyebrow('Transcript'),
                 SegmentedButton<_TranscriptView>(
                   showSelectedIcon: false,
-                  segments: [
-                    const ButtonSegment(value: _TranscriptView.original, label: Text('Original')),
-                    ButtonSegment(value: _TranscriptView.english, label: const Text('English'), enabled: hasEnglish),
+                  segments: const [
+                    ButtonSegment(value: _TranscriptView.english, label: Text('English')),
+                    ButtonSegment(value: _TranscriptView.original, label: Text('Original')),
                   ],
                   selected: {view},
                   onSelectionChanged: (s) => onView(s.first),
@@ -1238,7 +1497,11 @@ class _Transcript extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 12),
-          if (view == _TranscriptView.original) ...[
+          if (!sampleEnglish) ...[
+            if (inEnglish) ...[
+              Text('English, for reading. Quotes always come from the original.', style: t.bodySmall),
+              const SizedBox(height: 6),
+            ],
             Row(
               children: [
                 const Icon(Icons.touch_app_outlined, size: 14, color: Palette.grey500),
@@ -1254,24 +1517,49 @@ class _Transcript extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 8),
+            if (inEnglish && translating) ...[
+              Row(
+                children: [
+                  const Icon(Icons.translate, size: 14, color: Palette.grey500),
+                  const SizedBox(width: 6),
+                  Expanded(child: Text('Translating. The original shows until then.', style: t.bodySmall)),
+                ],
+              ),
+              const SizedBox(height: 8),
+            ] else if (inEnglish && englishFailed) ...[
+              InfoBanner(
+                icon: Icons.cloud_off_outlined,
+                text: 'English not available right now.',
+                action: TextButton(onPressed: onRetryEnglish, child: const Text('Try again')),
+              ),
+              const SizedBox(height: 8),
+            ],
             for (final turn in detail.turns)
               _TurnLine(
                 key: identical(turn, focus) ? focusKey : null,
                 speaker: speakerLabel(turn, detail.call.person, detail.turns),
                 isUser: turn.speaker == 'user',
                 time: formatOffset(turn.tStartMs),
-                text: turn.text,
+                text: inEnglish ? english[turn.idx] ?? turn.text : turn.text,
                 focused: identical(turn, focus),
                 onTap: onTapTurn == null ? null : () => onTapTurn!(turn),
                 onLongPress: () => onLongPressTurn(turn),
               ),
           ] else ...[
-            Text('English rewrite, for reading. Quotes always come from the original.', style: t.bodySmall),
+            Text('English rewrite of this sample, for reading. Quotes always come from the original.', style: t.bodySmall),
             const SizedBox(height: 10),
             for (final p in detail.passages)
               if (p.rewriteEn != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
+                // The Passage holding a cited turn is the one scrolled to and marked.
+                Container(
+                  key: holdsFocus(p) ? focusKey : null,
+                  margin: const EdgeInsets.only(bottom: 10),
+                  decoration: holdsFocus(p)
+                      ? const BoxDecoration(
+                          border: Border(left: BorderSide(color: Palette.amber500, width: 2)),
+                        )
+                      : null,
+                  padding: const EdgeInsets.only(left: 6),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -1462,7 +1750,7 @@ class _ProofClips extends ConsumerWidget {
                         IconButton(
                           key: ValueKey('clipShare-${clip.id}'),
                           tooltip: 'Share',
-                          icon: const Icon(Icons.ios_share),
+                          icon: const Icon(Icons.share_outlined),
                           onPressed: clip.filePath == null
                               ? null
                               : () async {
@@ -1523,31 +1811,40 @@ class _Recap extends ConsumerWidget {
   const _Recap({required this.call});
   final CallRow call;
 
+  static String _normaliseLines(String s) => s.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+
   Future<void> _edit(BuildContext context, WidgetRef ref) async {
     // Read before the dialog: this widget may be gone when it closes.
     final actions = ref.read(memoryActionsProvider);
-    final ctrl = TextEditingController(text: call.recapDraft);
+    final ctrl = TextEditingController(text: _normaliseLines(call.recapDraft!));
     final text = await showDialog<String>(
       context: context,
       builder: (ctx) => DisposeWith(
         controllers: [ctrl],
         child: AlertDialog(
+          scrollable: true,
           title: const Text('Edit recap'),
           content: TextField(
             controller: ctrl,
             autofocus: true,
-            maxLines: 4,
+            maxLines: 8,
             minLines: 2,
+            keyboardType: TextInputType.multiline,
             textCapitalization: TextCapitalization.sentences,
-            decoration: const InputDecoration(helperText: 'Sent as you write it. Nothing is sent until you tap Send.'),
+            decoration: const InputDecoration(
+              helperText: 'Sent as you write it. Nothing is sent until you tap Send.',
+              helperMaxLines: 3,
+            ),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
             ListenableBuilder(
               listenable: ctrl,
-              builder: (_, _) => TextButton(
-                onPressed: ctrl.text.trim().isEmpty ? null : () => Navigator.pop(ctx, ctrl.text.trim()),
-                child: const Text('Save'),
+              builder: (_, _) => CommitBurst(
+                child: TextButton(
+                  onPressed: ctrl.text.trim().isEmpty ? null : () => Navigator.pop(ctx, _normaliseLines(ctrl.text).trim()),
+                  child: const Text('Save'),
+                ),
               ),
             ),
           ],
@@ -1560,6 +1857,8 @@ class _Recap extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = Theme.of(context).textTheme;
+    final recap = _normaliseLines(call.recapDraft!);
+    final lines = [for (final line in recap.split('\n')) if (line.trim().isNotEmpty) line];
     return SectionCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1573,7 +1872,7 @@ class _Recap extends ConsumerWidget {
                   tooltip: 'Copy recap',
                   icon: const Icon(Icons.copy_outlined, size: 18),
                   onPressed: () async {
-                    await Clipboard.setData(ClipboardData(text: call.recapDraft!));
+                    await Clipboard.setData(ClipboardData(text: recap));
                     if (context.mounted) {
                       ScaffoldMessenger.of(context)
                         ..hideCurrentSnackBar()
@@ -1589,7 +1888,14 @@ class _Recap extends ConsumerWidget {
               ],
             ),
           ),
-          Text(call.recapDraft!, style: t.bodyLarge),
+          if (lines.length <= 1)
+            Text(recap, style: t.bodyLarge)
+          else
+            for (final (i, line) in lines.indexed)
+              Padding(
+                padding: EdgeInsets.only(bottom: i == lines.length - 1 ? 0 : 4),
+                child: Text(line, style: t.bodyLarge),
+              ),
           const SizedBox(height: 4),
           Text('Both sides then have it in writing.', style: t.bodySmall),
           const SizedBox(height: 14),
@@ -1597,7 +1903,7 @@ class _Recap extends ConsumerWidget {
             label: 'Send on WhatsApp',
             icon: Icons.send,
             onPressed: () async {
-              final ok = await ref.read(platformApiProvider).openWhatsApp(e164: call.e164, text: call.recapDraft!);
+              final ok = await ref.read(platformApiProvider).openWhatsApp(e164: call.e164, text: recap);
               if (!ok && context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(content: Text("Couldn't open WhatsApp. Copy the recap and send it yourself.")),

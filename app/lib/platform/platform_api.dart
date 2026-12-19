@@ -9,6 +9,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:callsathi_core/calendar.dart' show CalendarAccess, DeviceCalendar, InMemoryCalendar;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart' show SkipPickResult;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -88,6 +89,19 @@ class ModelDownloadProgress {
   /// 0 to 1, or null when the server did not send a size.
   double? get fraction =>
       totalBytes == null || totalBytes == 0 ? null : (receivedBytes / totalBytes!).clamp(0.0, 1.0).toDouble();
+}
+
+/// What [PlatformApi.downloadVoiceModel] did: nothing was needed, it
+/// downloaded, it waits for Wi-Fi, or it failed ([error], the download's own
+/// message, shown through `modelDownloadProblem`).
+class ModelFetchResult {
+  const ModelFetchResult({required this.megabytes, this.needsWifi = false, this.error});
+
+  /// Size of the model this phone downloads: 645 for the NPU model, 356 for XLS-R int8.
+  final int megabytes;
+  final bool needsWifi;
+  final String? error;
+  bool get ok => !needsWifi && error == null;
 }
 
 class OnPhoneAiFacts {
@@ -199,6 +213,11 @@ abstract interface class PlatformApi {
   /// by itself once the User turned it off.
   Future<bool?> protectionWanted();
 
+  // --- Device ---
+  /// Battery saver is on (PowerManager.isPowerSaveMode). False when it
+  /// cannot be read. The pixel effects hold still while it is on.
+  Future<bool> isPowerSaveMode();
+
   // --- Contacts (Private people picker) ---
   Future<List<SavedContactInfo>> savedContacts();
 
@@ -227,6 +246,25 @@ abstract interface class PlatformApi {
     bool allowMobileData = false,
   });
   Future<OnPhoneAiFacts> onPhoneAiFacts();
+
+  /// Times one window on the model already on the phone, without any
+  /// download: VoiceGuard Lite on a new phone, about a second (onboarding).
+  Future<ModelCheckResult> runQuickModelCheck();
+
+  /// Downloads the bigger voice model this phone uses (the NPU model or
+  /// XLS-R int8) without running a check, so it can run in the background.
+  /// Waits for Wi-Fi unless [allowMobileData]. Nothing to do when it is on
+  /// the phone already or the build has no download configured.
+  Future<ModelFetchResult> downloadVoiceModel({
+    void Function(ModelDownloadProgress progress)? onProgress,
+    bool allowMobileData = false,
+  });
+
+  // --- The phone's calendar ---
+  /// The calendar provider on the phone (CalendarContract): "Add to Google
+  /// Calendar" writes here and Google Calendar syncs it. Without the
+  /// permission, [openCalendarDraft] is the fallback.
+  DeviceCalendar get calendar;
 
   // --- Actions the User confirms (draft cards) ---
   Future<bool> openCalendarDraft({required String title, required DateTime start, DateTime? end, String? description});
@@ -277,6 +315,10 @@ abstract interface class PlatformApi {
   /// One event each time the Guard wrote to Memory (`memoryChanged`). The
   /// app re-reads its providers on each event.
   Stream<void> get memoryChanged;
+
+  /// Every message the Guard sent to the app engine (`{type: ...}`), e.g.
+  /// the in-call research suggestions (`researchSuggestion`, `researchOpen`).
+  Stream<Map<String, Object?>> get guardMessages;
 }
 
 /// Container extension a Proof clip keeps, so it is cut without re-encoding:
@@ -308,8 +350,9 @@ class RecordingPickHooks {
   /// Returns what the core did, once it is saved.
   final Future<SkipPickResult> Function(int callId)? onSkip;
 
-  /// "Try again" on a failed Call. False when there is nothing to try again
-  /// from (no transcript and no audio).
+  /// "Try again" on a failed Call, or "Try again now" on one waiting to try
+  /// a step again. False when there is nothing to try again from (no
+  /// transcript and no audio).
   final Future<bool> Function(int callId)? tryAgain;
 }
 
@@ -416,6 +459,12 @@ class FakePlatformApi implements PlatformApi {
   @override
   Future<bool?> protectionWanted() async => wanted;
 
+  /// Battery saver, for tests of the motion gate.
+  bool powerSave = false;
+
+  @override
+  Future<bool> isPowerSaveMode() async => powerSave;
+
   @override
   Stream<bool> get protectionRunning => Stream.value(running);
 
@@ -456,6 +505,36 @@ class FakePlatformApi implements PlatformApi {
 
   @override
   Future<OnPhoneAiFacts> onPhoneAiFacts() async => aiFacts;
+
+  /// Times [runQuickModelCheck] was called.
+  int quickChecks = 0;
+
+  /// The same result as [runModelCheck], so a test that overrides it sees it here too.
+  @override
+  Future<ModelCheckResult> runQuickModelCheck() {
+    quickChecks++;
+    return runModelCheck();
+  }
+
+  /// What [downloadVoiceModel] returns; each call is counted in [downloads]
+  /// with the mobile-data choice it was given.
+  ModelFetchResult fetchResult = const ModelFetchResult(megabytes: 356);
+  final List<bool> downloads = [];
+
+  @override
+  Future<ModelFetchResult> downloadVoiceModel({
+    void Function(ModelDownloadProgress progress)? onProgress,
+    bool allowMobileData = false,
+  }) async {
+    downloads.add(allowMobileData);
+    return fetchResult;
+  }
+
+  /// The phone's calendar, held in memory. Unavailable by default, as on a
+  /// phone with no calendar provider: "Add to calendar" opens the draft.
+  /// Tests set [InMemoryCalendar.state] to granted or denied.
+  @override
+  final InMemoryCalendar calendar = InMemoryCalendar(state: CalendarAccess.unavailable, grantOnRequest: false);
 
   /// Calendar composers opened, oldest first.
   final List<({String title, DateTime start, DateTime? end})> calendarDrafts = [];
@@ -574,4 +653,10 @@ class FakePlatformApi implements PlatformApi {
 
   @override
   Stream<void> get memoryChanged => memoryChangedController.stream;
+
+  final StreamController<Map<String, Object?>> guardMessagesController =
+      StreamController<Map<String, Object?>>.broadcast();
+
+  @override
+  Stream<Map<String, Object?>> get guardMessages => guardMessagesController.stream;
 }

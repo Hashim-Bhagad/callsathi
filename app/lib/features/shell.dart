@@ -13,8 +13,9 @@ import '../router/router.dart';
 import '../slack/slack_service.dart' show slackProvider;
 import '../theme/tokens.dart';
 import 'settings/permissions_list.dart';
+import 'settings/settings_screen.dart' show protectionRunningProvider;
 
-/// Bottom navigation Calls · Memory · Promises on real glass (the only
+/// Bottom navigation Calls · Memory · Notes · Promises on real glass (the only
 /// in-app blur). Refreshes Memory on resume and restarts call protection
 /// while the app is visible (user story 9), unless the User turned it off.
 class AppShell extends ConsumerStatefulWidget {
@@ -147,7 +148,10 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
       final api = ref.read(platformApiProvider);
       final wanted = await api.protectionWanted();
       if (wanted == false) return;
-      if (await api.startProtection()) {
+      final started = await api.startProtection();
+      // The status strip on Calls reads the Guard's state again.
+      if (mounted) ref.invalidate(protectionRunningProvider);
+      if (started) {
         _micNoticeShown = false;
         return;
       }
@@ -225,6 +229,12 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
                   icon: Icon(Icons.manage_search_outlined),
                   selectedIcon: Icon(Icons.manage_search),
                   label: 'Memory',
+                ),
+                // Its own tab: Pitch Notes are written here and shown during calls.
+                const NavigationDestination(
+                  icon: Icon(Icons.sticky_note_2_outlined),
+                  selectedIcon: Icon(Icons.sticky_note_2),
+                  label: 'Notes',
                 ),
                 NavigationDestination(
                   icon: Badge(

@@ -194,6 +194,19 @@ void main() {
     expect(await read(path), data);
   });
 
+  test('the backup reads a decrypted copy that is then deleted', () async {
+    final data = bytes(AudioVault.chunkSize + 93);
+    final path = await save(data);
+    final backup = fx.FakeSttBackup(turns: const [SttTurn(speakerId: '0', startMs: 0, endMs: 1, text: 'Haan')]);
+    final stt = VaultSttBackup(backup, vault);
+    expect(await stt.transcribe(path, keyterms: []), hasLength(1));
+    expect(backup.paths.single, startsWith(cache.path));
+    expect(cache.listSync(), isEmpty);
+    backup.error = ApiError(503, 'down');
+    await expectLater(stt.transcribe(path, keyterms: []), throwsA(isA<ApiError>()));
+    expect(cache.listSync(), isEmpty);
+  });
+
   test('only picker cache inputs are removed on import and a failed write leaves no output', () async {
     final picker = await Directory('${cache.path}/file_picker/session').create(recursive: true);
     final copy = await File('${picker.path}/pick.wav').writeAsBytes(bytes(23));

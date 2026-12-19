@@ -10,6 +10,7 @@ import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/trust.dart';
+import '../calendar/calendar_import_screen.dart' show CalendarPromisesStrip;
 import '../shell.dart';
 import '../slack/slack_cards.dart';
 import 'promise_tile.dart';
@@ -40,14 +41,48 @@ Map<int, List<String>> findClashes(List<PromiseRow> promises, {DateTime? now}) {
 }
 
 class PromisesScreen extends ConsumerStatefulWidget {
-  const PromisesScreen({super.key});
+  const PromisesScreen({super.key, this.showOwedToYou = false, this.focusPromiseId});
+
+  /// Opens on "Owed to you" instead of "You owe".
+  final bool showOwedToYou;
+
+  /// A row to point out and scroll to (a tap on it in the home-screen widget).
+  final int? focusPromiseId;
 
   @override
   ConsumerState<PromisesScreen> createState() => _PromisesScreenState();
 }
 
 class _PromisesScreenState extends ConsumerState<PromisesScreen> {
-  _Side _side = _Side.youOwe;
+  late _Side _side = widget.showOwedToYou ? _Side.owedToYou : _Side.youOwe;
+  final _focusKey = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.focusPromiseId == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final row = _focusKey.currentContext;
+      if (row != null && row.mounted) {
+        Scrollable.ensureVisible(row, alignment: 0.3, duration: const Duration(milliseconds: 250));
+      }
+    });
+  }
+
+  /// The row for [p], pointed out with an amber tint when it is the one the
+  /// link asked for.
+  Widget _tile(PromiseRow p) {
+    final tile = PromiseTile(key: ValueKey('promise-${p.id}'), promise: p, showPerson: true);
+    if (p.id != widget.focusPromiseId) return tile;
+    return DecoratedBox(
+      key: _focusKey,
+      decoration: BoxDecoration(
+        color: Palette.amber500.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: tile,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -85,6 +120,9 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
             selected: {_side},
             onSelectionChanged: (s) => setState(() => _side = s.first),
           ),
+          // "Add upcoming to Google Calendar" and closed Promises' events;
+          // nothing at all when there is nothing to do.
+          const CalendarPromisesStrip(),
           if (_side == _Side.youOwe)
             for (final e in clashes.entries) ...[
               const SizedBox(height: 12),
@@ -117,6 +155,7 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
           const SizedBox(height: 8),
           if (list.isEmpty && check.isEmpty)
             EmptyState(
+              sonar: true,
               icon: Icons.handshake_outlined,
               title: _side == _Side.youOwe ? 'You owe nothing right now' : 'Nobody owes you anything right now',
               body: 'Promises from your calls show up here, next due first.',
@@ -136,7 +175,7 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
                 child: Column(children: [
                   for (final (i, p) in list.indexed) ...[
                     if (i > 0) const Divider(),
-                    PromiseTile(key: ValueKey('promise-${p.id}'), promise: p, showPerson: true),
+                    _tile(p),
                   ],
                 ]),
               ),
@@ -148,7 +187,7 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
             Semantics(header: true, child: Text('Check who owes (${check.length})', style: t.titleSmall)),
             const SizedBox(height: 2),
             Text(
-              'The speakers were unclear on these calls. Confirm the ones that are right, or swap speakers on the call.',
+              'The speakers were unclear on these calls. Keep the ones that are right, or swap speakers on the call.',
               style: t.bodySmall,
             ),
             const SizedBox(height: 8),
@@ -159,7 +198,7 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
                 child: Column(children: [
                   for (final (i, p) in check.indexed) ...[
                     if (i > 0) const Divider(),
-                    PromiseTile(key: ValueKey('promise-${p.id}'), promise: p, showPerson: true),
+                    _tile(p),
                   ],
                 ]),
               ),

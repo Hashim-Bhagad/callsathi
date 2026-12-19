@@ -1,21 +1,34 @@
 import 'package:flutter/services.dart';
 
-/// A real vibration for the two moments the User must not miss: the OTP
-/// shield and the first Likely scam of a call.
+/// A real vibration for the moments the User must not miss, even with the
+/// phone at their ear: the OTP shield, and a call that rises to Be careful or
+/// Likely scam. Each has its own pattern, so the User can tell them apart
+/// without looking.
 abstract interface class Buzzer {
-  Future<void> buzz();
+  /// [pattern]: off/on durations in ms, as Android's waveform reads them.
+  Future<void> buzz({List<int> pattern = BuzzPatterns.otpShield});
+}
+
+/// The patterns (off, on, off, on... in ms).
+abstract final class BuzzPatterns {
+  /// The OTP shield's, from FINAL_PLAN.
+  static const otpShield = [0, 400, 200, 400];
+
+  /// Be careful: two short taps.
+  static const beCareful = [0, 120, 120, 120];
+
+  /// Likely scam: three long pulses, clearly stronger than Be careful.
+  static const likelyScam = [0, 700, 250, 700, 250, 700];
 }
 
 /// [Buzzer] over the app's native `Buzzer.kt`, attached to the Guard engine.
-/// The pattern is the OTP shield's from FINAL_PLAN.
 class ChannelBuzzer implements Buzzer {
   const ChannelBuzzer();
 
   static const _channel = MethodChannel('com.callsathi.app/buzz');
-  static const pattern = [0, 400, 200, 400];
 
   @override
-  Future<void> buzz() async {
+  Future<void> buzz({List<int> pattern = BuzzPatterns.otpShield}) async {
     try {
       await _channel.invokeMethod<bool>('buzz', {'pattern': pattern});
     } on Exception {
