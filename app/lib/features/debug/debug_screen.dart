@@ -23,6 +23,7 @@ import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/trust.dart';
 import '../settings/on_phone_ai_screen.dart';
+import 'demo_tools.dart';
 
 final _activeMicProvider = StreamProvider.autoDispose<String?>((ref) => GuardService.watchMic());
 
@@ -420,6 +421,8 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
               ],
             ),
           ),
+          const SizedBox(height: 12),
+          const DemoToolsCard(),
           const SizedBox(height: 12),
           SectionCard(
             child: Column(
