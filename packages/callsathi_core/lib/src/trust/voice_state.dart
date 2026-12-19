@@ -59,12 +59,14 @@ class VoiceWindow {
 /// |---|---|
 /// | unknown | fewer than 3 valid windows, or the speaker is off |
 /// | ai | 2 of the last 3 valid windows at or above T_hi (strong warning) |
-/// | unsure | 2 of the last 3 valid windows at or above T_lo (soft level) |
+/// | unsure | the median of the last 5 valid windows at or above T_lo (soft level) |
 /// | human | anything else |
 ///
-/// Both warnings use the same 2-of-3 rule, at the two bars: `unsure` is
-/// the soft level ("Voice sounds unusual. Check who this is."), `ai` the
-/// strong one. One window never decides either.
+/// `unsure` is the soft level ("Voice sounds unusual. Check who this is."),
+/// `ai` the strong one. One window never decides either. The v0.4
+/// thresholds were fitted for exactly this pairing (median of 5 at T_lo,
+/// 2 of 3 at T_hi); 2 of 3 at T_lo would flag about twice as many real
+/// people on the loudspeaker.
 ///
 /// Thresholds are applied per window with that window's model, so a call
 /// that switches from AASIST-L to XLS-R stays consistent. The [meter] (EMA,
@@ -124,7 +126,8 @@ class VoiceStateTracker {
     if (!speakerOn || ws.length < minWindows) return VoiceState.unknown;
     final last3 = ws.sublist(ws.length - 3);
     if (last3.where((w) => w.atOrAboveHi).length >= 2) return VoiceState.ai;
-    if (last3.where((w) => w.atOrAboveLo).length >= 2) return VoiceState.unsure;
+    final last5 = ws.sublist(math.max(0, ws.length - 5));
+    if (_median([for (final w in last5) w.p - w.tLo]) >= 0) return VoiceState.unsure;
     return VoiceState.human;
   }
 
@@ -132,5 +135,11 @@ class VoiceStateTracker {
     if (ws.length < minWindows) return false;
     final last3 = ws.sublist(ws.length - 3);
     return last3.where((w) => w.atOrAboveHi && !w.score.weakFallback).length >= 2;
+  }
+
+  static double _median(List<double> xs) {
+    final s = [...xs]..sort();
+    final m = s.length ~/ 2;
+    return s.length.isOdd ? s[m] : (s[m - 1] + s[m]) / 2;
   }
 }

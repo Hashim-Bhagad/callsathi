@@ -261,8 +261,8 @@ abstract final class TrustFusion {
       final reasons = [if (i.party == PartyKind.savedContact) TrustReasons.savedContact(i.savedName), ...careful];
       return FusionResult(TrustLevel.beCareful, _merge(reasons));
     }
-    // The soft level: the voice alone reached the low bar (2 of 3 windows at
-    // or above T_lo) and nothing else is wrong. Stored as Be careful with
+    // The soft level: the voice alone reached the low bar (the median of the
+    // last 5 windows at or above T_lo) and nothing else is wrong. Stored as Be careful with
     // only this reason, so [WarningStrength.of] can tell it from the strong
     // warning. No saved-contact line: the soft level never accuses.
     if (i.unsureSeen) return const FusionResult(TrustLevel.beCareful, [TrustReasons.voiceUnsure]);

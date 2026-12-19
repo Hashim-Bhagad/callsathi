@@ -60,23 +60,30 @@ const voicePairModelId = 'voiceguard-pair-v0.2-int8';
 /// phone recordings.
 const pairSeed = ModelThresholds(tLo: 0.5, tHi: 0.92, offset: 2.5);
 
-/// The v0.4 retrain of the pair (loudspeaker calls). A slot only: the app
-/// keeps running v0.2 ([voicePairModelId]) until the v0.4 file is pinned
-/// (app `ModelFiles.pairV04Id`).
+/// The v0.4 retrain of the pair (loudspeaker calls), the app's default
+/// model (app `ModelFiles.pairV04Id`). It reads the pair logit
+/// (`spoof_logit`, the 0.5/0.5 average of the two halves).
 const voicePairV04ModelId = 'voiceguard-pair-v0.4-int8';
 
-/// The v0.4 pair's NPU build, if the export ships one (same pattern as
-/// [npuXlsrModelId]: its own thresholds, never fitted with int8).
-// TODO(v0.4): drop this id if the export has no NPU build.
+/// The v0.4 pair's NPU build (Hexagon, FP16, QAIRT 2.53). Its own id like
+/// [npuXlsrModelId], though on the export's tests it has no score offset
+/// against int8, so it starts on the same levels.
 const voicePairV04NpuModelId = 'voiceguard-pair-v0.4-fp16-npu';
 
-/// v0.4 levels. T_lo is the soft level ("Voice sounds unusual"), T_hi the
-/// strong warning.
-// TODO(v0.4): fill from export report. PLACEHOLDERS: copied from [pairSeed].
-const pairV04Seed = ModelThresholds(tLo: 0.5, tHi: 0.92, offset: 2.5);
+/// v0.4 levels, with p = sigmoid(logit - 2.0):
+/// - T_hi 0.92, the strong warning, is the +0.5 shift (raw logit 4.442).
+/// - T_lo 0.72, the soft level ("Voice sounds unusual"), is the +2.0 shift
+///   (raw logit 2.942).
+///
+/// Fitted for exactly this pairing: soft on the median of the last 5
+/// windows at or above T_lo, strong on 2 of the last 3 at or above T_hi.
+/// On RealComm speakerphone the soft level flags 5.0% of real people this
+/// way (10.5% under 2 of 3). Picked on the dev split only; to be checked on
+/// phone recordings.
+const pairV04Seed = ModelThresholds(tLo: 0.72, tHi: 0.92, offset: 2.0);
 
-// TODO(v0.4): fill from export report. PLACEHOLDERS: copied from [pairSeed].
-const pairV04NpuSeed = ModelThresholds(tLo: 0.5, tHi: 0.92, offset: 2.5);
+/// Same as [pairV04Seed]: the NPU build has no offset against int8.
+const pairV04NpuSeed = ModelThresholds(tLo: 0.72, tHi: 0.92, offset: 2.0);
 
 @immutable
 class TrustPolicy {

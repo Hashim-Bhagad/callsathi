@@ -4,11 +4,12 @@ import 'package:test/test.dart';
 
 import 'helpers.dart';
 
-/// The two voice warning levels: below T_lo no warning, 2 of 3 windows at
-/// or above T_lo the soft level ("Voice sounds unusual. Check who this
-/// is."), 2 of 3 at or above T_hi the strong warning.
+/// The two voice warning levels: below T_lo no warning, the median of the
+/// last 5 windows at or above T_lo the soft level ("Voice sounds unusual.
+/// Check who this is."), 2 of the last 3 at or above T_hi the strong
+/// warning. The v0.4 thresholds were fitted for exactly this pairing.
 void main() {
-  group('level mapping, 2 of the last 3 windows', () {
+  group('level mapping: soft on the median of 5, strong on 2 of 3', () {
     test('below the low bar: no warning (Looks real)', () {
       final h = Harness();
       h.windows(humanLogit, 3);
@@ -47,12 +48,23 @@ void main() {
       expect(WarningStrength.of(h.state), WarningStrength.none);
     });
 
-    test('2 of 3 between the bars, not in a row, is the soft level', () {
+    test('2 of the last 3 between the bars is not enough: the median of 5 is still below', () {
       final h = Harness();
       h.windows(humanLogit, 3);
       h.windows(unsureLogit, 1);
       h.windows(humanLogit, 1);
       h.windows(unsureLogit, 1);
+      expect(h.session.voiceState, VoiceState.human);
+      expect(WarningStrength.of(h.state), WarningStrength.none);
+    });
+
+    test('3 of the last 5 between the bars, not in a row, is the soft level', () {
+      final h = Harness();
+      h.windows(humanLogit, 3);
+      h.windows(unsureLogit, 1);
+      h.windows(humanLogit, 1);
+      h.windows(unsureLogit, 2);
+      expect(h.session.voiceState, VoiceState.unsure);
       expect(WarningStrength.of(h.state), WarningStrength.soft);
     });
 
