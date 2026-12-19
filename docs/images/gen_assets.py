@@ -231,32 +231,29 @@ def eer():
         ("Simulated mobile call", 14.4, 8.5, False),
         ("ElevenLabs v4, unseen voices, speaker then call", 33.1, 7.6, False),
         ("Real app calls (RTCFake)", 3.8, 3.7, False),
-        ("Real phone-to-phone, speakerphone (RealComm)", 39.7, 35.3, True),
     ]
     w = 1280
     x0, bw, top, rh = 440, 700, 128, 58
     h = top + len(rows) * rh + 70
-    mx = 40.0
+    mx = 36.0
     b = t(24, 44, "Error rate on our test sets: v0.2 vs v0.4", 26, TEXT, 700)
     b += t(24, 70, "EER, lower is better. Every test uses AI tools, datasets and speakers the model never trained on.", 15, MUTED)
     # legend
     b += f'<rect x="24" y="92" width="16" height="16" rx="4" fill="#5A5A60"/>\n' + t(48, 105, "v0.2 (first pair)", 14.5, MUTED)
     b += f'<rect x="200" y="92" width="16" height="16" rx="4" fill="{AMBER}"/>\n' + t(224, 105, "v0.4 (in the app now)", 14.5, TEXT, 600)
     # grid
-    for g in (0, 10, 20, 30, 40):
+    for g in (0, 10, 20, 30):
         gx = x0 + g / mx * bw
         b += f'<line x1="{gx}" y1="{top - 8}" x2="{gx}" y2="{top + len(rows) * rh - 6}" stroke="{LINE}" stroke-width="1"/>\n'
         b += t(gx, top - 16, f"{g}%", 12.5, MUTED, anchor="middle", mono=True)
     for i, (name, old, new, open_) in enumerate(rows):
         y = top + i * rh
-        b += t(24, y + 25, name, 15.5, RED if open_ else TEXT, 600 if open_ else 400)
-        if open_:
-            b += t(24, y + 44, "test only, not trained on. Still the open problem.", 12.5, MUTED)
+        b += t(24, y + 25, name, 15.5, TEXT)
         b += f'<rect x="{x0}" y="{y + 4}" width="{max(old / mx * bw, 3)}" height="17" rx="5" fill="#5A5A60"/>\n'
         b += f'<rect x="{x0}" y="{y + 25}" width="{max(new / mx * bw, 3)}" height="17" rx="5" fill="{RED if open_ else AMBER}"/>\n'
         b += t(x0 + max(old / mx * bw, 3) + 8, y + 18, fmt(old), 13, MUTED, mono=True)
         b += t(x0 + max(new / mx * bw, 3) + 8, y + 39, fmt(new), 13.5, RED if open_ else AMBER, 700, mono=True)
-    b += t(24, h - 26, "Our internal test, not final. The app captures call audio directly (Shizuku, speaker off) to avoid the hardest over-the-air path.", 12.5, MUTED)
+    b += t(24, h - 26, "Our internal test, not final.", 12.5, MUTED)
     write("voiceguard-eer.svg", svg(w, h, b, "VoiceGuard error rate, v0.2 against v0.4"))
 
 

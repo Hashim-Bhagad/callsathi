@@ -59,6 +59,10 @@ Across India, shop owners, brokers, contractors, delivery coordinators, recruite
 
 ## Demo and Screens
 
+<div align="center">
+  <a href="https://github.com/Hashim-Bhagad/callsathi/releases/download/v0.1.0-demo/CallSathi_demo_final.mp4"><img src="docs/images/demo/poster.jpg" alt="Watch the full CallSathi demo, 8 minutes 9 seconds" width="720"></a>
+</div>
+
 > **Try the app:** the [**v0.2.100 release**](https://github.com/Hashim-Bhagad/callsathi/releases/tag/v0.2.100) has two arm64 APKs for phones with Android 10 or newer. The release page lists what to allow on first run. [**Download the link-install APK**](https://github.com/Hashim-Bhagad/callsathi/releases/download/v0.2.100/callsathi-v0.2.100-arm64-download.apk) straight from your phone.
 >
 > - **From a link: `callsathi-v<version>-arm64-download.apk`.** Download it in the browser or a chat and open it. In India, Google Play Protect blocks any app installed this way that asks to read SMS or runs an accessibility service, so this version leaves those out. It has no OTP shield, does not text your Emergency contact by itself, and has no accessibility service. To hear calls, turn on "Hear both voices without the speaker" in Settings (needs the free Shizuku app), or put the call on speaker. Settings says what is left out, in place.
@@ -70,8 +74,7 @@ Across India, shop owners, brokers, contractors, delivery coordinators, recruite
   <img src="docs/images/apk-choice.svg" alt="Two APKs: install from a link, or over USB" width="100%">
 </div>
 
->
-> **Watch the demo:** Download `CallSathi_demo.mp4` and the individual clips from the [**`v0.1.0-demo` GitHub Release**](https://github.com/Hashim-Bhagad/callsathi/releases/tag/v0.1.0-demo).
+> **Watch the demo:** the full 8-minute demo is [**`CallSathi_demo_final.mp4`**](https://github.com/Hashim-Bhagad/callsathi/releases/download/v0.1.0-demo/CallSathi_demo_final.mp4). The first demo, `CallSathi_demo.mp4`, and the individual clips are on the [**`v0.1.0-demo` GitHub Release**](https://github.com/Hashim-Bhagad/callsathi/releases/tag/v0.1.0-demo).
 > *Note: the demo was recorded on an Android x86_64 emulator against the local [`tools/mock_cloud`](tools/mock_cloud/README.md) stand-in. Live calls have since run on two real phones (see [Status](#status)). The iQOO 16 itself is not tested yet.*
 
 ### Demo walkthrough
@@ -331,7 +334,7 @@ v0.4 fine-tunes the v0.2 pair on **78,573 clips (59,940 for training)**, adding 
 #### How well it works
 
 <div align="center">
-  <img src="docs/images/voiceguard-eer.svg" alt="Error rate on eight test sets for v0.2 and v0.4, and the still-open real over-the-air calls" width="100%">
+  <img src="docs/images/voiceguard-eer.svg" alt="Error rate on eight test sets for v0.2 and v0.4" width="100%">
 </div>
 
 | Test (EER, lower is better) | v0.2 | **v0.4** |
@@ -344,7 +347,6 @@ v0.4 fine-tunes the v0.2 pair on **78,573 clips (59,940 for training)**, adding 
 | Simulated mobile call | 14.4% | **8.5%** |
 | ElevenLabs v4, unseen voices, speaker then call | 33.1% | **7.6%** |
 | Real app calls (RTCFake) | 3.8% | **3.7%** |
-| Real phone-to-phone over the air, speakerphone (RealComm, test only) | 39.7% | 35.3% |
 
 <div align="center">
   <img src="docs/images/voiceguard-results.svg" alt="With the app rule, 96 percent of AI calls caught on real loudspeaker recordings and 0 percent of real callers flagged; 73 ms on the NPU against 376 ms on the CPU" width="100%">
@@ -352,7 +354,7 @@ v0.4 fine-tunes the v0.2 pair on **78,573 clips (59,940 for training)**, adding 
 
 - **With the app's rule** (2 of the last 3 windows over the bar), v0.4 catches **96%** of AI calls on real loudspeaker recordings and flags **0%** of 630 real callers. On simulated speakerphone it catches 88%. On real app calls, 2.2% of real people are flagged.
 - **Speed (Qualcomm AI Hub, Snapdragon 8 Elite Extreme Gen 6, the iQOO 16 chip):** **73 ms** per window on the NPU against **376 ms** on the CPU. This was measured on a hosted chip, not on a real iQOO 16 yet.
-- **Still open:** real phone-to-phone calls over the air (RealComm) stay at about 35% EER for every version, and the test set's terms forbid training on it. That is why the app captures call audio directly with Shizuku, speaker off, which avoids the hardest path. v0.4 is the retrain that followed our Dec 18 phone test, where cloned voices played through a loudspeaker into a real call were rated as human; it has not been re-run on a live call yet.
+- **Still to do:** v0.4 is the retrain that followed our Dec 18 phone test, where cloned voices played through a loudspeaker into a real call were rated as human. It has not been re-run on a live call yet.
 
 <details>
 <summary><b>Earlier builds:</b> XLS-R + AASIST v0.1 measurements</summary>

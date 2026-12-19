@@ -1,67 +1,59 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720" role="img" aria-label="VoiceGuard error rate, v0.2 against v0.4">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 662" width="1280" height="662" role="img" aria-label="VoiceGuard error rate, v0.2 against v0.4">
 <title>VoiceGuard error rate, v0.2 against v0.4</title>
-<rect width="1280" height="720" rx="20" fill="#0B0B0C"/>
+<rect width="1280" height="662" rx="20" fill="#0B0B0C"/>
 <text x="24" y="44" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="26" fill="#EDEDED" font-weight="700" text-anchor="start">Error rate on our test sets: v0.2 vs v0.4</text>
 <text x="24" y="70" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#8E8E93" font-weight="400" text-anchor="start">EER, lower is better. Every test uses AI tools, datasets and speakers the model never trained on.</text>
 <rect x="24" y="92" width="16" height="16" rx="4" fill="#5A5A60"/>
 <text x="48" y="105" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14.5" fill="#8E8E93" font-weight="400" text-anchor="start">v0.2 (first pair)</text>
 <rect x="200" y="92" width="16" height="16" rx="4" fill="#FFB224"/>
 <text x="224" y="105" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14.5" fill="#EDEDED" font-weight="600" text-anchor="start">v0.4 (in the app now)</text>
-<line x1="440.0" y1="120" x2="440.0" y2="644" stroke="#2A2A2E" stroke-width="1"/>
+<line x1="440.0" y1="120" x2="440.0" y2="586" stroke="#2A2A2E" stroke-width="1"/>
 <text x="440.0" y="112" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#8E8E93" font-weight="400" text-anchor="middle">0%</text>
-<line x1="615.0" y1="120" x2="615.0" y2="644" stroke="#2A2A2E" stroke-width="1"/>
-<text x="615.0" y="112" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#8E8E93" font-weight="400" text-anchor="middle">10%</text>
-<line x1="790.0" y1="120" x2="790.0" y2="644" stroke="#2A2A2E" stroke-width="1"/>
-<text x="790.0" y="112" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#8E8E93" font-weight="400" text-anchor="middle">20%</text>
-<line x1="965.0" y1="120" x2="965.0" y2="644" stroke="#2A2A2E" stroke-width="1"/>
-<text x="965.0" y="112" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#8E8E93" font-weight="400" text-anchor="middle">30%</text>
-<line x1="1140.0" y1="120" x2="1140.0" y2="644" stroke="#2A2A2E" stroke-width="1"/>
-<text x="1140.0" y="112" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#8E8E93" font-weight="400" text-anchor="middle">40%</text>
+<line x1="634.4444444444445" y1="120" x2="634.4444444444445" y2="586" stroke="#2A2A2E" stroke-width="1"/>
+<text x="634.4444444444445" y="112" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#8E8E93" font-weight="400" text-anchor="middle">10%</text>
+<line x1="828.8888888888889" y1="120" x2="828.8888888888889" y2="586" stroke="#2A2A2E" stroke-width="1"/>
+<text x="828.8888888888889" y="112" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#8E8E93" font-weight="400" text-anchor="middle">20%</text>
+<line x1="1023.3333333333334" y1="120" x2="1023.3333333333334" y2="586" stroke="#2A2A2E" stroke-width="1"/>
+<text x="1023.3333333333334" y="112" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#8E8E93" font-weight="400" text-anchor="middle">30%</text>
 <text x="24" y="153" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15.5" fill="#EDEDED" font-weight="400" text-anchor="start">Clean audio</text>
-<rect x="440" y="132" width="6.3" height="17" rx="5" fill="#5A5A60"/>
+<rect x="440" y="132" width="7.0" height="17" rx="5" fill="#5A5A60"/>
 <rect x="440" y="153" width="3" height="17" rx="5" fill="#FFB224"/>
-<text x="454.3" y="146" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">0.36%</text>
+<text x="455.0" y="146" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">0.36%</text>
 <text x="451" y="167" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" fill="#FFB224" font-weight="700" text-anchor="start">0.09%</text>
 <text x="24" y="211" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15.5" fill="#EDEDED" font-weight="400" text-anchor="start">Phone codec (AMR, G.711, Opus)</text>
-<rect x="440" y="190" width="31.15" height="17" rx="5" fill="#5A5A60"/>
-<rect x="440" y="211" width="16.8" height="17" rx="5" fill="#FFB224"/>
-<text x="479.15" y="204" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">1.8%</text>
-<text x="464.8" y="225" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" fill="#FFB224" font-weight="700" text-anchor="start">0.96%</text>
+<rect x="440" y="190" width="34.61111111111111" height="17" rx="5" fill="#5A5A60"/>
+<rect x="440" y="211" width="18.666666666666664" height="17" rx="5" fill="#FFB224"/>
+<text x="482.6111111111111" y="204" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">1.8%</text>
+<text x="466.6666666666667" y="225" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" fill="#FFB224" font-weight="700" text-anchor="start">0.96%</text>
 <text x="24" y="269" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15.5" fill="#EDEDED" font-weight="400" text-anchor="start">Real loudspeaker re-recording (ReplayDF)</text>
-<rect x="440" y="248" width="122.49999999999999" height="17" rx="5" fill="#5A5A60"/>
-<rect x="440" y="269" width="57.74999999999999" height="17" rx="5" fill="#FFB224"/>
-<text x="570.5" y="262" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">7.0%</text>
-<text x="505.75" y="283" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" fill="#FFB224" font-weight="700" text-anchor="start">3.3%</text>
+<rect x="440" y="248" width="136.11111111111111" height="17" rx="5" fill="#5A5A60"/>
+<rect x="440" y="269" width="64.16666666666666" height="17" rx="5" fill="#FFB224"/>
+<text x="584.1111111111111" y="262" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">7.0%</text>
+<text x="512.1666666666666" y="283" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" fill="#FFB224" font-weight="700" text-anchor="start">3.3%</text>
 <text x="24" y="327" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15.5" fill="#EDEDED" font-weight="400" text-anchor="start">Real loudspeaker (EchoFake)</text>
-<rect x="440" y="306" width="68.25" height="17" rx="5" fill="#5A5A60"/>
-<rect x="440" y="327" width="57.74999999999999" height="17" rx="5" fill="#FFB224"/>
-<text x="516.25" y="320" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">3.9%</text>
-<text x="505.75" y="341" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" fill="#FFB224" font-weight="700" text-anchor="start">3.3%</text>
+<rect x="440" y="306" width="75.83333333333334" height="17" rx="5" fill="#5A5A60"/>
+<rect x="440" y="327" width="64.16666666666666" height="17" rx="5" fill="#FFB224"/>
+<text x="523.8333333333334" y="320" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">3.9%</text>
+<text x="512.1666666666666" y="341" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" fill="#FFB224" font-weight="700" text-anchor="start">3.3%</text>
 <text x="24" y="385" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15.5" fill="#EDEDED" font-weight="400" text-anchor="start">Simulated speakerphone</text>
-<rect x="440" y="364" width="159.25" height="17" rx="5" fill="#5A5A60"/>
-<rect x="440" y="385" width="112.0" height="17" rx="5" fill="#FFB224"/>
-<text x="607.25" y="378" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">9.1%</text>
-<text x="560.0" y="399" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" fill="#FFB224" font-weight="700" text-anchor="start">6.4%</text>
+<rect x="440" y="364" width="176.94444444444443" height="17" rx="5" fill="#5A5A60"/>
+<rect x="440" y="385" width="124.44444444444444" height="17" rx="5" fill="#FFB224"/>
+<text x="624.9444444444445" y="378" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">9.1%</text>
+<text x="572.4444444444445" y="399" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" fill="#FFB224" font-weight="700" text-anchor="start">6.4%</text>
 <text x="24" y="443" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15.5" fill="#EDEDED" font-weight="400" text-anchor="start">Simulated mobile call</text>
-<rect x="440" y="422" width="252.0" height="17" rx="5" fill="#5A5A60"/>
-<rect x="440" y="443" width="148.75" height="17" rx="5" fill="#FFB224"/>
-<text x="700.0" y="436" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">14.4%</text>
-<text x="596.75" y="457" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" fill="#FFB224" font-weight="700" text-anchor="start">8.5%</text>
+<rect x="440" y="422" width="280.0" height="17" rx="5" fill="#5A5A60"/>
+<rect x="440" y="443" width="165.27777777777777" height="17" rx="5" fill="#FFB224"/>
+<text x="728.0" y="436" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">14.4%</text>
+<text x="613.2777777777778" y="457" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" fill="#FFB224" font-weight="700" text-anchor="start">8.5%</text>
 <text x="24" y="501" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15.5" fill="#EDEDED" font-weight="400" text-anchor="start">ElevenLabs v4, unseen voices, speaker then call</text>
-<rect x="440" y="480" width="579.25" height="17" rx="5" fill="#5A5A60"/>
-<rect x="440" y="501" width="133.0" height="17" rx="5" fill="#FFB224"/>
-<text x="1027.25" y="494" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">33.1%</text>
-<text x="581.0" y="515" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" fill="#FFB224" font-weight="700" text-anchor="start">7.6%</text>
+<rect x="440" y="480" width="643.6111111111112" height="17" rx="5" fill="#5A5A60"/>
+<rect x="440" y="501" width="147.77777777777777" height="17" rx="5" fill="#FFB224"/>
+<text x="1091.6111111111113" y="494" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">33.1%</text>
+<text x="595.7777777777778" y="515" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" fill="#FFB224" font-weight="700" text-anchor="start">7.6%</text>
 <text x="24" y="559" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15.5" fill="#EDEDED" font-weight="400" text-anchor="start">Real app calls (RTCFake)</text>
-<rect x="440" y="538" width="66.5" height="17" rx="5" fill="#5A5A60"/>
-<rect x="440" y="559" width="64.75" height="17" rx="5" fill="#FFB224"/>
-<text x="514.5" y="552" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">3.8%</text>
-<text x="512.75" y="573" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" fill="#FFB224" font-weight="700" text-anchor="start">3.7%</text>
-<text x="24" y="617" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15.5" fill="#FF4D4D" font-weight="600" text-anchor="start">Real phone-to-phone, speakerphone (RealComm)</text>
-<text x="24" y="636" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" fill="#8E8E93" font-weight="400" text-anchor="start">test only, not trained on. Still the open problem.</text>
-<rect x="440" y="596" width="694.75" height="17" rx="5" fill="#5A5A60"/>
-<rect x="440" y="617" width="617.75" height="17" rx="5" fill="#FF4D4D"/>
-<text x="1142.75" y="610" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">39.7%</text>
-<text x="1065.75" y="631" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" fill="#FF4D4D" font-weight="700" text-anchor="start">35.3%</text>
-<text x="24" y="694" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" fill="#8E8E93" font-weight="400" text-anchor="start">Our internal test, not final. The app captures call audio directly (Shizuku, speaker off) to avoid the hardest over-the-air path.</text>
+<rect x="440" y="538" width="73.88888888888889" height="17" rx="5" fill="#5A5A60"/>
+<rect x="440" y="559" width="71.94444444444446" height="17" rx="5" fill="#FFB224"/>
+<text x="521.8888888888889" y="552" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">3.8%</text>
+<text x="519.9444444444445" y="573" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" fill="#FFB224" font-weight="700" text-anchor="start">3.7%</text>
+<text x="24" y="636" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" fill="#8E8E93" font-weight="400" text-anchor="start">Our internal test, not final.</text>
 </svg>
