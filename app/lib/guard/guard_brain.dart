@@ -416,6 +416,15 @@ class GuardBrain implements CaptureControl {
           } finally {
             await AudioVault.device.releaseImport(path);
           }
+        case GuardMsg.demo:
+          final outcome = await _demo(GuardDemo.parse(msg[GuardMsg.demoAction]));
+          if (!_disposed) {
+            sendToApp({
+              GuardMsg.type: GuardMsg.replayResult,
+              GuardMsg.replayId: msg[GuardMsg.replayId],
+              GuardMsg.replayOutcome: outcome.name,
+            });
+          }
         default:
           onAction(msg);
       }
@@ -434,7 +443,7 @@ class GuardBrain implements CaptureControl {
       final wav = await File(path).readAsBytes();
       if (busy()) return ReplayOutcome.busy;
       // Fictional NANP 555 number. ReplaySandbox owns its own DB and SMS.
-      _brain.replayWav(wav, e164: '+12025550100');
+      _brain.replayWav(wav, e164: replayCallerE164);
       return _brain.token == null ? ReplayOutcome.failed : ReplayOutcome.started;
     } on FileSystemException {
       return ReplayOutcome.unreadable;
@@ -442,6 +451,24 @@ class GuardBrain implements CaptureControl {
       return ReplayOutcome.badFormat;
     } on Object catch (e) {
       log.log('Guard', LogLevel.warn, 'Replay failed: ${e.runtimeType}');
+      return ReplayOutcome.failed;
+    }
+  }
+
+  /// Debug demo tools. Each writes only to the replay sandbox's own
+  /// in-memory database, which lives as long as this Guard.
+  Future<ReplayOutcome> _demo(GuardDemo? action) async {
+    if (_disposed || _brain.phase != BrainPhase.idle) return ReplayOutcome.busy;
+    try {
+      switch (action) {
+        case GuardDemo.supplier:
+          seedReplaySupplierHistory(_replay.memory, nowMs: _clock.nowMs());
+          return ReplayOutcome.started;
+        case GuardDemo.scriptLookup || GuardDemo.scriptPayment || null:
+          return ReplayOutcome.failed;
+      }
+    } on Object catch (e) {
+      log.log('Guard', LogLevel.warn, 'Demo request failed: ${e.runtimeType}');
       return ReplayOutcome.failed;
     }
   }

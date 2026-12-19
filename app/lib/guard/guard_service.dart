@@ -163,6 +163,12 @@ abstract final class GuardService {
     return requestReplay(wavPath, messages: messages, send: send);
   }
 
+  /// Debug demo tools: wait for the Guard to do it or refuse.
+  static Future<ReplayOutcome> demo(GuardDemo action) async {
+    if (!await isRunning()) return ReplayOutcome.notRunning;
+    return requestDemo(action, messages: messages, send: send);
+  }
+
   /// Debug can open mid-call. Request the current source as well as changes.
   static Stream<String?> watchMic() => _watchSource(GuardMsg.micStatus);
   static Stream<String?> watchOverlay() => _watchSource(GuardMsg.overlayStatus);

@@ -15,9 +15,9 @@ import 'package:callsathi_core/memory.dart' show SkipPickResult;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../guard/call_audio.dart' show CallAudioState;
-import '../guard/guard_protocol.dart' show ReplayOutcome;
+import '../guard/guard_protocol.dart' show GuardDemo, ReplayOutcome;
 
-export '../guard/guard_protocol.dart' show ReplayOutcome, replayReplyWait;
+export '../guard/guard_protocol.dart' show GuardDemo, ReplayOutcome, replayReplyWait;
 
 /// One row of the onboarding / settings permissions checklist (user story 4).
 enum PermissionItem {
@@ -312,6 +312,10 @@ abstract interface class PlatformApi {
   /// Checks the WAV, sends `{type: replay, path, replayId}` to the Guard and
   /// waits for its `replayResult`.
   Future<ReplayOutcome> replayCall(String wavPath);
+
+  /// Debug demo tools: asks the Guard to prepare or play a demo in its
+  /// replay sandbox. [ReplayOutcome.started] means done.
+  Future<ReplayOutcome> guardDemo(GuardDemo action);
 
   /// One event each time the Guard wrote to Memory (`memoryChanged`). The
   /// app re-reads its providers on each event.
@@ -646,6 +650,14 @@ class FakePlatformApi implements PlatformApi {
   @override
   Future<ReplayOutcome> replayCall(String wavPath) async {
     replays.add(wavPath);
+    return replayOutcome;
+  }
+
+  final List<GuardDemo> demos = [];
+
+  @override
+  Future<ReplayOutcome> guardDemo(GuardDemo action) async {
+    demos.add(action);
     return replayOutcome;
   }
 
