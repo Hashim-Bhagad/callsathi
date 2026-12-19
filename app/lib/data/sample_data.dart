@@ -7,7 +7,7 @@ library;
 import 'dart:convert';
 
 import 'package:callsathi_core/callsathi_core.dart';
-import 'package:callsathi_core/memory.dart' show splitNoteSections;
+import 'package:callsathi_core/memory.dart' show LiveLine, liveTranscriptKey, splitNoteSections, writeLiveTranscript;
 
 import '../ui/format.dart' show formatDayMonth;
 import 'clock.dart';
@@ -919,4 +919,52 @@ int addSampleSupplierExamples(MemoryDatabase db, {DateTime? now}) {
     }
   });
   return examples.length;
+}
+
+/// Debug "Preview pending inquiry": a copy of Vikram's Sample inquiry as it
+/// looks while the recording is still being processed: live text only, no
+/// transcript, no summary yet. Only in the throwaway sample store, marked
+/// Sample. The finished Vikram call stays as it was. Returns the copy's id,
+/// or null when the Sample has no Vikram call.
+const samplePendingInquiryKey = 'sample:vikram-pending';
+
+int? addSamplePendingInquiry(MemoryDatabase db, {DateTime? now}) {
+  final x = db.db;
+  final had = x.select('SELECT id FROM call WHERE source_key = ?', [samplePendingInquiryKey]);
+  if (had.isNotEmpty) return had.first['id'] as int;
+  final from = x.select('SELECT id, person_id, e164 FROM call WHERE source_key = ?', [SampleKeys.inquiry]);
+  if (from.isEmpty) return null;
+  final source = from.first['id'] as int;
+  final lines = [
+    for (final r in x.select(
+      'SELECT t_start_ms, t_end_ms, text_original FROM turn WHERE call_id = ? ORDER BY idx LIMIT 5',
+      [source],
+    ))
+      LiveLine(startMs: r['t_start_ms'] as int, endMs: r['t_end_ms'] as int, text: r['text_original'] as String),
+  ];
+  final started = (now ?? appNow()).millisecondsSinceEpoch - 3 * 60000;
+  late int id;
+  db.transaction(() {
+    x.execute(
+      '''INSERT INTO call(person_id, source_key, e164, direction, started_at, ended_at, duration_s, live_streamed,
+           speaker_on_s, trust_level, trust_reasons_json, audio_source, ingest_state, is_sample, is_replay)
+         VALUES (?, ?, ?, 'in', ?, ?, 96, 1, 96, 'looks_real', '[]', 'none', 'transcribing', 1, 0)''',
+      [from.first['person_id'], samplePendingInquiryKey, from.first['e164'], started, started + 96000],
+    );
+    id = x.lastInsertRowId;
+    writeLiveTranscript(db, id, lines);
+  });
+  return id;
+}
+
+/// Takes the pending copy away again. True when there was one.
+bool removeSamplePendingInquiry(MemoryDatabase db) {
+  final had = db.db.select('SELECT id FROM call WHERE source_key = ?', [samplePendingInquiryKey]);
+  if (had.isEmpty) return false;
+  final id = had.first['id'] as int;
+  db.transaction(() {
+    db.db.execute('DELETE FROM call WHERE id = ?', [id]);
+    db.setMeta(liveTranscriptKey(id), null);
+  });
+  return true;
 }

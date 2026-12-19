@@ -18,7 +18,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/cloud_clients.dart' show CloudClients;
 import '../../data/core_services.dart' show fireworksClientProvider, personLifecycleProvider;
 import '../../data/providers.dart';
-import '../../data/sample_data.dart' show addSampleSupplierExamples;
+import '../../data/sample_data.dart' show addSamplePendingInquiry, addSampleSupplierExamples, removeSamplePendingInquiry;
 import '../../platform/providers.dart' show privateGateProvider;
 
 export 'package:callsathi_core/testing.dart' show DemoWorkdayStatus, sampleSlackSourceName;
@@ -89,6 +89,22 @@ class DemoData {
     final added = addSampleSupplierExamples(_ref.read(sampleDatabaseProvider));
     _ref.read(memoryActionsProvider).refresh();
     return (added: added, showing: _ref.read(usingSampleProvider));
+  }
+
+  /// Debug "Preview pending inquiry": Vikram's Sample inquiry as it looks
+  /// while still being processed (live text, no transcript), in the
+  /// throwaway sample store only. Null when the Sample has no Vikram call.
+  ({int? callId, bool showing}) addPendingInquiry() {
+    final id = addSamplePendingInquiry(_ref.read(sampleDatabaseProvider));
+    _ref.read(memoryActionsProvider).refresh();
+    return (callId: id, showing: _ref.read(usingSampleProvider));
+  }
+
+  /// Takes the pending copy away. True when there was one.
+  bool removePendingInquiry() {
+    final removed = removeSamplePendingInquiry(_ref.read(sampleDatabaseProvider));
+    _ref.read(memoryActionsProvider).refresh();
+    return removed;
   }
 }
 

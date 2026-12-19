@@ -47,6 +47,15 @@ String supplierExamplesText(({int added, bool showing}) r) {
       : '$head They show only while the app shows the Sample, so remove the demo workday first.';
 }
 
+/// What Debug says after Preview pending inquiry.
+String pendingInquiryText(({int? callId, bool showing}) r) {
+  if (r.callId == null) return "The Sample has no Vikram call, so nothing was added.";
+  return r.showing
+      ? "Added a Sample copy of Vikram's call that is still being processed. Open Calls: it is at the top, "
+            'with live text only. His finished call is further down.'
+      : 'Added, but it shows only while the app shows the Sample, so remove the demo workday first.';
+}
+
 /// The two voice warning levels, as the Guard sends them during a replay.
 /// Simulated states for a preview, not a measured result.
 enum WarningPreview {
@@ -214,6 +223,29 @@ class _DemoToolsCardState extends ConsumerState<DemoToolsCard> {
             'Add supplier examples',
             Icons.compare_arrows,
             () => _run(() async => supplierExamplesText(ref.read(demoDataProvider).addSupplierExamples())),
+          ),
+          const SizedBox(height: 12),
+          Text('Pending inquiry', style: t.titleSmall),
+          const SizedBox(height: 4),
+          Text(
+            "A Sample copy of Vikram's inquiry while it is still being processed: live text, no transcript yet.",
+            style: t.bodySmall,
+          ),
+          _button(
+            'demoPendingInquiry',
+            'Preview pending inquiry',
+            Icons.hourglass_top,
+            () => _run(() async => pendingInquiryText(ref.read(demoDataProvider).addPendingInquiry())),
+          ),
+          _button(
+            'demoRemovePendingInquiry',
+            'Remove pending inquiry',
+            Icons.delete_outline,
+            () => _run(
+              () async => ref.read(demoDataProvider).removePendingInquiry()
+                  ? 'Pending inquiry removed.'
+                  : 'There is no pending inquiry.',
+            ),
           ),
           const SizedBox(height: 12),
           Text('Demo workday', style: t.titleSmall),

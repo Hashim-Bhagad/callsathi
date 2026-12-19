@@ -2,7 +2,7 @@
 // labelled on screen and touches no real call, contact or message.
 import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/data/quote_compare.dart' show quoteComparisonProvider;
-import 'package:callsathi/data/sample_data.dart' show SupplierExampleKeys;
+import 'package:callsathi/data/sample_data.dart' show SampleKeys, SupplierExampleKeys;
 import 'package:callsathi/features/debug/demo_data.dart';
 import 'package:callsathi/features/debug/demo_tools.dart';
 import 'package:callsathi/features/slack/slack_cards.dart';
@@ -185,6 +185,25 @@ void main() {
       await c.read(demoDataProvider).loadWorkday();
       expect(c.read(demoDataProvider).addSupplierExamples().showing, isFalse);
       expect(supplierExamplesText((added: 0, showing: false)), contains('remove the demo workday first'));
+    });
+
+    test('Preview pending inquiry: a Sample copy with live text only, and Remove takes it away', () async {
+      final r = c.read(demoDataProvider).addPendingInquiry();
+      expect(r.showing, isTrue);
+      expect(db.db.select('SELECT 1 FROM call'), isEmpty, reason: "never the User's own Memory");
+      final repo = c.read(memoryRepoProvider);
+      final pending = repo.callDetail(r.callId!)!;
+      expect(pending.call.ingestState, IngestState.transcribing);
+      expect(pending.call.isSample, isTrue);
+      expect(pending.turns, isEmpty);
+      expect(pending.liveLines.first.text, contains('Main Vikram bol raha hoon'));
+      expect(repo.calls(limit: 1).single.id, r.callId, reason: 'at the top of Calls');
+      final finished = c.read(sampleDatabaseProvider).db.select('SELECT id FROM call WHERE source_key = ?', [SampleKeys.inquiry]);
+      expect(repo.callDetail(finished.single['id'] as int)!.turns, isNotEmpty, reason: 'the finished call is unchanged');
+      expect(c.read(demoDataProvider).addPendingInquiry().callId, r.callId, reason: 'once');
+      expect(c.read(demoDataProvider).removePendingInquiry(), isTrue);
+      expect(c.read(memoryRepoProvider).callDetail(r.callId!), isNull);
+      expect(c.read(demoDataProvider).removePendingInquiry(), isFalse);
     });
 
     testWidgets('the mismatch card says Sample Slack comparison', (tester) async {
