@@ -48,7 +48,12 @@ Across India, shop owners, brokers, contractors, delivery coordinators, recruite
 
 ## Demo and Screens
 
-> **Try the app:** install the arm64 APK from the [**latest release**](https://github.com/Hashim-Bhagad/callsathi/releases) on a phone with Android 10 or newer. The release page lists what to allow on first run.
+> **Try the app:** each [**release**](https://github.com/Hashim-Bhagad/callsathi/releases) has two arm64 APKs for phones with Android 10 or newer. The release page lists what to allow on first run.
+>
+> - **From a link: `callsathi-v<version>-arm64-download.apk`.** Download it in the browser or a chat and open it. In India, Google Play Protect blocks any app installed this way that asks to read SMS or runs an accessibility service, so this version leaves those out. It has no OTP shield, does not text your Emergency contact by itself, and has no accessibility service. To hear calls, turn on "Hear both voices without the speaker" in Settings (needs the free Shizuku app), or put the call on speaker. Settings says what is left out, in place.
+> - **Over USB: `callsathi-v<version>-arm64.apk`, the full version.** Everything, including the OTP shield and the SMS to your Emergency contact. Play Protect blocks it when it is opened from a download, so install it from a computer: `adb install callsathi-v<version>-arm64.apk`.
+>
+> Both are the same app with the same signing key: install one over the other to switch, and Memory stays.
 >
 > **Watch the demo:** Download `CallSathi_demo.mp4` and the individual clips from the [**`v0.1.0-demo` GitHub Release**](https://github.com/Hashim-Bhagad/callsathi/releases/tag/v0.1.0-demo).
 > *Note: the demo was recorded on an Android x86_64 emulator against the local [`tools/mock_cloud`](tools/mock_cloud/README.md) stand-in. Live calls have since run on two real phones (see [Status](#status)). The iQOO 16 itself is not tested yet.*
@@ -324,6 +329,8 @@ flutter pub get
 flutter analyze && flutter test
 cp dart_defines.example.json dart_defines.json   # set the Worker origin and app token as below
 flutter build apk --profile --dart-define-from-file=dart_defines.json
+# The download version (no SMS permissions, no accessibility service): add one define
+flutter build apk --profile --dart-define-from-file=dart_defines.json --dart-define=CALLSATHI_DOWNLOAD_BUILD=true
 ```
 
 For a public APK, [set up the Cloudflare Worker](tools/cloud_proxy/README.md). In `app/dart_defines.json`, set `CLOUD_BASE_URL` to its HTTPS origin and use the same app token in both key fields. Provider keys stay in Worker secrets. For a private build on your own phone, leave `CLOUD_BASE_URL` empty and use your own Fireworks and Sarvam keys. Leave all three fields empty to turn cloud features off. `app/dart_defines.json` is ignored by git. Never commit it, and never share an APK built with provider keys.

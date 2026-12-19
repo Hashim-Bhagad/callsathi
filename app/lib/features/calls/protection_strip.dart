@@ -9,6 +9,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../data/providers.dart';
+import '../../platform/build_variant.dart';
 import '../../platform/platform_api.dart';
 import '../../router/router.dart';
 import '../../theme/tokens.dart';
@@ -88,6 +89,7 @@ class ProtectionStatus {
 final protectionStatusProvider = FutureProvider<ProtectionStatus>((ref) async {
   final api = ref.watch(platformApiProvider);
   final callAudio = ref.watch(profileProvider.select((p) => p.recordingOptIn));
+  final download = ref.watch(buildVariantProvider).isDownload;
   await ref.watch(overlayMissingProvider.future);
   // A Guard that never reports reads as not running, as in Settings.
   final running = await ref
@@ -106,8 +108,9 @@ final protectionStatusProvider = FutureProvider<ProtectionStatus>((ref) async {
     for (final p in [
       PermissionItem.callScreening,
       PermissionItem.overlay,
-      // Call audio needs the accessibility service to keep listening.
-      if (callAudio) PermissionItem.accessibility,
+      // Call audio needs the accessibility service to keep listening. The
+      // download APK has none: it listens through Shizuku or on speaker.
+      if (callAudio && !download) PermissionItem.accessibility,
     ])
       if (!ok(p)) p,
   ];

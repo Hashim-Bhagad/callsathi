@@ -13,6 +13,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../data/providers.dart';
+import '../../platform/build_variant.dart';
 import '../../platform/platform_api.dart';
 import '../../router/router.dart';
 import '../../theme/theme.dart';
@@ -39,6 +40,11 @@ class OnboardingScreen extends ConsumerStatefulWidget {
   /// Steps that only matter with call audio.
   static const callAudioSteps = {recording, emergency};
 
+  /// Whether [step] is shown: the call-audio steps only with call audio, and
+  /// never the Emergency contact step in the download APK, which cannot send SMS.
+  static bool shows(int step, {required bool callAudio, BuildVariant variant = BuildVariant.current}) =>
+      (callAudio || !callAudioSteps.contains(step)) && !(variant.isDownload && step == emergency);
+
   @override
   ConsumerState<OnboardingScreen> createState() => _OnboardingScreenState();
 }
@@ -59,8 +65,11 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     ref.read(profileProvider.notifier).setOnboardingStep(to);
   }
 
-  bool _shown(int step) =>
-      ref.read(profileProvider).recordingOptIn || !OnboardingScreen.callAudioSteps.contains(step);
+  bool _shown(int step) => OnboardingScreen.shows(
+    step,
+    callAudio: ref.read(profileProvider).recordingOptIn,
+    variant: ref.read(buildVariantProvider),
+  );
 
   void _next() {
     var to = _step + 1;
@@ -106,9 +115,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     ];
     // The progress cells count only the steps this User goes through.
     final optIn = ref.watch(profileProvider).recordingOptIn;
+    final variant = ref.watch(buildVariantProvider);
     final visible = [
       for (var i = 0; i < OnboardingScreen.stepCount; i++)
-        if (optIn || !OnboardingScreen.callAudioSteps.contains(i)) i,
+        if (OnboardingScreen.shows(i, callAudio: optIn, variant: variant)) i,
     ];
     final position = visible.indexOf(_step);
     return PopScope(

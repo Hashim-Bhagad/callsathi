@@ -10,6 +10,7 @@ import '../../data/providers.dart';
 import '../../guard/daily_digest_job.dart' show dailyDigestSettingProvider;
 import '../../platform/adapters/warning_alerts.dart' show vibrateOnWarningsProvider;
 import '../../platform/locked_audio.dart';
+import '../../platform/build_variant.dart';
 import '../../platform/platform_api.dart';
 import '../../router/router.dart';
 import '../../slack/slack_service.dart' show slackAccountProvider, slackSourcesProvider;
@@ -44,6 +45,8 @@ class SettingsScreen extends ConsumerWidget {
     final api = ref.read(platformApiProvider);
     final t = Theme.of(context).textTheme;
     final lockedAudio = ref.watch(lockedAudioFilesProvider).value ?? const <String>[];
+    // The download APK leaves out SMS and Accessibility; each spot says so.
+    final download = ref.watch(buildVariantProvider).isDownload;
     // Unsaved people marked Private leave only number HMACs: no name to list.
     // The count also holds every Saved contact's numbers, so it can only say
     // that some exist when no Saved contact is Private.
@@ -129,6 +132,13 @@ class SettingsScreen extends ConsumerWidget {
                 ),
               ),
             ),
+            if (download)
+              const ListTile(
+                key: Key('otpShieldDownloadNote'),
+                leading: Icon(Icons.sms_failed_outlined),
+                title: Text('OTP shield'),
+                subtitle: Text(DownloadVersionCopy.otpShield),
+              ),
           ]),
           section('Privacy', [
             ListTile(
@@ -160,15 +170,18 @@ class SettingsScreen extends ConsumerWidget {
               ),
             ),
             ListTile(
+              key: const Key('emergencyContactTile'),
               leading: const Icon(Icons.sos_outlined),
               title: const Text('Emergency contact'),
               subtitle: Text(
-                profile.emergencyName == null
+                download
+                    ? DownloadVersionCopy.emergencySms
+                    : profile.emergencyName == null
                     ? 'Optional. None chosen.'
                     : '${profile.emergencyName} gets an SMS only on Likely scam',
               ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => _sheet(
+              trailing: download ? null : const Icon(Icons.chevron_right),
+              onTap: download ? null : () => _sheet(
                 context,
                 EmergencyContactPicker(
                   builder: (ctx, list, save, hasChoice) => _SheetBody(
@@ -289,6 +302,13 @@ class SettingsScreen extends ConsumerWidget {
             ),
           ]),
           section('During calls', [
+            if (download)
+              const ListTile(
+                key: Key('accessibilityDownloadNote'),
+                leading: Icon(Icons.hearing_outlined),
+                title: Text('Listening during calls'),
+                subtitle: Text(DownloadVersionCopy.accessibility),
+              ),
             const CallAudioTile(),
             SwitchListTile(
               key: const Key('liveCheckAllCallsSwitch'),

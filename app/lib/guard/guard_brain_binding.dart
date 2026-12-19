@@ -21,6 +21,7 @@ import '../platform/adapters/sms_gateway.dart';
 import '../platform/adapters/vault_stt.dart';
 import '../platform/adapters/widget_refresher.dart';
 import '../platform/audio_vault.dart';
+import '../platform/build_variant.dart';
 import '../platform/phone_numbers.dart';
 import '../platform/storage.dart';
 import 'guard_brain.dart';
@@ -115,6 +116,12 @@ Future<GuardBrain> createGuardBrain({
   }
 }
 
+/// Who gets the Likely scam SMS. None in the download APK: it cannot send
+/// SMS (no SEND_SMS), so the alert is never attempted there, even when the
+/// full APK saved a contact before.
+String? emergencyContactFor(SharedPreferences prefs, {BuildVariant variant = BuildVariant.current}) =>
+    variant.isDownload ? null : toE164(prefs.getString(ProfileKeys.emergencyE164));
+
 GuardSettings guardSettings(SharedPreferences prefs, MemoryDatabase db) {
   final language = sarvamLanguageCode(prefs.getString(ProfileKeys.language) ?? '');
   final profile = UserProfile(
@@ -126,7 +133,7 @@ GuardSettings guardSettings(SharedPreferences prefs, MemoryDatabase db) {
     recordingAllowed: prefs.getBool(ProfileKeys.recordingOptIn) ?? false,
     brain: BrainSettings(
       userName: profile.name ?? '',
-      emergencyContactE164: toE164(prefs.getString(ProfileKeys.emergencyE164)),
+      emergencyContactE164: emergencyContactFor(prefs),
       languageCode: profile.languageCode,
       livenessLanguage: language.split('-').first,
       keyterms: buildKeyterms(db, profile),

@@ -1,0 +1,36 @@
+<!-- The download APK: merged over src/main/AndroidManifest.xml only when the
+     build has dart-define CALLSATHI_DOWNLOAD_BUILD=true (see build.gradle.kts).
+
+     Google Play Protect's enhanced fraud protection (India and other
+     regions) blocks an app installed from a browser, chat or file manager
+     if it declares RECEIVE_SMS, READ_SMS, a notification listener
+     (BIND_NOTIFICATION_LISTENER_SERVICE) or an accessibility service
+     (BIND_ACCESSIBILITY_SERVICE). This file removes all of them, plus the
+     other SMS and MMS permissions, from the merged manifest, whichever
+     manifest (ours or a plugin's) added them.
+
+     Same applicationId and signing key as the full APK. The Dart side
+     (lib/platform/build_variant.dart) never asks for what is removed here.
+
+     This replaces the debug, profile and release source set manifests,
+     which only add INTERNET; src/main declares it too. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.RECEIVE_SMS" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_SMS" tools:node="remove" />
+    <uses-permission android:name="android.permission.SEND_SMS" tools:node="remove" />
+    <uses-permission android:name="android.permission.WRITE_SMS" tools:node="remove" />
+    <uses-permission android:name="android.permission.RECEIVE_MMS" tools:node="remove" />
+    <uses-permission android:name="android.permission.RECEIVE_WAP_PUSH" tools:node="remove" />
+    <uses-permission android:name="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" tools:node="remove" />
+    <uses-permission android:name="android.permission.BIND_ACCESSIBILITY_SERVICE" tools:node="remove" />
+
+    <application>
+        <!-- The accessibility service that keeps the mic during a call. The
+             download APK listens through Shizuku (callaudio/) or on speaker. -->
+        <service
+            android:name="com.callsathi.app.a11y.CallMicService"
+            tools:node="remove" />
+    </application>
+</manifest>
