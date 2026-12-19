@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 490" width="1280" height="490" role="img" aria-label="How VoiceGuard Pair v0.4 scores a call">
+<title>How VoiceGuard Pair v0.4 scores a call</title>
+<rect width="1280" height="490" rx="20" fill="#0B0B0C"/>
+<text x="24" y="44" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="26" fill="#EDEDED" font-weight="700" text-anchor="start">VoiceGuard Pair v0.4: two detectors, one score</text>
+<text x="24" y="70" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#8E8E93" font-weight="400" text-anchor="start">Runs on the phone. Scores every 4.04 s of voice (64,600 samples at 16 kHz). Works offline.</text>
+<rect x="24" y="145" width="190" height="150" rx="14" fill="#101012" stroke="#2A2A2E" stroke-width="1.5"/>
+<text x="119" y="195" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="18" fill="#EDEDED" font-weight="700" text-anchor="middle">Call audio</text>
+<text x="119" y="221" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" fill="#8E8E93" font-weight="400" text-anchor="middle">4.04 s window</text>
+<rect x="46" y="255.0" width="5" height="10" rx="2.5" fill="#FFB224"/>
+<rect x="56" y="249.0" width="5" height="22" rx="2.5" fill="#FFB224"/>
+<rect x="66" y="243.0" width="5" height="34" rx="2.5" fill="#FFB224"/>
+<rect x="76" y="251.0" width="5" height="18" rx="2.5" fill="#FFB224"/>
+<rect x="86" y="238.0" width="5" height="44" rx="2.5" fill="#FFB224"/>
+<rect x="96" y="246.0" width="5" height="28" rx="2.5" fill="#FFB224"/>
+<rect x="106" y="253.0" width="5" height="14" rx="2.5" fill="#FFB224"/>
+<rect x="116" y="241.0" width="5" height="38" rx="2.5" fill="#FFB224"/>
+<rect x="126" y="248.0" width="5" height="24" rx="2.5" fill="#FFB224"/>
+<rect x="136" y="237.0" width="5" height="46" rx="2.5" fill="#FFB224"/>
+<rect x="146" y="250.0" width="5" height="20" rx="2.5" fill="#FFB224"/>
+<rect x="156" y="244.0" width="5" height="32" rx="2.5" fill="#FFB224"/>
+<rect x="166" y="252.0" width="5" height="16" rx="2.5" fill="#FFB224"/>
+<rect x="176" y="256.0" width="5" height="8" rx="2.5" fill="#FFB224"/>
+<path d="M214 220 C 260 220, 250 140, 300 140" fill="none" stroke="#8E8E93" stroke-width="2"/>
+<path d="M214 220 C 260 220, 250 300, 300 300" fill="none" stroke="#8E8E93" stroke-width="2"/>
+<rect x="300" y="78" width="430" height="124" rx="14" fill="#101012" stroke="#7FD1B9" stroke-width="2"/>
+<text x="324" y="112" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="20" fill="#7FD1B9" font-weight="700" text-anchor="start">Spectra-AASIST</text>
+<text x="324" y="138" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#EDEDED" font-weight="400" text-anchor="start">XLS-R 300M speech encoder, 24 layers</text>
+<text x="324" y="162" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#8E8E93" font-weight="400" text-anchor="start">+ AASIST classifier head</text>
+<text x="324" y="186" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#8E8E93" font-weight="400" text-anchor="start">spectra_logit</text>
+<rect x="300" y="238" width="430" height="124" rx="14" fill="#101012" stroke="#F5E663" stroke-width="2"/>
+<text x="324" y="272" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="20" fill="#F5E663" font-weight="700" text-anchor="start">w2v-BERT 2.0 (cut to 6 layers)</text>
+<text x="324" y="298" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#EDEDED" font-weight="400" text-anchor="start">Mel features, 6 transformer layers</text>
+<text x="324" y="322" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#8E8E93" font-weight="400" text-anchor="start">+ classifier head</text>
+<text x="324" y="346" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#8E8E93" font-weight="400" text-anchor="start">w2v_logit</text>
+<path d="M730 140 C 790 140, 770 220, 830 220" fill="none" stroke="#8E8E93" stroke-width="2"/>
+<path d="M730 300 C 790 300, 770 220, 830 220" fill="none" stroke="#8E8E93" stroke-width="2"/>
+<rect x="830" y="165" width="190" height="110" rx="14" fill="#101012" stroke="#FFB224" stroke-width="2"/>
+<text x="925" y="209" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="20" fill="#FFB224" font-weight="700" text-anchor="middle">Average</text>
+<text x="925" y="235" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#8E8E93" font-weight="400" text-anchor="middle">0.5 x spectra</text>
+<text x="925" y="255" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#8E8E93" font-weight="400" text-anchor="middle">+ 0.5 x w2v</text>
+<path d="M1020 220 L1070 220" stroke="#8E8E93" stroke-width="2"/>
+<path d="M1062 212 L1072 220 L1062 228" fill="none" stroke="#8E8E93" stroke-width="2"/>
+<rect x="1070" y="145" width="186" height="150" rx="14" fill="#101012" stroke="#2A2A2E" stroke-width="1.5"/>
+<text x="1163" y="182" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="18" fill="#EDEDED" font-weight="700" text-anchor="middle">Trust check</text>
+<text x="1163" y="204" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" fill="#8E8E93" font-weight="400" text-anchor="middle">2 of the last 3</text>
+<text x="1163" y="222" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" fill="#8E8E93" font-weight="400" text-anchor="middle">windows over the bar</text>
+<rect x="1090" y="238" width="146" height="20" rx="10" fill="#F5E663" fill-opacity="0.18"/>
+<text x="1163" y="253" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#F5E663" font-weight="700" text-anchor="middle">Be careful</text>
+<rect x="1090" y="264" width="146" height="20" rx="10" fill="#FF4D4D" fill-opacity="0.18"/>
+<text x="1163" y="279" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" fill="#FF4D4D" font-weight="700" text-anchor="middle">Likely scam (with talk)</text>
+<rect x="24" y="392" width="137.2" height="40" rx="20" fill="#101012" stroke="#FFB224" stroke-width="1.5"/>
+<text x="92.6" y="418" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14.5" fill="#FFB224" font-weight="600" text-anchor="middle">461 M weights</text>
+<rect x="175.2" y="392" width="204.4" height="40" rx="20" fill="#101012" stroke="#8E8E93" stroke-width="1.5"/>
+<text x="277.4" y="418" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14.5" fill="#EDEDED" font-weight="600" text-anchor="middle">int8 CPU file: 635 MB</text>
+<rect x="393.6" y="392" width="204.4" height="40" rx="20" fill="#101012" stroke="#8E8E93" stroke-width="1.5"/>
+<text x="495.8" y="418" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14.5" fill="#EDEDED" font-weight="600" text-anchor="middle">FP16 NPU file: 989 MB</text>
+<rect x="612.0" y="392" width="364.0" height="40" rx="20" fill="#101012" stroke="#7FD1B9" stroke-width="1.5"/>
+<text x="794.0" y="418" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14.5" fill="#7FD1B9" font-weight="600" text-anchor="middle">Hexagon NPU (QNN) on iQOO 16 class chips</text>
+<text x="24" y="464" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" fill="#8E8E93" font-weight="400" text-anchor="start">Our internal test, not final. Weights are CC-BY-NC-4.0: trained partly on non-commercial datasets.</text>
+</svg>
