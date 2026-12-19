@@ -383,7 +383,7 @@ void main() {
       // Even with the speaker on there is nothing to hear.
       expect(tester.widget<PrimaryAction>(find.widgetWithText(PrimaryAction, 'Live check')).onPressed, isNull);
       expect(find.text('Needs call audio, so it cannot run on this call.'), findsOneWidget);
-      expect(find.text('AI-VOICE METER'), findsNothing);
+      expect(find.text('VOICE METER'), findsNothing);
 
       await tester.pumpWidget(themed(const Center(child: OverlayPill(view: LiveCallView(trust: quiet), haptics: false))));
       expect(find.text('Call audio is off'), findsOneWidget);

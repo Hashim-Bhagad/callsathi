@@ -86,7 +86,8 @@ class SlowModelSwitch implements VoiceGuardEngine {
   /// The pair runs two models, so a slower phone gets more time for it. The
   /// window cadence already stretches to 1.25 x the measured time.
   static const pairLimitMs = 15000;
-  static int limitFor(String modelId) => modelId == ModelFiles.pairId ? pairLimitMs : limitMs;
+  static int limitFor(String modelId) =>
+      modelId == ModelFiles.pairId || modelId == ModelFiles.pairV04Id ? pairLimitMs : limitMs;
   static const _tag = 'VoiceGuard';
 
   final EngineFactory _create;

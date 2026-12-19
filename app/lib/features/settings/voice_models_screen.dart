@@ -198,7 +198,7 @@ class _FactStrip extends StatelessWidget {
     final ref = (v?.speeds ?? model.speeds).first;
     final (speed, speedNote) = measuredMs != null
         ? (formatCheckTime(measuredMs!), 'on this phone')
-        : (formatCheckTime(ref.ms), v != null ? 'iQOO 16' : 'Snapdragon 768G');
+        : (formatCheckTime(ref.ms), ref.short ?? (v != null ? 'iQOO 16' : 'Snapdragon 768G'));
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

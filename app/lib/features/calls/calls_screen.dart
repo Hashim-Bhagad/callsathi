@@ -421,7 +421,7 @@ class CallTile extends StatelessWidget {
           ? null
           : call.scamSignsUnchecked
           ? const Tag('Scam signs', icon: Icons.warning_amber_rounded, color: Palette.red500)
-          : TrustBadge(call.trustLevel, compact: true),
+          : TrustBadge.of(call.trustState, compact: true),
     );
   }
 }

@@ -4,12 +4,16 @@
 /// ear and the overlay is out of sight. When a call's Trust level rises to
 /// Be careful or Likely scam the phone vibrates in that level's own pattern
 /// and a heads-up notification waits until the User looks.
+///
+/// The soft voice level ("Voice sounds unusual. Check who this is.") is
+/// quieter on purpose: one short light tap ([BuzzPatterns.softVoice]) and no
+/// heads-up notice. A later strong warning on the same call still alerts.
 library;
 
 import 'dart:async';
 
 import 'package:callsathi_core/callsathi_core.dart';
-import 'package:callsathi_core/trust.dart' show ScamTactic, ScamTaxonomy;
+import 'package:callsathi_core/trust.dart' show ScamTactic, ScamTaxonomy, SoftVoice, WarningStrength;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,6 +24,8 @@ import 'notifier.dart';
 
 /// Which warning a rise asks for.
 enum WarningAlert {
+  /// The soft voice level: a light tap only, never a notice.
+  softVoice(BuzzPatterns.softVoice),
   beCareful(BuzzPatterns.beCareful),
   likelyScam(BuzzPatterns.likelyScam);
 
@@ -27,29 +33,34 @@ enum WarningAlert {
   final List<int> pattern;
 }
 
-/// Rise-only: one alert each time a call's level goes up to Be careful or
-/// Likely scam. Nothing while the level holds, nothing when it falls, never
-/// for Looks real. A new call (a new token) starts from nothing.
+/// Rise-only: one alert each time a call's warning goes up a step: the soft
+/// voice level, Be careful, Likely scam. Nothing while it holds, nothing when
+/// it falls, never for Looks real. A new call (a new token) starts from
+/// nothing. [soft]: the Be careful is the soft voice level
+/// ([WarningStrength.soft]), one step below a strong Be careful.
 class WarningRise {
   String? _token;
-  TrustLevel? _last;
+  int _last = 0;
 
-  WarningAlert? next(String? token, TrustLevel level) {
+  WarningAlert? next(String? token, TrustLevel level, {bool soft = false}) {
     if (token != _token) {
       _token = token;
-      _last = null;
+      _last = 0;
     }
     final before = _last;
-    _last = level;
     final alert = switch (level) {
-      TrustLevel.beCareful => WarningAlert.beCareful,
+      TrustLevel.beCareful => soft ? WarningAlert.softVoice : WarningAlert.beCareful,
       TrustLevel.likelyScam => WarningAlert.likelyScam,
       _ => null,
     };
-    if (alert == null) return null;
-    if (before != null && before.rank >= level.rank) return null;
+    _last = alert == null ? 0 : alert.index + 1;
+    if (alert == null || before >= _last) return null;
     return alert;
   }
+
+  /// [next] for a whole [TrustState].
+  WarningAlert? nextState(String? token, TrustState s) =>
+      next(token, s.level, soft: WarningStrength.of(s) == WarningStrength.soft);
 }
 
 /// The heads-up notice. Fixed words only: the level and one short plain
@@ -61,6 +72,8 @@ abstract final class WarningNotice {
   static String title(WarningAlert a) => switch (a) {
     WarningAlert.likelyScam => 'Likely scam on this call',
     WarningAlert.beCareful => 'Be careful on this call',
+    // Never posted (the soft level has no notice); kept for completeness.
+    WarningAlert.softVoice => SoftVoice.title,
   };
 
   static const _fallback = 'Look at CallSathi before you pay or share anything';
@@ -82,7 +95,7 @@ abstract final class WarningNotice {
     if (code.startsWith('tactic_')) return ScamTactic.fromCode(code.substring(7))?.reasonText;
     return switch (code) {
       'ai_voice' => 'The voice sounds AI-made',
-      'voice_unsure' => 'The voice might be AI-made',
+      'voice_unsure' => SoftVoice.words,
       'liveness_failed' => 'Did not pass the live check',
       // The reason itself names the contact: keep the name off the notice.
       'saved_contact_voice' => 'This may not be their real voice',
@@ -159,7 +172,7 @@ class WarningAlerter {
   /// notice. Returns the alert fired, for tests.
   WarningAlert? onFrame(String? token, LiveCallView view, {bool shieldUp = false}) {
     if (view.replay) return null;
-    final alert = _rise.next(token, view.trust.level);
+    final alert = _rise.nextState(token, view.trust);
     if (alert == null) return null;
     unawaited(_fire(alert, view.trust.reasons, buzz: !shieldUp));
     return alert;
@@ -175,6 +188,8 @@ class WarningAlerter {
       }
       if (on) await buzzer.buzz(pattern: alert.pattern);
     }
+    // The soft level asks the User to check; it never posts a warning notice.
+    if (alert == WarningAlert.softVoice) return;
     await notices.show(title: WarningNotice.title(alert), body: WarningNotice.body(reasons));
   }
 }

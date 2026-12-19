@@ -95,12 +95,16 @@ Color _meterColor(BuildContext context, TrustLevel level) =>
 
 bool _soundsSynthetic(TrustState s) => s.reasons.any((r) => r.code == 'ai_voice');
 
-/// One haptic when the level rises to Be careful during a call. Never on
-/// first build, so collapsing or expanding the overlay does not buzz again.
-/// Likely scam gets none here: the Guard's sink vibrates the phone once for
-/// it (and for the OTP shield), so the User feels one vibration, not two.
-void _hapticOnRise(TrustLevel from, TrustLevel to) {
-  if (to == TrustLevel.beCareful && from.rank < TrustLevel.beCareful.rank) HapticFeedback.mediumImpact();
+/// One haptic when the level rises to a strong Be careful during a call
+/// (also from the soft voice level). Never on first build, so collapsing or
+/// expanding the overlay does not buzz again. Likely scam gets none here:
+/// the Guard's sink vibrates the phone once for it (and for the OTP shield),
+/// so the User feels one vibration, not two. The soft voice level gets none
+/// here either: the Guard gives it one light tap (`BuzzPatterns.softVoice`).
+void _hapticOnRise(TrustState from, TrustState to) {
+  if (to.level != TrustLevel.beCareful || isSoftVoice(to)) return;
+  final wasStrong = from.level.rank >= TrustLevel.beCareful.rank && !isSoftVoice(from);
+  if (!wasStrong) HapticFeedback.mediumImpact();
 }
 
 /// [n] equal steps from 0 to 1: the BRAND's stepped, LED-like motion.
@@ -211,7 +215,7 @@ class _OverlayPillState extends State<OverlayPill> {
   @override
   void didUpdateWidget(OverlayPill old) {
     super.didUpdateWidget(old);
-    if (widget.haptics) _hapticOnRise(old.view.trust.level, widget.view.trust.level);
+    if (widget.haptics) _hapticOnRise(old.view.trust, widget.view.trust);
     final quote = _quoteOf(widget.view);
     if (quote == _quoteOf(old.view)) return;
     _quoteTimer?.cancel();
@@ -263,13 +267,13 @@ class _OverlayPillState extends State<OverlayPill> {
             child: OverlaySurface(
               radius: 999,
               padding: const EdgeInsets.symmetric(horizontal: Space.lg, vertical: Space.md),
-              tint: verdict ? c.withValues(alpha: trustFillAlpha(level) + 0.04) : null,
-              edge: verdict ? c.withValues(alpha: trustEdgeAlpha(level)) : null,
+              tint: verdict ? c.withValues(alpha: trustStateFillAlpha(view.trust) + 0.04) : null,
+              edge: verdict ? c.withValues(alpha: trustStateEdgeAlpha(view.trust)) : null,
               edgeWidth: level == TrustLevel.likelyScam ? 1.5 : 1,
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(trustIcon(level), size: 20, color: c),
+                  Icon(trustStateIcon(view.trust), size: 20, color: c),
                   const SizedBox(width: Space.sm),
                   Flexible(
                     child: AnimatedSwitcher(
@@ -388,9 +392,12 @@ class OverlayCard extends StatefulWidget {
 
 /// The call-back button shows on a warning whose safe step is to call back
 /// on a number the User already trusts: a payment-detail change, a new
-/// number, or a voice that may not be the Saved contact's. Never in a replay.
+/// number, a voice that may not be the Saved contact's, or the soft voice
+/// level ("Check who this is"). Never in a replay.
 bool showsCallBackTrusted(LiveCallView view) =>
-    !view.replay && isRisky(view.trust.level) && view.trust.reasons.any((r) => ScamTaxonomy.callBackCodes.contains(r.code));
+    !view.replay &&
+    isRisky(view.trust.level) &&
+    (isSoftVoice(view.trust) || view.trust.reasons.any((r) => ScamTaxonomy.callBackCodes.contains(r.code)));
 
 /// A Saved contact (the view carries their saved name) is called back on
 /// the saved number; anyone else from a number the User picks.
@@ -420,7 +427,7 @@ class _OverlayCardState extends State<OverlayCard> {
     super.didUpdateWidget(old);
     // A new call starts with no chips, so nothing stays marked saved.
     _savedChips.retainWhere((raw) => widget.view.trust.chips.any((c) => c.rawText == raw));
-    if (widget.haptics) _hapticOnRise(old.view.trust.level, widget.view.trust.level);
+    if (widget.haptics) _hapticOnRise(old.view.trust, widget.view.trust);
   }
 
   @override
@@ -627,7 +634,7 @@ class _OverlayCardState extends State<OverlayCard> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Flexible(child: Text('AI-VOICE METER', style: label)),
+                      Flexible(child: Text('VOICE METER', style: label)),
                       if (check != null) ...[
                         const SizedBox(width: Space.sm),
                         Flexible(

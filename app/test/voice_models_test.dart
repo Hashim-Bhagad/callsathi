@@ -47,6 +47,8 @@ void main() {
       expect(voiceModelName('xlsr-aasist-indic-v0.1-int8'), 'VoiceGuard XLS-R');
       expect(voiceModelName('xlsr-aasist-indic-v0.1-fp16-npu'), 'VoiceGuard XLS-R on the NPU');
       expect(voiceModelName('voiceguard-pair-v0.2-int8'), 'VoiceGuard Pair');
+      expect(voiceModelName('voiceguard-pair-v0.4-int8'), 'VoiceGuard Pair v0.4');
+      expect(voiceModelName('voiceguard-pair-v0.4-fp16-npu'), 'VoiceGuard Pair v0.4 on the NPU');
       expect(voiceModelName('some-new-model-v9'), 'some-new-model-v9');
     });
 
@@ -54,7 +56,8 @@ void main() {
       final found = lookupVoiceModel('xlsr-aasist-indic-v0.1-fp16-npu')!;
       expect(found.model, voiceXlsr);
       expect(found.variant!.label, 'NPU build');
-      expect(voiceModels, hasLength(3));
+      expect(voiceModels, hasLength(4));
+      expect(lookupVoiceModel('voiceguard-pair-v0.4-fp16-npu')!.model, voicePairV04);
     });
 
     test('the reason names the measured speed and the right limit', () {
@@ -93,7 +96,7 @@ void main() {
     await _push(tester, Routes.voiceModels);
     expect(find.byType(VoiceModelsScreen), findsOneWidget);
 
-    for (final key in ['pair', 'xlsr', 'lite']) {
+    for (final key in ['pair-v04', 'pair', 'xlsr', 'lite']) {
       await dragUntilFound(tester, _card(key), find.byType(Scrollable).first);
       expect(_card(key), findsOneWidget, reason: key);
     }
@@ -141,7 +144,7 @@ void main() {
     await pumpApp(tester);
     await _push(tester, Routes.voiceModels);
     final lite = tester.getTopLeft(_card('lite')).dy;
-    expect(lite, lessThan(tester.getTopLeft(_card('pair')).dy));
+    expect(lite, lessThan(tester.getTopLeft(_card('pair-v04')).dy));
     expect(_inCard('lite', find.byKey(const Key('inUseBadge'))), findsOneWidget);
     expect(_inCard('lite', find.byKey(const Key('inUseReason'))), findsOneWidget);
     expect(find.textContaining('no bigger model is ready on this phone yet'), findsOneWidget);
@@ -160,6 +163,29 @@ void main() {
     expect(_inCard('xlsr', find.text('IN USE, NPU')), findsOneWidget);
     expect(_inCard('xlsr', find.text('645 MB')), findsOneWidget);
     expect(_inCard('xlsr', find.text('63 ms')), findsOneWidget);
+  });
+
+  testWidgets('the v0.4 NPU build shows as Pair v0.4 in use on the NPU', (tester) async {
+    final api = FakePlatformApi()
+      ..aiFacts = const OnPhoneAiFacts(
+        modelId: 'voiceguard-pair-v0.4-fp16-npu',
+        executionProvider: 'QNN_HTP',
+        msPerWindow: 80,
+      );
+    await pumpApp(tester, platform: api);
+    await _push(tester, Routes.voiceModels);
+    expect(_inCard('pair-v04', find.text('IN USE, NPU')), findsOneWidget);
+    expect(_inCard('pair-v04', find.text('989 MB')), findsOneWidget);
+    expect(_inCard('pair-v04', find.text('80 ms')), findsOneWidget);
+  });
+
+  testWidgets('v0.4 not yet on the phone: its AI Hub speed, said to be from AI Hub', (tester) async {
+    await pumpApp(tester);
+    await _push(tester, Routes.voiceModels);
+    await dragUntilFound(tester, _card('pair-v04'), find.byType(Scrollable).first);
+    expect(_inCard('pair-v04', find.text('376 ms')), findsOneWidget);
+    expect(_inCard('pair-v04', find.text('on AI Hub')), findsOneWidget);
+    expect(_inCard('pair-v04', find.byKey(const Key('inUseBadge'))), findsNothing);
   });
 
   testWidgets('On-phone AI names the model and opens Voice models; the raw id stays in the facts', (tester) async {

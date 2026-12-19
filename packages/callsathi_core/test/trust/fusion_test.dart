@@ -207,10 +207,13 @@ void main() {
       final h = Harness();
       h.windows(unsureLogit, 5);
       expect(h.session.voiceState, VoiceState.unsure);
-      expect(h.level, TrustLevel.checking);
+      // The soft level on its own (two_levels_test covers it in full).
+      expect(WarningStrength.of(h.state), WarningStrength.soft);
       h.say('aap paise bhejo');
       expect(h.level, TrustLevel.beCareful);
       expect(h.codes, containsAll(['voice_unsure', 'money_request']));
+      expect(WarningStrength.of(h.state), WarningStrength.strong, reason: 'a money request makes it a strong warning');
+      expect(h.state.banner, TrustBanner.callBack);
     });
 
     test('a failed liveness challenge gives Be careful', () {

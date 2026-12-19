@@ -26,8 +26,10 @@ void main() {
     );
 
     test('names the size of the model this phone gets', () async {
-      expect((await fetch(npu: false)).megabytes, ModelDownload.xlsrMegabytes);
-      expect((await fetch(npu: true)).megabytes, ModelDownload.npuMegabytes);
+      expect((await fetch(npu: false)).megabytes, ModelDownload.megabytesFor(npu: false));
+      expect((await fetch(npu: true)).megabytes, ModelDownload.megabytesFor(npu: true));
+      expect(ModelDownload.megabytesFor(npu: false), ModelDownload.pairV04Megabytes);
+      expect(ModelDownload.megabytesFor(npu: true), ModelDownload.pairV04NpuMegabytes);
       expect((await fetch(npu: false)).ok, isTrue);
     });
 

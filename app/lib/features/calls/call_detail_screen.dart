@@ -770,7 +770,7 @@ class _Header extends ConsumerWidget {
             p.name == formatPhone(call.e164)
                 ? Text(p.isSaved ? 'Saved contact' : 'Unsaved person', style: Theme.of(context).textTheme.bodyLarge)
                 : Text(formatPhone(call.e164), style: mono.copyWith(fontSize: 15)),
-            if (showTrust) TrustBadge(call.trustLevel, compact: true),
+            if (showTrust) TrustBadge.of(call.trustState, compact: true),
           ],
         ),
         const SizedBox(height: 4),

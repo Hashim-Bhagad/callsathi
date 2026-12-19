@@ -23,6 +23,13 @@
 /// the same Wi-Fi rule, resume and SHA-256 check for each. Override with
 /// `--dart-define=NPU_URL_BASE=https://huggingface.co/<repo>/resolve/<commit>/<folder>`
 /// (an empty string turns the NPU download off).
+///
+/// Since v0.4 the normal flow ([ensureDefault]) fetches the v0.4 pair
+/// instead: its NPU build (989 MB) on an SM8975, its int8 file (635 MB)
+/// elsewhere, pinned to Hugging Face commit e4f829c9 with the same Wi-Fi
+/// rule, resume and SHA-256 check. The phone keeps the model it has until
+/// the v0.4 file is complete and matches its pin; only then are the older
+/// files of the same kind deleted ([ModelFiles.deleteSuperseded]).
 library;
 
 import 'dart:async';
@@ -96,8 +103,11 @@ abstract final class ModelDownload {
   /// Size of both NPU files together (644,726,784 + 314 bytes).
   static const npuMegabytes = 645;
 
-  /// The download size shown to the User for the model this phone uses.
-  static int megabytesFor({required bool npu}) => npu ? npuMegabytes : xlsrMegabytes;
+  /// The download size shown to the User for the model this phone gets
+  /// from [ensureDefault].
+  static int megabytesFor({required bool npu}) => npu
+      ? (pairV04NpuConfigured ? pairV04NpuMegabytes : npuMegabytes)
+      : (pairV04Configured ? pairV04Megabytes : xlsrMegabytes);
 
   /// A download needs both the URL and the pinned hash; it never runs unchecked.
   static bool get configured => isConfigured(xlsrUrl, ModelFiles.expectedXlsrSha256);
@@ -107,6 +117,117 @@ abstract final class ModelDownload {
 
   /// Size of the XLS-R int8 file, shown before the User allows mobile data.
   static const xlsrMegabytes = 356;
+
+  /// The v0.4 pair's pinned folder on Hugging Face (a commit, never a
+  /// branch). Empty: no v0.4 download.
+  static const pairV04UrlBase = String.fromEnvironment(
+    'PAIR_V04_URL_BASE',
+    defaultValue: 'https://huggingface.co/Hashim-Bhagad/voiceguard-xlsr-aasist-indic/resolve/e4f829c9b4fbd8236738197ce26ef47312a01808',
+  );
+
+  /// The v0.4 int8 file.
+  static String get pairV04Url => '$pairV04UrlBase/${ModelFiles.pairV04FileName}';
+
+  /// The v0.4 NPU build's folder (`model.onnx` and `model.bin` under it).
+  static String get pairV04NpuUrlBase => '$pairV04UrlBase/npu/pair-v0.4-sm8975-qairt2.53-fp16';
+
+  /// Both the URL and a real pin are set ([ModelFiles.pairV04Pinned]).
+  static bool get pairV04Configured =>
+      pairV04UrlBase.isNotEmpty && ModelFiles.pairV04Pinned && isConfigured(pairV04Url, ModelFiles.expectedPairV04Sha256);
+
+  static bool get pairV04NpuConfigured =>
+      pairV04UrlBase.isNotEmpty &&
+      isConfigured('$pairV04NpuUrlBase/${ModelFiles.npuOnnxName}', ModelFiles.expectedPairV04NpuOnnxSha256) &&
+      isConfigured('$pairV04NpuUrlBase/${ModelFiles.npuBinName}', ModelFiles.expectedPairV04NpuBinSha256);
+
+  /// v0.4 int8 (635,151,801 bytes) and the NPU build (989,261,824 + 546).
+  static const pairV04Megabytes = 635;
+  static const pairV04NpuMegabytes = 989;
+
+  /// The model the normal flow downloads on this phone: v0.4 when it is
+  /// configured, else the older one ([ensureXlsr] or [ensureNpu]).
+  static Future<File?> ensureDefault({
+    required bool npu,
+    void Function(ModelDownloadProgress)? onProgress,
+    bool allowMobileData = false,
+  }) {
+    if (npu) {
+      return pairV04NpuConfigured
+          ? ensurePairV04Npu(onProgress: onProgress, allowMobileData: allowMobileData)
+          : ensureNpu(onProgress: onProgress, allowMobileData: allowMobileData);
+    }
+    return pairV04Configured
+        ? ensurePairV04(onProgress: onProgress, allowMobileData: allowMobileData)
+        : ensureXlsr(onProgress: onProgress, allowMobileData: allowMobileData);
+  }
+
+  static Future<File?>? _pairV04InFlight;
+
+  /// Downloads the v0.4 int8 file if it is not on the phone yet, then
+  /// deletes the CPU models it replaces. Returns the new file, or null when
+  /// there was nothing to download. One download at a time.
+  static Future<File?> ensurePairV04({void Function(ModelDownloadProgress)? onProgress, bool allowMobileData = false}) {
+    if (!pairV04Configured) return Future.value();
+    return _pairV04InFlight ??= () async {
+      try {
+        final f = await ensureFile(
+          url: Uri.parse(pairV04Url),
+          sha256Hex: ModelFiles.expectedPairV04Sha256,
+          existing: ModelFiles.findPairV04,
+          target: ModelFiles.pairV04DownloadTarget,
+          allowMobileData: allowMobileData,
+          onUnmeteredNetwork: onWifi,
+          onProgress: onProgress,
+          expectedBytes: ModelFiles.pairV04SizePinned ? ModelFiles.pairV04Bytes : null,
+          freeBytes: () async => const NpuChannel().freeBytes((await modelsDir()).path),
+        );
+        // Also after "nothing to do", so files left by an older build go too.
+        if (await ModelFiles.findPairV04() != null) await ModelFiles.deleteSuperseded(npu: false);
+        return f;
+      } finally {
+        _pairV04InFlight = null;
+      }
+    }();
+  }
+
+  static Future<File?>? _pairV04NpuInFlight;
+
+  /// Downloads the v0.4 NPU build if it is not on the phone yet, then
+  /// deletes the XLS-R NPU folder it replaces. Returns its model.onnx, or
+  /// null when there was nothing to download.
+  static Future<File?> ensurePairV04Npu({void Function(ModelDownloadProgress)? onProgress, bool allowMobileData = false}) {
+    if (!pairV04NpuConfigured) return Future.value();
+    return _pairV04NpuInFlight ??= () async {
+      try {
+        final f = await ensureFolder(
+          parts: [
+            ModelPart(
+              url: Uri.parse('$pairV04NpuUrlBase/${ModelFiles.npuOnnxName}'),
+              sha256Hex: ModelFiles.expectedPairV04NpuOnnxSha256,
+              target: ModelFiles.pairV04NpuOnnxTarget,
+              expectedBytes: ModelFiles.pairV04NpuOnnxPinned ? ModelFiles.pairV04NpuOnnxBytes : null,
+            ),
+            ModelPart(
+              url: Uri.parse('$pairV04NpuUrlBase/${ModelFiles.npuBinName}'),
+              sha256Hex: ModelFiles.expectedPairV04NpuBinSha256,
+              target: ModelFiles.pairV04NpuBinTarget,
+              expectedBytes: ModelFiles.pairV04NpuBinPinned ? ModelFiles.pairV04NpuBinBytes : null,
+            ),
+          ],
+          freeBytes: () async => const NpuChannel().freeBytes((await modelsDir()).path),
+          existing: ModelFiles.findPairV04Npu,
+          matches: ModelFiles.npuFileMatches,
+          allowMobileData: allowMobileData,
+          onUnmeteredNetwork: onWifi,
+          onProgress: onProgress,
+        );
+        if (await ModelFiles.findPairV04Npu() != null) await ModelFiles.deleteSuperseded(npu: true);
+        return f;
+      } finally {
+        _pairV04NpuInFlight = null;
+      }
+    }();
+  }
 
   static Future<File?>? _inFlight;
 

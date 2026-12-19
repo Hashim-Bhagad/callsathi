@@ -7,6 +7,7 @@
 library;
 
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/trust.dart' show SoftVoice, WarningStrength;
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/theme.dart';
@@ -50,6 +51,31 @@ IconData reasonIcon(String code) => switch (code) {
 
 bool isRisky(TrustLevel level) => level == TrustLevel.beCareful || level == TrustLevel.likelyScam;
 
+/// The soft voice level: "Voice sounds unusual. Check who this is." Stored
+/// as Be careful with only the soft voice reason ([WarningStrength.soft]).
+/// It never says AI and never accuses: it is drawn quieter than a strong Be
+/// careful, with a voice icon, and its advice replaces the call-back banner.
+bool isSoftVoice(TrustState s) => WarningStrength.of(s) == WarningStrength.soft;
+
+/// Today and "Needs you": why a Person's last call is flagged. A soft voice
+/// level call reads "Unusual voice on the last call. Check who this is.",
+/// never "Be careful".
+String lastCallWords(TrustLevel level, {bool soft = false}) => soft ? SoftVoice.lastCall : '${level.label} on the last call';
+
+/// The icon beside [lastCallWords].
+IconData lastCallIcon(TrustLevel level, {bool soft = false}) => soft ? Icons.record_voice_over_outlined : trustIcon(level);
+
+/// The level icon, or the voice icon for the soft level.
+IconData trustStateIcon(TrustState s) => isSoftVoice(s) ? Icons.record_voice_over_outlined : trustIcon(s.level);
+
+/// Soft is tinted like Looks real (quiet), in the Be careful colour.
+double _fillAlpha(TrustLevel level, bool soft) => soft ? 0.08 : trustFillAlpha(level);
+double _edgeAlpha(TrustLevel level, bool soft) => soft ? 0.35 : trustEdgeAlpha(level);
+
+/// [trustFillAlpha] and [trustEdgeAlpha] for a whole state.
+double trustStateFillAlpha(TrustState s) => _fillAlpha(s.level, isSoftVoice(s));
+double trustStateEdgeAlpha(TrustState s) => _edgeAlpha(s.level, isSoftVoice(s));
+
 /// Whether the level is a result (not Checking or Not checked).
 bool isVerdict(TrustLevel level) => level == TrustLevel.looksReal || isRisky(level);
 
@@ -82,8 +108,10 @@ String? notCheckedWhy(TrustState s) {
 /// No call audio at all, so turning on the speaker would not help.
 bool hasNoAudio(TrustState s) => s.reasons.any((r) => r.code == 'audio_off' || r.code == 'mic_unavailable');
 
-/// The words a level shows, including "Not checked: speaker is off".
+/// The words a level shows, including "Not checked: speaker is off", and
+/// "Voice sounds unusual" for the soft level.
 String trustWords(TrustState s) {
+  if (isSoftVoice(s)) return SoftVoice.title;
   final why = notCheckedWhy(s);
   return why == null ? s.level.label : '${s.level.label}: $why';
 }
@@ -91,6 +119,7 @@ String trustWords(TrustState s) {
 /// The overlay pill's words. Its icon already says "not checked", and the
 /// long form was cut to "Not checked: speak..." in the pill.
 String pillWords(TrustState s) {
+  if (isSoftVoice(s)) return SoftVoice.short;
   final why = notCheckedWhy(s);
   return why == null ? s.level.label : '${why[0].toUpperCase()}${why.substring(1)}';
 }
@@ -107,9 +136,16 @@ String? noAudioHint(TrustState s) {
 
 /// Icon + words in the level's colour, on a tinted pill.
 class TrustBadge extends StatelessWidget {
-  const TrustBadge(this.level, {super.key, this.compact = false, this.suffix});
+  const TrustBadge(this.level, {super.key, this.compact = false, this.suffix, this.soft = false});
+
+  /// The badge for a whole state: the soft voice level reads "Unusual voice".
+  TrustBadge.of(TrustState s, {Key? key, bool compact = false, String? suffix})
+    : this(s.level, key: key, compact: compact, suffix: suffix, soft: isSoftVoice(s));
   final TrustLevel level;
   final bool compact;
+
+  /// The soft voice level ([isSoftVoice]): "Unusual voice", quieter.
+  final bool soft;
 
   /// e.g. ": speaker is off"
   final String? suffix;
@@ -118,24 +154,25 @@ class TrustBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = TrustColors.of(context).forLevel(level);
     final t = Theme.of(context).textTheme;
-    final words = suffix == null ? level.label : '${level.label}$suffix';
+    final label = soft ? SoftVoice.short : level.label;
+    final words = suffix == null ? label : '$label$suffix';
     final neutral = !isVerdict(level);
     return Semantics(
-      label: 'Trust level: $words',
+      label: soft ? 'Trust level: ${SoftVoice.words}' : 'Trust level: $words',
       excludeSemantics: true,
       child: Container(
         padding: EdgeInsets.symmetric(horizontal: compact ? 7 : 10, vertical: compact ? 3 : 5),
         decoration: BoxDecoration(
-          color: neutral ? Palette.ink3 : c.withValues(alpha: trustFillAlpha(level) + 0.02),
+          color: neutral ? Palette.ink3 : c.withValues(alpha: _fillAlpha(level, soft) + 0.02),
           borderRadius: BorderRadius.circular(compact ? Shape.radiusSmall : 8),
           border: Border.all(
-            color: neutral ? Palette.hairline : c.withValues(alpha: trustEdgeAlpha(level).clamp(0.4, 1.0)),
+            color: neutral ? Palette.hairline : c.withValues(alpha: _edgeAlpha(level, soft).clamp(0.4, 1.0)),
           ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(trustIcon(level), size: compact ? 14 : 16, color: c),
+            Icon(soft ? Icons.record_voice_over_outlined : trustIcon(level), size: compact ? 14 : 16, color: c),
             SizedBox(width: compact ? 4 : 6),
             Flexible(
               child: Text(
@@ -171,6 +208,8 @@ class TrustVerdict extends StatelessWidget {
     TrustLevel.notChecked => notCheckedWhy(s) != null ? null : 'This call is not being checked.',
     // Never reassure past what is known.
     TrustLevel.looksReal => 'So far. CallSathi keeps checking.',
+    // The soft level's one line of advice (it has no call-back banner).
+    TrustLevel.beCareful when isSoftVoice(s) => SoftVoice.advice,
     TrustLevel.beCareful || TrustLevel.likelyScam => null,
   };
 
@@ -191,17 +230,17 @@ class TrustVerdict extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.fromLTRB(Space.md, Space.md, Space.md, Space.md),
         decoration: BoxDecoration(
-          color: neutral ? Palette.ink3 : c.withValues(alpha: trustFillAlpha(level)),
+          color: neutral ? Palette.ink3 : c.withValues(alpha: trustStateFillAlpha(state)),
           borderRadius: BorderRadius.circular(Shape.radius),
           border: Border.all(
-            color: neutral ? Palette.hairline : c.withValues(alpha: trustEdgeAlpha(level)),
+            color: neutral ? Palette.hairline : c.withValues(alpha: trustStateEdgeAlpha(state)),
             width: level == TrustLevel.likelyScam ? 1.5 : 1,
           ),
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Icon(trustIcon(level), size: 28, color: c),
+            Icon(trustStateIcon(state), size: 28, color: c),
             const SizedBox(width: Space.md),
             Expanded(
               child: Column(
@@ -368,7 +407,8 @@ IconData bannerIcon(TrustBannerKind kind) => switch (kind) {
 };
 
 /// The banners a [TrustState] needs. Yellow and red always offer the call-back
-/// step (user story 35), even when the brain sent a different banner.
+/// step (user story 35), even when the brain sent a different banner. The
+/// soft voice level does not: its own advice says what to do.
 ///
 /// [speakerOff] (live calls only): "Turn on the speaker" stays while it is
 /// off, even after the brain's one banner became the call-back step. Live
@@ -376,7 +416,7 @@ IconData bannerIcon(TrustBannerKind kind) => switch (kind) {
 List<TrustBanner> bannersFor(TrustState s, {bool speakerOff = false}) {
   final out = <TrustBanner>[];
   if (s.banner != null) out.add(s.banner!);
-  if (isRisky(s.level) && s.banner?.kind != TrustBannerKind.callBack) out.add(TrustBanner.callBack);
+  if (isRisky(s.level) && !isSoftVoice(s) && s.banner?.kind != TrustBannerKind.callBack) out.add(TrustBanner.callBack);
   if (speakerOff && !out.any((b) => b.kind == TrustBannerKind.turnOnSpeaker)) out.add(TrustBanner.turnOnSpeaker);
   return out;
 }
@@ -487,9 +527,11 @@ class TrustPanel extends StatelessWidget {
           afterCall ? afterCallBack : b,
     ];
     // A reason that a banner already says in the same words is shown once.
+    // On the soft level the header already says the voice sounds unusual.
+    final soft = isSoftVoice(state);
     final all = [
       for (final r in state.reasons)
-        if (!banners.any((b) => b.text == r.text)) r,
+        if (!banners.any((b) => b.text == r.text) && !(soft && r.code == 'voice_unsure')) r,
     ];
     final reasons = maxReasons == null ? all : all.take(maxReasons!).toList();
     final hidden = all.length - reasons.length;
@@ -511,7 +553,7 @@ class TrustPanel extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Flexible(child: TrustBadge(state.level, suffix: why == null ? null : ': $why')),
+              Flexible(child: TrustBadge.of(state, suffix: why == null ? null : ': $why')),
               if (all.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(left: 8),
@@ -523,6 +565,15 @@ class TrustPanel extends StatelessWidget {
             ],
           ),
         for (final b in callBack) ...[const SizedBox(height: 8), TrustBannerView(b, level: state.level)],
+        // The soft level's advice: the big header carries it as its caption.
+        if (soft && !prominent && !hideCallBack) ...[
+          const SizedBox(height: 8),
+          CallBackStep(
+            key: const Key('softVoiceAdvice'),
+            text: SoftVoice.advice,
+            color: TrustColors.of(context).forLevel(state.level),
+          ),
+        ],
         for (final b in others) ...[const SizedBox(height: 8), TrustBannerView(b, level: state.level)],
         if (hint != null) ...[
           const SizedBox(height: 8),

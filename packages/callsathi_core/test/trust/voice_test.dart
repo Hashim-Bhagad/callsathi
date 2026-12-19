@@ -129,12 +129,16 @@ void main() {
       expect(tracker([humanLogit, humanLogit, aiLogit]).state, VoiceState.human, reason: 'one window never decides');
     });
 
-    test('unsure is the median of the last 5 at or above T_lo', () {
+    test('unsure (the soft level) is the median of the last 5 at or above T_lo', () {
       expect(tracker([humanLogit, humanLogit, unsureLogit, unsureLogit, unsureLogit]).state, VoiceState.unsure);
       expect(tracker([humanLogit, humanLogit, humanLogit, unsureLogit, unsureLogit]).state, VoiceState.human);
+      // 2 of the last 3 at T_lo is not enough on its own.
+      expect(tracker([humanLogit, humanLogit, humanLogit, unsureLogit, humanLogit, unsureLogit]).state, VoiceState.human);
       // Only the last 5 count.
       expect(tracker([unsureLogit, unsureLogit, unsureLogit, humanLogit, humanLogit, humanLogit, unsureLogit, unsureLogit])
           .state, VoiceState.human);
+      // A window above T_hi is above T_lo too.
+      expect(tracker([humanLogit, unsureLogit, aiLogit]).state, VoiceState.unsure);
     });
 
     test('human otherwise', () {
