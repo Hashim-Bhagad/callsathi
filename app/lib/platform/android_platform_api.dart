@@ -409,21 +409,19 @@ class AndroidPlatformApi implements PlatformApi {
   }) => runVoiceModelCheck(
     plan: NpuPlan.decide,
     fetch: ({required npu, required allowMobileData, onProgress}) async {
-      if (npu) {
-        await ModelDownload.ensureNpu(onProgress: onProgress, allowMobileData: allowMobileData);
-      } else {
-        await ModelDownload.ensureXlsr(onProgress: onProgress, allowMobileData: allowMobileData);
-      }
+      await ModelDownload.ensureDefault(npu: npu, onProgress: onProgress, allowMobileData: allowMobileData);
     },
     // Its noise windows are counted but are not a call's "Last window".
     createEngine: () => VoiceGuardChooser.device(recordLastWindow: false),
     allowMobileData: allowMobileData,
     onProgress: onDownloadProgress,
     saveFacts: OnnxVoiceGuardEngine.saveLastCheck,
-    // App-private copy only; a model pushed to external storage stays.
+    // App-private copies only; a model pushed to external storage stays.
+    // Both NPU models: a remembered failure turns off the NPU for both.
     deleteNpuModel: () async {
-      final dir = await ModelFiles.npuDir();
-      if (dir.existsSync()) await dir.delete(recursive: true);
+      for (final dir in [await ModelFiles.pairV04NpuDir(), await ModelFiles.npuDir()]) {
+        if (dir.existsSync()) await dir.delete(recursive: true);
+      }
     },
   );
 
@@ -444,11 +442,7 @@ class AndroidPlatformApi implements PlatformApi {
   }) => fetchVoiceModel(
     plan: NpuPlan.decide,
     fetch: ({required npu, required allowMobileData, onProgress}) async {
-      if (npu) {
-        await ModelDownload.ensureNpu(onProgress: onProgress, allowMobileData: allowMobileData);
-      } else {
-        await ModelDownload.ensureXlsr(onProgress: onProgress, allowMobileData: allowMobileData);
-      }
+      await ModelDownload.ensureDefault(npu: npu, onProgress: onProgress, allowMobileData: allowMobileData);
     },
     allowMobileData: allowMobileData,
     onProgress: onProgress,

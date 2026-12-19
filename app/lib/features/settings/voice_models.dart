@@ -59,9 +59,13 @@ class Score {
 
 /// A speed per check, and where it was measured.
 class SpeedNote {
-  const SpeedNote(this.where, this.ms);
+  const SpeedNote(this.where, this.ms, {this.short});
   final String where;
   final int ms;
+
+  /// The few words under the speed on the card, when [where] is not a phone
+  /// ("on AI Hub"). Null: the card names the phone itself.
+  final String? short;
 }
 
 /// One of the two models inside the pair.
@@ -146,6 +150,8 @@ class VoiceModel {
 
 const _ref768 = 'Snapdragon 768G test phone, CPU';
 const _refIqoo = 'iQOO 16 on Qualcomm AI Hub';
+const _refHubOnly = 'Measured on Qualcomm AI Hub (iQOO 16 chip), not yet on a phone';
+const _hubShort = 'on AI Hub';
 
 const voiceLite = VoiceModel(
   key: 'lite',
@@ -253,35 +259,39 @@ const voicePair = VoiceModel(
   ],
 );
 
-/// The v0.4 pair (loudspeaker retrain). HIDDEN while its pin is a
-/// placeholder ([ModelFiles.pairV04Pinned]): the catalog lists it only once
-/// the real file is pinned.
-// TODO(v0.4): fill from export report: size, speeds, scores (and inTest:
-// true once there are numbers), and an NPU variant if the export has one.
+/// The v0.4 pair (loudspeaker retrain), the model new phones download.
+/// No internal test numbers yet ([inTest] false); its speeds are from
+/// Qualcomm AI Hub, not yet from a phone.
 const voicePairV04 = VoiceModel(
   key: 'pair-v04',
   name: 'VoiceGuard Pair v0.4',
-  description: 'The pair, trained again for calls on the loudspeaker.',
+  description:
+      'Our newest pair, trained again for calls on the loudspeaker. Once it is downloaded and checked, '
+      'the older model files are removed to free space.',
   id: ModelFiles.pairV04Id,
-  size: '',
+  size: '635 MB',
   runsOn: 'Phone CPU, int8',
   baseModels: 'Spectra-AASIST with XLS-R inside, and a 6-layer w2v-BERT.',
   licence: 'Trained partly on CC BY-NC datasets: non-commercial use only.',
-  speeds: [],
+  speeds: [SpeedNote('$_refHubOnly, CPU', 376, short: _hubShort)],
   limitMs: pairLimitMs,
   inTest: false,
+  variants: [
+    ModelVariant(
+      id: ModelFiles.pairV04NpuId,
+      label: 'NPU build',
+      size: '989 MB',
+      runsOn: 'Hexagon NPU on the Snapdragon SM8975 (iQOO 16), FP16',
+      speeds: [SpeedNote('$_refHubOnly, NPU', 73, short: _hubShort)],
+    ),
+  ],
 );
 
-/// Every entry, newest first, [voicePairV04] included when [v04Pinned].
-List<VoiceModel> voiceModelCatalog({required bool v04Pinned}) => [
-  if (v04Pinned) voicePairV04,
-  voicePair,
-  voiceXlsr,
-  voiceLite,
-];
+/// Every entry, newest first.
+const voiceModelCatalog = <VoiceModel>[voicePairV04, voicePair, voiceXlsr, voiceLite];
 
 /// Newest first: the models this build can have.
-List<VoiceModel> get voiceModels => voiceModelCatalog(v04Pinned: ModelFiles.pairV04Pinned);
+List<VoiceModel> get voiceModels => voiceModelCatalog;
 
 /// The model (and the variant, for the NPU build) behind [modelId], or null
 /// for an id the catalog does not know.

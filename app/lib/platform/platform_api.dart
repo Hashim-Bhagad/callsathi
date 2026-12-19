@@ -72,8 +72,8 @@ class ModelCheckResult {
   /// check ran on AASIST-L instead.
   final bool downloadNeedsWifi;
 
-  /// Size of the model this phone downloads: 645 for the NPU model, 356 for
-  /// XLS-R int8.
+  /// Size of the model this phone downloads (`ModelDownload.megabytesFor`):
+  /// 989 for the v0.4 NPU build, 635 for v0.4 int8.
   final int downloadMegabytes;
 
   /// XLS-R took this long a window (over 4 s), so AASIST-L runs.
@@ -97,7 +97,8 @@ class ModelDownloadProgress {
 class ModelFetchResult {
   const ModelFetchResult({required this.megabytes, this.needsWifi = false, this.error});
 
-  /// Size of the model this phone downloads: 645 for the NPU model, 356 for XLS-R int8.
+  /// Size of the model this phone downloads (`ModelDownload.megabytesFor`):
+  /// 989 for the v0.4 NPU build, 635 for v0.4 int8.
   final int megabytes;
   final bool needsWifi;
   final String? error;
