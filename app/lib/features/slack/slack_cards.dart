@@ -4,6 +4,7 @@ library;
 
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/chat.dart';
+import 'package:callsathi_core/testing.dart' show sampleSlackSourceName;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -100,7 +101,16 @@ class MismatchCard extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Tag("Doesn't match", color: Palette.yellow400, icon: Icons.compare_arrows),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              const Tag("Doesn't match", color: Palette.yellow400, icon: Icons.compare_arrows),
+              // Debug demo: a local message, not one read from Slack.
+              if (f.sourceName == sampleSlackSourceName)
+                const Tag(sampleSlackSourceName, key: Key('sampleSlackTag'), icon: Icons.science_outlined),
+            ],
+          ),
           const SizedBox(height: 8),
           Text(x.what, style: t.titleSmall),
           Text(

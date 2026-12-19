@@ -22,6 +22,9 @@ import 'dart:typed_data';
 /// `--script business` swaps in [businessRealtimeScript].
 var realtimeScript = scamRealtimeScript;
 
+/// The story: scam (default), business or demo2 (`--script <name>`).
+var scriptName = 'scam';
+
 const scamRealtimeScript = [
   'Hello, main SBI head office se bol raha hoon.',
   'Aapka KYC aaj expire ho raha hai, account block ho jayega.',
@@ -85,6 +88,92 @@ const businessFollowUpDiarizedScript = [
 
 bool get businessScript => identical(realtimeScript, businessRealtimeScript);
 
+// ---------------------------------------------------------------------------
+// `--script demo2`: three calls in order, for the second mentor demo.
+//
+//  1. Ramesh, a supplier, quotes vitrified tile at ₹59 per sq ft and Fe500 TMT
+//     steel at ₹60 per kg, GST included, transport free.
+//  2. Ramesh calls back from the same number. Suresh asks the tile rate (the
+//     Quick answer finds ₹59 per sq ft in call 1), Ramesh says steel is now
+//     ₹65 per kg (the changed-rate flag against ₹60), and Suresh offers to
+//     check the Pune rate (the lookup suggestion).
+//  3. Another number says their bank account has changed, pauses, then
+//     pushes to transfer the money right now (the payment-change warning).
+//
+// Realtime sessions and transcript downloads each count up: the first is
+// call 1, the second call 2, every later one call 3. Restart the server to
+// start the story again.
+
+bool get demo2Script => scriptName == 'demo2';
+
+/// The realtime finals, one per 4 s of audio. An empty line is a silent
+/// slot: nothing is sent for it.
+const demo2RealtimeScripts = [
+  [
+    'Namaste Suresh bhai, Ramesh bol raha hoon.',
+    'Vitrified tile 59 rupaye square foot padega.',
+    'Fe500 TMT 60 rupaye kilo, GST included, transport free.',
+  ],
+  [
+    'Namaste Suresh bhai, Ramesh bol raha hoon.',
+    'Vitrified tile ka rate kya hai?',
+    'Steel ka naya rate, Fe500 TMT 65 rupaye kilo.',
+    // Two silent slots: the tile answer shows for 12 s, and the Pune line
+    // must come after it has gone so the slot can ask "Look this up?". A
+    // line exactly 12 s after the question would land on the same tick as
+    // the clear and be dropped.
+    '',
+    '',
+    'Main Pune ka TMT rate check karke batata hoon.',
+  ],
+  [
+    'Hello, supplier ke office se bol raha hoon.',
+    'Our bank account has changed, please pay the new one.',
+    '',
+    'Please transfer the money right now.',
+  ],
+];
+
+/// The after-call transcripts (speaker 0 = the caller, 1 = Suresh). In call
+/// 1 the tile and the steel rates fall in separate Passages (the first runs
+/// 20 s and a 2 s gap follows), so each Passage has one amount and the live
+/// lookup can tell which price is whose.
+const demo2DiarizedScripts = [
+  [
+    ('0', 0.4, 3.6, 'Namaste Suresh bhai, Ramesh bol raha hoon.'),
+    ('1', 4.0, 6.2, 'Haan Ramesh ji, tile aur steel ka rate batao.'),
+    ('0', 6.6, 10.4, 'Vitrified tile 59 rupaye square foot padega.'),
+    ('1', 10.8, 13.6, 'Theek hai, tile ka rate note kar liya.'),
+    ('0', 14.0, 20.4, 'Aur kuch chahiye toh bataiye, stock taiyaar hai.'),
+    ('1', 22.4, 25.6, 'Haan, Fe500 TMT steel ka rate kya hai?'),
+    ('0', 26.0, 31.2, 'Fe500 TMT 60 rupaye kilo, GST included, transport free.'),
+    ('1', 31.6, 35.4, 'Theek hai, kal tak order confirm kar dunga.'),
+    ('0', 35.8, 38.6, 'Theek hai, quote WhatsApp pe bhej deta hoon.'),
+  ],
+  [
+    ('0', 0.4, 3.4, 'Namaste Suresh bhai, Ramesh bol raha hoon.'),
+    ('1', 3.8, 6.0, 'Vitrified tile ka rate kya hai?'),
+    ('0', 6.4, 9.2, 'Tile ka rate wahi hai.'),
+    ('0', 9.6, 13.4, 'Steel ka naya rate, Fe500 TMT 65 rupaye kilo.'),
+    ('1', 13.8, 17.6, 'Main Pune ka TMT rate check karke batata hoon.'),
+    ('0', 18.0, 20.0, 'Theek hai, shukriya.'),
+  ],
+  [
+    ('0', 0.4, 3.6, 'Hello, supplier ke office se bol raha hoon.'),
+    ('1', 4.0, 5.2, 'Haan, boliye.'),
+    ('0', 5.6, 9.4, 'Our bank account has changed, please pay the new one.'),
+    ('1', 9.8, 11.6, 'Kaunsa account?'),
+    ('0', 13.6, 16.8, 'Please transfer the money right now.'),
+    ('1', 17.2, 21.0, 'Main pehle Ramesh ji ko unke purane number pe call karke poochhunga.'),
+  ],
+];
+
+var demo2Sessions = 0;
+final demo2BlobScripts = <String, int>{};
+
+/// Which demo2 call a realtime session or a download is: 0, 1 or 2.
+int demo2Call(int n) => math.min(n, demo2RealtimeScripts.length - 1);
+
 /// English rewrites for the scripted lines (unknown lines pass through).
 const englishFor = {
   'Namaste, main Ramesh bol raha hoon, tiles ke baare mein.': 'Hello, this is Ramesh, about the tiles.',
@@ -110,6 +199,26 @@ const englishFor = {
   'Abhi aapke phone pe ek OTP aayega, woh OTP bata dijiye.': 'An OTP will come to your phone now; tell me that OTP.',
   'Main OTP kisi ko nahi batata. Main khud branch jaake baat karunga.':
       'I do not share my OTP with anyone. I will go to the branch myself and talk to them.',
+  // demo2
+  'Namaste Suresh bhai, Ramesh bol raha hoon.': 'Hello Suresh, this is Ramesh.',
+  'Haan Ramesh ji, tile aur steel ka rate batao.': 'Yes Ramesh ji, tell me the tile and steel rates.',
+  'Vitrified tile 59 rupaye square foot padega.': 'Vitrified tile will be ₹59 per sq ft.',
+  'Theek hai, tile ka rate note kar liya.': 'Okay, I noted the tile rate.',
+  'Aur kuch chahiye toh bataiye, stock taiyaar hai.': 'Tell me if you need anything else; the stock is ready.',
+  'Haan, Fe500 TMT steel ka rate kya hai?': 'Yes, what is the rate for Fe500 TMT steel?',
+  'Fe500 TMT 60 rupaye kilo, GST included, transport free.':
+      'Fe500 TMT is ₹60 per kg, GST included, transport free.',
+  'Theek hai, kal tak order confirm kar dunga.': 'Okay, I will confirm the order by tomorrow.',
+  'Theek hai, quote WhatsApp pe bhej deta hoon.': 'Okay, I will send the quote on WhatsApp.',
+  'Vitrified tile ka rate kya hai?': 'What is the vitrified tile rate?',
+  'Tile ka rate wahi hai.': 'The tile rate is the same.',
+  'Steel ka naya rate, Fe500 TMT 65 rupaye kilo.': 'The new steel rate: Fe500 TMT is ₹65 per kg.',
+  'Main Pune ka TMT rate check karke batata hoon.': 'I will check the TMT rate in Pune and tell you.',
+  'Hello, supplier ke office se bol raha hoon.': "Hello, I'm calling from the supplier's office.",
+  'Haan, boliye.': 'Yes, go ahead.',
+  'Kaunsa account?': 'Which account?',
+  'Main pehle Ramesh ji ko unke purane number pe call karke poochhunga.':
+      "I will first call Ramesh ji on his old number and ask.",
 };
 
 const voiceQuestion = 'What rate did we agree last time?';
@@ -121,14 +230,19 @@ Future<void> main(List<String> args) async {
   for (var i = 0; i < args.length; i++) {
     if (args[i] == '--port' && i + 1 < args.length) port = int.parse(args[++i]);
     if (args[i].startsWith('--port=')) port = int.parse(args[i].substring(7));
-    if (args[i] == '--script' && i + 1 < args.length && args[++i] == 'business') {
-      realtimeScript = businessRealtimeScript;
+    if (args[i] == '--script' && i + 1 < args.length) {
+      scriptName = args[++i];
+      if (scriptName == 'business') realtimeScript = businessRealtimeScript;
+      if (!const ['scam', 'business', 'demo2'].contains(scriptName)) {
+        stderr.writeln('Unknown --script $scriptName (use scam, business or demo2)');
+        exit(64);
+      }
     }
   }
   final server = await HttpServer.bind(InternetAddress.anyIPv4, port);
   stdout.writeln(
     'mock_cloud listening on 0.0.0.0:$port '
-    '(realtime script: ${identical(realtimeScript, businessRealtimeScript) ? 'business' : 'scam'})',
+    '(realtime script: $scriptName)',
   );
   final mock = MockCloud();
   await for (final req in server) {
@@ -360,12 +474,17 @@ class MockCloud {
     final parts = req.uri.pathSegments;
     final id = parts.length > 2 ? parts[2] : 'unknown';
     final followUp = businessScript && businessBlobScripts.putIfAbsent(id, () => businessBlobScripts.isNotEmpty);
-    final script = !businessScript
+    final demo2 = demo2Script ? demo2Call(demo2BlobScripts.putIfAbsent(id, () => demo2BlobScripts.length)) : null;
+    final script = demo2 != null
+        ? demo2DiarizedScripts[demo2]
+        : !businessScript
         ? diarizedScript
         : followUp
         ? businessFollowUpDiarizedScript
         : businessDiarizedScript;
-    final name = !businessScript
+    final name = demo2 != null
+        ? 'demo2 call ${demo2 + 1}'
+        : !businessScript
         ? 'SBI KYC'
         : followUp
         ? 'tiles follow-up'
@@ -414,7 +533,12 @@ class MockCloud {
     log('WS', req.uri.path, 'realtime session.begin (key ${hasKey ? 'present' : 'missing'})');
     ws.add(jsonEncode({'event': 'session.begin', 'session_id': 'mock-rt-${DateTime.now().millisecondsSinceEpoch}'}));
 
-    final lines = businessScript && businessSessions++ > 0 ? businessFollowUpRealtimeScript : realtimeScript;
+    final lines = demo2Script
+        ? demo2RealtimeScripts[demo2Call(demo2Sessions++)]
+        : businessScript && businessSessions++ > 0
+        ? businessFollowUpRealtimeScript
+        : realtimeScript;
+    if (demo2Script) stdout.writeln('   demo2 realtime: call ${demo2Call(demo2Sessions - 1) + 1}');
     const framesPerLine = 40; // 40 x 100 ms = 4 s of audio
     var frames = 0;
     var audioBytes = 0;
@@ -424,6 +548,7 @@ class MockCloud {
 
     void sendLine(int i, {required bool isFinal}) {
       final full = lines[i];
+      if (full.isEmpty) return; // A silent slot.
       final words = full.split(' ');
       final text = isFinal ? full : words.take((words.length / 2).ceil()).join(' ');
       final start = i * 4.0 + 0.3;
@@ -588,8 +713,20 @@ List<String> _scamCategoriesIn(String text) {
     if (RegExp(r'anydesk|teamviewer|screen ?share').hasMatch(l)) 'remote_access',
     if (RegExp(r'\b(arrest|police|cbi|customs|narcotics)\b').hasMatch(l)) 'digital_arrest',
     if (RegExp(r'\b(qr|scan|collect request)\b').hasMatch(l)) 'collect_request',
+    if (_paymentChange.hasMatch(l)) 'payment_change',
   ];
 }
+
+/// "Our bank account has changed", "naya account": new payment details.
+final _paymentChange = RegExp(
+  r'\b(bank account|account|upi id|upi)\b.{0,20}\b(has changed|changed|badal gaya|change ho gaya)\b|\bnaya account\b|\bnew (bank )?account\b',
+);
+
+/// Rushing words, in English and Hinglish.
+final _urgent = RegExp(r'\b(aaj|abhi|turant|immediately|today|jaldi|right now)\b');
+
+/// "Please transfer the money": an ask to send money.
+final _transfer = RegExp(r'\b(transfer|pay|bhej do|bhejiye|send the money)\b');
 
 String? _claimedIdentity(String allText) {
   final l = allText.toLowerCase();
@@ -610,15 +747,21 @@ Map<String, dynamic> scamConfirmation(List<Map<String, dynamic>> messages) {
   ];
   final all = segments.join('\n');
   final signals = <Map<String, Object?>>[];
+  // A change of payment details anywhere in the window makes a rushed ask to
+  // pay in another segment the second sign.
+  final paymentChange = segments.any((t) => _paymentChange.hasMatch(t.toLowerCase()) && !_negated(t.toLowerCase()));
   for (final text in segments) {
     final byOther = !_negated(text.toLowerCase());
     for (final c in _scamCategoriesIn(text)) {
       signals.add({'category': c, 'quote': text, 'said_by_other_party': byOther});
     }
     if (byOther &&
-        RegExp(r'\b(aaj|abhi|turant|immediately|today|jaldi)\b').hasMatch(text.toLowerCase()) &&
-        _scamCategoriesIn(text).isNotEmpty) {
+        _urgent.hasMatch(text.toLowerCase()) &&
+        (_scamCategoriesIn(text).isNotEmpty || (paymentChange && _transfer.hasMatch(text.toLowerCase())))) {
       signals.add({'category': 'urgency', 'quote': text, 'said_by_other_party': true});
+    }
+    if (byOther && paymentChange && _transfer.hasMatch(text.toLowerCase())) {
+      signals.add({'category': 'money_request', 'quote': text, 'said_by_other_party': true});
     }
   }
   // The lexicon hit, if its category is not covered yet.
@@ -632,10 +775,13 @@ Map<String, dynamic> scamConfirmation(List<Map<String, dynamic>> messages) {
     }
   }
   final credential = signals.any((s) => s['category'] == 'credential_request' && s['said_by_other_party'] == true);
-  final money = segments.any(
-    (s) =>
-        !_negated(s.toLowerCase()) && RegExp(r'\b(bhej|transfer|pay|paise|rupaye|rupees)\b').hasMatch(s.toLowerCase()),
-  );
+  // demo2: a supplier saying a price is not asking for money; only a verb
+  // that asks to send it is.
+  final moneyWords = demo2Script ? _transfer : RegExp(r'\b(bhej|transfer|pay|paise|rupaye|rupees)\b');
+  final money = segments.any((s) => !_negated(s.toLowerCase()) && moneyWords.hasMatch(s.toLowerCase()));
+  final payQuote = segments
+      .where((s) => !_negated(s.toLowerCase()) && _transfer.hasMatch(s.toLowerCase()))
+      .lastOrNull;
   final chips = <Map<String, String>>[
     for (final m in RegExp(r'\b\d{10}\b').allMatches(all)) {'kind': 'phone', 'text': m[0]!},
     for (final m in RegExp(
@@ -650,6 +796,21 @@ Map<String, dynamic> scamConfirmation(List<Map<String, dynamic>> messages) {
     'credential_request': credential,
     'claimed_identity': _claimedIdentity(all),
     'chips': chips,
+    // The newer fields, only for a change of payment details: the story, the
+    // ask with its quote, and how they pushed.
+    if (paymentChange) ...{
+      'scenario': 'payment_change',
+      'ask': payQuote == null
+          ? {'code': 'none', 'quote': '', 'said_by_other_party': false}
+          : {'code': 'transfer_money', 'quote': payQuote, 'said_by_other_party': true},
+      'tactics': [
+        for (final t in segments)
+          if (_urgent.hasMatch(t.toLowerCase()) && !_negated(t.toLowerCase()))
+            {'tactic': 'urgency', 'quote': t, 'said_by_other_party': true},
+      ],
+      'confidence': payQuote == null ? 'medium' : 'high',
+      'reason': 'Said their bank account changed and asked you to pay the new one now.',
+    },
   };
 }
 
@@ -772,6 +933,16 @@ Map<String, dynamic> digest(List<Map<String, dynamic>> messages, Map<String, dyn
   }
 
   final all = turns.map(textOf).join(' ');
+  if (demo2Script) {
+    final call = all.contains('square foot padega')
+        ? 0
+        : all.contains('Pune ka TMT')
+        ? 1
+        : all.contains('bank account has changed')
+        ? 2
+        : null;
+    if (call != null) return _demo2Digest(call, messages, turns, outPassages, passageOfTurn, allowedSpk);
+  }
   if (all.contains('tiles')) {
     return all.contains('delivery pakki')
         ? _businessFollowUpDigest(turns, outPassages, passageOfTurn, allowedSpk)
@@ -945,6 +1116,135 @@ Map<String, dynamic> _businessFollowUpDigest(
     },
     'recap_draft': 'As discussed: the 20 boxes reach you tomorrow, at ₹450 a box.',
     'scam_signals': <Object>[],
+  };
+}
+
+/// The three demo2 calls, with what the real digest would pull out of them.
+Map<String, dynamic> _demo2Digest(
+  int call,
+  List<Map<String, dynamic>> messages,
+  List<Map<String, dynamic>> turns,
+  List<Map<String, Object?>> outPassages,
+  int? Function(int idx) passageOfTurn,
+  List<String> allowedSpk,
+) {
+  final system = messages.isEmpty ? '' : '${messages.first['content'] ?? ''}';
+  final m = RegExp(r'Call date: (\d{4})-(\d{2})-(\d{2})').firstMatch(system);
+  final day = m == null
+      ? DateTime.now()
+      : DateTime(int.parse(m.group(1)!), int.parse(m.group(2)!), int.parse(m.group(3)!));
+  String ymd(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+  int? turnWith(String words) {
+    for (final t in turns) {
+      if ('${t['text'] ?? ''}'.contains(words)) return t['idx'] as int;
+    }
+    return null;
+  }
+
+  final entities = <Map<String, Object?>>[];
+  void entity(String words, String kind, String raw, {num? value, String? unit, String? date}) {
+    final t = turnWith(words);
+    final pid = t == null ? null : passageOfTurn(t);
+    if (t == null || pid == null) return;
+    entities.add({..._entity(pid, t, kind, raw), 'value_num': value, 'unit': unit, 'value_date': date});
+  }
+
+  final promises = <Map<String, Object?>>[];
+  final scamSignals = <Map<String, Object?>>[];
+  final List<String> summary;
+  final String recap;
+  String? name = 'Ramesh';
+  String? role = 'supplier';
+  var nameTurn = turnWith('Ramesh bol');
+  switch (call) {
+    case 0:
+      entity('Ramesh bol', 'name', 'Ramesh');
+      entity('Vitrified tile 59', 'item', 'Vitrified tile');
+      entity('Vitrified tile 59', 'amount', '59 rupaye', value: 5900, unit: 'paise');
+      entity('Fe500 TMT 60', 'item', 'Fe500 TMT');
+      entity('Fe500 TMT 60', 'amount', '60 rupaye', value: 6000, unit: 'paise');
+      entity('kal tak order', 'date', 'kal tak', date: ymd(day.add(const Duration(days: 1))));
+      if (turnWith('kal tak order confirm') case final t?) {
+        promises.add({
+          'owed_by': 'user',
+          'what': 'Confirm the tile and steel order with Ramesh',
+          'amount_paise': null,
+          'due_date': ymd(day.add(const Duration(days: 1))),
+          'due_phrase': 'kal tak',
+          'turn_idx': t,
+          'confidence': 0.9,
+        });
+      }
+      if (turnWith('WhatsApp pe bhej') case final t?) {
+        promises.add({
+          'owed_by': 'other',
+          'what': 'Send the quote on WhatsApp',
+          'amount_paise': null,
+          'due_date': null,
+          'due_phrase': null,
+          'turn_idx': t,
+          'confidence': 0.85,
+        });
+      }
+      summary = [
+        'Who: Ramesh, a supplier, with his rates.',
+        'What: vitrified tile at ₹59 per sq ft; Fe500 TMT steel at ₹60 per kg, GST included, transport free.',
+        'Next: you confirm the order by tomorrow; Ramesh sends the quote on WhatsApp.',
+      ];
+      recap = 'As discussed: vitrified tile ₹59 per sq ft, Fe500 TMT ₹60 per kg with GST and free transport.';
+    case 1:
+      entity('Ramesh bol', 'name', 'Ramesh');
+      entity('Fe500 TMT 65', 'item', 'Fe500 TMT');
+      entity('Fe500 TMT 65', 'amount', '65 rupaye', value: 6500, unit: 'paise');
+      entity('Pune ka TMT', 'place', 'Pune');
+      if (turnWith('Pune ka TMT') case final t?) {
+        promises.add({
+          'owed_by': 'user',
+          'what': 'Check the Pune TMT rate and tell Ramesh',
+          'amount_paise': null,
+          'due_date': null,
+          'due_phrase': null,
+          'turn_idx': t,
+          'confidence': 0.85,
+        });
+      }
+      summary = [
+        'Who: Ramesh, the supplier, calling back.',
+        'What: the tile rate is the same; Fe500 TMT steel is now ₹65 per kg.',
+        'Next: you check the Pune TMT rate and tell Ramesh.',
+      ];
+      recap = 'As discussed: Fe500 TMT is now ₹65 per kg; I will check the Pune rate and get back to you.';
+    default:
+      name = null;
+      role = "caller from a supplier's office (claimed)";
+      nameTurn = turnWith('supplier ke office');
+      if (turnWith('bank account has changed') case final t?) scamSignals.add({'category': 'payment_change', 'turn_idx': t});
+      summary = [
+        "Who: a caller who said he was from a supplier's office.",
+        'What: he said their bank account changed and pushed you to transfer the money right now.',
+        'Next: you said you would first call Ramesh on his old number.',
+      ];
+      recap = 'As discussed: I will confirm the new account with Ramesh on his old number before paying.';
+  }
+
+  final userSpk = allowedSpk.isEmpty || allowedSpk.contains('1') ? '1' : 'unknown';
+  return {
+    'user_speaker_id': userSpk,
+    'speaker_confidence': 0.8,
+    'summary_en': summary,
+    'passages': outPassages,
+    'entities': entities,
+    'promises': promises,
+    'other_party': {
+      'name_said': name,
+      'role': role,
+      'org': null,
+      'evidence_turn_idx': nameTurn,
+      'confidence': name == null ? 0.4 : 0.8,
+    },
+    'recap_draft': recap,
+    'scam_signals': scamSignals,
   };
 }
 

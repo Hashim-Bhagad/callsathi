@@ -596,6 +596,15 @@ class AndroidPlatformApi implements PlatformApi {
   }
 
   @override
+  Future<ReplayOutcome> guardDemo(GuardDemo action) async {
+    try {
+      return await GuardService.demo(action);
+    } on PlatformException {
+      return ReplayOutcome.failed;
+    }
+  }
+
+  @override
   Stream<void> get memoryChanged => GuardService.memoryChanged;
 
   @override

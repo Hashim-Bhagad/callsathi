@@ -455,6 +455,24 @@ void main() {
       expect(reply[GuardMsg.replayId], 'e');
       expect(reply[GuardMsg.replayOutcome], ReplayOutcome.busy.name);
     });
+
+    test('Demo: Prepare supplier replay fills only the replay Memory, and says so', () async {
+      Future<String> demo(String id) async {
+        await h.guard.onAppMessage({GuardMsg.type: GuardMsg.demo, GuardMsg.demoAction: GuardDemo.supplier.name, GuardMsg.replayId: id});
+        await h.flush();
+        return h.messages.lastWhere((m) => m[GuardMsg.type] == GuardMsg.replayResult && m[GuardMsg.replayId] == id)[GuardMsg.replayOutcome]!
+            as String;
+      }
+
+      expect(await demo('s1'), ReplayOutcome.started.name);
+      expect(await demo('s2'), ReplayOutcome.started.name, reason: 'pressing it again is fine');
+      expect(h.db.db.select('SELECT id FROM call'), isEmpty, reason: "the User's Memory is untouched");
+      expect(h.sms.sent, isEmpty);
+      h.ring();
+      h.off();
+      await h.flush();
+      expect(await demo('s3'), ReplayOutcome.busy.name, reason: 'never during a real call');
+    });
   });
 
   test('Debug can request the active source mid-call and sees it turn off on hang-up', () async {
