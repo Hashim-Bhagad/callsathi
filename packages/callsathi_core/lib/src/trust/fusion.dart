@@ -20,7 +20,8 @@ abstract final class TrustReasons {
     text: withNote ? 'The voice sounds AI-made. $aiVoiceNote' : 'The voice sounds AI-made',
   );
 
-  static const voiceUnsure = TrustReason(code: 'voice_unsure', text: 'The voice might be AI-made');
+  /// The soft level's reason: never says AI, never accuses (see [SoftVoice]).
+  static const voiceUnsure = TrustReason(code: 'voice_unsure', text: SoftVoice.words);
   static const voiceHuman = TrustReason(code: 'voice_human', text: 'The voice sounds like a real person');
   static const livenessFailed = TrustReason(code: 'liveness_failed', text: 'Did not pass the live check');
   static const livenessPassed = TrustReason(code: 'liveness_passed', text: 'Passed the live check');
@@ -54,6 +55,51 @@ abstract final class TrustReasons {
 
   static TrustReason ofCategory(ScamCategory c, {String? quote}) =>
       TrustReason(code: c.code, text: c.reasonText, quote: quote, strong: c.strong);
+}
+
+/// The soft voice level's words, in one place for the core and the app.
+/// Never "AI", never "fake", never an accusation: it only asks the User to
+/// check who is calling.
+abstract final class SoftVoice {
+  /// The reason, the heads-up-free notice body and the long places.
+  static const words = 'Voice sounds unusual. Check who this is.';
+
+  /// The big header on the overlay card and Call detail.
+  static const title = 'Voice sounds unusual';
+
+  /// The overlay pill and compact badges: the pill window is 260 x 72 dp.
+  static const short = 'Unusual voice';
+
+  /// The one line of advice under [title].
+  static const advice = 'Check who this is. Call back on a number you already have before you pay or share anything.';
+}
+
+/// How loud a Trust state's warning is: none, the soft voice level, or a
+/// strong warning (any other Be careful, and Likely scam).
+enum WarningStrength {
+  none,
+  soft,
+  strong;
+
+  /// Reasons that only describe the check itself and never make a warning
+  /// stronger.
+  static const _context = {
+    'speaker_off',
+    'audio_off',
+    'mic_unavailable',
+    'offline',
+    'checking_what_was_said',
+    'liveness_passed',
+  };
+
+  /// Soft when the level is Be careful and its only real reason is the soft
+  /// voice one ([TrustReasons.voiceUnsure]). Works on stored Calls too.
+  static WarningStrength of(TrustState s) {
+    if (s.level == TrustLevel.likelyScam) return strong;
+    if (s.level != TrustLevel.beCareful) return none;
+    final real = [for (final r in s.reasons) if (!_context.contains(r.code)) r.code];
+    return real.isNotEmpty && real.every((c) => c == TrustReasons.voiceUnsure.code) ? soft : strong;
+  }
 }
 
 /// Everything fusion looks at. Voice flags are sticky for the call: once
@@ -212,6 +258,11 @@ abstract final class TrustFusion {
       final reasons = [if (i.party == PartyKind.savedContact) TrustReasons.savedContact(i.savedName), ...careful];
       return FusionResult(TrustLevel.beCareful, _merge(reasons));
     }
+    // The soft level: the voice alone reached the low bar (2 of 3 windows at
+    // or above T_lo) and nothing else is wrong. Stored as Be careful with
+    // only this reason, so [WarningStrength.of] can tell it from the strong
+    // warning. No saved-contact line: the soft level never accuses.
+    if (i.unsureSeen) return const FusionResult(TrustLevel.beCareful, [TrustReasons.voiceUnsure]);
 
     if (i.noAudio != null) return FusionResult(TrustLevel.notChecked, [i.noAudio!]);
     // Looks real needs 3 or more `human` windows (VoiceState.human) and no

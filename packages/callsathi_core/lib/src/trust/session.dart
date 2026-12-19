@@ -892,8 +892,11 @@ class TrustSession {
     if (!_online && !reasons.contains(TrustReasons.offline)) reasons.add(TrustReasons.offline);
     if (pending && warning) reasons.add(TrustReasons.checkingWhatWasSaid);
 
+    // The soft voice level carries its own advice (SoftVoice.advice), not
+    // "Hang up and call back on the official number".
+    final soft = warning && WarningStrength.of(TrustState(level: level, reasons: reasons)) == WarningStrength.soft;
     TrustBanner? banner;
-    if (warning) {
+    if (warning && !soft) {
       banner = TrustBanner.callBack;
     } else if (party == PartyKind.unsavedPerson && !_speakerOn && _noAudio == null) {
       banner = TrustBanner.turnOnSpeaker;

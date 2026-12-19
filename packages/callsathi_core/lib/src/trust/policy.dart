@@ -60,6 +60,24 @@ const voicePairModelId = 'voiceguard-pair-v0.2-int8';
 /// phone recordings.
 const pairSeed = ModelThresholds(tLo: 0.5, tHi: 0.92, offset: 2.5);
 
+/// The v0.4 retrain of the pair (loudspeaker calls). A slot only: the app
+/// keeps running v0.2 ([voicePairModelId]) until the v0.4 file is pinned
+/// (app `ModelFiles.pairV04Id`).
+const voicePairV04ModelId = 'voiceguard-pair-v0.4-int8';
+
+/// The v0.4 pair's NPU build, if the export ships one (same pattern as
+/// [npuXlsrModelId]: its own thresholds, never fitted with int8).
+// TODO(v0.4): drop this id if the export has no NPU build.
+const voicePairV04NpuModelId = 'voiceguard-pair-v0.4-fp16-npu';
+
+/// v0.4 levels. T_lo is the soft level ("Voice sounds unusual"), T_hi the
+/// strong warning.
+// TODO(v0.4): fill from export report. PLACEHOLDERS: copied from [pairSeed].
+const pairV04Seed = ModelThresholds(tLo: 0.5, tHi: 0.92, offset: 2.5);
+
+// TODO(v0.4): fill from export report. PLACEHOLDERS: copied from [pairSeed].
+const pairV04NpuSeed = ModelThresholds(tLo: 0.5, tHi: 0.92, offset: 2.5);
+
 @immutable
 class TrustPolicy {
   const TrustPolicy({this.byModel = const {}, this.fallback = ModelThresholds.seed});
@@ -70,7 +88,14 @@ class TrustPolicy {
   /// T_hi 0.8, c 0): on Qualcomm AI Hub's hosted SM8975 it scored 27 test
   /// windows with all 8 AI voices at p >= 0.8 and none of 17 real people at
   /// p >= 0.5 (highest 0.355), so the int8 seeds already separate them.
-  static const seed = TrustPolicy(byModel: {npuXlsrModelId: ModelThresholds.seed, voicePairModelId: pairSeed});
+  static const seed = TrustPolicy(
+    byModel: {
+      npuXlsrModelId: ModelThresholds.seed,
+      voicePairModelId: pairSeed,
+      voicePairV04ModelId: pairV04Seed,
+      voicePairV04NpuModelId: pairV04NpuSeed,
+    },
+  );
 
   final Map<String, ModelThresholds> byModel;
 
