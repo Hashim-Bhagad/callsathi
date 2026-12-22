@@ -5,7 +5,7 @@ import 'dart:isolate';
 import 'dart:ui';
 
 import 'package:callsathi/features/settings/settings_screen.dart';
-import 'package:callsathi/overlay/overlay_bus.dart';
+import 'package:callsathi/overlay/overlay_entry.dart';
 import 'package:callsathi/overlay/overlay_protocol.dart';
 import 'package:callsathi/platform/adapters/ear_voice.dart';
 import 'package:callsathi/ui/overlay/overlay_widgets.dart';
@@ -36,6 +36,12 @@ void main() {
     ),
   );
 
+  // One controller for the file: the plugin's stream takes one listener.
+  late final OverlayController c;
+  setUpAll(() => c = OverlayController.start());
+  tearDownAll(() => c.dispose());
+  setUp(() => c.frame.value = const OverlayFrame());
+
   group('bus', () {
     const overlayChannel = MethodChannel('x-slayer/overlay');
     setUp(() {
@@ -49,8 +55,6 @@ void main() {
     });
 
     test('a tip takes the answer slot for the call on screen', () async {
-      final c = OverlayController.start();
-      addTearDown(c.dispose);
       final SendPort port = IsolateNameServer.lookupPortByName(overlayPortName)!;
       Future<void> send(Map<String, Object?> m) async {
         port.send(m);
@@ -67,6 +71,121 @@ void main() {
         'assist': const LiveAssist(token: 't1', sequence: 3, kind: LiveAssistKind.clear).toJson(),
       });
       expect(c.frame.value.assist, isNull);
+    });
+  });
+
+  group('caption', () {
+    const overlayChannel = MethodChannel('x-slayer/overlay');
+    final sizes = <(int, int)>[];
+    setUp(() {
+      sizes.clear();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(overlayChannel, (
+        call,
+      ) async {
+        if (call.method == 'resizeOverlay') {
+          final m = call.arguments as Map<Object?, Object?>;
+          sizes.add((m['width']! as int, m['height']! as int));
+        }
+        return true;
+      });
+    });
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(overlayChannel, null);
+    });
+
+    Future<void> send(WidgetTester tester, Map<String, Object?> m) async {
+      await tester.runAsync(() async {
+        IsolateNameServer.lookupPortByName(overlayPortName)!.send(m);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      });
+      await tester.pumpAndSettle();
+    }
+
+    Map<String, Object?> viewMsg(TrustState t) => {
+      OverlayMsg.type: OverlayMsg.view,
+      'view': LiveCallView(trust: t).toJson(),
+      'token': 't1',
+    };
+    Map<String, Object?> assistMsg(LiveAssist a) => {
+      OverlayMsg.type: OverlayMsg.assist,
+      'token': 't1',
+      'assist': a.toJson(),
+    };
+
+    Future<void> open(WidgetTester tester, {double scale = 1}) async {
+      await usePhone(tester);
+      await tester.pumpWidget(
+        themed(
+          MediaQuery(
+            data: MediaQueryData(textScaler: TextScaler.linear(scale), disableAnimations: true),
+            child: ValueListenableBuilder(
+              valueListenable: c.frame,
+              builder: (context, f, _) => defaultOverlayBuilder(context, f, c),
+            ),
+          ),
+        ),
+      );
+      await send(tester, viewMsg(real));
+    }
+
+    testWidgets('a tip is readable without opening the card, then the pill comes back', (tester) async {
+      await open(tester);
+      expect(find.byType(OverlayPill), findsOneWidget);
+      await send(tester, assistMsg(tip));
+      expect(find.byType(OverlayPill), findsNothing);
+      expect(find.text('Late 4 of the last 5 times'), findsOneWidget);
+      expect(find.text('Usually by 3 days'), findsOneWidget);
+      expect(find.text('Dates they gave before'), findsOneWidget);
+      expect(sizes.last, (-1, 168), reason: 'the window grows with it');
+      expectNoFakeWord(tester);
+      await send(tester, assistMsg(const LiveAssist(token: 't1', sequence: 3, kind: LiveAssistKind.clear)));
+      expect(find.byType(OverlayPill), findsOneWidget);
+      expect(sizes.last, (260, 72));
+    });
+
+    testWidgets('the cross brings the pill back; a tap opens the card with the tip', (tester) async {
+      await open(tester);
+      await send(tester, assistMsg(tip));
+      await tester.tap(find.byKey(const Key('captionDismiss')));
+      await tester.pumpAndSettle();
+      expect(find.byType(OverlayPill), findsOneWidget);
+      expect(sizes.last, (260, 72));
+      await send(tester, assistMsg(const LiveAssist(
+        token: 't1',
+        sequence: 5,
+        kind: LiveAssistKind.answer,
+        answer: AssistAnswer(source: AssistSource.quote, text: '62 per sq ft'),
+      )));
+      await tester.tap(find.text('62 per sq ft'));
+      await tester.pumpAndSettle();
+      expect(c.frame.value.expanded, isTrue);
+      expect(find.byType(OverlayCard), findsOneWidget);
+      expect(find.text('62 per sq ft'), findsOneWidget);
+    });
+
+    testWidgets('a warning replaces the caption at once', (tester) async {
+      await open(tester);
+      await send(tester, assistMsg(tip));
+      await send(tester, viewMsg(const TrustState(level: TrustLevel.beCareful)));
+      expect(find.byType(OverlayCaption), findsNothing);
+      expect(find.byType(OverlayPill), findsOneWidget);
+      expect(sizes.last, (260, 72));
+    });
+
+    testWidgets('the longest caption fits its window at large text', (tester) async {
+      await open(tester, scale: 2);
+      await send(tester, assistMsg(const LiveAssist(
+        token: 't1',
+        sequence: 2,
+        kind: LiveAssistKind.tip,
+        answer: AssistAnswer(
+          source: AssistSource.topic,
+          text: 'Mahesh Traders gave a lower price for the same vitrified tiles on another call last week',
+          detail: 'Four rupees per kg less. Check GST and freight before you agree.',
+        ),
+      )));
+      expect(tester.takeException(), isNull);
+      expect(tester.getRect(find.byType(OverlayCaption)).bottom, lessThanOrEqualTo(168));
     });
   });
 
@@ -134,7 +253,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Speak in my earbuds'), findsOneWidget);
     expect(
-      find.text('Short tips in your ear during a call, in a voice that runs on the phone. Spoken only when earbuds or a headset are connected, never on loudspeaker.'),
+      find.text('Short tips in your ear during a call, in a voice that runs on the phone. The same words show on screen. Spoken only when earbuds or a headset are connected, never on loudspeaker.'),
       findsOneWidget,
     );
     expect(tester.widget<SwitchListTile>(sw).value, isFalse);

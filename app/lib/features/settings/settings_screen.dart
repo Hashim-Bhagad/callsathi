@@ -334,7 +334,7 @@ class SettingsScreen extends ConsumerWidget {
               value: ref.watch(speakInEarbudsProvider).value ?? false,
               title: const Text('Speak in my earbuds'),
               subtitle: const Text(
-                'Short tips in your ear during a call, in a voice that runs on the phone. Spoken only when earbuds or a headset are connected, never on loudspeaker.',
+                'Short tips in your ear during a call, in a voice that runs on the phone. The same words show on screen. Spoken only when earbuds or a headset are connected, never on loudspeaker.',
               ),
               onChanged: (v) => ref.read(speakInEarbudsProvider.notifier).set(v),
             ),

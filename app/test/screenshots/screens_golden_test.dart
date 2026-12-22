@@ -19,6 +19,7 @@ import 'package:callsathi/platform/platform_api.dart';
 import 'package:callsathi/router/router.dart';
 import 'package:callsathi/theme/theme.dart';
 import 'package:callsathi/ui/overlay/overlay_widgets.dart';
+import 'package:callsathi_core/brain.dart' show AssistAnswer, AssistSource, LiveAssist, LiveAssistKind;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -309,6 +310,30 @@ void main() {
   });
 
   group('overlay', () {
+    testWidgets('caption', (tester) async {
+      _usePhone(tester);
+      await tester.pumpWidget(
+        _overlayStage(
+          OverlayCaption(
+            view: LiveCallView(trust: _levels['looks_real']!, streaming: true, speakerOn: true),
+            assist: const LiveAssist(
+              token: 't1',
+              sequence: 1,
+              kind: LiveAssistKind.tip,
+              answer: AssistAnswer(
+                source: AssistSource.word,
+                text: 'Late 4 of the last 5 times',
+                detail: 'Usually by 3 days',
+              ),
+            ),
+            onDismiss: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _shoot('overlay_caption');
+    });
+
     for (final MapEntry(key: name, value: trust) in _levels.entries) {
       testWidgets('pill at $name', (tester) async {
         _usePhone(tester);

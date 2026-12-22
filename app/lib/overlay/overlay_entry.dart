@@ -37,6 +37,21 @@ Widget defaultOverlayBuilder(BuildContext context, OverlayFrame frame, OverlayCo
   }
   if (view == null) return const SizedBox.shrink();
   if (!frame.expanded) {
+    // A tip or an answer is readable without opening the card.
+    if (frame.caption case final a?) {
+      return Align(
+        alignment: Alignment.topCenter,
+        child: Padding(
+          padding: OverlaySurface.pillMargin,
+          child: OverlayCaption(
+            view: view,
+            assist: a,
+            onTap: () => controller.setExpanded(true),
+            onDismiss: controller.dismissAssist,
+          ),
+        ),
+      );
+    }
     return Align(
       alignment: Alignment.topCenter,
       child: Padding(

@@ -58,6 +58,16 @@ class OverlayFrame {
   /// The prior quote when the price just said is a verified change.
   final LastQuote? changedQuote;
 
+  /// The tip or answer to show as text while the overlay is collapsed, so
+  /// what the earbuds say can always be read too. Null while the card is
+  /// open (it shows the same item) and under a warning, as on the card.
+  LiveAssist? get caption {
+    final a = assist, v = view;
+    if (a == null || a.answer == null || v == null || expanded || otpShield) return null;
+    if (a.kind != LiveAssistKind.tip && a.kind != LiveAssistKind.answer) return null;
+    return v.trust.level.rank < TrustLevel.beCareful.rank ? a : null;
+  }
+
   /// The newest assist sequence applied for this call; older ones are late.
   final int assistSequence;
 
@@ -112,6 +122,20 @@ class OverlayController {
   static const _collapsedW = 260;
   static const _collapsedH = 72;
   static const _expandedH = 440;
+
+  /// The caption's window: as wide as the card, tall enough for two lines,
+  /// a detail and a source at the pill's largest text size.
+  static const _captionH = 168;
+
+  /// The collapsed window was last sized for a caption, not the pill.
+  bool _captionSized = false;
+
+  /// The collapsed window follows the caption coming and going.
+  void _syncCaption() {
+    final f = frame.value;
+    if (f.expanded || f.otpShield || f.view == null) return;
+    if ((f.caption != null) != _captionSized) unawaited(_resize());
+  }
 
   /// The expanded card never covers more than this share of the screen; past
   /// it the card scrolls inside its window.
@@ -171,11 +195,20 @@ class OverlayController {
       return;
     }
     if (f.expanded) return;
+    if (f.caption != null) {
+      if ((size.height - _captionH).abs() > 2) unawaited(_resize());
+      return;
+    }
     if ((size.width - _collapsedW).abs() > 2 || (size.height - _collapsedH).abs() > 2) unawaited(_resize());
   }
 
   void _onMessage(dynamic raw) {
     if (raw is! Map) return;
+    _apply(raw);
+    _syncCaption();
+  }
+
+  void _apply(Map<dynamic, dynamic> raw) {
     final msg = raw.cast<String, Object?>();
     switch (msg[OverlayMsg.type]) {
       case OverlayMsg.view:
@@ -256,6 +289,7 @@ class OverlayController {
     final f = frame.value;
     if (f.assist == null) return;
     frame.value = f.withAssist(sequence: f.assistSequence);
+    _syncCaption();
   }
 
   /// "Look this up": the Guard hands the suggestion to the app's Research form.
@@ -367,12 +401,16 @@ class OverlayController {
   }
 
   Future<void> _resize({bool expanded = false, bool full = false, int? height}) async {
+    final caption = !expanded && !full && frame.value.caption != null;
+    _captionSized = caption;
     _expandedAt = expanded && !full ? (height ?? _expandedAt ?? _fitted ?? _expandedH) : null;
     try {
       if (full) {
         await FlutterOverlayWindow.resizeOverlay(WindowSize.matchParent, WindowSize.matchParent, false);
       } else if (expanded) {
         await FlutterOverlayWindow.resizeOverlay(WindowSize.matchParent, _expandedAt!, true);
+      } else if (caption) {
+        await FlutterOverlayWindow.resizeOverlay(WindowSize.matchParent, _captionH, true);
       } else {
         await FlutterOverlayWindow.resizeOverlay(_collapsedW, _collapsedH, true);
       }
