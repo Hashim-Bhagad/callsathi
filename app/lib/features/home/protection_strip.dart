@@ -1,4 +1,4 @@
-/// The one line at the top of Calls that says whether call protection is on,
+/// The one line at the top of Home that says whether call protection is on,
 /// and what is missing, in plain words (review round 2, item 4). It agrees
 /// with the User's call-audio choice: with no call audio it never says
 /// voices are checked.
@@ -16,7 +16,7 @@ import '../../theme/tokens.dart';
 import '../../ui/pixel_voice_bars.dart';
 import '../settings/permissions_list.dart';
 import '../settings/settings_screen.dart' show protectionRunningProvider;
-import 'calls_screen.dart' show overlayMissingProvider;
+import '../calls/calls_screen.dart' show overlayMissingProvider;
 
 enum ProtectionState {
   /// Running, call audio on, nothing missing: voices are checked.

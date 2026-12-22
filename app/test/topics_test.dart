@@ -1,4 +1,4 @@
-// Topics: the Time | Topics switch on Calls, one card per topic, the topic
+// Topics: the Topics choice on Calls, one card per topic, the topic
 // page with its automatic quote comparison, Rename, and "Not part of this"
 // with Undo. Private people's calls stay out.
 import 'package:callsathi/data/providers.dart';
@@ -93,7 +93,8 @@ _Steel _steel(ProviderContainer c, {bool quotes = true}) {
 }
 
 Future<void> _openTopics(WidgetTester tester) async {
-  await tester.tap(find.byKey(const Key('callsViewTopics')));
+  await openTab(tester, 'Calls');
+  await tester.tap(find.byKey(const Key('callsShow-topics')));
   await tester.pumpAndSettle();
 }
 
@@ -103,18 +104,17 @@ Future<void> _open(WidgetTester tester, ProviderContainer c, String route) async
 }
 
 void main() {
-  testWidgets('Time stays the default; Topics shows one card per topic, the filters belong to Time', (tester) async {
+  testWidgets('All stays the default; Topics shows one card per topic instead of the feed', (tester) async {
     await pumpApp(tester);
     final c = _container(tester);
     final ids = _steel(c);
     await tester.pumpAndSettle();
 
-    // Time is selected and unchanged: the filters and the feed are there.
-    expect(find.text('Unsaved'), findsOneWidget);
+    // All is selected: the feed is there.
+    await openTab(tester, 'Calls');
     expect(find.byKey(ValueKey('call-${ids.vikas}')), findsOneWidget);
 
     await _openTopics(tester);
-    expect(find.text('Unsaved'), findsNothing, reason: 'the Time filters are not on Topics');
     expect(find.byKey(ValueKey('call-${ids.vikas}')), findsNothing);
     final topic = c.read(topicsProvider).single;
     final card = find.byKey(ValueKey('topic-${topic.key}'));
@@ -138,12 +138,12 @@ void main() {
     expect(find.byType(TopicScreen), findsOneWidget);
     expect(find.byType(CallDetailScreen), findsNothing);
 
-    // Back on Calls, Time brings the feed back.
+    // Back on Calls, All brings the feed back.
     c.read(routerProvider).pop();
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('callsViewTime')));
+    await tester.tap(find.byKey(const Key('callsShow-all')));
     await tester.pumpAndSettle();
-    expect(find.text('Unsaved'), findsOneWidget);
+    expect(find.byKey(ValueKey('call-${ids.vikas}')), findsOneWidget);
   });
 
   testWidgets('Topics says plainly when there is nothing yet', (tester) async {
@@ -297,7 +297,6 @@ void main() {
     final c = _container(tester);
     final ids = _steel(c);
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(find.byKey(const Key('callsViewTopics')), 200, scrollable: find.byType(Scrollable).first);
     await _openTopics(tester);
     expect(tester.takeException(), isNull);
     final topic = c.read(topicsProvider).single;

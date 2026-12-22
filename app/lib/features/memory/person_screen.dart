@@ -87,10 +87,11 @@ class PersonScreen extends ConsumerWidget {
                 icon: const Icon(Icons.call_outlined, size: 18),
                 label: const Text('Call'),
               ),
-            // Opens Ask bound to this Person (FINAL_PLAN 5.x "Ask about this Person").
+            // Opens Ask bound to this Person (FINAL_PLAN 5.x "Ask about this
+            // Person"), on top of this page: Back returns to them.
             OutlinedButton.icon(
               key: const Key('askAboutPerson'),
-              onPressed: () => context.go('${Routes.memory}?person=${p.id}'),
+              onPressed: () => context.push(Routes.askAbout(p.id)),
               icon: const Icon(Icons.forum_outlined, size: 18),
               // "Ask about +91 98111 22233" only repeats the title.
               label: Text(p.name == p.displayName ? 'Ask about ${p.name}' : 'Ask about this number'),

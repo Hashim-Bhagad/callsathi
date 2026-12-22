@@ -138,8 +138,8 @@ Frames from the full demo video: one shop owner, one working day. Every shot is 
 <table align="center">
   <tr>
     <td align="center" width="25%">
-      <img src="app/test/screenshots/goldens/calls_feed.png" alt="Calls feed with Caller brief and missed-call triage" width="210"><br>
-      <sub><b>Calls feed</b><br>Caller brief &amp; missed-call triage</sub>
+      <img src="app/test/screenshots/goldens/home.png" alt="Home with one To do list, a Likely scam on top, and Your lists" width="210"><br>
+      <sub><b>Home</b><br>One To do list: who to call back &amp; why</sub>
     </td>
     <td align="center" width="25%">
       <img src="app/test/screenshots/goldens/call_detail_business.png" alt="Call detail with English summary, Promises, and WhatsApp recap" width="210"><br>

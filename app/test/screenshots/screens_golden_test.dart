@@ -29,6 +29,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../helpers.dart' show openList, openTab;
+
 /// 412 x 915 logical at 2.625: a common 1080p Android phone.
 const _logical = Size(412, 915);
 const _dpr = 2.625;
@@ -177,8 +179,20 @@ void main() {
     });
   });
 
+  testWidgets('Home', (tester) async {
+    await _pumpApp(tester);
+    await _shoot('home');
+  });
+
+  testWidgets('To do', (tester) async {
+    final c = await _pumpApp(tester);
+    await _go(tester, c, Routes.toDo);
+    await _shoot('to_do');
+  });
+
   testWidgets('Calls feed', (tester) async {
     await _pumpApp(tester);
+    await openTab(tester, 'Calls');
     await _shoot('calls_feed');
   });
 
@@ -198,17 +212,15 @@ void main() {
     await _shoot('call_detail_business');
   });
 
-  testWidgets('Memory before a question', (tester) async {
+  testWidgets('Ask before a question', (tester) async {
     await _pumpApp(tester);
-    await tester.tap(find.text('Memory'));
-    await tester.pumpAndSettle();
+    await openTab(tester, 'Ask');
     await _shoot('ask_empty');
   });
 
   testWidgets('Ask with an answer', (tester) async {
     await _pumpApp(tester);
-    await tester.tap(find.text('Memory'));
-    await tester.pumpAndSettle();
+    await openTab(tester, 'Ask');
     await tester.enterText(find.byKey(const Key('askField')), 'What did the tile guy quote?');
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('askSend')));
@@ -218,8 +230,7 @@ void main() {
 
   testWidgets('Ask: "Which one do you mean?" with options', (tester) async {
     await _pumpApp(tester);
-    await tester.tap(find.text('Memory'));
-    await tester.pumpAndSettle();
+    await openTab(tester, 'Ask');
     await tester.enterText(find.byKey(const Key('askField')), 'What did the courier say?');
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('askSend')));
@@ -229,14 +240,13 @@ void main() {
 
   testWidgets('Promises', (tester) async {
     await _pumpApp(tester);
-    await tester.tap(find.text('Promises'));
-    await tester.pumpAndSettle();
+    await openList(tester, 'Promises');
     await _shoot('promises');
   });
 
   testWidgets('People', (tester) async {
-    final c = await _pumpApp(tester);
-    await _go(tester, c, Routes.people);
+    await _pumpApp(tester);
+    await openTab(tester, 'People');
     await _shoot('people');
   });
 
@@ -250,16 +260,13 @@ void main() {
 
   testWidgets('Notes', (tester) async {
     await _pumpApp(tester);
-    // Its own tab now.
-    await tester.tap(find.text('Notes'));
-    await tester.pumpAndSettle();
+    await openList(tester, 'Notes');
     await _shoot('notes');
   });
 
   testWidgets('Notes: a Pitch Note as it shows on a call', (tester) async {
     await _pumpApp(tester);
-    await tester.tap(find.text('Notes'));
-    await tester.pumpAndSettle();
+    await openList(tester, 'Notes');
     await tester.tap(find.text('See it on a call').first);
     await tester.pumpAndSettle();
     await _shoot('notes_preview');

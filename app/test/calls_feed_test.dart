@@ -15,15 +15,14 @@ import 'helpers.dart';
 void main() {
   testWidgets('Calls feed shows the labelled sample with Trust badges and ingest states', (tester) async {
     await pumpApp(tester);
+    await openTab(tester, 'Calls');
     expect(find.textContaining('Sample calls'), findsOneWidget);
     // Overlay permission is missing under FakePlatformApi, but the Sample's
     // calls are not going on now: no Caller brief on top of the feed.
     expect(find.text('CALLER BRIEF'), findsNothing);
-    // The status strip names what is missing.
-    expect(find.text('Call protection is on'), findsOneWidget);
 
     final list = find.byType(Scrollable).first;
-    // Raju's row may start below the fold (the triage card sits on top).
+    // Raju's row may start below the fold.
     // He said his name on a call (an inferred name), so "Probably: ".
     final raju = find.text('Probably: Raju, courier (dakiya)');
     await dragUntilFound(tester, raju, list);
@@ -32,12 +31,7 @@ void main() {
     expect(find.text('Looks real'), findsWidgets);
 
     await tester.scrollUntilVisible(find.text('Likely scam'), 200, scrollable: list);
-    // On its call row (the Needs you card above names the same call).
     expect(find.descendant(of: find.byType(CallTile), matching: find.byIcon(trustIcon(TrustLevel.likelyScam))), findsOneWidget);
-    // The Caller brief above the list shows the newest call, which is the
-    // replay, with its own REPLAY tag. Whether that card is still built when
-    // the replay row is depends on the clock (the triage card's height), so
-    // look for the tag inside a call row only.
     final replayRow = find.descendant(of: find.byType(CallTile), matching: find.text('REPLAY'));
     await dragUntilFound(tester, replayRow, list);
     expect(replayRow, findsOneWidget);
@@ -70,6 +64,7 @@ void main() {
 
   testWidgets('Risky and Pinned filters', (tester) async {
     await pumpApp(tester);
+    await openTab(tester, 'Calls');
     await tester.ensureVisible(find.text('Risky'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Risky'));
@@ -98,6 +93,7 @@ void main() {
 
   testWidgets('scam call detail: reasons with quotes, call-back step, timeline, mistake toggle', (tester) async {
     await pumpApp(tester);
+    await openTab(tester, 'Calls');
     await tester.ensureVisible(find.text('Risky'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Risky'));
@@ -139,8 +135,8 @@ void main() {
 
   testWidgets('a call that was never checked has no "This was a mistake"', (tester) async {
     await pumpApp(tester);
+    await openTab(tester, 'Calls');
     // Newest first: today's call waits for its recording and was not checked.
-    // His call row, not his Promise in Needs you.
     final ramesh = find.descendant(of: find.byType(CallTile), matching: find.text('Ramesh, tile supplier'));
     await dragUntilFound(tester, ramesh, find.byType(Scrollable).first);
     await tester.ensureVisible(ramesh.first);
@@ -157,6 +153,7 @@ void main() {
     tester,
   ) async {
     final (_, api) = await pumpApp(tester);
+    await openTab(tester, 'Calls');
     await tester.ensureVisible(find.text('Pinned'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Pinned'));
@@ -207,8 +204,7 @@ void main() {
 
   testWidgets('a citation opens Call detail at that moment', (tester) async {
     await pumpApp(tester);
-    await tester.tap(find.text('Promises'));
-    await tester.pumpAndSettle();
+    await openList(tester, 'Promises');
     // The row names Ramesh, so the chip says only when; the tooltip says who.
     final chip = find.byTooltip(RegExp(r'^Open the call with Ramesh at \d\d:\d\d$')).first;
     expect(
@@ -232,6 +228,7 @@ void main() {
 
   testWidgets('a missed call shows no Trust check, no duration and no "No recording"', (tester) async {
     await pumpApp(tester);
+    await openTab(tester, 'Calls');
     final row = find.textContaining(' · Missed', findRichText: true);
     await dragUntilFound(tester, row, find.byType(Scrollable).first);
     await tester.ensureVisible(row.first);

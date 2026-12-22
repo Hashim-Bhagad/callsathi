@@ -1,4 +1,4 @@
-// Today (the Callback queue): the card on Calls, the list with why and a call
+// Today (the Callback queue): the To do list on Home with why and a call
 // button, the outcome sheet, and "Call back today" on Call detail.
 import 'dart:convert';
 
@@ -57,18 +57,14 @@ void main() {
   setUp(() => pinAppClock(() => _now.toLocal()));
   tearDown(() => pinAppClock(null));
 
-  testWidgets('the card on Calls opens Today: why, the call button, then Done takes the row off', (tester) async {
+  testWidgets('Home lists who to call back: why, the call button, then Done takes the row off', (tester) async {
     final db = _memory();
     addTearDown(db.close);
     final (_, api) = await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
 
-    final card = find.byKey(const Key('todayCard'));
-    expect(card, findsOneWidget);
-    expect(find.text('1 to call back today'), findsOneWidget);
-    await tester.tap(card);
-    await tester.pumpAndSettle();
-    expect(find.byType(TodayScreen), findsOneWidget);
-
+    await openTab(tester, 'Calls');
+    expect(homeCount(1), findsOneWidget);
+    await openTab(tester, 'Home');
     expect(find.byKey(const Key('today-1')), findsOneWidget);
     expect(find.byKey(const Key('today-2')), findsNothing);
     expect(find.text('Asked about a quote for a kitchen today. Not called back yet'), findsOneWidget);
@@ -88,7 +84,9 @@ void main() {
     await tester.tap(find.byKey(const Key('outcomeDone')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('today-1')), findsNothing);
-    expect(find.text('Nobody to call back today'), findsOneWidget);
+    expect(find.byKey(const Key('toDoEmpty')), findsOneWidget);
+    await openTab(tester, 'Calls');
+    expect(find.descendant(of: find.byType(NavigationBar), matching: find.byWidgetPredicate((w) => w is Badge && w.isLabelVisible)), findsNothing);
     expect(db.db.select('SELECT state FROM inquiry WHERE call_id = 1').first['state'], 'followed_up');
   });
 
@@ -107,7 +105,7 @@ void main() {
     await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('callBackSet')), findsOneWidget);
-    expect(find.textContaining('Added to Today'), findsOneWidget);
+    expect(find.textContaining('Added to To do'), findsOneWidget);
     expectNoFakeWord(tester);
 
     final rows = container.read(todayCallbacksProvider);
@@ -148,7 +146,7 @@ void main() {
     expect(e.spec.description, isNot(contains('Kitchen')), reason: 'no transcript text');
 
     // The same time from the Today row: already there, nothing added twice.
-    container.read(routerProvider).push(Routes.today);
+    container.read(routerProvider).push(Routes.toDo);
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('todayCalendar-1')), findsNothing, reason: 'only a set callback time is offered');
     await tester.tap(find.byKey(const Key('todayCalendar-2')));

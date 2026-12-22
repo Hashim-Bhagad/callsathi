@@ -1,4 +1,4 @@
-/// Entry points other screens insert: Today's Research row, Ask's Research
+/// Entry points other screens insert: Home's Research row, Ask's Research
 /// action beside the composer, and the live suggestion's "Look this up?".
 /// They all open the same form or confirm sheet; none of them searches.
 library;
@@ -54,7 +54,7 @@ Future<void> reviewSuggestion(BuildContext context, ResearchPrefill suggestion, 
 /// One widget for every host.
 ///
 /// - `ResearchAction()` an icon button (an app bar or beside Ask's composer).
-/// - `ResearchAction.row()` Today's row: "Research", how many searches are
+/// - `ResearchAction.row()` Home's row: "Research", how many searches are
 ///   stored, and a plus that opens the form.
 /// - `ResearchAction.suggestion(s)` "Look this up?" for a live suggestion.
 class ResearchAction extends ConsumerWidget {
@@ -90,9 +90,9 @@ class ResearchAction extends ConsumerWidget {
           _ => 'Result ready',
         };
         return ListTile(
-          leading: const Icon(Icons.travel_explore),
+          leading: const Icon(Icons.travel_explore, color: Palette.grey500),
           title: const Text('Research'),
-          subtitle: Text(sub, style: const TextStyle(color: Palette.grey500)),
+          subtitle: Text(sub),
           onTap: () => openResearch(context),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,

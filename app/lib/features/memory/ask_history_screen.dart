@@ -31,7 +31,7 @@ class AskHistoryScreen extends ConsumerWidget {
           ? Padding(
               padding: const EdgeInsets.all(20),
               child: Text(
-                'No saved questions yet. Questions you ask in Memory show up here.',
+                'No saved questions yet. Questions you ask show up here.',
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Palette.grey500),
               ),
             )

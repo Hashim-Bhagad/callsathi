@@ -121,7 +121,7 @@ abstract final class GuardService {
       notificationTitle: 'CallSathi is protecting your calls',
       notificationText: 'Tap to open CallSathi',
       notificationIcon: const NotificationIcon(metaDataName: 'com.callsathi.app.GUARD_ICON'),
-      notificationInitialRoute: '/calls',
+      notificationInitialRoute: '/home',
       callback: guardEntryPoint,
     );
     final ok = result is ServiceRequestSuccess;

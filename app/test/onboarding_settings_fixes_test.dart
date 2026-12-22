@@ -4,7 +4,8 @@
 
 import 'package:callsathi/app.dart';
 import 'package:callsathi/data/providers.dart';
-import 'package:callsathi/features/calls/calls_screen.dart' show CallsScreen, overlayAvailableProvider;
+import 'package:callsathi/features/calls/calls_screen.dart' show overlayAvailableProvider;
+import 'package:callsathi/features/home/home_screen.dart' show HomeScreen;
 import 'package:callsathi/platform/deep_links.dart';
 import 'package:callsathi/platform/platform_api.dart';
 import 'package:callsathi/platform/providers.dart' show privateGateProvider;
@@ -110,7 +111,7 @@ void main() {
       expect(api.running, isTrue);
       expect(prefs.getBool(ProfileKeys.onboarded), isTrue);
       expect(prefs.getInt(ProfileKeys.onboardingStep), isNull, reason: 'the saved step is cleared at the end');
-      expect(find.byType(CallsScreen), findsOneWidget);
+      expect(find.byType(HomeScreen), findsOneWidget);
     });
 
     testWidgets('Finish without call protection ends onboarding, says so, and keeps it off', (tester) async {
@@ -119,7 +120,7 @@ void main() {
       await tester.tap(find.byKey(const Key('finishWithoutProtection')));
       await tester.pumpAndSettle();
       expect(prefs.getBool(ProfileKeys.onboarded), isTrue);
-      expect(find.byType(CallsScreen), findsOneWidget);
+      expect(find.byType(HomeScreen), findsOneWidget);
       expect(find.byKey(const Key('protectionOffNotice')), findsOneWidget);
       expect(api.wanted, isFalse);
       // Allowing the Microphone later does not start it behind the User's back.

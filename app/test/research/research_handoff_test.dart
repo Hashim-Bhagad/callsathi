@@ -189,22 +189,10 @@ void main() {
     });
   });
 
-  testWidgets('Calls: Compare quotes and Check a rate sit in one labelled menu', (tester) async {
-    await pumpWithResearch(tester);
-    expect(find.byTooltip('More'), findsWidgets);
-    await tester.tap(find.byKey(const Key('callsTools')));
-    await frames(tester);
-    expect(find.text('Compare quotes'), findsOneWidget);
-    await tester.tap(find.text('Check a rate'));
-    await frames(tester);
-    expect(find.byType(ResearchScreen), findsOneWidget);
-  });
-
-  group('Today', () {
-    testWidgets('the Research row sits on Today; plus opens the form', (tester) async {
+  group('Home', () {
+    testWidgets('the Research row sits on Home; plus opens the form', (tester) async {
       await pumpWithResearch(tester);
-      final c = ProviderScope.containerOf(tester.element(find.byType(MaterialApp).first));
-      c.read(routerProvider).push(Routes.today);
+      await tester.ensureVisible(find.byKey(const Key('homeResearch')));
       await frames(tester);
       expect(find.text('Research'), findsOneWidget);
       expect(find.text('Check a public rate before you reply'), findsOneWidget);
@@ -214,15 +202,13 @@ void main() {
       expect(find.byType(ResearchFormScreen), findsOneWidget);
     });
 
-    testWidgets('a suggestion from a call waits on Today; a replay never does', (tester) async {
+    testWidgets('a suggestion from a call waits on Home; a replay never does', (tester) async {
       final (h, api) = await pumpWithResearch(tester);
       await guardSays(tester, api, ResearchSuggestion.messageType, said(id: 'live1'));
       await guardSays(tester, api, ResearchSuggestion.messageType, said(id: 'replay1', item: 'cement', replay: true));
 
       final c = ProviderScope.containerOf(tester.element(find.byType(MaterialApp).first));
       expect(c.read(researchInboxProvider).map((s) => s.id), ['live1']);
-      c.read(routerProvider).push(Routes.today);
-      await frames(tester);
       expect(find.byKey(const Key('researchSuggestion-live1')), findsOneWidget);
       expect(find.byKey(const Key('researchSuggestion-replay1')), findsNothing);
       expect(find.textContaining('cement'), findsNothing);
@@ -233,7 +219,7 @@ void main() {
       expect(h.client.sent, isEmpty);
       await tester.tap(find.text('Not now'));
       await frames(tester);
-      expect(find.byKey(const Key('researchSuggestion-live1')), findsNothing, reason: 'reviewed ones leave Today');
+      expect(find.byKey(const Key('researchSuggestion-live1')), findsNothing, reason: 'reviewed ones leave Home');
     });
   });
 }

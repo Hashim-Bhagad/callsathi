@@ -113,7 +113,7 @@ class _PermissionsListState extends ConsumerState<PermissionsList> with WidgetsB
       final s = await api.permissionStatuses();
       if (!mounted) return;
       setState(() => (_statuses = s, _failed = false));
-      // The Calls tab shows the Caller brief when the overlay can't.
+      // Home shows the Caller brief when the overlay can't.
       // overlayAvailableProvider follows it.
       ref.invalidate(overlayMissingProvider);
     } on Object {

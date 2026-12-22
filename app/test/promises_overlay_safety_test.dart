@@ -27,8 +27,7 @@ Map<String, Object?> _state(MemoryRepo repo, int promiseId) {
 }
 
 Future<void> _openPromises(WidgetTester tester) async {
-  await tester.tap(find.text('Promises'));
-  await tester.pumpAndSettle();
+  await openList(tester, 'Promises');
 }
 
 Finder _tileOf(String what) => find.ancestor(of: find.text(what), matching: find.byType(PromiseTile));

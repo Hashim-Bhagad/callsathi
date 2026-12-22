@@ -13,8 +13,7 @@ import 'helpers.dart';
 void main() {
   testWidgets('Promises: You owe first, next due first, possible-clash banner', (tester) async {
     await pumpApp(tester);
-    await tester.tap(find.text('Promises'));
-    await tester.pumpAndSettle();
+    await openList(tester, 'Promises');
     expect(find.textContaining('Possible clash'), findsOneWidget);
     expect(find.textContaining('Mehta ji, Probably: Sunita'), findsOneWidget);
     expect(find.text('Send ₹5,000 advance to Ramesh'), findsOneWidget);
@@ -26,10 +25,7 @@ void main() {
 
   testWidgets('People, Person and Notes', (tester) async {
     await pumpApp(tester);
-    await tester.tap(find.text('Memory'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('askPeople')));
-    await tester.pumpAndSettle();
+    await openTab(tester, 'People');
     expect(find.byType(PeopleScreen), findsOneWidget);
     await tester.tap(find.text('Ramesh, tile supplier'));
     await tester.pumpAndSettle();
@@ -44,11 +40,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Ramesh, tile supplier'), findsNothing);
 
-    await tester.pageBack();
-    await tester.pumpAndSettle();
-    // Notes is its own tab now.
-    await tester.tap(find.text('Notes'));
-    await tester.pumpAndSettle();
+    expect(find.byType(PeopleScreen), findsOneWidget);
+    await openList(tester, 'Notes');
     expect(find.byType(NotesScreen), findsOneWidget);
     expect(find.text('Tile pitch'), findsOneWidget);
     expect(find.byKey(const Key('notesPitchModeSwitch')), findsOneWidget);

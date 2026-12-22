@@ -235,7 +235,7 @@ class LocalNotifier implements Notifier {
           onlyAlertOnce: true,
         ),
       ),
-      payload: '/calls',
+      payload: '/home',
     );
   }
 

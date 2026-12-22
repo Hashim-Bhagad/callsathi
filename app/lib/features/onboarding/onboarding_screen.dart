@@ -91,7 +91,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     final messenger = ScaffoldMessenger.of(context);
     await ref.read(profileProvider.notifier).completeOnboarding();
     if (!mounted) return;
-    context.go(Routes.calls);
+    context.go(Routes.home);
     if (protectionOff) {
       messenger.showSnackBar(
         const SnackBar(

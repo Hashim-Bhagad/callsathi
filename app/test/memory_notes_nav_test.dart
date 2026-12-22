@@ -3,7 +3,6 @@ import 'package:callsathi/data/memory_repo.dart';
 import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/features/memory/ask_history_screen.dart';
 import 'package:callsathi/features/memory/notes_screen.dart';
-import 'package:callsathi/features/memory/people_screen.dart';
 import 'package:callsathi/router/router.dart';
 import 'package:callsathi/ui/overlay/overlay_widgets.dart' show PitchSectionInset;
 import 'package:callsathi_core/callsathi_core.dart';
@@ -32,39 +31,33 @@ MemoryDatabase _realMemory() {
 }
 
 void main() {
-  testWidgets('the bottom bar names four places: Calls, Memory, Notes, Promises', (tester) async {
+  testWidgets('the bottom bar names four places: Home, Calls, Ask, People', (tester) async {
     await pumpApp(tester);
     final labels = tester
         .widgetList<NavigationDestination>(find.byType(NavigationDestination))
         .map((d) => d.label)
         .toList();
-    expect(labels, ['Calls', 'Memory', 'Notes', 'Promises']);
+    expect(labels, ['Home', 'Calls', 'Ask', 'People']);
 
-    await tester.tap(find.text('Notes'));
-    await tester.pumpAndSettle();
+    await openList(tester, 'Notes');
     expect(find.byType(NotesScreen), findsOneWidget);
-    // A tab, not a pushed page: Settings sits in its app bar, no Back arrow.
-    expect(find.byTooltip('Settings'), findsOneWidget);
-    expect(find.byType(BackButton), findsNothing);
+    // A list opened from Home: Back returns there.
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byType(NotesScreen), findsNothing);
+    expect(find.byKey(const Key('homeNotes')), findsOneWidget);
   });
 
-  testWidgets('Memory names its places in words, and Settings is the only icon in its app bar', (tester) async {
+  testWidgets('Ask names its places in words, and Settings is the only icon in its app bar', (tester) async {
     await pumpApp(tester);
-    await tester.tap(find.text('Memory'));
-    await tester.pumpAndSettle();
+    await openTab(tester, 'Ask');
     final appBarButtons = find.descendant(of: find.byType(AppBar), matching: find.byType(IconButton));
     expect(appBarButtons, findsOneWidget);
     expect(find.byTooltip('Settings'), findsOneWidget);
-    expect(find.widgetWithText(OutlinedButton, 'People'), findsOneWidget);
     expect(find.widgetWithText(OutlinedButton, 'Past questions'), findsOneWidget);
     // Nothing to start over yet.
     expect(find.text('New question'), findsNothing);
 
-    await tester.tap(find.text('People'));
-    await tester.pumpAndSettle();
-    expect(find.byType(PeopleScreen), findsOneWidget);
-    await tester.pageBack();
-    await tester.pumpAndSettle();
     await tester.tap(find.text('Past questions'));
     await tester.pumpAndSettle();
     expect(find.byType(AskHistoryScreen), findsOneWidget);
@@ -81,7 +74,7 @@ void main() {
     expect(find.text('New question'), findsNothing);
   });
 
-  testWidgets('older links to /memory/notes still open Notes, over Memory', (tester) async {
+  testWidgets('older links to /memory/notes still open Notes, with a way back', (tester) async {
     await pumpApp(tester);
     _containerOf(tester).read(routerProvider).go('/memory/notes');
     await tester.pumpAndSettle();
@@ -91,8 +84,7 @@ void main() {
 
   testWidgets('Notes holds the Pitch mode switch; it is the same setting as in Settings', (tester) async {
     await pumpApp(tester);
-    await tester.tap(find.text('Notes'));
-    await tester.pumpAndSettle();
+    await openList(tester, 'Notes');
     final c = _containerOf(tester);
     expect(c.read(profileProvider).pitchMode, isFalse);
     expect(find.text('Pitch mode is off'), findsOneWidget);
@@ -120,8 +112,7 @@ void main() {
     );
     MemoryRepo(real).addNote(title: 'Discount', body: 'Ramesh gives 5% off on 50 boxes or more.');
     await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
-    await tester.tap(find.text('Notes'));
-    await tester.pumpAndSettle();
+    await openList(tester, 'Notes');
 
     expect(find.text('Pitch Notes'), findsOneWidget);
     expect(find.textContaining('2 parts'), findsOneWidget);
@@ -146,8 +137,7 @@ void main() {
     addTearDown(real.close);
     MemoryRepo(real).addNote(title: 'Discount', body: 'Ramesh gives 5% off on 50 boxes or more.');
     await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
-    await tester.tap(find.text('Notes'));
-    await tester.pumpAndSettle();
+    await openList(tester, 'Notes');
     expect(find.byKey(const Key('notesNoPitch')), findsOneWidget);
 
     await tester.tap(find.widgetWithText(TextButton, 'New Pitch Note'));
@@ -166,8 +156,7 @@ void main() {
     final real = _realMemory();
     addTearDown(real.close);
     await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
-    await tester.tap(find.text('Notes'));
-    await tester.pumpAndSettle();
+    await openList(tester, 'Notes');
     expect(find.text('Write your pitch'), findsOneWidget);
     await tester.tap(find.text('New Pitch Note'));
     await tester.pumpAndSettle();

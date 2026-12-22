@@ -67,7 +67,7 @@ All Memory lives in one encrypted SQLite file on the phone. There is no backend 
 13. As a User, I want a Caller brief within 300 ms of the call event, so that I know who it is before I answer. For a known Person it shows their name, last call in one line, open Promises both ways, and the last amount with its date.
 14. As a User, when an Unsaved person I have spoken to before calls, I want "Probably: Raju, courier (2 calls, last on Dec 3)", so that I recognise numbers I never saved.
 15. As a User, when a brand-new number calls, I want to see "New number" and a standby Trust check pill, so that I know protection is ready.
-16. As a User without the call-screening role or overlay permission, I want the Caller brief in the Calls tab instead, so that the feature degrades rather than disappears.
+16. As a User without the call-screening role or overlay permission, I want the Caller brief on Home instead, so that the feature degrades rather than disappears.
 17. As a User, I want VoiceGuard pre-loaded while the phone rings, so that the voice check starts as soon as I answer.
 
 ### During the call: Trust check

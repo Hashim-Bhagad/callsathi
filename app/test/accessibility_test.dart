@@ -42,6 +42,8 @@ void main() {
     await pumpApp(tester);
     final failures = <String>[];
     for (final route in [
+      Routes.home,
+      Routes.toDo,
       Routes.calls,
       Routes.call(1),
       Routes.memory,
@@ -187,6 +189,8 @@ void main() {
       final errors = await collect(tester, (at) async {
         await pumpApp(tester);
         for (final route in [
+          Routes.home,
+          Routes.toDo,
           Routes.calls,
           Routes.call(1),
           Routes.call(2),

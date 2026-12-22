@@ -1,5 +1,5 @@
 import 'package:callsathi/data/providers.dart';
-import 'package:callsathi/features/calls/calls_screen.dart';
+import 'package:callsathi/features/home/home_screen.dart';
 import 'package:callsathi/features/onboarding/onboarding_screen.dart';
 import 'package:callsathi/features/settings/permissions_list.dart';
 import 'package:callsathi/platform/platform_api.dart';
@@ -137,7 +137,7 @@ void main() {
 
     expect(api.running, isTrue);
     expect(prefs.getBool(ProfileKeys.onboarded), isTrue);
-    expect(find.byType(CallsScreen), findsOneWidget);
+    expect(find.byType(HomeScreen), findsOneWidget);
   });
 
   testWidgets('without call audio: no Microphone or call-audio rows, no recording or Emergency step, '
@@ -181,7 +181,7 @@ void main() {
     expect(api.statuses[PermissionItem.microphone], PermissionStatusView.denied, reason: 'never asked');
     expect(find.byKey(const Key('protectionOffNotice')), findsNothing);
     expect(find.byKey(const Key('micMissingSnack')), findsNothing, reason: 'no nudge towards the Microphone');
-    expect(find.byType(CallsScreen), findsOneWidget);
+    expect(find.byType(HomeScreen), findsOneWidget);
   });
 
   testWidgets('the choice can be changed by going back to the first step', (tester) async {

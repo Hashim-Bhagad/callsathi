@@ -171,7 +171,7 @@ class GuardTaskHandler extends TaskHandler {
   }
 
   @override
-  void onNotificationPressed() => FlutterForegroundTask.launchApp('/calls');
+  void onNotificationPressed() => FlutterForegroundTask.launchApp('/home');
 
   @override
   Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {

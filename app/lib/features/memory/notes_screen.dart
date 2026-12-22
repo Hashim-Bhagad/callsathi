@@ -11,7 +11,6 @@ import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/overlay/overlay_widgets.dart' show OverlaySurface, PitchSectionInset;
 import '../../ui/trust.dart' show InfoBanner;
-import '../shell.dart' show SettingsAction;
 
 /// The Notes list: the User's own Notes, always from real Memory, and while
 /// Memory has no calls yet, the labelled sample Notes after them.
@@ -28,14 +27,11 @@ final userNotesProvider = Provider<List<NoteRow>>((ref) {
 });
 
 class NotesScreen extends ConsumerStatefulWidget {
-  const NotesScreen({super.key, this.focusSectionId, this.asTab = false});
+  const NotesScreen({super.key, this.focusSectionId});
 
   /// A Note section an Ask answer cited: its Note is scrolled to and marked.
   final int? focusSectionId;
 
-  /// Shown as the Notes tab (with Settings in the app bar, as every tab has),
-  /// not pushed over Ask.
-  final bool asTab;
 
   @override
   ConsumerState<NotesScreen> createState() => _NotesScreenState();
@@ -164,28 +160,15 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
     );
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Notes'),
-        actions: widget.asTab ? const [SettingsAction(), SizedBox(width: 4)] : null,
-      ),
+      appBar: AppBar(title: const Text('Notes')),
       floatingActionButton: notes.isEmpty
           ? null
-          : Padding(
-              // As a tab the page runs under the glass bar, which pads the
-              // body but not the system inset the button already clears.
-              padding: EdgeInsets.only(
-                bottom: widget.asTab
-                    ? (MediaQuery.paddingOf(context).bottom - MediaQuery.viewPaddingOf(context).bottom)
-                        .clamp(0.0, double.infinity)
-                    : 0,
-              ),
-              child: FloatingActionButton.extended(
-                key: const Key('notesNew'),
-                onPressed: _add,
-                icon: const Icon(Icons.add),
-                label: const Text('New Note'),
-              ),
-            ),
+          : FloatingActionButton.extended(
+              key: const Key('notesNew'),
+              onPressed: _add,
+              icon: const Icon(Icons.add),
+              label: const Text('New Note'),
+          ),
       body: notes.isEmpty
           ? EmptyState(
               sonar: true,
