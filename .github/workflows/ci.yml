@@ -134,7 +134,11 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter analyze
+      # India time, like the phones: due times in the core are always IST, so
+      # the Home and To do screenshots would show other hours on UTC.
       - run: flutter test
+        env:
+          TZ: Asia/Kolkata
       - name: Check Worker URLs in a proxy build
         run: flutter test --dart-define=CLOUD_BASE_URL=https://proxy.example/ test/data/cloud_clients_test.dart
       - name: Keep golden image diffs when a screenshot test fails
