@@ -23,7 +23,9 @@ import 'package:callsathi_core/memory.dart'
         PersonLifecycle,
         PrivateGate,
         privatePersonCandidates,
-        readLiveTranscript;
+        readLiveTranscript,
+        recordOutcome,
+        settleOutcome;
 
 import '../platform/audio_vault.dart';
 import 'clock.dart';
@@ -731,12 +733,18 @@ class MemoryRepo {
 
   /// open | done | cancelled. Cancelling goes through the core, which also
   /// removes the Promise's Task.
-  void setPromiseStatus(int promiseId, String status) {
+  ///
+  /// Marking done also settles whether a dated Promise owed to the User came
+  /// on time ([settleOutcome]). Returns true when it was overdue, so the
+  /// screen can ask "Did it come on time?". Opening it again drops the
+  /// outcome (a database trigger).
+  bool setPromiseStatus(int promiseId, String status) {
     if (status == 'cancelled') {
       _taskStateBeforeDone.remove(promiseId);
       _core.promises.cancel(promiseId);
-      return;
+      return false;
     }
+    var overdue = false;
     memory.transaction(() {
       final task = memory.db.select('SELECT state, target, external_ref FROM task WHERE promise_id = ?', [promiseId]);
       // Done is the User's own word on it, so it also counts as confirmed:
@@ -747,6 +755,7 @@ class MemoryRepo {
         "UPDATE promise SET status = ?, user_confirmed = CASE WHEN ? = 'done' THEN 1 ELSE user_confirmed END WHERE id = ?",
         [status, status, promiseId],
       );
+      if (status == 'done') overdue = settleOutcome(memory, promiseId, appNow().millisecondsSinceEpoch);
       // The Caller brief lists open Promises: rebuild it either way.
       final owner = memory.db.select('SELECT person_id FROM promise WHERE id = ?', [promiseId]);
       if (owner.isNotEmpty) _core.refresher.refresh(owner.first['person_id'] as int);
@@ -763,7 +772,13 @@ class MemoryRepo {
         memory.db.execute('UPDATE task SET state = ? WHERE promise_id = ?', [restored, promiseId]);
       }
     });
+    return overdue;
   }
+
+  /// The User's answer to "Did it come on time?": [late] days after the due
+  /// day, 0 for on time.
+  void recordPromiseOutcome(int promiseId, {required int late}) =>
+      recordOutcome(memory, promiseId, late: late, nowMs: appNow().millisecondsSinceEpoch);
 
   /// What a one-tap Promise action ("Keep", "Not agreed", "Add to Tasks")
   /// is about to change, so its Undo puts back exactly that. Null when the

@@ -23,6 +23,7 @@ import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/trust.dart';
 import '../calendar/calendar_flow.dart' show addCallbackToCalendar;
+import '../promises/on_time_sheet.dart' show askOnTime;
 
 /// The app's wall clock as the core's [Clock] port.
 class _AppClock implements Clock {
@@ -282,6 +283,23 @@ class _OutcomeSheet extends ConsumerWidget {
       if (host.mounted) _snack(host, message);
     }
 
+    // One tap, never blocked. A dated Promise owed to the User that was past
+    // its due day then asks "Did it come on time?" over the screen below.
+    Future<void> markDone(int promiseId, int? dueAt) async {
+      final overdue = actions.run((r) => r.setPromiseStatus(promiseId, 'done'));
+      Navigator.of(context).pop();
+      if (overdue && dueAt != null && host.mounted) {
+        await askOnTime(host, actions, promiseId: promiseId, dueAt: dueAt);
+      }
+      if (host.mounted) {
+        _snack(
+          host,
+          'Promise marked done',
+          action: SnackBarAction(label: 'Undo', onPressed: () => actions.run((r) => r.setPromiseStatus(promiseId, 'open'))),
+        );
+      }
+    }
+
     Future<void> callBackAt(int? dueAt) async {
       if (dueAt == null) return;
       finish('Call back ${_when(dueAt)}', (r) => callbacksOf(r).reschedule(row.personId, callId: anchor, dueAtMs: dueAt, talked: true));
@@ -333,9 +351,7 @@ class _OutcomeSheet extends ConsumerWidget {
             for (final it in row.items)
               _ReasonLine(
                 item: it,
-                onDone: it.promiseId == null
-                    ? null
-                    : () => finish('Promise marked done', (r) => r.setPromiseStatus(it.promiseId!, 'done')),
+                onDone: it.promiseId == null ? null : () => markDone(it.promiseId!, it.dueAt),
               ),
             const SizedBox(height: Space.lg),
             const Eyebrow('After the call'),

@@ -17,6 +17,7 @@ import '../../ui/format.dart';
 import '../../data/clock.dart';
 import '../calendar/calendar_flow.dart';
 import '../slack/slack_cards.dart' show SlackChip;
+import 'on_time_sheet.dart';
 
 /// "Raju · 3 Dec · 02:14": opens the Call at that moment.
 class CitationChip extends StatelessWidget {
@@ -218,17 +219,28 @@ class PromiseTile extends ConsumerWidget {
   void _notAgreed(BuildContext context, WidgetRef ref) =>
       _withUndo(context, ref, 'Removed. It was not agreed.', (r) => r.setPromiseStatus(promise.id, 'cancelled'));
 
-  void _markDone(BuildContext context, WidgetRef ref) {
+  /// One tap, never blocked. A dated Promise owed to the User that was past
+  /// its due day then asks "Did it come on time?"; the Undo comes after the
+  /// sheet, so it is not hidden under it.
+  Future<void> _markDone(BuildContext context, WidgetRef ref) async {
     final actions = ref.read(memoryActionsProvider);
-    actions.run((r) => r.setPromiseStatus(promise.id, 'done'));
-    ScaffoldMessenger.of(context)
+    final messenger = ScaffoldMessenger.of(context);
+    final id = promise.id;
+    final dueAt = promise.dueAt;
+    final overdue = actions.run((r) => r.setPromiseStatus(id, 'done'));
+    // Opened before this frame ends, while the row is still there: it may
+    // leave the list once Memory is read again.
+    if (overdue && dueAt != null && promise.owedBy == OwedBy.other) {
+      await askOnTime(context, actions, promiseId: id, dueAt: dueAt);
+    }
+    messenger
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
           content: const Text('Marked done.'),
           action: SnackBarAction(
             label: 'Undo',
-            onPressed: () => actions.run((r) => r.setPromiseStatus(promise.id, 'open')),
+            onPressed: () => actions.run((r) => r.setPromiseStatus(id, 'open')),
           ),
         ),
       );

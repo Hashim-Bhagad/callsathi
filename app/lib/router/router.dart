@@ -8,6 +8,7 @@ import '../features/calls/call_back_screen.dart';
 import '../features/calls/call_detail_screen.dart';
 import '../features/calls/calls_screen.dart';
 import '../features/calls/compare_quotes_screen.dart';
+import '../features/calls/topic_screen.dart';
 import '../features/debug/debug_screen.dart';
 import '../features/inquiries/inquiries_screen.dart';
 import '../features/today/today_screen.dart';
@@ -37,6 +38,9 @@ abstract final class Routes {
   static const today = '/calls/today';
   /// The quote comparison of 2 to 5 calls.
   static String compareQuotes(List<int> callIds) => '/calls/compare?ids=${callIds.join(',')}';
+
+  /// One topic: calls about the same thing, across People.
+  static String topic(String key) => '/calls/topic/${Uri.encodeComponent(key)}';
 
   /// Pick the calls to compare, [withCall] already picked.
   static String pickQuotes({int? withCall}) => withCall == null ? '/calls/compare/pick' : '/calls/compare/pick?with=$withCall';
@@ -111,6 +115,11 @@ final routerProvider = Provider<GoRouter>((ref) {
                       builder: (_, s) => PickQuotesScreen(withCallId: int.tryParse(s.uri.queryParameters['with'] ?? '')),
                     ),
                   ],
+                ),
+                GoRoute(
+                  path: 'topic/:key',
+                  parentNavigatorKey: _rootKey,
+                  builder: (_, s) => TopicScreen(topicKey: s.pathParameters['key']!),
                 ),
                 GoRoute(
                   path: ':id',

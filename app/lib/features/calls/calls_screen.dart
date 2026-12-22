@@ -21,6 +21,7 @@ import '../../ui/trust.dart';
 import 'needs_you.dart';
 import '../today/today_screen.dart' show TodayEntry;
 import 'protection_strip.dart';
+import 'topics_view.dart';
 import '../shell.dart';
 import '../../data/clock.dart';
 
@@ -34,6 +35,17 @@ class _Filter extends Notifier<CallFilter> {
     // A new filter starts again at its newest page.
     ref.read(_shownProvider.notifier).reset();
   }
+}
+
+/// Calls by time (the feed, the default) or by topic.
+enum CallsView { time, topics }
+
+final _viewProvider = NotifierProvider<_View, CallsView>(_View.new);
+
+class _View extends Notifier<CallsView> {
+  @override
+  CallsView build() => CallsView.time;
+  void set(CallsView v) => state = v;
 }
 
 /// How many calls the feed shows: one page, plus a page more each time the
@@ -103,11 +115,13 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final view = ref.watch(_viewProvider);
+    final byTime = view == CallsView.time;
     final filter = ref.watch(_filterProvider);
     final shown = ref.watch(_shownProvider);
     final repo = ref.watch(memoryRepoProvider);
-    final calls = repo.calls(filter: filter, limit: shown);
-    final total = repo.callCount(filter: filter);
+    final calls = byTime ? repo.calls(filter: filter, limit: shown) : const <CallRow>[];
+    final total = byTime ? repo.callCount(filter: filter) : 0;
     final sample = ref.watch(usingSampleProvider);
     final missing = ref.watch(overlayMissingProvider).value ?? const <String>[];
     // Without the overlay, the Caller brief of a call going on (or just
@@ -158,29 +172,53 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
                       CallerBriefCard(brief: brief.$1, call: brief.$2, missing: missing),
                       const SizedBox(height: 12),
                     ],
-                    if (filter == CallFilter.all) const TodayEntry(),
-                    if (filter == CallFilter.all)
+                    // Time is the feed as it always was; Topics groups calls
+                    // about the same thing.
+                    SegmentedButton<CallsView>(
+                      key: const Key('callsView'),
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(
+                          value: CallsView.time,
+                          icon: Icon(Icons.schedule, size: 18),
+                          label: Text('Time', key: Key('callsViewTime')),
+                        ),
+                        ButtonSegment(
+                          value: CallsView.topics,
+                          icon: Icon(Icons.layers_outlined, size: 18),
+                          label: Text('Topics', key: Key('callsViewTopics')),
+                        ),
+                      ],
+                      selected: {view},
+                      onSelectionChanged: (s) => ref.read(_viewProvider.notifier).set(s.first),
+                    ),
+                    const SizedBox(height: Space.md),
+                    if (byTime && filter == CallFilter.all) const TodayEntry(),
+                    if (byTime && filter == CallFilter.all)
                       NeedsYouCard(
                         onRisky: () => ref.read(_filterProvider.notifier).set(CallFilter.risky),
                         // The Person in the Caller brief is not shown twice.
                         exclude: {if (brief != null) brief.$2.person.id},
                       ),
-                    SegmentedButton<CallFilter>(
-                      showSelectedIcon: false,
-                      segments: const [
-                        ButtonSegment(value: CallFilter.all, label: Text('All')),
-                        ButtonSegment(value: CallFilter.unsaved, label: Text('Unsaved')),
-                        ButtonSegment(value: CallFilter.risky, label: Text('Risky')),
-                        ButtonSegment(value: CallFilter.pinned, label: Text('Pinned')),
-                      ],
-                      selected: {filter},
-                      onSelectionChanged: (s) => ref.read(_filterProvider.notifier).set(s.first),
-                    ),
+                    if (byTime)
+                      SegmentedButton<CallFilter>(
+                        showSelectedIcon: false,
+                        segments: const [
+                          ButtonSegment(value: CallFilter.all, label: Text('All')),
+                          ButtonSegment(value: CallFilter.unsaved, label: Text('Unsaved')),
+                          ButtonSegment(value: CallFilter.risky, label: Text('Risky')),
+                          ButtonSegment(value: CallFilter.pinned, label: Text('Pinned')),
+                        ],
+                        selected: {filter},
+                        onSelectionChanged: (s) => ref.read(_filterProvider.notifier).set(s.first),
+                      ),
                   ],
                 ),
               ),
             ),
-            if (calls.isEmpty)
+            if (!byTime)
+              const TopicsSliver()
+            else if (calls.isEmpty)
               SliverFillRemaining(
                 hasScrollBody: false,
                 // Clear of the see-through navigation bar under it.

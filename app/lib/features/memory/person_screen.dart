@@ -1,10 +1,12 @@
 import 'package:callsathi_core/callsathi_core.dart' show SavedContactInfo;
+import 'package:callsathi_core/memory.dart' show WordRecord;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../data/models.dart';
 import '../../data/providers.dart';
+import '../../data/topics.dart' show wordRecordProvider;
 import '../../guard/guard_service.dart' show GuardService;
 import '../../platform/platform_api.dart';
 import '../../router/router.dart';
@@ -134,6 +136,10 @@ class PersonScreen extends ConsumerWidget {
               ),
             ),
           ),
+          if (ref.watch(wordRecordProvider(personId)) case final record?) ...[
+            const SizedBox(height: 10),
+            _WordRecordLine(record: record),
+          ],
           const SizedBox(height: 16),
         ],
         if (slack.isNotEmpty) ...[
@@ -458,6 +464,33 @@ class _TitleOnScrollState extends State<_TitleOnScroll> {
           return false;
         },
         child: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 40), children: widget.children),
+      ),
+    );
+  }
+}
+
+/// "Kept 4 of the last 5 dates": a plain count of what the User marked, never
+/// a score or a colour.
+class _WordRecordLine extends StatelessWidget {
+  const _WordRecordLine({required this.record});
+  final WordRecord record;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return Semantics(
+      container: true,
+      child: Padding(
+        key: const Key('wordRecord'),
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(record.line, style: t.bodyMedium),
+            const SizedBox(height: 2),
+            Text('Counts only dated Promises to you that you marked done.', style: t.bodySmall),
+          ],
+        ),
       ),
     );
   }
