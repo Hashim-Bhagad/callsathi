@@ -107,7 +107,7 @@ void main() {
     final t = tips().single;
     expect(t.source, AssistSource.word);
     expect(t.text, 'Late on 4 of the last 5 dates, usually by 3 days');
-    expect(t.detail, contains('Plan for Mon'));
+    expect(t.detail, matches(RegExp(r'^Plan for Mon .*, not Fri ')));
     expect(t.spoken, startsWith('Late 4 of the last 5 times'));
     expect(LiveAssist.fromJson(assists.last.toJson())!.answer!.spoken, t.spoken, reason: 'crosses the isolate');
     await say('Saturday tak bhej dunga');
@@ -150,7 +150,7 @@ void main() {
     await say('TMT steel ka rate 62 rupaye kilo hai');
     final t = tips().single;
     expect((t.source, t.text, t.callId), (AssistSource.topic, 'Suresh: ₹58 per kg', call));
-    expect(t.detail, startsWith('₹4 per kg less than the price just said.'));
+    expect(t.detail, '₹4 per kg less. Check GST and freight.');
     expect(t.spoken, startsWith('Suresh quoted 58 rupees per kg'));
     expect(t.label, startsWith('Another call · '));
     await say('TMT steel 62 rupaye kilo final');

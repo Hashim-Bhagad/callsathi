@@ -142,7 +142,7 @@ class InCallTips {
     return AssistAnswer(
       source: AssistSource.word,
       text: r.line,
-      detail: 'Said now: ${formatDayWithWeekday(endOfIstDayMs(day))}. Plan for ${formatDayWithWeekday(plan)}.',
+      detail: 'Plan for ${formatDayWithWeekday(plan)}, not ${formatDayWithWeekday(endOfIstDayMs(day))}.',
       spoken: 'Late ${r.late} of the last ${r.known} times, usually by ${WordRecord.days(r.usualDaysLate)}. '
           'Plan for ${formatDayWithWeekday(plan)}.',
     );
@@ -193,13 +193,13 @@ class InCallTips {
     String? gap;
     if (best.unit != null && best.unit == r.unit) {
       final d = r.paise! - best.amountPaise;
-      gap = d == 0 ? 'The same as the price just said.' : '${formatRupees(d.abs())}$per ${d > 0 ? 'less' : 'more'} than the price just said.';
+      gap = d == 0 ? 'The same price.' : '${formatRupees(d.abs())}$per ${d > 0 ? 'less' : 'more'}.';
     }
     final lower = gap != null && best.amountPaise < r.paise!;
     return AssistAnswer(
       source: AssistSource.topic,
       text: '$who: $price',
-      detail: gap == null ? 'Check the unit and GST before you compare.' : '$gap Check GST and freight.',
+      detail: gap == null ? 'Check the unit and GST.' : '$gap Check GST and freight.',
       sourceAtMs: best.calledAtMs,
       callId: best.callId,
       atMs: best.atMs,
