@@ -95,6 +95,9 @@ class LiveSession {
 
   /// What the Quick answer slot shows now, by [AssistAnswer.key] or research id.
   String? assistShown;
+
+  /// When [assistShown] went up.
+  int assistShownAtMs = 0;
   AssistLookup? assistLookup;
 
   /// The Memory revision [assistLookup] read.
