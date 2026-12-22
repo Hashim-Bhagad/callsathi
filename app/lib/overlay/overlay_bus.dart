@@ -237,7 +237,10 @@ class OverlayController {
     if (a == null || f.token == null || a.token != f.token || msg['token'] != f.token) return;
     if (a.sequence <= f.assistSequence) return;
     frame.value = switch (a.kind) {
-      LiveAssistKind.answer || LiveAssistKind.research => f.withAssist(sequence: a.sequence, assist: a),
+      LiveAssistKind.answer || LiveAssistKind.tip || LiveAssistKind.research => f.withAssist(
+        sequence: a.sequence,
+        assist: a,
+      ),
       LiveAssistKind.clear => f.withAssist(sequence: a.sequence),
       LiveAssistKind.quote => f.withAssist(
         sequence: a.sequence,

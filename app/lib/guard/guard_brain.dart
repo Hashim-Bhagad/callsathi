@@ -7,6 +7,7 @@ import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart' show AfterCallPipeline, PersonLifecycle, RetentionResult;
 
 import '../overlay/overlay_protocol.dart';
+import '../platform/adapters/ear_voice.dart';
 import '../platform/audio_vault.dart';
 import 'call_audio.dart';
 import 'call_back.dart';
@@ -39,6 +40,7 @@ class GuardBrain implements CaptureControl {
     this.log = const NullLog(),
     this.closeResources,
     this.sendToOverlay,
+    this.earVoice,
   }) : _settings = settings,
        _clock = pipeline.store.clock,
        _pipeline = pipeline,
@@ -58,7 +60,7 @@ class GuardBrain implements CaptureControl {
       },
       llm: llm,
       sms: sms,
-      overlay: overlay,
+      overlay: earVoice == null ? overlay : EarVoiceOverlayTap(overlay, earVoice!, () => _brain.token),
       connectivity: connectivity,
       settings: settings.brain,
       afterCall: pipeline,
@@ -74,6 +76,8 @@ class GuardBrain implements CaptureControl {
     // research suggestions to the app's Research module (builder 3).
     _assistSub = _brain.assists.listen((a) {
       if (_disposed) return;
+      // Spoken in the earbuds even when the overlay is out of sight.
+      earVoice?.onAssist(a);
       sendToOverlay?.call({OverlayMsg.type: OverlayMsg.assist, 'token': a.token, 'assist': a.toJson()});
     });
     _researchSub = _brain.researchSuggestions.listen((r) {
@@ -119,6 +123,10 @@ class GuardBrain implements CaptureControl {
 
   /// Extra Guard -> overlay messages (Quick answer). Sent only while shown.
   final void Function(Map<String, Object?>)? sendToOverlay;
+
+  /// Tips spoken in the User's earbuds. Null: none (tests without a
+  /// platform channel).
+  final EarVoice? earVoice;
   final AfterCallPipeline _pipeline;
   AskService? _ask;
   String? _quickAnswering;
@@ -393,6 +401,7 @@ class GuardBrain implements CaptureControl {
           _brain.onCommand(const PrivacyChanged());
           await _reload();
         case GuardMsg.privacyChanged:
+          earVoice?.stop();
           _brain.onCommand(const PrivacyChanged());
           await _reload();
         case GuardMsg.micStatus:
@@ -620,6 +629,7 @@ class GuardBrain implements CaptureControl {
     if (_disposed) return;
     _disposed = true;
     _cancelNotice?.call();
+    earVoice?.stop();
     await _commits.cancel();
     await _assistSub.cancel();
     await _researchSub.cancel();
@@ -639,4 +649,36 @@ class GuardBrain implements CaptureControl {
       }
     }
   }
+}
+
+/// Passes every trust view to the [EarVoice] (the first Likely scam, and
+/// silence under a warning) and stops it when the call's view goes.
+class EarVoiceOverlayTap implements OverlaySink {
+  EarVoiceOverlayTap(this.inner, this.voice, this.token);
+  final OverlaySink inner;
+  final EarVoice voice;
+
+  /// The live token, read when the core issues the frame.
+  final String? Function() token;
+
+  @override
+  Future<void> show(LiveCallView view) {
+    voice.onView(token(), view);
+    return inner.show(view);
+  }
+
+  @override
+  Future<void> update(LiveCallView view) {
+    voice.onView(token(), view);
+    return inner.update(view);
+  }
+
+  @override
+  Future<void> dismiss() {
+    voice.stop();
+    return inner.dismiss();
+  }
+
+  @override
+  Future<void> showOtpShield() => inner.showOtpShield();
 }

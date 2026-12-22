@@ -9,6 +9,7 @@ import com.callsathi.app.a11y.OverlayBridge
 import com.callsathi.app.audio.MicBridge
 import com.callsathi.app.boot.BootReceiver
 import com.callsathi.app.buzz.Buzzer
+import com.callsathi.app.buzz.EarVoice
 import com.callsathi.app.callaudio.CallAudioBridge
 import com.callsathi.app.calllog.CallLogReader
 import com.callsathi.app.screening.ScreeningBridge
@@ -49,6 +50,8 @@ class CallSathiApplication : Application() {
                 SmsBridge.attach(this@CallSathiApplication, m)
                 CallLogReader.attach(this@CallSathiApplication, m)
                 Buzzer.attach(this@CallSathiApplication, m)
+                // Tips in the User's earbuds during a call (off unless the User turns it on).
+                EarVoice.attach(this@CallSathiApplication, m)
                 // VoiceGuard runs in this engine (the Guard), so the NPU host lives here too.
                 VoiceGuardNpu.attach(this@CallSathiApplication, m)
             }
@@ -68,6 +71,7 @@ class CallSathiApplication : Application() {
                     SmsBridge.detach(it)
                     CallLogReader.detach(it)
                     Buzzer.detach(it)
+                    EarVoice.detach(it)
                     VoiceGuardNpu.detach(it)
                 }
                 messenger = null

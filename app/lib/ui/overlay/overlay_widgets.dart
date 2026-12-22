@@ -1405,8 +1405,9 @@ class _OtpShieldState extends State<OtpShield> with SingleTickerProviderStateMix
 }
 
 /// The automatic item in the Quick answer slot: a local answer from Memory
-/// with its tappable, dated source, or "Look this up?" for a rate someone
-/// said they would check. Two short lines; the full record is in the app.
+/// with its tappable, dated source, a tip nobody asked for ("GOOD TO KNOW",
+/// the same two lines), or "Look this up?" for a rate someone said they
+/// would check. The source opens a past call only when there is one. Two short lines; the full record is in the app.
 class AssistInset extends StatelessWidget {
   const AssistInset({super.key, required this.assist, this.onOpenSource, this.onResearch, this.onDismiss});
   final LiveAssist assist;
@@ -1430,10 +1431,13 @@ class AssistInset extends StatelessWidget {
     final t = Theme.of(context).textTheme;
     final label = CsType.of(context).label;
     final body = t.bodyMedium?.copyWith(color: Palette.paper);
-    final answer = assist.kind == LiveAssistKind.answer ? assist.answer : null;
+    final tip = assist.kind == LiveAssistKind.tip;
+    final answer = assist.kind == LiveAssistKind.answer || tip ? assist.answer : null;
     final research = assist.kind == LiveAssistKind.research ? assist.research : null;
     final heading = research != null
         ? 'LOOK THIS UP?'
+        : tip
+        ? 'GOOD TO KNOW'
         : assist.possible
         ? 'POSSIBLE QUESTION'
         : 'QUICK ANSWER';
