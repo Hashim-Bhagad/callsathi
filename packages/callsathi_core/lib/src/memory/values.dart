@@ -403,6 +403,8 @@ const Map<String, int> _weekdays = {
   'shaniwar': DateTime.saturday,
   'sunday': DateTime.sunday, 'sun': DateTime.sunday, 'ravivar': DateTime.sunday, 'raviwar': DateTime.sunday,
   'itvaar': DateTime.sunday, 'itwar': DateTime.sunday,
+  'सोमवार': DateTime.monday, 'मंगलवार': DateTime.tuesday, 'बुधवार': DateTime.wednesday, 'गुरुवार': DateTime.thursday,
+  'शुक्रवार': DateTime.friday, 'शनिवार': DateTime.saturday, 'रविवार': DateTime.sunday, 'इतवार': DateTime.sunday,
 };
 
 /// Resolves a due phrase ("kal tak", "Friday", "5 tarikh", "agle hafte",

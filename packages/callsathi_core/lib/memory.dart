@@ -32,6 +32,8 @@ export 'src/memory/people.dart' show briefForNumber, roleConfidenceThreshold, Ot
 export 'src/memory/private_gate.dart';
 export 'src/memory/repositories.dart';
 export 'src/memory/tasks.dart' show firmPromiseConfidence;
+export 'src/memory/topics.dart';
 export 'src/memory/turn_english.dart';
 export 'src/memory/values.dart';
+export 'src/memory/word_record.dart';
 export 'src/retrieval/quote_compare.dart';

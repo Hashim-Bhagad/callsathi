@@ -60,11 +60,19 @@ _Avoid_: Commitment, action item, to-do
 A Promise the user owes. Tasks are the only Promises that go to the user's calendar or to-do list.
 _Avoid_: Action item, reminder
 
+**Dates kept**:
+How many of a Person's last few dated Promises to the user came on time. Counted only from Promises the user marked done, shown as a count, never as a rating.
+_Avoid_: Trust score, reliability score, rating
+
 ### Memory
 
 **Memory**:
 Everything CallSathi has learned from the user's calls and notes, which the agent searches to answer questions.
 _Avoid_: History, archive, knowledge base
+
+**Topic**:
+Calls about the same thing, with everyone who spoke about it, under one title. A call can be in more than one Topic. Topics are worked out on the phone when they are shown; only the user's own title or removal is stored.
+_Avoid_: Thread, project, folder, cluster
 
 **Note**:
 Text the user writes into CallSathi, such as pitch notes. Notes are part of Memory.

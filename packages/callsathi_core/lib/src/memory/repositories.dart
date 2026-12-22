@@ -22,6 +22,7 @@ import 'tasks.dart';
 import 'turn_english.dart';
 import 'tx.dart';
 import 'values.dart';
+import 'word_record.dart';
 
 /// How long call audio is kept unless the Call is pinned.
 const Duration audioRetention = Duration(days: 30);
@@ -665,8 +666,10 @@ class PromiseRepository {
 
   /// Done or cancelled by the User: also marked as the User's, so a later
   /// digest of the Call keeps the row and never brings it back as open.
-  void markDone(int promiseId) =>
-      _update(promiseId, "UPDATE promise SET status = 'done', user_confirmed = 1 WHERE id = ?");
+  void markDone(int promiseId) => _s.tx(() {
+    _update(promiseId, "UPDATE promise SET status = 'done', user_confirmed = 1 WHERE id = ?");
+    settleOutcome(_m, promiseId, _s.clock.nowMs());
+  });
 
   void cancel(int promiseId) =>
       _update(promiseId, "UPDATE promise SET status = 'cancelled', user_confirmed = 1 WHERE id = ?");

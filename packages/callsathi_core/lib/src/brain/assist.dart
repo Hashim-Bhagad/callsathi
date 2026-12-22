@@ -49,8 +49,11 @@ import 'dart:math' show Random, min;
 import '../dto/enums.dart' show EntityKind;
 import '../dto/live.dart' show LastQuote;
 import '../memory/database.dart';
-import '../memory/values.dart' show formatRupees;
+import '../memory/models.dart' show PersonRow;
+import '../memory/topics.dart' show shownPersonName;
+import '../memory/values.dart' show formatDay, formatRupees;
 import '../retrieval/pitch_matcher.dart' show PitchSection;
+import '../retrieval/quote_matcher.dart' show othersCalls;
 import '../retrieval/quote_words.dart';
 import '../trust/chips.dart';
 
@@ -218,6 +221,10 @@ enum LiveAssistKind {
   /// A Memory-backed answer for the Quick answer slot.
   answer,
 
+  /// Something worth knowing that nobody asked for ([InCallTips]): in the
+  /// same slot, with [LiveAssist.answer] set.
+  tip,
+
   /// "Look this up?" for a [ResearchSuggestion].
   research,
 
@@ -230,7 +237,24 @@ enum LiveAssistKind {
   quote,
 }
 
-enum AssistSource { promise, quote, memory, pitch }
+enum AssistSource {
+  promise,
+  quote,
+  memory,
+  pitch,
+
+  /// Whether the dates this Person gave before were kept.
+  word,
+
+  /// What someone else said about the same thing, on another call.
+  topic,
+
+  /// What the User already promised for the day just said.
+  busy,
+
+  /// Quote terms nobody has said yet on this call.
+  terms,
+}
 
 /// One local answer and where it came from.
 class AssistAnswer {
@@ -245,6 +269,7 @@ class AssistAnswer {
     this.heading,
     this.passageId,
     this.promiseId,
+    this.spoken,
   });
 
   final AssistSource source;
@@ -268,11 +293,18 @@ class AssistAnswer {
   final int? passageId;
   final int? promiseId;
 
+  /// One short sentence for the User's earbuds. Null: show it, say nothing.
+  final String? spoken;
+
   /// "Memory · 12 Dec", "Promise · 12 Dec", "Pitch Note · Delivery".
   String get label => switch (source) {
     AssistSource.pitch => 'Pitch Note${heading == null || heading!.isEmpty ? '' : ' · $heading'}',
     AssistSource.promise => 'Promise${_day(sourceAtMs)}',
     AssistSource.quote || AssistSource.memory => 'Memory${_day(sourceAtMs)}',
+    AssistSource.word => 'Dates they gave before',
+    AssistSource.topic => 'Another call${_day(sourceAtMs)}',
+    AssistSource.busy => 'Your Promises',
+    AssistSource.terms => 'This call',
   };
 
   static const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -281,6 +313,18 @@ class AssistAnswer {
     final d = DateTime.fromMillisecondsSinceEpoch(ms);
     return ' · ${d.day} ${_months[d.month - 1]}';
   }
+
+  AssistAnswer _spoken(String line) => AssistAnswer(
+    source: source,
+    text: text,
+    detail: detail,
+    sourceAtMs: sourceAtMs,
+    callId: callId,
+    atMs: atMs,
+    passageId: passageId,
+    promiseId: promiseId,
+    spoken: line,
+  );
 
   /// The same evidence: a repeat need not be shown again.
   String get key => '${source.name}:${promiseId ?? passageId ?? noteId ?? callId}:$text';
@@ -294,6 +338,7 @@ class AssistAnswer {
     'atMs': ?atMs,
     'noteId': ?noteId,
     'heading': ?heading,
+    'spoken': ?spoken,
   };
 
   static AssistAnswer? fromJson(Object? j) {
@@ -311,6 +356,7 @@ class AssistAnswer {
       atMs: n('atMs'),
       noteId: n('noteId'),
       heading: j['heading'] is String ? j['heading'] as String : null,
+      spoken: j['spoken'] is String ? j['spoken'] as String : null,
     );
   }
 }
@@ -359,7 +405,7 @@ class LiveAssist {
     if (kind == null || token is! String || seq is! int) return null;
     final answer = AssistAnswer.fromJson(j['answer']);
     final research = ResearchSuggestion.fromJson(j['research']);
-    if (kind == LiveAssistKind.answer && answer == null) return null;
+    if ((kind == LiveAssistKind.answer || kind == LiveAssistKind.tip) && answer == null) return null;
     if (kind == LiveAssistKind.research && research == null) return null;
     LastQuote? quote;
     final q = j['changedQuote'];
@@ -736,8 +782,17 @@ String? liveUnit(String text) {
 /// Answers a question from one Person's Memory, on the phone, in one
 /// synchronous pass of plain SQLite reads. Never another Person's rows, never
 /// the current Call, never a write.
+///
+/// [AssistLookup.others] reads everyone but this Person instead, for "who
+/// told me about the Baner slab?". Its answers always name who said it and
+/// carry [AssistSource.topic], and it asks for two shared words, not one.
 class AssistLookup {
-  AssistLookup(this._m, {required this.personId, required this.callId, this.pitch = const []});
+  AssistLookup(this._m, {required this.personId, required this.callId, this.pitch = const []}) : others = false;
+  AssistLookup.others(this._m, {required this.personId, required this.callId}) : pitch = const [], others = true;
+
+  final bool others;
+  static const othersDays = 60;
+  String get _whose => others ? othersCalls(othersDays) : 'c.person_id = ?1';
 
   final MemoryDatabase _m;
   final int personId;
@@ -763,7 +818,33 @@ class AssistLookup {
     final tokens = assistTokens(question);
     final priced = tokens.any(_priceWords.contains) || tokens.any(_howMuch.contains);
     final grades = {...gradesIn(question)};
-    return _promise(q) ?? (priced ? _quote(q, grades) : null) ?? _passage(q, grades) ?? _pitch(q);
+    final quote = priced ? _quote(q, grades) : null;
+    if (!others) {
+      final a = _promise(q) ?? quote ?? _passage(q, grades) ?? _pitch(q);
+      // The User's own notes are read, never spoken.
+      return a == null || a.source == AssistSource.pitch
+          ? a
+          : a._spoken(spokenLine('On ${formatDay(a.sourceAtMs!)}: ${a.text}'));
+    }
+    final found = (q.length < 2 ? null : _promise(q)) ?? quote ?? (q.length < 2 ? null : _passage(q, grades));
+    return found == null ? null : _named(found);
+  }
+
+  /// [a] with who said it.
+  AssistAnswer? _named(AssistAnswer a) {
+    final who = personOfCall(_m, a.callId!);
+    if (who == null) return null;
+    return AssistAnswer(
+      source: AssistSource.topic,
+      text: '$who: ${a.text}',
+      detail: a.detail,
+      sourceAtMs: a.sourceAtMs,
+      callId: a.callId,
+      atMs: a.atMs,
+      passageId: a.passageId,
+      promiseId: a.promiseId,
+      spoken: spokenLine('$who, on ${formatDay(a.sourceAtMs!)}: ${a.text}'),
+    );
   }
 
   static List<Term> _terms(String text) {
@@ -791,7 +872,7 @@ class AssistLookup {
   AssistAnswer? _promise(List<Term> q) {
     final rows = _m.db.select(
       'SELECT p.id, p.call_id, p.owed_by, p.what, p.amount_paise, p.due_phrase, p.turn_idx, c.started_at '
-      "FROM promise p JOIN call c ON c.id = p.call_id WHERE p.person_id = ?1 AND c.person_id = ?1 AND p.status = 'open' "
+      "FROM promise p JOIN call c ON c.id = p.call_id WHERE $_whose AND p.person_id = c.person_id AND p.status = 'open' "
       'AND p.call_id <> ?2 ORDER BY c.started_at DESC, p.id DESC LIMIT 50',
       [personId, callId],
     );
@@ -828,7 +909,7 @@ class AssistLookup {
   late final List<_Past> _past = [
     for (final r in _m.db.select(
       'SELECT p.id, p.call_id, p.t_start_ms, p.text_original, p.rewrite_en, p.keywords_en, c.started_at '
-      'FROM passage p JOIN call c ON c.id = p.call_id WHERE c.person_id = ?1 AND c.id <> ?2 '
+      'FROM passage p JOIN call c ON c.id = p.call_id WHERE $_whose AND c.id <> ?2 '
       'ORDER BY c.started_at DESC, p.id DESC LIMIT ?3',
       [personId, callId, maxPassages],
     ))
@@ -955,6 +1036,23 @@ class AssistLookup {
     return r.length <= n ? t : '${String.fromCharCodes(r.take(n - 1)).trimRight()}…';
   }
 }
+
+/// Who a past Call was with, by the app's name rule. Null when it is gone.
+String? personOfCall(MemoryDatabase m, int callId) {
+  final rows = m.db.select('SELECT p.* FROM person p JOIN call c ON c.person_id = p.id WHERE c.id = ?', [callId]);
+  return rows.isEmpty ? null : shownPersonName(PersonRow.fromRow(rows.first));
+}
+
+/// [text] for the earbuds: rupee signs and short units as words, at most 110
+/// characters.
+String spokenLine(String text) => AssistLookup._clip(
+  text
+      .replaceAllMapped(RegExp(r'₹\s?([\d,]+(?:\.\d+)?)'), (m) => '${m[1]!.replaceAll(',', '')} rupees')
+      .replaceAll('sq ft', 'square foot')
+      .replaceAll('sq m', 'square metre')
+      .replaceAll(' · ', ', '),
+  110,
+);
 
 class _Past {
   _Past(Map<String, Object?> r)

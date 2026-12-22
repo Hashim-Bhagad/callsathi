@@ -7,6 +7,7 @@ import '../ingest/live_transcript.dart';
 import '../retrieval/pitch_matcher.dart';
 import '../retrieval/quote_matcher.dart';
 import 'assist.dart';
+import 'tips.dart';
 import 'ports.dart';
 import 'store.dart';
 
@@ -98,6 +99,11 @@ class LiveSession {
 
   /// The Memory revision [assistLookup] read.
   int assistLookupRevision=-1;
+
+  /// What nobody asked for but helps now (tips.dart), and the same question
+  /// put to everyone else's calls.
+  InCallTips? tips;
+  AssistLookup? othersLookup;
 
   /// Local answers by Person, question and Memory revision, with when they
   /// were found (monotonic ms).

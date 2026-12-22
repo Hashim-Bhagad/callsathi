@@ -16,6 +16,7 @@ import '../ingest/live_draft.dart' show LiveDraftSummarizer;
 import '../retrieval/pitch_matcher.dart';
 import '../retrieval/quote_matcher.dart';
 import 'assist.dart';
+import 'tips.dart';
 import 'model_lifecycle.dart';
 import 'overlay_throttle.dart';
 import 'ports.dart';

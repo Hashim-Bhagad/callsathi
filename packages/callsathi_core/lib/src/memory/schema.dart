@@ -34,6 +34,7 @@ const List<Migration> migrations = [
   _v7,
   _v8,
   _v9,
+  _v10,
 ];
 
 int get latestSchemaVersion => migrations.length;
@@ -482,4 +483,34 @@ CREATE TABLE fact_match(
   decided_at        INTEGER
 )''',
   'CREATE INDEX fact_match_promise ON fact_match(promise_id, state)',
+];
+
+/// v10: whether a dated Promise came on time ([WordRecord]), and the User's
+/// own changes to topics (`memory/topics.dart`).
+///
+/// Topics themselves are worked out when read, so an erased Call leaves no
+/// text behind in them. Only what the User typed or removed is stored, per
+/// Passage position, and it goes with the Call.
+const Migration _v10 = [
+  '''
+CREATE TABLE promise_outcome(
+  promise_id INTEGER PRIMARY KEY REFERENCES promise(id) ON DELETE CASCADE,
+  days_late  INTEGER NOT NULL CHECK(days_late >= 0), -- 0: on time
+  source     TEXT NOT NULL CHECK(source IN ('user','auto')), -- auto: marked done on or before the due time
+  decided_at INTEGER NOT NULL
+)''',
+  '''
+CREATE TRIGGER promise_outcome_reopened AFTER UPDATE OF status ON promise WHEN new.status <> 'done'
+BEGIN
+  DELETE FROM promise_outcome WHERE promise_id = new.id;
+END''',
+  '''
+CREATE TABLE topic_edit(
+  call_id     INTEGER NOT NULL REFERENCES call(id) ON DELETE CASCADE,
+  passage_idx INTEGER NOT NULL,          -- passage.idx, stable across a reprocess
+  title       TEXT,                      -- the User's title; the same title is the same topic
+  removed     INTEGER NOT NULL DEFAULT 0, -- the User took it out of its topic
+  updated_at  INTEGER NOT NULL,
+  PRIMARY KEY(call_id, passage_idx)
+)''',
 ];
