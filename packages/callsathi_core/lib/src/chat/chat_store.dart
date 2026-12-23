@@ -607,6 +607,7 @@ class ChatStore {
     for (final id in rereadIds) {
       _forgetFacts(sourceId, id, touched);
     }
+    _keepLooseTerms(sourceId);
     for (final f in facts) {
       // Deleted or made Private while the AI read it.
       if (m.db.select('SELECT 1 FROM chat_person WHERE id = ?', [f.chatPersonId]).isEmpty) continue;
@@ -623,10 +624,19 @@ class ChatStore {
       if (fact(id)?.personId case final p?) touched.add(p);
       final about = f.about ?? (f.aboutKey == null ? null : _dealOfKey(f.aboutKey!));
       if (about != null) _link(id, about, touched);
+      _keepLooseTerms(sourceId);
     }
     markRead(sourceId, readTo);
     touched.forEach(_refresher.refresh);
   });
+
+  /// Terms for something CallSathi never heard about ("the fee we settled on
+  /// was 4 lakhs") are a Promise of their own, or no list would show them. A
+  /// call that turns up later can still take them in.
+  void _keepLooseTerms(int sourceId) => m.db.execute(
+    "UPDATE chat_fact AS f SET kind = 'promise' WHERE f.source_id = ? AND f.kind = 'change' AND f.status = 'open' AND $_ownDeal",
+    [sourceId],
+  );
 
   /// The Promise an earlier message in the same read made or was about.
   DealRef? _dealOfKey(String key) {

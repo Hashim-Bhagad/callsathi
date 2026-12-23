@@ -263,6 +263,32 @@ void main() {
       expectNoFakeWord(tester);
     });
 
+    testWidgets('a Promise made only in a message is counted and listed, in the words of who said it', (tester) async {
+      final r = _Rig();
+      final c = await r.on(tester);
+      const text = 'the fee we settled on was 4 lakhs';
+      r.inbox.post('Amit Shah', text, _ms(16, 10));
+      r.llm.enqueueJson({
+        'facts': [
+          {
+            'm': 0, 'kind': 'change', 'owed_by': 'user', 'with': 'P1', 'what': 'pay the agreed rate', 'quote': text, //
+            'amount_text': '4 lakhs', 'amount_paise': 4 * _lakh, 'due_phrase': null, 'due_date': null, //
+            'confidence': 0.9, 'about': null, 'about_m': null, 'about_confidence': 0,
+          },
+        ],
+      });
+      await c.read(whatsAppProvider.notifier).check();
+
+      c.read(routerProvider).go(Routes.promises);
+      await tester.pumpAndSettle();
+      expect(find.text('You owe (1)'), findsOneWidget);
+      expect(find.text('Owed to you (1)'), findsOneWidget, reason: 'the one from the call');
+      expect(find.text('You owe nothing right now'), findsNothing);
+      expect(find.text('Pay the agreed rate'), findsOneWidget);
+      expect(find.text('Amit Shah says you owe this'), findsOneWidget);
+      expectNoFakeWord(tester);
+    });
+
     testWidgets('another amount waits, with Call and a WhatsApp draft', (tester) async {
       final r = _Rig();
       final c = await r.on(tester);

@@ -255,12 +255,12 @@ void main() {
     expect(r.opened, hasLength(1));
   });
 
-  testWidgets('a Slack promise has its own group; the counts stay the calls', (tester) async {
+  testWidgets('a Slack promise has its own group and counts with the calls', (tester) async {
     final r = _Rig()..answer(about: null, kind: 'promise', owedBy: 'user');
     final c = await r.connected(tester);
     c.read(routerProvider).go(Routes.promises);
     await tester.pumpAndSettle();
-    expect(find.text('You owe (0)'), findsOneWidget);
+    expect(find.text('You owe (1)'), findsOneWidget);
     expect(find.text('From messages\u20021'), findsOneWidget);
     await r.tap(tester, find.byTooltip('Mark done'));
     expect(find.text('From messages\u20021'), findsNothing);

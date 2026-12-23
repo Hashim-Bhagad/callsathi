@@ -236,6 +236,34 @@ void main() {
   });
 
   group('Promises', () {
+    test('terms for something never heard about are a Promise of their own, and saying it again adds none', () async {
+      final a = r.amit();
+      const rate = 'the fee we settled on was 4 lakhs', meet = 'ok we will do the review at 7', again = 'let us begin at 7';
+      r.take('Amit Shah', [(rate, ten), (meet, ten + 60000), (again, ten + 120000)]);
+      r.facts([
+        {...r.fact(0, rate, owedBy: 'user', amount: '4 lakhs', paise: 4 * lakh), 'what': 'pay the agreed rate'},
+        {...r.fact(1, meet, due: 'at 7', date: '2026-12-16'), 'what': 'Meet'},
+        {...r.fact(2, again, due: 'at 7', date: '2026-12-16'), 'what': 'Meet', 'about_m': 1, 'about_confidence': 0.9},
+      ]);
+      r.overview([]);
+      await r.sync.run();
+      final open = r.chats.openPromises(personId: a.person);
+      expect({for (final f in open) (f.what, f.owedBy)}, {('Pay the agreed rate', OwedBy.user), ('Meet', OwedBy.other)});
+      expect(r.terms(a.promise), startsWith('₹4,50,000'), reason: 'the call Promise is not touched');
+      expect(r.chats.newTerms(), isEmpty);
+    });
+
+    test('what the User owes only by their word is said as their word', () async {
+      final a = r.amit();
+      r.m.db.execute("UPDATE promise SET status = 'done' WHERE id = ?", [a.promise]);
+      const rate = 'the fee we settled on was 4 lakhs';
+      r.take('Amit Shah', [(rate, ten)]);
+      r.facts([{...r.fact(0, rate, owedBy: 'user', amount: '4 lakhs', paise: 4 * lakh), 'what': 'Pay the agreed rate'}]);
+      r.overview([]);
+      await r.sync.run();
+      expect(briefForNumber(r.m, '9800000000').youOwe.join(), contains('WhatsApp, they say: Pay the agreed rate, ₹4,00,000'));
+    });
+
     test('the demo: the date moves at once, the money waits in their words', () async {
       final a = r.amit();
       const text = 'Friday now, and it will be 5.2 lakh';

@@ -87,16 +87,20 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
   @override
   Widget build(BuildContext context) {
     final all = ref.watch(openPromisesProvider);
-    // One rule for every count (see PromiseRow.isFirm): the switch, the nav
-    // badge and the home-screen widget leave out Possible Promises and those
-    // waiting for the User to check who owes them. Those are listed below.
+    // One rule for every count of call Promises (see PromiseRow.isFirm): the
+    // switch, Home and the home-screen widget leave out Possible Promises and
+    // those waiting for the User to check who owes them. Those are listed
+    // below. The switch and Home add the ones made in messages; the widget
+    // lists calls only.
     final youOwe = all.where((p) => p.owedBy == OwedBy.user && p.isFirm).toList();
     final owed = all.where((p) => p.owedBy == OwedBy.other && p.isFirm).toList();
     final check = all.where((p) => !p.isPossible && p.needsCheck).toList();
     final list = _side == _Side.youOwe ? youOwe : owed;
     final clashes = findClashes(all);
     final owedBy = _side == _Side.youOwe ? OwedBy.user : OwedBy.other;
-    final chat = ref.watch(chatPromisesProvider).where((f) => f.owedBy == owedBy).toList();
+    final chats = ref.watch(chatPromisesProvider);
+    final chat = chats.where((f) => f.owedBy == owedBy).toList();
+    final chatYouOwe = chats.where((f) => f.owedBy == OwedBy.user).length;
     final now = appNow().millisecondsSinceEpoch;
     final overdue = list.where((p) => p.dueAt != null && p.dueAt! < now).length;
     final next = list
@@ -125,12 +129,12 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
                   ButtonSegment(
                     value: _Side.youOwe,
                     icon: large ? null : const Icon(Icons.arrow_outward, size: 16),
-                    label: Text('You owe (${youOwe.length})'),
+                    label: Text('You owe (${youOwe.length + chatYouOwe})'),
                   ),
                   ButtonSegment(
                     value: _Side.owedToYou,
                     icon: large ? null : const Icon(Icons.south_west, size: 16),
-                    label: Text('Owed to you (${owed.length})'),
+                    label: Text('Owed to you (${owed.length + chats.length - chatYouOwe})'),
                   ),
                 ],
                 selected: {_side},
@@ -172,12 +176,14 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
               WhatsAppPersonQuestion(key: ValueKey('same-${q.chatPersonId}'), question: q),
             ],
             const SizedBox(height: 8),
-            if (list.isEmpty && check.isEmpty)
+            if (list.isEmpty && chat.isNotEmpty)
+              const SizedBox.shrink()
+            else if (list.isEmpty && check.isEmpty)
               EmptyState(
                 sonar: true,
                 icon: Icons.handshake_outlined,
                 title: _side == _Side.youOwe ? 'You owe nothing right now' : 'Nobody owes you anything right now',
-                body: 'Promises from your calls show up here, next due first.',
+                body: 'Promises from your calls and messages show up here, next due first.',
               )
             else if (list.isEmpty)
               Padding(
@@ -215,8 +221,6 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
                 ),
               ),
             ],
-            // Apart from the counts above, which the home-screen widget shares:
-            // those are promises made on calls.
             if (chat.isNotEmpty) ...[
               SectionTitle('From messages', count: chat.length),
               ChatFactsCard(key: const Key('fromMessages'), facts: chat),

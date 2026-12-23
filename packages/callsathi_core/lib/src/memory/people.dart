@@ -310,7 +310,9 @@ class PersonRefresher {
     final f = chats.openPromises(personId: personId).firstOrNull;
     if (f == null) return null;
     final t = terms(f.amountPaise, f.dueAt);
-    return (f.owedBy, '${f.app.label}: ${f.what}${t.isEmpty ? '' : ', $t'}');
+    // What the User owes by the other side's word alone is said as their word.
+    final theirs = f.owedBy == OwedBy.user && !f.byUser;
+    return (f.owedBy, '${f.app.label}${theirs ? ', they say' : ''}: ${f.what}${t.isEmpty ? '' : ', $t'}');
   }
 
   static String _clean(String s) => s.trim().replaceAll(RegExp(r'\s+'), ' ');

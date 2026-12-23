@@ -316,7 +316,16 @@ class ChatFactTile extends ConsumerWidget {
     final open = f.status == 'open';
     final origin = f.kind == 'promise' ? ref.watch(promiseOriginProvider(DealRef.chat(f.id))) : null;
     final overdue = open && f.dueAt != null && f.dueAt! < appNow().millisecondsSinceEpoch;
-    final who = f.owedBy == OwedBy.user ? (showPerson ? 'You owe ${f.personName}' : 'You owe') : '${f.personName} owes you';
+    // Who said it matters: nobody owes a thing only because the other side
+    // wrote so.
+    final who = switch ((f.owedBy == OwedBy.user, f.byUser)) {
+      // Terms for a Promise that has its own row.
+      _ when f.kind != 'promise' => f.byUser ? 'You say' : '${f.personName} says',
+      (true, true) => showPerson ? 'You promised ${f.personName}' : 'You promised',
+      (true, false) => '${f.personName} says you owe this',
+      (false, false) => 'Promised by ${f.personName}',
+      (false, true) => 'You say ${f.personName} owes you this',
+    };
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(

@@ -190,10 +190,13 @@ class ChatExtractor {
           : 'This is a channel. Use a message only when it is clear that the promise is between the User and one other person '
                 '(named, mentioned, or answering each other). Skip what other people promise to each other.',
       'Find in the messages marked "new": kind "promise", an explicit commitment by one side to the other to do, pay, send or '
-          'finish something; or kind "change", new terms (an amount or a date) for something already agreed. No wishes, questions, '
+          'finish something; or kind "change", new terms (an amount or a date) for something in earlier_promises or in an earlier '
+          'message here. A meeting or call set for a stated time is a promise by the one who wrote it. No wishes, questions, '
           'offers still being discussed, jokes, or things already done. Earlier messages without "new" are only context.',
-      'm: the message index. with: the other person. owed_by: who has to do it, "user" or "other". what: a few English words for '
-          'the thing itself, without the amount or the date. quote: the words of that message that say it, copied exactly.',
+      'm: the message index. with: the other person. owed_by: who has to do it, "user" or "other". what: a title in plain '
+          'English, 2 to 7 words, that starts with a verb and says what will be done, so it makes sense without the message: "Deliver '
+          'the website", "Pay the agreed rate", "Meet about the app". Never only a noun such as "rate" or "meeting time". Leave out '
+          'the amount, the date and the other person. quote: the words of that message that say it, copied exactly.',
       'amount_text: the rupee amount exactly as written in that message, for example "5.2L". amount_paise: the same amount in '
           'paise (5.2L is 52000000). due_phrase: the words for the date, copied exactly. due_date: that date as yyyy-mm-dd, worked out '
           'from the day the message was sent. Use null for anything the message itself does not say.',
@@ -274,7 +277,7 @@ class ChatExtractor {
       chatPersonId: person,
       kind: kind as String,
       owedBy: owedBy,
-      what: what.trim(),
+      what: _title(what),
       quote: quoteFor(line.text, f['quote'] as String?, [if (amount != null) f['amount_text'] as String, if (due != null) ?phrase]),
       confidence: confidence.toDouble(),
       amountPaise: amount,
@@ -288,6 +291,11 @@ class ChatExtractor {
       ),
       aboutLine: _aboutLine(f, i, batch),
     );
+  }
+
+  static String _title(String s) {
+    final t = s.trim();
+    return t[0].toUpperCase() + t.substring(1);
   }
 
   static ChatLine? _aboutLine(Map<String, dynamic> f, int i, ChatBatch batch) {

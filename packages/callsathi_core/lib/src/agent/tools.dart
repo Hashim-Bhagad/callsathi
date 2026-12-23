@@ -463,6 +463,7 @@ class AskTools {
         {
           'made_in': f.app.label,
           'owed_by': f.owedBy.wire,
+          if (f.owedBy.wire == 'user' && !f.byUser) 'only_they_say_so': true,
           'what': standIns.hide(f.what).text,
           if (f.amountPaise case final a?) 'amount_rupees': _rupees(a),
           if (f.dueAt case final d?) 'due_date': isoDate(d),
