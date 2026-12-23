@@ -220,7 +220,10 @@ class AnswerGuard {
     while (true) {
       final start = raw.indexOf(open, pos);
       final end = start < 0 ? -1 : raw.indexOf(close, start + open.length);
-      if (end < 0) return (b..write(raw.substring(pos))).toString();
+      if (end < 0) {
+        // Never closed: cut off while thinking. The rest is not an answer.
+        return (b..write(raw.substring(pos, start < 0 ? null : start))).toString();
+      }
       b.write(raw.substring(pos, start));
       pos = end + close.length;
     }

@@ -26,6 +26,14 @@ class TurnContext {
   final String question;
   final int? personId;
 
+  /// Tool calls run since the model last replied.
+  int callsThisRound = 0;
+  void newRound() => callsThisRound = 0;
+
+  /// What each call returned, by name and arguments: the same call again gets
+  /// the same answer without reading (or drafting) twice.
+  final Map<String, ToolOutcome> done = {};
+
   /// Passage ids that appeared in this turn's tool results.
   final Set<int> passageIds = {};
 
@@ -152,6 +160,13 @@ class AskTools {
   /// of each.
   static const maxLastCalls = 3;
   static const maxLastCallPassages = 40;
+
+  /// Tool calls run from one reply of the model.
+  static const maxCallsPerRound = 6;
+
+  /// The longest result sent back, about 6,000 tokens. Longer ones are cut to
+  /// whole items ([_fit]).
+  static const maxResultChars = 24000;
 
   static const names = [
     'search_calls',
@@ -295,8 +310,49 @@ class AskTools {
     }
     final start = startLabel(name, args);
     if (!names.contains(name)) {
-      return ToolOutcome.error('unknown tool "$name"', label: 'Unknown tool');
+      return ToolOutcome.error('unknown tool "${name.length > 40 ? '${name.substring(0, 40)}...' : name}"', label: 'Unknown tool');
     }
+    final key = '$name ${jsonEncode(args)}';
+    if (ctx.done[key] case final before?) return before;
+    if (++ctx.callsThisRound > maxCallsPerRound) {
+      return ToolOutcome.error('too many calls at once, at most $maxCallsPerRound', label: '$start: too many at once');
+    }
+    final out = _fit(await _run(name, args, ctx, start));
+    if (!out.isError) ctx.done[key] = out;
+    return out;
+  }
+
+  /// [out] with its longest list cut until it fits. The model is told.
+  static ToolOutcome _fit(ToolOutcome out) {
+    if (out.isError || out.content.length <= maxResultChars) return out;
+    final cut = {...out.result, 'cut': 'Too long to show all of it. Ask for one call or one Person.'};
+    List<Object?>? longest(Object? v) {
+      List<Object?>? best;
+      void walk(Object? x) {
+        if (x is Map) x.values.forEach(walk);
+        if (x is! List) return;
+        if (best == null || jsonEncode(x).length > jsonEncode(best).length) best = x;
+      }
+
+      walk(v);
+      // A single long call inside the list of calls: cut its Passages.
+      if (best case [final Object one]) return longest(one) ?? best;
+      return best;
+    }
+
+    final copy = jsonDecode(jsonEncode(cut)) as Map<String, Object?>;
+    while (jsonEncode(copy).length > maxResultChars) {
+      final list = longest(copy);
+      if (list == null || list.isEmpty) break;
+      list.length -= (list.length / 4).ceil();
+    }
+    if (jsonEncode(copy).length > maxResultChars) {
+      return ToolOutcome.error('that is too long to read', label: out.label);
+    }
+    return ToolOutcome(copy, label: out.label, count: out.count);
+  }
+
+  Future<ToolOutcome> _run(String name, Map<String, dynamic> args, TurnContext ctx, String start) async {
     try {
       return switch (name) {
         'search_calls' => await _searchCalls(args, ctx, start),
@@ -314,6 +370,10 @@ class AskTools {
       };
     } on ToolArgumentError catch (e) {
       return ToolOutcome.error('invalid arguments: ${e.message}', label: '$start: invalid arguments');
+    } on Exception {
+      // A database or calendar error ends this call, not the answer. Its text
+      // can quote a row, so it goes nowhere.
+      return ToolOutcome.error('that did not work', label: '$start: did not work');
     }
   }
 

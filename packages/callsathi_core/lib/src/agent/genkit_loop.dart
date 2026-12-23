@@ -81,6 +81,7 @@ extension _AskLoop on _Turn {
         }
         rounds++;
         calls = res.toolCalls;
+        ctx.newRound();
         return reply([
           for (final (i, call) in calls.indexed)
             genkit.ToolRequestPart(
