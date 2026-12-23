@@ -224,7 +224,7 @@ Frames from the full demo video: one shop owner, one working day. Every shot is 
 - **Diarized transcript and digest.** CallSathi finds the dialer's recording (or falls back to live capture), sends it to Sarvam Batch for speaker-separated turns in Hindi, English, Marathi, Tamil, or mixed language, chunks it into 20 to 45 s Passages, and runs one Fireworks DeepSeek V4.1 Flash call for English rewrites, a 3-line summary, entities, Promises, and a ready-to-send WhatsApp recap. Original transcripts stay verbatim for quotes ([ADR-0002](docs/adr/0002-memory-indexed-in-english.md)).
 - **Promises, Tasks, and clash checks.** Tracks Promises both ways (*You owe* vs *Owed to you*), warns when Promises clash on the same day, powers a home-screen Promises widget, and turns Promises you owe into draft **Tasks** for your calendar or to-do list only when you tap confirm.
 - **Notes and Proof clips.** Write Notes directly into Memory (and mark them as Pitch Notes). From any Call that still has audio, cut a lossless 10 s **Proof clip** (`MediaExtractor` + `MediaMuxer`) with its transcript quote; creating a Proof clip pins that Call so its audio is kept past 30 days.
-- **Ask with citations.** Ask across all calls and Notes by text or voice (*"What did the tile guy quote?"*). A plain-Dart agent loop (up to 4 rounds, 8 s, 9 tools) runs hybrid search (SQLite FTS5 BM25 + `sqlite-vec` KNN fused with RRF, `k = 60`). Every answer cites `[[p:ID]]` or `[[n:ID]]` from tool results; uncited ids and numbers are rejected. Every action tool (`create_task`, `add_event`, `draft_message`) produces a preview card the User confirms.
+- **Ask with citations.** Ask across all calls and Notes by text or voice (*"What did the tile guy quote?"*). A Genkit agent loop (up to 4 rounds, 15 s, 11 tools) runs hybrid search (SQLite FTS5 BM25 + `sqlite-vec` KNN fused with RRF, `k = 60`). Every answer cites `[[p:ID]]` or `[[n:ID]]` from tool results; made-up citation ids are dropped, and a number no cited source supports is marked "(unverified)". Every action tool (`create_task`, `add_event`, `draft_message`) produces a preview card the User confirms.
 - **Topics.** Calls about the same thing are grouped across People under one title, on the phone and without a model: who said what, newest first. When two suppliers quoted for it, their quotes are compared right there.
 - **In-call tips.** Without being asked, and from the phone's own Memory: whether the dates this Person gave before were kept, what you already promised for that day, a lower price from someone else, and the terms nobody has said yet. Each tip opens as text on the call overlay by itself, even when the overlay is small, and can also be spoken in the User's earbuds (off by default).
 - **Compare quotes.** Two suppliers side by side: price per kg, the total for the quantity, and what each one did not mention (freight, GST). *"₹4,000 apart. What about freight?"*
@@ -378,7 +378,7 @@ The first model, `xlsr-aasist-indic-v0.1`, is an XLS-R + AASIST anti-spoofing mo
 | Role | Provider & Model | Notes |
 |---|---|---|
 | Live & after-call STT | **Sarvam** `saaras:v4` | Codemix realtime WebSocket + Batch with speaker diarization ([ADR-0003](docs/adr/0003-speech-to-text-via-sarvam-api.md)). After-call backups: Microsoft `mai-transcribe-2.5`, ElevenLabs `scribe-v2` |
-| Post-call digest & Ask agent | **Fireworks AI** `DeepSeek V4.1 Flash` | OpenAI-compatible chat via `langchain_openai` HTTP client only; plain-Dart agent loop & guardrails ([ADR-0009](docs/adr/0009-language-models-via-fireworks.md)) |
+| Post-call digest & Ask agent | **Fireworks AI** `DeepSeek V4.1 Flash` | OpenAI-compatible chat via `openai_dart`; Genkit Dart Ask agent loop, plain-Dart digest & guardrails ([ADR-0009](docs/adr/0009-language-models-via-fireworks.md)) |
 | Live scam confirmation & chips | **Fireworks AI** `GLM 5.3 Flash` | Structured JSON within 4 s budget (1.9 s in recorded API check with low reasoning effort) |
 | Semantic search embeddings | **Fireworks AI** `Qwen3 Embedding 8B` | 768-d normalised vectors via `openai_dart` (task instruction on queries only) |
 
@@ -393,7 +393,7 @@ The first model, `xlsr-aasist-indic-v0.1`, is an XLS-R + AASIST anti-spoofing mo
 | **Android native (Kotlin)** | `CallScreeningService`, `CallMicService` (accessibility mic exemption), `AccessibilityOverlay` (opt-in fallback), `AudioClipper` (`MediaExtractor`/`MediaMuxer`), `MicBridge` (opt-in `AudioRecord`), `SmsBridge`, `CallLogReader`, `Buzzer`, `BootReceiver`, `PromisesWidgetProvider` ([ADR-0004](docs/adr/0004-flutter.md)) |
 | **On-phone AI** | ONNX Runtime with the QNN execution provider (`onnxruntime-android-qnn` 1.29.0, `qnn-runtime` 2.53.0): VoiceGuard Pair v0.4 in FP16 on the Hexagon NPU through a Kotlin host, and as int8 on the CPU (with the earlier XLS-R + AASIST and AASIST-L as fallbacks) through `flutter_onnxruntime` |
 | **Encrypted Memory & audio** | `sqlite3` + `SQLite3MultipleCiphers`, FTS5 (with LIKE fallback), `sqlite-vec` (`vec0` KNN with `BlobScanIndex` fallback, [ADR-0008](docs/adr/0008-vector-search-with-sqlite-vec.md)), AES-256-GCM audio vault (`cryptography_flutter`), Android Keystore |
-| **Cloud APIs** | Sarvam Saaras v4 (realtime WS + Batch), Fireworks AI (`langchain_openai` + `openai_dart` HTTP clients only) |
+| **Cloud APIs** | Sarvam Saaras v4 (realtime WS + Batch), Fireworks AI (`openai_dart`), Genkit Dart (Ask agent loop) |
 | **Testing & CI** | GitHub Actions ([`ci.yml`](.github/workflows/ci.yml)), offline deterministic test doubles, recorded Sarvam/Fireworks fixtures, accessibility & 200% font-scale tests, golden screenshots, [`tools/mock_cloud`](tools/mock_cloud/README.md) |
 
 ---
@@ -456,6 +456,7 @@ To run end to end on an x86_64 Android emulator with no API keys, follow [`tools
 callsathi/
   app/                      Flutter app (Android only), screens, platform adapters, Kotlin native modules
   packages/callsathi_core/  Pure Dart core: brain, Trust check, Memory, ingestion, retrieval, Ask agent
+  tools/ask_lab/            Dev-only Genkit flow runner and promptfoo evals for Ask (never in the APK)
   tools/cloud_proxy/        Cloudflare Worker for public APKs
   tools/mock_cloud/         Local stand-in for Fireworks AI and Sarvam, for emulator demos without keys
   audit/                    Feature audit against docs/SPEC.md, FINAL_PLAN.md, and ADRs
@@ -481,6 +482,7 @@ callsathi/
 |---|---|
 | [`docs/SPEC.md`](docs/SPEC.md) | Full v1 build specification (100 user stories, implementation and testing decisions) |
 | [`docs/planning/FINAL_PLAN.md`](docs/planning/FINAL_PLAN.md) | Technical plan (wins on any conflict) |
+| [`docs/planning/GENKIT_PORT.md`](docs/planning/GENKIT_PORT.md) | Design for the Genkit Dart Ask agent port and promptfoo evals |
 | [`docs/hackathon/IDEA.md`](docs/hackathon/IDEA.md) | Product pitch, problem research, and demo script |
 | [`audit/FEATURE_STATUS.md`](audit/FEATURE_STATUS.md) | Verified counts of what is built, partial, and awaiting a real phone |
 | [`GLOSSARY.md`](GLOSSARY.md) | Exact terms used across the UI, code, and docs |

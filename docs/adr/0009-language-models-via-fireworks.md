@@ -70,6 +70,17 @@ The User chose `langchain_openai` as the HTTP client, which the decision above a
 
 Public APKs use a [Cloudflare Worker](../../tools/cloud_proxy/README.md) for Fireworks and Sarvam. The APK carries a revocable app token. Provider keys stay in Worker secrets. The Worker stores only daily request counts per provider.
 
+## Amendment, Dec 16 2026: Genkit runs the agent loop
+
+The User decided to move the Ask agent's loop to Genkit Dart and remove LangChain. See [GENKIT_PORT.md](../planning/GENKIT_PORT.md) for the full design.
+- **Agent loop:** Genkit Dart 1.0.3 (stable API only) runs the Ask agent's loop through the unchanged `LlmClient` port. The Digest, live Trust check, live summary and embeddings still call `LlmClient` and `EmbeddingApi` directly.
+- **HTTP client:** `openai_dart` 14.0.0 is the HTTP client for chat and embeddings. `langchain_core` and `langchain_openai` are removed.
+- **Why not `genkit_openai`:** version 1.0.3 sends `strict: false`, uses a fixed schema name, drops reasoning fields and fails on broken tool arguments.
+- **What stays ours:** retrieval, guardrails and draft-only actions stay our own Dart, along with the Private person gate.
+- **Not used:** Genkit's experimental agents and sessions are not used, and neither is code generation.
+- **Release settings:** shipped code constructs `Genkit(isDevEnv: false, promptDir: null)` with literal values, so it starts no dev server, reads no prompt files and exports no traces. It keeps `traceText` off, never calls `.shutdown()` on a Genkit instance and avoids `io.dart`, `telemetry.dart`, `client.dart` and `experimental*.dart`.
+- **Evals:** `tools/ask_lab` serves the Ask agent locally as a Genkit flow and runs promptfoo evals over made-up Sample calls. It never ships in the app.
+
 ## Amendment, Dec 17 2026: the hackathon credit comes first
 
 The Round 2 credit is a gateway run by Reskilll in front of OpenRouter. It has the same three models, so prompts and stored vectors stay valid (Qwen3 Embedding 8B at 768 dimensions).

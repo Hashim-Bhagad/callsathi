@@ -1,8 +1,9 @@
 /// The Ask agent loop (FINAL_PLAN 5.1): DeepSeek V4.1 Flash on Fireworks,
 /// temperature 0.2, tool calling, at most 4 tool rounds and 15 s, source
-/// cards with Retry at 6 s. Every model round trip goes through the
-/// credit gateway (about 1.2 to 1.5 s each from India, more with
-/// reasoning), so 8 s was too tight for a three-round answer.
+/// cards with Retry at 6 s. Genkit runs the tool loop (genkit_loop.dart).
+/// Every model round trip goes through the credit gateway (about 1.2 to
+/// 1.5 s each from India, more with reasoning), so 8 s was too tight for a
+/// three-round answer.
 ///
 /// History rule: the assistant message is appended exactly as returned
 /// (`ChatResult.message`, including provider fields such as
@@ -12,6 +13,8 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+
+import 'package:genkit/genkit.dart' as genkit;
 
 import '../dto/dtos.dart';
 import '../llm/fireworks.dart';
@@ -24,6 +27,8 @@ import 'drafts.dart';
 import 'guardrails.dart';
 import 'prompt.dart';
 import 'tools.dart';
+
+part 'genkit_loop.dart';
 
 class AgentBudget {
   const AgentBudget({
@@ -155,6 +160,7 @@ class AskAgent {
     this.model = FireworksModels.deepseekFlash,
     this.temperature = 0.2,
     this.budget = const AgentBudget(),
+    this.traceText = false,
   });
 
   final LlmClient llm;
@@ -167,6 +173,10 @@ class AskAgent {
   final String model;
   final double temperature;
   final AgentBudget budget;
+
+  /// Puts the question, tool arguments, tool results and final text in the
+  /// Genkit traces. Only for the dev lab, on made-up calls.
+  final bool traceText;
 
   /// Runs one turn. With [conversation], earlier exchanges of the session go
   /// to the model so a follow-up is understood, and this turn is recorded in
@@ -261,10 +271,12 @@ class _Turn {
     if (!steps.isClosed) steps.add(s);
     // Labels can hold the User's search terms (a name, a number, a phrase
     // from a call), so info gets only the shape of the step; the full label
-    // stays in the on-screen trace and at debug.
+    // stays in the on-screen trace and at debug. A tool name the model made
+    // up is free text too.
+    final safeTool = tool == null || AskTools.names.contains(tool) ? tool : 'unknown';
     final count = detail?['count'] ?? detail?['found'];
     a.log.log(AgentStep.logTag, LogLevel.info,
-        'step ${s.index} ${kind.name}${tool == null ? '' : ' $tool'}${count == null ? '' : ' n=$count'} ${s.elapsedMs}ms');
+        'step ${s.index} ${kind.name}${safeTool == null ? '' : ' $safeTool'}${count == null ? '' : ' n=$count'} ${s.elapsedMs}ms');
     a.log.log(AgentStep.logTag, LogLevel.debug, s.toString());
   }
 
@@ -337,46 +349,9 @@ class _Turn {
       ...prior,
       {'role': 'user', 'content': question},
     ];
-    var rounds = 0;
-    String? content;
-    while (true) {
-      final remaining = a.budget.hardLimit - sw.elapsed;
-      if (remaining <= Duration.zero) throw _HardLimit();
-      final allowTools = rounds < a.budget.maxToolRounds;
-      final res = await _orStop(a.llm
-          .chat(
-            model: a.model,
-            messages: messages,
-            tools: allowTools ? AskTools.definitions : null,
-            temperature: a.temperature,
-            timeout: remaining,
-          )
-          .timeout(remaining, onTimeout: () => throw _HardLimit()));
-      // History rule: the assistant message exactly as returned.
-      messages.add(res.message);
-      if (res.toolCalls.isEmpty) {
-        content = res.content;
-        break;
-      }
-      if (!allowTools) {
-        emit(AgentStepKind.error, 'Used all ${a.budget.maxToolRounds} search rounds');
-        break;
-      }
-      rounds++;
-      for (final tc in res.toolCalls) {
-        emit(AgentStepKind.toolCall, AskTools.startLabel(tc.name, _argsOrNull(tc.argumentsJson)), tool: tc.name);
-        // One deadline for the whole turn: a slow tool cannot run past it.
-        final left = a.budget.hardLimit - sw.elapsed;
-        if (left <= Duration.zero) throw _HardLimit();
-        final out = await _orStop(a.tools.run(tc.name, tc.argumentsJson, ctx).timeout(left, onTimeout: () => throw _HardLimit()));
-        emit(AgentStepKind.toolResult, out.label,
-            tool: tc.name, detail: {'count': out.count, if (out.isError) 'error': true});
-        messages.add({'role': 'tool', 'tool_call_id': tc.id, 'content': out.content});
-      }
-      if (sw.elapsed >= a.budget.hardLimit) throw _HardLimit();
-    }
+    final content = await _generate(messages);
 
-    final g = a.guard.check(content ?? '', ctx);
+    final g = a.guard.check(content, ctx);
     if (g.droppedCitationIds.isNotEmpty) {
       emit(AgentStepKind.answer, 'Dropped ${g.droppedCitationIds.length} unknown citations',
           detail: {'dropped': g.droppedCitationIds});

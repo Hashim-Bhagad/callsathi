@@ -467,7 +467,7 @@ All Memory lives in one encrypted SQLite file on the phone. There is no backend 
   - No gradient text, no glows.
 
 ### Keys and services
-- **Language models through one port (ADR-0009).** The core defines an `LlmClient` port (chat with tools, JSON-schema output, embeddings). The adapter speaks the OpenAI-compatible API at Fireworks (openai_dart, or langchain_openai used only as the HTTP client). A Gemini adapter is the fallback if a Fireworks model fails the Dec 18 evaluation. LangChain's vector stores, memory and agent executor, and LangGraph, are not used.
+- **Language models through one port (ADR-0009).** The core defines an `LlmClient` port (chat with tools, JSON-schema output, embeddings). The adapter speaks the OpenAI-compatible API at Fireworks via openai_dart. A Gemini adapter is the fallback if a Fireworks model fails the Dec 18 evaluation. Genkit Dart runs the Ask agent's loop; LangChain and LangGraph are not used, and retrieval, Memory and guardrails stay our own Dart.
 - **API keys:** separate, quota-capped Fireworks and Sarvam keys, passed in at build time and never committed. They ship in the APK for the hackathon only and are rotated after the event.
 - **Not used:** no crash reporting and no remote config (breadcrumbs risk leaking transcripts).
 - **Build time only:** Qualcomm AI Hub, for model export and profiling.
@@ -546,7 +546,7 @@ All Memory lives in one encrypted SQLite file on the phone. There is no backend 
 - iOS, other platforms, and Play Store publishing (an accessibility service would need a policy review).
 - Any backend, cloud database or sync. Memory is phone-only, with no export or backup in v1.
 - The key proxy. API keys ship in the APK for the hackathon only.
-- Agent frameworks (LangChain.dart chains, vector stores, memory or agent executor; LangGraph). The agent loop, retrieval and guardrails are our own Dart (ADR-0009).
+- LangChain.dart, LangGraph, and Genkit's experimental agents and sessions. Genkit Dart's stable API runs the Ask agent's loop; retrieval, Memory and guardrails stay our own Dart (ADR-0009).
 - React Native, LangChain.js and LangGraph.js. Reconsidered Dec 14 and rejected; Flutter stays (ADR-0004 amendment).
 - On-device speech-to-text or on-device language models (ADR-0005), and any offline-operation claim.
 - Translating CallSathi's output into other languages. All output is in English (ADR-0002).

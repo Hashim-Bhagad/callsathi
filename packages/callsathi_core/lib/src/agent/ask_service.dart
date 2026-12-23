@@ -18,6 +18,7 @@ import 'guardrails.dart';
 import 'tools.dart';
 
 class AskService {
+  /// [traceText]: see [AskAgent.traceText]. The app leaves it off.
   AskService({
     required this.db,
     required this.index,
@@ -29,6 +30,7 @@ class AskService {
     AgentBudget budget = const AgentBudget(),
     String model = FireworksModels.deepseekFlash,
     Duration embedTimeout = const Duration(seconds: 3),
+    bool traceText = false,
     DeviceCalendar? calendar,
   })  : search = CallSearch(
           db: db,
@@ -49,6 +51,7 @@ class AskService {
       log: log,
       model: model,
       budget: budget,
+      traceText: traceText,
     );
   }
 

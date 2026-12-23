@@ -1,23 +1,13 @@
 /// Fireworks AI over its OpenAI-compatible REST API (ADR-0009). Text only.
 ///
-/// Chat goes through `langchain_openai`'s [lco.ChatOpenAI]. Embeddings go
-/// through `openai_dart` (the client `langchain_openai` is built on), because
-/// `OpenAIEmbeddings` drops each vector's `index` and this adapter must order
-/// by it. Only the HTTP client is LangChain: the agent loop, tools,
-/// retrieval and guardrails stay plain Dart (ADR-0009).
-///
-/// Callers still speak raw OpenAI-format maps. [FireworksClient.chat] maps
-/// the messages into LangChain messages and the reply back into an
-/// OpenAI-format assistant map (role, content, tool_calls and the reasoning
-/// fields `reasoning_content` / `reasoning` / `reasoning_details`), so the
-/// agent's history rule keeps working. Other provider fields on the reply
-/// (for example a tool call's `index`) are not kept.
+/// Callers speak raw OpenAI-format maps and `openai_dart` does the HTTP. The
+/// history rule is that an assistant message goes back exactly as it came,
+/// with its reasoning fields and raw argument strings, so
+/// [FireworksClient.chat] never turns the message list into SDK types.
 ///
 /// Every request passes through [_FireworksHttp], which turns any non-200
 /// answer and any network failure into a private exception before the SDK
-/// sees it. That keeps the old error semantics ([ApiError] with the server's
-/// own error text) and stops the SDK's built-in 429 retries, which
-/// `ChatOpenAI` cannot switch off: callers own retries.
+/// sees it. That keeps the server's own error text in [ApiError].
 ///
 /// Fireworks keeps no prompt or output data for open models by default. Never
 /// call the Batch API or the Responses API, which do.
@@ -29,11 +19,6 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
-import 'package:langchain_core/chat_models.dart' as lc;
-import 'package:langchain_core/language_models.dart' as lc;
-import 'package:langchain_core/prompts.dart' as lc;
-import 'package:langchain_core/tools.dart' as lc;
-import 'package:langchain_openai/langchain_openai.dart' as lco;
 import 'package:openai_dart/openai_dart.dart' as oai;
 
 import '../ports/ports.dart';
@@ -77,7 +62,7 @@ class FireworksClient implements LlmClient, EmbeddingApi {
 
   final String _apiKey;
 
-  /// Wraps the injected (or default) client; both SDK clients send through it.
+  /// Wraps the injected (or default) client; the SDK sends through it.
   final _FireworksHttp _http;
   final String baseUrl;
   final String embeddingModel;
@@ -85,12 +70,12 @@ class FireworksClient implements LlmClient, EmbeddingApi {
   final int dimensions;
   final Duration defaultTimeout;
 
-  late final lco.ChatOpenAI _chat = lco.ChatOpenAI(apiKey: _apiKey, baseUrl: baseUrl, client: _http);
-
-  late final oai.OpenAIClient _embeddings = oai.OpenAIClient(
+  late final oai.OpenAIClient _sdk = oai.OpenAIClient(
     config: oai.OpenAIConfig(
       authProvider: oai.ApiKeyProvider(_apiKey),
       baseUrl: baseUrl,
+      // Callers own retries: a hidden one would spend the live call's few
+      // seconds, or send the same transcript twice.
       retryPolicy: const oai.RetryPolicy(maxRetries: 0),
     ),
     httpClient: _http,
@@ -112,30 +97,34 @@ class FireworksClient implements LlmClient, EmbeddingApi {
     Duration? timeout,
   }) async {
     final what = 'chat(${FireworksModels.short(model)})';
-    lco.ChatOpenAIReasoningEffort? effort;
-    if (reasoningEffort != null) {
-      effort = lco.ChatOpenAIReasoningEffort.values.asNameMap()[reasoningEffort];
+    final effort = reasoningEffort == null ? null : oai.ReasoningEffort.fromJson(reasoningEffort);
+    if (effort == oai.ReasoningEffort.unknown) {
       // The same answer Fireworks gives an effort it does not know.
-      if (effort == null) throw ApiError(400, '$what failed: unsupported reasoning_effort "$reasoningEffort"');
+      throw ApiError(400, '$what failed: unsupported reasoning_effort "$reasoningEffort"');
     }
-    final options = lco.ChatOpenAIOptions(
+    messages.forEach(_checkMessage);
+    final hasTools = tools != null && tools.isNotEmpty;
+    final request = oai.ChatCompletionCreateRequest(
       model: model,
+      messages: const [], // Replaced by extraBody below.
       temperature: temperature,
-      // Sent as `max_completion_tokens`, which Fireworks documents as an
-      // alias of `max_tokens`.
-      maxTokens: maxTokens,
-      tools: tools == null || tools.isEmpty ? null : [for (final t in tools) _toolSpec(t)],
-      toolChoice: tools == null || tools.isEmpty ? null : lc.ChatToolChoice.auto,
+      // Fireworks documents this as an alias of `max_tokens`.
+      maxCompletionTokens: maxTokens,
+      tools: hasTools ? [for (final t in tools) oai.Tool.fromJson(t)] : null,
+      toolChoice: hasTools ? oai.ToolChoice.auto() : null,
       responseFormat: jsonSchema == null
           ? null
-          : lco.ChatOpenAIResponseFormat.jsonSchema(
-              lco.ChatOpenAIJsonSchema(name: schemaName, schema: jsonSchema, strict: true),
-            ),
+          : oai.ResponseFormat.jsonSchema(name: schemaName, schema: jsonSchema, strict: true),
       reasoningEffort: effort,
     );
-    final prompt = lc.PromptValue.chat([for (final m in messages) _chatMessage(m)]);
-    final res = await _guard(what, timeout, () => _chat.invoke(prompt, options: options));
-    return _chatResult(res);
+    final res = await _guard(
+      what,
+      timeout,
+      // The SDK's message types drop `content: null` and any field they do not
+      // know, so the list goes out as plain JSON in their place.
+      () => _sdk.chat.completions.create(request, extraBody: {'messages': messages}),
+    );
+    return _chatResult(res, what);
   }
 
   @override
@@ -144,7 +133,7 @@ class FireworksClient implements LlmClient, EmbeddingApi {
     final res = await _guard(
       'embed',
       timeout,
-      () => _embeddings.embeddings.create(oai.EmbeddingRequest(
+      () => _sdk.embeddings.create(oai.EmbeddingRequest(
         model: embeddingModel,
         input: oai.EmbeddingInput.textList(texts),
         dimensions: dimensions,
@@ -156,7 +145,8 @@ class FireworksClient implements LlmClient, EmbeddingApi {
   }
 
   /// Runs one SDK call and maps every failure onto [ApiError] / [ApiTimeout].
-  /// No message here ever holds the request body (transcript text).
+  /// Fireworks words the message, and it may repeat part of the request, so
+  /// callers log only the status or the type, never the message.
   Future<T> _guard<T>(String what, Duration? timeout, Future<T> Function() call) async {
     try {
       return await call().timeout(timeout ?? defaultTimeout);
@@ -177,12 +167,9 @@ class FireworksClient implements LlmClient, EmbeddingApi {
       // Unreachable while [_FireworksHttp] rejects every non-200 first.
       final retryable = e.statusCode == 429 || e.statusCode >= 500;
       throw ApiError(e.statusCode, '$what failed: error', retryable: retryable);
-    } on lco.OpenAIRefusalException {
-      throw ApiError(200, '$what: the model refused');
-    } on StateError catch (e) {
-      // `choices.first` on an empty list inside ChatOpenAI.
-      if (e.message.contains('No element')) throw ApiError(200, 'no choices in response');
-      rethrow;
+    } on FormatException {
+      // The SDK does not wrap broken JSON in an embeddings reply.
+      throw ApiError(200, '$what: unexpected response');
     } on oai.ParseException {
       throw ApiError(200, '$what: unexpected response');
     } on TypeError {
@@ -203,9 +190,8 @@ class FireworksClient implements LlmClient, EmbeddingApi {
   }
 
   void close() {
-    _chat.close();
-    _embeddings.close();
-    // Neither SDK client closes an injected client, so close it here.
+    _sdk.close();
+    // The SDK does not close an injected client, so close it here.
     _http.close();
   }
 }
@@ -224,9 +210,9 @@ final class _HttpTransport implements Exception {
   final String message;
 }
 
-/// The one transport under both SDK clients. It reads the whole answer,
-/// rejects anything but 200, and labels the body UTF-8 so the SDK never
-/// falls back to Latin-1 when a server or test omits the charset.
+/// The transport under the SDK. It reads the whole answer, rejects anything
+/// but 200, and labels the body UTF-8: the SDK reads it as Latin-1 when the
+/// server sends no content type, which garbles Hindi and the rupee sign.
 final class _FireworksHttp extends http.BaseClient {
   _FireworksHttp(this._inner);
   final http.Client _inner;
@@ -254,126 +240,51 @@ final class _FireworksHttp extends http.BaseClient {
   void close() => _inner.close();
 }
 
-/// `{type: 'function', function: {name, description, parameters}}` as a
-/// LangChain tool. `strict` on a tool is not carried: ChatOpenAI never sends
-/// it (CallSathi's tools do not set it).
-lc.ToolSpec _toolSpec(Map<String, dynamic> tool) {
-  final fn = ((tool['function'] as Map?) ?? const {}).cast<String, dynamic>();
-  return lc.ToolSpec(
-    name: fn['name'] as String? ?? '',
-    description: fn['description'] as String? ?? '',
-    inputJsonSchema: ((fn['parameters'] as Map?) ?? const {'type': 'object', 'properties': {}}).cast<String, dynamic>(),
-  );
-}
-
-const _reasoningKeys = ['reasoning_content', 'reasoning', 'reasoning_details'];
-
-/// One OpenAI-format message (system, user, assistant, tool) as a LangChain
-/// message. An assistant message's reasoning fields ride along in the
-/// provider-data slot ChatOpenAI reads back into `reasoning_content`.
-lc.ChatMessage _chatMessage(Map<String, dynamic> m) {
-  final role = m['role'] as String?;
+/// Only the four known roles and plain text may go out.
+void _checkMessage(Map<String, dynamic> m) {
+  final role = m['role'];
+  if (!const ['system', 'user', 'assistant', 'tool'].contains(role)) {
+    throw ArgumentError.value(role, 'role', 'unsupported message role');
+  }
   final content = m['content'];
-  String text() {
-    if (content == null) return '';
-    if (content is String) return content;
+  if (content != null && content is! String) {
     throw ArgumentError.value(content.runtimeType, 'content', 'only text content is supported');
   }
-
-  switch (role) {
-    case 'system':
-      return lc.SystemChatMessage(content: text());
-    case 'user':
-      return lc.HumanChatMessage(content: lc.ChatMessageContent.text(text()));
-    case 'tool':
-      return lc.ToolChatMessage(toolCallId: m['tool_call_id'] as String? ?? '', content: text());
-    case 'assistant':
-      final reasoning = {
-        for (final k in _reasoningKeys)
-          if (m[k] != null) k: m[k],
-      };
-      final calls = <lc.AIChatMessageToolCall>[];
-      for (final tc in (m['tool_calls'] as List?) ?? const []) {
-        final t = (tc as Map).cast<String, dynamic>();
-        final fn = ((t['function'] as Map?) ?? const {}).cast<String, dynamic>();
-        final raw = fn['arguments'];
-        final argsRaw = raw is String ? raw : jsonEncode(raw ?? const {});
-        Map<String, dynamic> args;
-        try {
-          args = (jsonDecode(argsRaw) as Map).cast<String, dynamic>();
-        } catch (_) {
-          args = const {};
-        }
-        calls.add(lc.AIChatMessageToolCall(
-          id: t['id'] as String? ?? '',
-          name: fn['name'] as String? ?? '',
-          argumentsRaw: argsRaw,
-          arguments: args,
-        ));
-      }
-      return lc.AIChatMessage(content: [
-        if (reasoning.isNotEmpty)
-          lc.AIChatMessageProviderMetadataBlock(providerData: {
-            'openai': {
-              'chatCompletions': {'reasoning': reasoning},
-            },
-          }),
-        if (text().isNotEmpty) lc.AIChatMessageTextBlock(text: text()),
-        ...calls,
-      ]);
-    default:
-      throw ArgumentError.value(role, 'role', 'unsupported message role');
-  }
 }
 
-/// A ChatOpenAI result as CallSathi's [ChatResult], with an OpenAI-format
-/// assistant `message` for the history rule.
-ChatResult _chatResult(lc.ChatResult res) {
-  final out = res.output;
-  final text = out.content.whereType<lc.AIChatMessageTextBlock>().map((b) => b.text).join();
-  Map<String, dynamic> reasoning = const {};
-  for (final block in out.content) {
-    final openai = block.providerData['openai'];
-    final cc = openai is Map ? openai['chatCompletions'] : null;
-    final r = cc is Map ? cc['reasoning'] : null;
-    if (r is Map) {
-      reasoning = r.cast<String, dynamic>();
-      break;
-    }
-  }
-  final calls = out.toolCalls;
-  final message = <String, dynamic>{
-    'role': 'assistant',
-    'content': text.isEmpty ? null : text,
-    if (calls.isNotEmpty)
-      'tool_calls': [
-        for (final c in calls)
-          {
-            'id': c.id,
-            'type': 'function',
-            'function': {'name': c.name, 'arguments': c.argumentsRaw},
-          },
-      ],
-    ...reasoning,
-  };
+/// The SDK's reply as a [ChatResult], with an OpenAI-format assistant
+/// `message` for the history rule. Other provider fields on the reply (for
+/// example a tool call's `index`) are not kept.
+ChatResult _chatResult(oai.ChatCompletion res, String what) {
+  final choice = res.firstChoice;
+  if (choice == null) throw ApiError(200, 'no choices in response');
+  final m = choice.message;
+  if (m.refusal?.isNotEmpty ?? false) throw ApiError(200, '$what: the model refused');
+  final content = m.content;
+  final calls = m.toolCalls ?? const <oai.ToolCall>[];
+  final details = m.reasoningDetails;
   final u = res.usage;
-  final usage = <String, dynamic>{
-    'prompt_tokens': ?u.promptTokens,
-    'completion_tokens': ?u.responseTokens,
-    'total_tokens': ?u.totalTokens,
-  };
   return ChatResult(
-    message: message,
-    content: text.isEmpty ? null : text,
-    toolCalls: [for (final c in calls) ToolCall(id: c.id, name: c.name, argumentsJson: c.argumentsRaw)],
-    finishReason: switch (res.finishReason) {
-      lc.FinishReason.stop => 'stop',
-      lc.FinishReason.length => 'length',
-      lc.FinishReason.toolCalls => 'tool_calls',
-      lc.FinishReason.contentFilter => 'content_filter',
-      _ => null,
+    message: {
+      'role': 'assistant',
+      'content': content,
+      if (calls.isNotEmpty) 'tool_calls': [for (final c in calls) c.toJson()],
+      'reasoning_content': ?m.reasoningContent,
+      'reasoning': ?m.reasoning,
+      if (details != null) 'reasoning_details': [for (final d in details) d.toJson()],
     },
-    usage: usage.isEmpty ? null : usage,
+    content: content == null || content.isEmpty ? null : content,
+    toolCalls: [
+      for (final c in calls) ToolCall(id: c.id, name: c.function.name, argumentsJson: c.function.arguments),
+    ],
+    finishReason: choice.finishReasonValue,
+    usage: u == null
+        ? null
+        : {
+            'prompt_tokens': u.promptTokens,
+            'completion_tokens': ?u.completionTokens,
+            'total_tokens': u.totalTokens,
+          },
   );
 }
 
