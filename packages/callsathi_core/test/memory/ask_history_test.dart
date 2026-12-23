@@ -632,6 +632,7 @@ void main() {
       expect(await run('get_contact', {'name_or_role': 'Ramesh'}), {d.ramesh});
       expect(await run('get_promises', {'owed_by': 'user'}), {d.sunil});
       expect(await run('get_call', {'call_id': d.dakiyaCall}), {d.dakiya});
+      expect(await run('get_last_calls', {'person_id': d.dakiya}), {d.dakiya});
       expect(await run('get_clip', {'passage_id': d.pPlumber}), {d.sunil});
       expect(await run('search_notes', {'query': 'bulk discount'}), contains(d.ramesh));
       expect(await run('create_task', {'promise_id': d.promiseUserOwes}), {d.sunil});

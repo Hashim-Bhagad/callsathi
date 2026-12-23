@@ -42,18 +42,30 @@ class CoreAskBackend implements AskBackend, ResumableAskBackend {
   @override
   void newConversation() => _conversation = core.AskConversation();
 
-  /// Keyword source cards (FTS5 only, works offline).
+  /// The agent runs still in progress, by [_runKey], so the 6 s cards can
+  /// show what the agent has found so far.
+  final _running = <String, core.AskRun>{};
+
+  static String _runKey(String question, int? personId) => '${personId ?? ''}|${question.trim()}';
+
+  /// The 6 s source cards: the moments the agent has found so far for this
+  /// question (a search, the last call it read), else keyword matches on
+  /// the question (FTS5 only, works offline).
   @override
-  Future<List<Citation>> sources(String question, {int? personId}) async => [
-        for (final h in repo.searchPassages(question, limit: 4, personId: personId))
-          Citation(
-            callId: h.passage.callId,
-            personName: h.personName,
-            callStartedAtMs: h.callStartedAt,
-            tStartMs: h.tStartMs,
-            quote: h.quote,
-          ),
-      ];
+  Future<List<Citation>> sources(String question, {int? personId}) async {
+    final found = _running[_runKey(question, personId)]?.found ?? const [];
+    if (found.isNotEmpty) return [for (final h in found.take(4)) citationOfHit(h)];
+    return [
+      for (final h in repo.searchPassages(question, limit: 4, personId: personId))
+        Citation(
+          callId: h.passage.callId,
+          personName: h.personName,
+          callStartedAtMs: h.callStartedAt,
+          tStartMs: h.tStartMs,
+          quote: h.quote,
+        ),
+    ];
+  }
 
   /// Re-reads the recipient and content through the core AskService.
   @override
@@ -141,7 +153,14 @@ class CoreAskBackend implements AskBackend, ResumableAskBackend {
     }
 
     final run = service.ask(q, personId: personId, conversation: _conversation);
-    final events = StreamController<AskEvent>();
+    final key = _runKey(q, personId);
+    _running[key] = run;
+    void finished() {
+      if (identical(_running[key], run)) _running.remove(key);
+    }
+    // The controller stops listening when the User presses Stop (or the
+    // session ends): the run stops too, so no late answer is made.
+    final events = StreamController<AskEvent>(onCancel: run.cancel);
     final stepsDone = Completer<void>();
     // A step that arrives after the answer closed the stream is dropped:
     // the listener is stopped first, and every add checks.
@@ -164,6 +183,7 @@ class CoreAskBackend implements AskBackend, ResumableAskBackend {
         if (!events.isClosed) events.addError(e, st);
       },
     ).whenComplete(() async {
+      finished();
       await steps.cancel();
       await events.close();
     }));

@@ -50,6 +50,41 @@ class ModelThresholds {
 /// fp32, so it has its own thresholds and is never fitted together with int8.
 const npuXlsrModelId = 'xlsr-aasist-indic-v0.1-fp16-npu';
 
+/// Spectra-AASIST and w2v-BERT in one int8 file; the logit is the average of
+/// the two (a test build, not downloaded by the app).
+const voicePairModelId = 'voiceguard-pair-v0.2-int8';
+
+/// First levels for the pair, from held-out test clips scored with the fp32
+/// models: an average of 2.5 is T_lo (about 3 to 5% of real voices reach it)
+/// and 5 is T_hi (about 1%; 2% on quiet app calls). To be fitted again on
+/// phone recordings.
+const pairSeed = ModelThresholds(tLo: 0.5, tHi: 0.92, offset: 2.5);
+
+/// The v0.4 retrain of the pair (loudspeaker calls), the app's default
+/// model (app `ModelFiles.pairV04Id`). It reads the pair logit
+/// (`spoof_logit`, the 0.5/0.5 average of the two halves).
+const voicePairV04ModelId = 'voiceguard-pair-v0.4-int8';
+
+/// The v0.4 pair's NPU build (Hexagon, FP16, QAIRT 2.53). Its own id like
+/// [npuXlsrModelId], though on the export's tests it has no score offset
+/// against int8, so it starts on the same levels.
+const voicePairV04NpuModelId = 'voiceguard-pair-v0.4-fp16-npu';
+
+/// v0.4 levels, with p = sigmoid(logit - 2.0):
+/// - T_hi 0.92, the strong warning, is the +0.5 shift (raw logit 4.442).
+/// - T_lo 0.72, the soft level ("Voice sounds unusual"), is the +2.0 shift
+///   (raw logit 2.942).
+///
+/// Fitted for exactly this pairing: soft on the median of the last 5
+/// windows at or above T_lo, strong on 2 of the last 3 at or above T_hi.
+/// On RealComm speakerphone the soft level flags 5.0% of real people this
+/// way (10.5% under 2 of 3). Picked on the dev split only; to be checked on
+/// phone recordings.
+const pairV04Seed = ModelThresholds(tLo: 0.72, tHi: 0.92, offset: 2.0);
+
+/// Same as [pairV04Seed]: the NPU build has no offset against int8.
+const pairV04NpuSeed = ModelThresholds(tLo: 0.72, tHi: 0.92, offset: 2.0);
+
 @immutable
 class TrustPolicy {
   const TrustPolicy({this.byModel = const {}, this.fallback = ModelThresholds.seed});
@@ -60,7 +95,14 @@ class TrustPolicy {
   /// T_hi 0.8, c 0): on Qualcomm AI Hub's hosted SM8975 it scored 27 test
   /// windows with all 8 AI voices at p >= 0.8 and none of 17 real people at
   /// p >= 0.5 (highest 0.355), so the int8 seeds already separate them.
-  static const seed = TrustPolicy(byModel: {npuXlsrModelId: ModelThresholds.seed});
+  static const seed = TrustPolicy(
+    byModel: {
+      npuXlsrModelId: ModelThresholds.seed,
+      voicePairModelId: pairSeed,
+      voicePairV04ModelId: pairV04Seed,
+      voicePairV04NpuModelId: pairV04NpuSeed,
+    },
+  );
 
   final Map<String, ModelThresholds> byModel;
 

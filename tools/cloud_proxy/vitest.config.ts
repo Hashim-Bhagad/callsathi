@@ -5,6 +5,8 @@ export default defineConfig({
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
+      // The tests pass in their own AI binding. The real one needs an account.
+      remoteBindings: false,
       miniflare: {
         // Last runtime bundled by vitest-pool-workers.
         compatibilityDate: "2026-08-15",

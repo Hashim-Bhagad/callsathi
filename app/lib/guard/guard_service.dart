@@ -121,7 +121,7 @@ abstract final class GuardService {
       notificationTitle: 'CallSathi is protecting your calls',
       notificationText: 'Tap to open CallSathi',
       notificationIcon: const NotificationIcon(metaDataName: 'com.callsathi.app.GUARD_ICON'),
-      notificationInitialRoute: '/calls',
+      notificationInitialRoute: '/home',
       callback: guardEntryPoint,
     );
     final ok = result is ServiceRequestSuccess;
@@ -161,6 +161,12 @@ abstract final class GuardService {
   static Future<ReplayOutcome> replay(String wavPath) async {
     if (!await isRunning()) return ReplayOutcome.notRunning;
     return requestReplay(wavPath, messages: messages, send: send);
+  }
+
+  /// Debug demo tools: wait for the Guard to do it or refuse.
+  static Future<ReplayOutcome> demo(GuardDemo action) async {
+    if (!await isRunning()) return ReplayOutcome.notRunning;
+    return requestDemo(action, messages: messages, send: send);
   }
 
   /// Debug can open mid-call. Request the current source as well as changes.

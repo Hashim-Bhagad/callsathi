@@ -6,7 +6,7 @@ import 'dart:io';
 
 import 'package:callsathi/data/memory_repo.dart';
 import 'package:callsathi/data/providers.dart';
-import 'package:callsathi/features/calls/calls_screen.dart' show resetCallsWidgetFill;
+import 'package:callsathi/features/home/home_screen.dart' show resetHomeWidgetFill;
 import 'package:callsathi/features/settings/on_phone_ai_screen.dart';
 import 'package:callsathi/platform/platform_api.dart';
 import 'package:callsathi/platform/providers.dart' show widgetRefresherProvider;
@@ -194,8 +194,8 @@ void main() {
   });
 
   testWidgets('UI N2: a new User with no calls gets 0, 0 and no lines on the widget when the app opens', (tester) async {
-    resetCallsWidgetFill();
-    addTearDown(resetCallsWidgetFill);
+    resetHomeWidgetFill();
+    addTearDown(resetHomeWidgetFill);
     final widget = RecordingWidgetRefresher();
     await pumpApp(tester, overrides: [widgetRefresherProvider.overrideWithValue(widget)]);
     expect(_containerOf(tester).read(usingSampleProvider), isTrue, reason: 'the screens show the sample');
@@ -209,7 +209,7 @@ void main() {
     addTearDown(db.close);
     final id = MemoryRepo(db).addNote(body: 'Rate ₹48 per sq ft', title: 'From the call', personId: 1, callId: 1);
     await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
-    _containerOf(tester).read(routerProvider).push(Routes.notes);
+    _containerOf(tester).read(routerProvider).go(Routes.notes);
     await tester.pumpAndSettle();
 
     await tester.tap(find.byKey(ValueKey('noteMenu-$id')));

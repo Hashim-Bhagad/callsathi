@@ -80,3 +80,11 @@ The User decided to move the Ask agent's loop to Genkit Dart and remove LangChai
 - **Not used:** Genkit's experimental agents and sessions are not used, and neither is code generation.
 - **Release settings:** shipped code constructs `Genkit(isDevEnv: false, promptDir: null)` with literal values, so it starts no dev server, reads no prompt files and exports no traces. It keeps `traceText` off, never calls `.shutdown()` on a Genkit instance and avoids `io.dart`, `telemetry.dart`, `client.dart` and `experimental*.dart`.
 - **Evals:** `tools/ask_lab` serves the Ask agent locally as a Genkit flow and runs promptfoo evals over made-up Sample calls. It never ships in the app.
+
+## Amendment, Dec 17 2026: the hackathon credit comes first
+
+The Round 2 credit is a gateway run by Reskilll in front of OpenRouter. It has the same three models, so prompts and stored vectors stay valid (Qwen3 Embedding 8B at 768 dimensions).
+- **Order in the Worker:** the gateway while the `GATEWAY_API_KEY` secret is set, then Fireworks, then the free Workers AI model for chat only.
+- **Privacy:** every gateway request asks for hosts that neither store nor train on the text (`provider: {data_collection: "deny", zdr: true}`), Fireworks first. Reskilll and OpenRouter also handle the request on the way. What Reskilll logs is not known, so use made-up calls only until it is.
+- **Wording:** the "Wording everywhere" line above no longer holds. The first-run screen says transcript text goes to online AI hosts that say they don't store it. Go back to the old line only if Fireworks is the only provider again.
+- **Spending:** the Worker stops asking the gateway after `GATEWAY_DAILY_CAP` requests in a UTC day.

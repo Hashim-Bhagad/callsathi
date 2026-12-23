@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 190" width="1280" height="190" role="img" aria-label="CallSathi at a glance">
+<title>CallSathi at a glance</title>
+<rect width="1280" height="190" rx="20" fill="#0B0B0C"/>
+<rect x="24.0" y="24" width="233.6" height="118" rx="14" fill="#151517" stroke="#2A2A2E" stroke-width="1.5"/>
+<rect x="24.0" y="24" width="5" height="118" rx="2.5" fill="#FFB224"/>
+<text x="48.0" y="80" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="38" fill="#FFB224" font-weight="700" text-anchor="start">100 / 100</text>
+<text x="48.0" y="108" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#EDEDED" font-weight="600" text-anchor="start">user stories built</text>
+<text x="48.0" y="128" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">from docs/SPEC.md</text>
+<rect x="273.6" y="24" width="233.6" height="118" rx="14" fill="#151517" stroke="#2A2A2E" stroke-width="1.5"/>
+<rect x="273.6" y="24" width="5" height="118" rx="2.5" fill="#7FD1B9"/>
+<text x="297.6" y="80" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="38" fill="#7FD1B9" font-weight="700" text-anchor="start">21</text>
+<text x="297.6" y="108" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#EDEDED" font-weight="600" text-anchor="start">features across the call</text>
+<text x="297.6" y="128" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">before, during, after</text>
+<rect x="523.2" y="24" width="233.6" height="118" rx="14" fill="#151517" stroke="#2A2A2E" stroke-width="1.5"/>
+<rect x="523.2" y="24" width="5" height="118" rx="2.5" fill="#F5E663"/>
+<text x="547.2" y="80" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="38" fill="#F5E663" font-weight="700" text-anchor="start">461 M</text>
+<text x="547.2" y="108" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#EDEDED" font-weight="600" text-anchor="start">weights in VoiceGuard Pair</text>
+<text x="547.2" y="128" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">two detectors, one score</text>
+<rect x="772.8" y="24" width="233.6" height="118" rx="14" fill="#151517" stroke="#2A2A2E" stroke-width="1.5"/>
+<rect x="772.8" y="24" width="5" height="118" rx="2.5" fill="#7FD1B9"/>
+<text x="796.8" y="80" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="38" fill="#7FD1B9" font-weight="700" text-anchor="start">0.09%</text>
+<text x="796.8" y="108" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#EDEDED" font-weight="600" text-anchor="start">error on clean audio</text>
+<text x="796.8" y="128" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">v0.4, down from 0.36%</text>
+<rect x="1022.4" y="24" width="233.6" height="118" rx="14" fill="#151517" stroke="#2A2A2E" stroke-width="1.5"/>
+<rect x="1022.4" y="24" width="5" height="118" rx="2.5" fill="#FFB224"/>
+<text x="1046.4" y="80" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="38" fill="#FFB224" font-weight="700" text-anchor="start">73 ms</text>
+<text x="1046.4" y="108" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#EDEDED" font-weight="600" text-anchor="start">per 4 s of voice on the NPU</text>
+<text x="1046.4" y="128" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">vs 376 ms on the CPU *</text>
+<text x="24" y="172" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" fill="#8E8E93" font-weight="400" text-anchor="start">* Measured on a Qualcomm AI Hub hosted Snapdragon 8 Elite Extreme Gen 6 (the iQOO 16 chip), not yet on a real iQOO 16. Our internal test, not final.</text>
+</svg>

@@ -283,6 +283,106 @@ void main() {
       expect(h.store.promises.openLists().youOwe, hasLength(1));
     });
 
+    group('the widget call button', () {
+      test('rings the person in the top line', () async {
+        final h = Harness();
+        await h.ingest(contact: rameshContact);
+        expect(h.store.promises.nextThree().first, startsWith('Ramesh Tiles owes you'));
+        expect(h.store.promises.widgetCallBack(), (e164: ramesh, name: 'Ramesh Tiles'));
+
+        // No open Promise, no button.
+        h.m.db.execute("UPDATE promise SET status = 'done'");
+        expect(h.store.promises.widgetCallBack(), isNull);
+      });
+
+      test('has no name on it for one that is only inferred', () async {
+        final h = Harness();
+        await h.ingest();
+        h.m.db.execute("UPDATE person SET display_name = 'Raju', name_source = 'inferred', name_evidence = 'self_intro'");
+        expect(h.store.promises.nextThree().first, startsWith('Probably: Raju'));
+        expect(h.store.promises.widgetCallBack(), (e164: ramesh, name: null));
+      });
+
+      test('is never there for a risky number, unless the User said it was a mistake', () async {
+        final h = Harness();
+        final id = await h.ingest(contact: rameshContact);
+        // A later Call from the same number, with no Promise of its own.
+        h.m.db.execute(
+          "INSERT INTO call(person_id, source_key, e164, direction, started_at) SELECT person_id, 'later', e164, 'in', started_at + 1 "
+          'FROM call WHERE id = ?',
+          [id],
+        );
+        for (final level in ['be_careful', 'likely_scam']) {
+          h.m.db.execute("UPDATE call SET trust_level = ?, trust_mistake = 0 WHERE source_key = 'later'", [level]);
+          expect(h.store.promises.widgetCallBack(), isNull, reason: level);
+          h.m.db.execute("UPDATE call SET trust_mistake = 1 WHERE source_key = 'later'");
+          expect(h.store.promises.widgetCallBack(), isNotNull, reason: level);
+        }
+        h.m.db.execute("UPDATE call SET trust_level = 'looks_real', trust_mistake = 0 WHERE source_key = 'later'");
+        expect(h.store.promises.widgetCallBack(), isNotNull);
+      });
+
+      test('needs a number to ring', () async {
+        final h = Harness();
+        await h.ingest(contact: rameshContact);
+        for (final none in ['', 'unknown', '-1']) {
+          h.m.db.execute('UPDATE call SET e164 = ?', [none]);
+          expect(h.store.promises.widgetCallBack(), isNull, reason: '"$none"');
+        }
+      });
+
+      test('is saved before the widget is drawn again, and cleared when it no longer applies', () async {
+        final h = Harness();
+        await h.ingest(contact: rameshContact);
+        final widget = _CallBackRecorder();
+        await h.store.promises.refreshWidget(widget);
+        h.m.db.execute("UPDATE promise SET status = 'done'");
+        await h.store.promises.refreshWidget(widget);
+        expect(widget.log, ['call Ramesh Tiles', 'draw 2', 'no call', 'draw 0']);
+      });
+    });
+
+    test('the widget rows: soonest first, with who and when, saved before the redraw', () async {
+      final h = Harness();
+      final id = await h.ingest(contact: rameshContact);
+      final widget = _RowsRecorder();
+      await h.store.promises.refreshWidget(widget);
+      // The same Promises and order as the text lines.
+      expect(widget.rows.map((r) => '${r.youOwe ? 'You owe ${r.who}' : '${r.who} owes you'}: ${r.what}'), [
+        for (final line in h.store.promises.nextThree()) line.substring(0, line.lastIndexOf(',')),
+      ]);
+      final first = h.store.promises.byId(widget.rows.first.id)!;
+      expect(widget.rows.first.dueAt, first.dueAt);
+      expect(widget.newInquiries, 0);
+      expect(widget.log, ['rows 2', 'draw 2']);
+
+      // A New inquiry counts; one the User followed up does not.
+      h.m.db.execute(
+        "INSERT INTO inquiry(call_id, brief_json, proc_version, created_at, updated_at) VALUES (?, '{}', 'v', 0, 0)",
+        [id],
+      );
+      await h.store.promises.refreshWidget(widget);
+      expect(widget.newInquiries, 1);
+      h.m.db.execute("UPDATE inquiry SET state = 'followed_up'");
+      await h.store.promises.refreshWidget(widget);
+      expect(widget.newInquiries, 0);
+
+      // A done Promise leaves the rows, as it leaves the counts.
+      h.store.promises.markDone(first.id);
+      await h.store.promises.refreshWidget(widget);
+      expect(widget.rows.map((r) => r.id), isNot(contains(first.id)));
+      expect(widget.rows, hasLength(1));
+    });
+
+    test('the widget rows name an inferred name as a guess', () async {
+      final h = Harness();
+      await h.ingest();
+      h.m.db.execute("UPDATE person SET display_name = 'Raju', name_source = 'inferred', name_evidence = 'self_intro'");
+      final widget = _RowsRecorder();
+      await h.store.promises.refreshWidget(widget);
+      expect(widget.rows.map((r) => r.who).toSet(), {'Probably: Raju'});
+    });
+
     test('Notes are split into sections and searchable', () {
       final h = Harness();
       final id = h.store.notes.create(
@@ -349,4 +449,32 @@ void main() {
       );
     });
   });
+}
+
+class _CallBackRecorder implements CallBackWidget {
+  final List<String> log = [];
+
+  @override
+  Future<void> setCallBack(WidgetCallBack? callBack) async => log.add(callBack == null ? 'no call' : 'call ${callBack.name}');
+
+  @override
+  Future<void> refresh({required int youOwe, required int owedToYou, required List<String> nextThree}) async =>
+      log.add('draw ${youOwe + owedToYou}');
+}
+
+class _RowsRecorder implements PromiseRowsWidget {
+  final List<String> log = [];
+  List<WidgetPromise> rows = const [];
+  int newInquiries = -1;
+
+  @override
+  Future<void> setRows(List<WidgetPromise> rows, {required int newInquiries}) async {
+    this.rows = rows;
+    this.newInquiries = newInquiries;
+    log.add('rows ${rows.length}');
+  }
+
+  @override
+  Future<void> refresh({required int youOwe, required int owedToYou, required List<String> nextThree}) async =>
+      log.add('draw ${youOwe + owedToYou}');
 }

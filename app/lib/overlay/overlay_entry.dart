@@ -37,6 +37,21 @@ Widget defaultOverlayBuilder(BuildContext context, OverlayFrame frame, OverlayCo
   }
   if (view == null) return const SizedBox.shrink();
   if (!frame.expanded) {
+    // A tip or an answer is readable without opening the card.
+    if (frame.caption case final a?) {
+      return Align(
+        alignment: Alignment.topCenter,
+        child: Padding(
+          padding: OverlaySurface.pillMargin,
+          child: OverlayCaption(
+            view: view,
+            assist: a,
+            onTap: () => controller.setExpanded(true),
+            onDismiss: controller.dismissAssist,
+          ),
+        ),
+      );
+    }
     return Align(
       alignment: Alignment.topCenter,
       child: Padding(
@@ -54,6 +69,7 @@ Widget defaultOverlayBuilder(BuildContext context, OverlayFrame frame, OverlayCo
         padding: const EdgeInsets.only(bottom: OverlaySurface.shadowRoom),
         child: OverlayCard(
           view: view,
+          stampVerdict: frame.stampVerdict,
           onCollapse: () => controller.setExpanded(false),
           onLiveCheck: () => controller.sendAction(OverlayActions.startLiveCheck, const {}, frame),
           onManualLiveness: (passed) => controller.sendAction(OverlayActions.livenessResult, {'passed': passed}, frame),
@@ -64,9 +80,17 @@ Widget defaultOverlayBuilder(BuildContext context, OverlayFrame frame, OverlayCo
             if (chip.tsMs != null) 'tsMs': chip.tsMs,
           }, frame),
           onAskAbout: (personId) => controller.sendAction(OverlayActions.askAboutPerson, {'personId': personId}, frame),
+          onSeeCall: (q) =>
+              controller.sendAction(OverlayActions.openCall, {'callId': q.callId, 'atMs': q.atMs}, frame),
           onCheckWhatTheySay: () => controller.sendAction(OverlayActions.checkWhatTheyAreSaying, const {}, frame),
+          onCallBackTrusted: () => controller.sendAction(OverlayActions.callBackTrusted, const {}, frame),
           quickAnswer: frame.quickAnswer,
           onQuickAnswer: frame.pitchMode ? controller.requestQuickAnswer : null,
+          assist: frame.assist,
+          changedQuote: frame.changedQuote,
+          onAssistSource: (a) => controller.sendAction(OverlayActions.openCall, {'callId': a.callId, 'atMs': a.atMs ?? 0}, frame),
+          onResearch: controller.openResearch,
+          onAssistDismiss: controller.dismissAssist,
         ),
       ),
     ),

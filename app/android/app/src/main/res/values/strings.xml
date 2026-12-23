@@ -3,13 +3,50 @@
     <string name="accessibility_label">CallSathi call protection</string>
     <string name="accessibility_description">CallSathi needs this so Android keeps the microphone on for it during a call. It can also show the call overlay during a call. It does not read your screen or tap anything.</string>
     <string name="widget_label">CallSathi Promises</string>
-    <string name="widget_description">What you owe and what is owed to you</string>
-    <string name="widget_you_owe">You owe %1$d</string>
-    <string name="widget_owed_to_you">Owed to you %1$d</string>
-    <string name="widget_empty">No open Promises</string>
-    <string name="widget_not_loaded">Open CallSathi once to show your Promises here</string>
+    <string name="widget_description">What is due today, who owes what, and a tap to call back</string>
+    <!-- Header, upper-cased on the widget. -->
+    <string name="widget_title">Promises</string>
+    <string name="widget_status_late_today">%1$d late · %2$d today</string>
+    <string name="widget_status_late">%1$d late</string>
+    <string name="widget_status_today">%1$d due today</string>
+    <string name="widget_status_clear">Nothing due today</string>
+    <!-- The header of a narrow widget: late and today together. -->
+    <string name="widget_status_short">%1$d due</string>
     <string name="widget_opens_promises">Opens Promises</string>
-    <string name="widget_title">PROMISES</string>
+    <!-- Counts -->
     <string name="widget_label_you_owe">You owe</string>
     <string name="widget_label_owed_to_you">Owed to you</string>
+    <string name="widget_you_owe">You owe %1$d</string>
+    <string name="widget_owed_to_you">Owed to you %1$d</string>
+    <string name="widget_count_description">%1$s. Opens these Promises</string>
+    <!-- Rows -->
+    <string name="widget_row_you_owe">You owe %1$s</string>
+    <string name="widget_row_owes_you">%1$s owes you</string>
+    <string name="widget_due_late">Late</string>
+    <string name="widget_due_today">Today</string>
+    <string name="widget_due_today_at">Today %1$s</string>
+    <string name="widget_due_tomorrow">Tomorrow</string>
+    <string name="widget_due_spoken">Due %1$s</string>
+    <string name="widget_due_spoken_late">Was due %1$s</string>
+    <string name="widget_row_description">%1$s: %2$s. %3$s. Opens it in Promises</string>
+    <string name="widget_mark_done">Mark done: %1$s</string>
+    <string name="widget_undo_text">Done: %1$s</string>
+    <string name="widget_undo">Undo</string>
+    <string name="widget_undo_description">Undo. Opens %1$s again</string>
+    <!-- Empty states -->
+    <string name="widget_empty">No open Promises</string>
+    <string name="widget_empty_body">Promises from your calls show up here.</string>
+    <string name="widget_not_loaded">Open CallSathi once</string>
+    <string name="widget_not_loaded_body">Your Promises show up here after that.</string>
+    <!-- Inquiries, Ask, call back -->
+    <plurals name="widget_new_inquiries">
+        <item quantity="one">%d new inquiry</item>
+        <item quantity="other">%d new inquiries</item>
+    </plurals>
+    <string name="widget_inquiries_description">%1$s. Opens New inquiries</string>
+    <string name="widget_ask">Ask</string>
+    <string name="widget_ask_description">Ask CallSathi about your calls</string>
+    <string name="widget_call">Call %1$s</string>
+    <string name="widget_call_back">Call back</string>
+    <string name="widget_call_opens_dialer">%1$s. Opens the phone app with the number filled in</string>
 </resources>

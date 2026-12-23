@@ -11,7 +11,11 @@
 /// never raises an item.
 library;
 
+import 'dart:convert';
+
+import '../dto/dtos.dart' show TrustReason, TrustState;
 import '../dto/enums.dart';
+import '../trust/fusion.dart' show WarningStrength;
 import 'database.dart';
 import 'models.dart';
 import 'tasks.dart' show firmPromiseConfidence;
@@ -61,6 +65,7 @@ class TriageItem {
     required this.trustLevel,
     required this.score,
     required this.reason,
+    this.softVoice = false,
   });
 
   final int personId;
@@ -89,9 +94,29 @@ class TriageItem {
   /// "You owe ₹12,000, by Fri 18 Dec · called 3 times"
   final String reason;
 
+  /// The latest missed Call was only the soft voice level ("Voice sounds
+  /// unusual"): still [risky] (something to check), but never called Be
+  /// careful.
+  final bool softVoice;
+
   /// The latest missed Call was Be careful or Likely scam: shown last and
   /// flagged, never ranked up.
   bool get risky => trustLevel == TrustLevel.beCareful || trustLevel == TrustLevel.likelyScam;
+}
+
+/// Whether a stored Call's level and reasons are the soft voice level only.
+/// A broken reasons column reads as not soft.
+bool storedSoftVoice(String trustLevelWire, String? reasonsJson) {
+  final level = TrustLevel.fromWire(trustLevelWire);
+  if (level != TrustLevel.beCareful || reasonsJson == null) return false;
+  try {
+    final reasons = [
+      for (final j in jsonDecode(reasonsJson) as List) TrustReason.fromJson((j as Map).cast<String, Object?>()),
+    ];
+    return WarningStrength.of(TrustState(level: level, reasons: reasons)) == WarningStrength.soft;
+  } on Object {
+    return false;
+  }
 }
 
 /// Triage order: safe before risky, then higher score, then the more recent
@@ -131,7 +156,7 @@ List<TriageItem> rankMissedCalls(MemoryDatabase m,
     final missedCount = g['n'] as int;
     final lastAt = g['last_at'] as int;
     final last = m.db.select(
-      "SELECT e164, trust_level FROM call WHERE person_id = ? AND direction = 'missed' AND started_at = ? "
+      "SELECT e164, trust_level, trust_reasons_json FROM call WHERE person_id = ? AND direction = 'missed' AND started_at = ? "
       'AND (is_sample = 0 OR $sample) AND is_replay = 0 ORDER BY id DESC LIMIT 1',
       [personId, lastAt],
     ).firstOrNull;
@@ -155,6 +180,7 @@ List<TriageItem> rankMissedCalls(MemoryDatabase m,
     final youOweOverdue = youOwe.where(overdue).length;
     final owedToYouOverdue = owedToYou.where(overdue).length;
     final trust = TrustLevel.fromWire(last['trust_level'] as String);
+    final soft = storedSoftVoice(last['trust_level'] as String, last['trust_reasons_json'] as String?);
     final score = missedTriageScore(
       youOweOverdue: youOweOverdue,
       youOweOpen: youOwe.length - youOweOverdue,
@@ -173,7 +199,15 @@ List<TriageItem> rankMissedCalls(MemoryDatabase m,
       openPromiseCount: promises.length,
       trustLevel: trust,
       score: score,
-      reason: _reason(youOwe: youOwe, owedToYou: owedToYou, missedCount: missedCount, trust: trust, nowMs: nowMs),
+      reason: _reason(
+        youOwe: youOwe,
+        owedToYou: owedToYou,
+        missedCount: missedCount,
+        trust: trust,
+        softVoice: soft,
+        nowMs: nowMs,
+      ),
+      softVoice: soft,
     ));
   }
   items.sort(compareTriage);
@@ -187,10 +221,13 @@ String _reason({
   required int missedCount,
   required TrustLevel trust,
   required int nowMs,
+  bool softVoice = false,
 }) {
   final parts = <String>[];
   if (trust == TrustLevel.likelyScam) parts.add('Likely scam call');
-  if (trust == TrustLevel.beCareful) parts.add('Be careful: flagged call');
+  // The soft voice level's own line ("Unusual voice on the last call") is
+  // shown beside the reason, so it adds nothing here and never "Be careful".
+  if (trust == TrustLevel.beCareful && !softVoice) parts.add('Be careful: flagged call');
   // The most pressing Promise: overdue first, then the soonest due (lists are
   // already sorted by due date, undated last).
   PromiseRow? pick(List<PromiseRow> ps) =>

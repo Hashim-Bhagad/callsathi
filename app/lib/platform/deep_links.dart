@@ -1,5 +1,6 @@
 /// Deep links into the app engine: notification taps (payload is a go_router
-/// location such as `/calls/42`) and home-widget taps (`/promises`).
+/// location such as `/calls/42`) and home-widget taps (`/promises`,
+/// `/promises?side=owe&promise=42`, `/calls/inquiries`, `/memory`).
 library;
 
 import 'dart:async';
@@ -8,6 +9,8 @@ import 'package:flutter/services.dart';
 import 'package:home_widget/home_widget.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
+import '../research/handoff.dart' show researchLocation;
+import '../research/research_action.dart' show researchRoute;
 import 'adapters/notifier.dart';
 
 class DeepLinks {
@@ -19,6 +22,10 @@ class DeepLinks {
 
   /// Locations to navigate to while the app is running.
   static Stream<String> get stream => _controller.stream;
+
+  /// The app was opened by a notification or widget tap (cold start), and
+  /// [takeInitial] has not read it yet. The launch intro stays away then.
+  static bool get launchedByLink => _initial != null;
 
   /// The location the app was launched with (cold start), read once.
   static String? takeInitial() {
@@ -55,8 +62,8 @@ class DeepLinks {
     }
     try {
       final widgetUri = await HomeWidget.initiallyLaunchedFromHomeWidget();
-      _initial ??= _fromWidget(widgetUri);
-      HomeWidget.widgetClicked.listen((uri) => _push(_fromWidget(uri)));
+      _initial ??= fromWidget(widgetUri);
+      HomeWidget.widgetClicked.listen((uri) => _push(fromWidget(uri)));
     } on Exception {
       // No widget plugin in tests.
     }
@@ -73,9 +80,13 @@ class DeepLinks {
     if (l != null) _controller.add(l);
   }
 
-  static String? _fromWidget(Uri? uri) {
+  /// `callsathi://app/promises?side=owe` -> `/promises?side=owe`. [route]
+  /// then keeps only the parts the app knows.
+  @visibleForTesting
+  static String? fromWidget(Uri? uri) {
     if (uri == null) return null;
-    return uri.path.isEmpty ? '/promises' : uri.path;
+    if (uri.path.isEmpty) return '/promises';
+    return uri.query.isEmpty ? uri.path : '${uri.path}?${uri.query}';
   }
 
   static String? _normalise(String? location) {
@@ -84,20 +95,33 @@ class DeepLinks {
   }
 
   /// The go_router location for a deep link, or null if the app does not
-  /// route it. Accepted: `/promises`, `/calls`, `/calls/<id>`, `/memory` and
-  /// `/memory?person=<id>` (ids are digits only). Other query strings and
-  /// fragments are dropped.
+  /// route it. Accepted: `/promises`, `/promises?side=owe|owed` (with
+  /// `&promise=<id>` to point at one row), `/home`, `/calls`, `/calls/inquiries`,
+  /// `/calls/<id>`, `/calls/<id>?at=<ms>`, `/memory` and
+  /// `/memory?person=<id>` (digits only), `/call-back` (the Guard, after
+  /// the User tapped "Call back on a number you already trust") and
+  /// `/research` (with the checked fields of "Look this up"). Other query
+  /// strings and fragments are dropped.
   static String? route(String? raw) {
     final l = _normalise(raw?.trim());
     if (l == null) return null;
     final uri = Uri.tryParse(l);
     final path = uri?.path ?? '';
-    if (path == '/promises' || path == '/calls') return path;
+    if (path == '/home' || path == '/calls' || path == '/calls/inquiries' || path == '/call-back') return path;
+    if (uri != null && path == researchRoute) return researchLocation(uri);
+    if (path == '/promises') {
+      final side = uri?.queryParameters['side'];
+      if (side != 'owe' && side != 'owed') return path;
+      final promise = uri?.queryParameters['promise'] ?? '';
+      return RegExp(r'^\d{1,18}$').hasMatch(promise) ? '/promises?side=$side&promise=$promise' : '/promises?side=$side';
+    }
     if (path == '/memory') {
       final person = uri?.queryParameters['person'] ?? '';
       return RegExp(r'^\d{1,18}$').hasMatch(person) ? '/memory?person=$person' : '/memory';
     }
     final m = RegExp(r'^/calls/(\d{1,18})$').firstMatch(path);
-    return m == null ? null : '/calls/${m.group(1)}';
+    if (m == null) return null;
+    final at = uri?.queryParameters['at'] ?? '';
+    return RegExp(r'^\d{1,9}$').hasMatch(at) ? '/calls/${m.group(1)}?at=$at' : '/calls/${m.group(1)}';
   }
 }

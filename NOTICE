@@ -1,0 +1,13 @@
+CallSathi includes code ported from other projects.
+
+scrcpy 5.1
+https://github.com/Genymobile/scrcpy
+Copyright (C) 2018 Genymobile
+Copyright (C) 2018-2026 Romain Vimont
+Licensed under the Apache License, Version 2.0:
+http://www.apache.org/licenses/LICENSE-2.0
+
+Ported to Kotlin and changed, in app/android/app/src/main/kotlin/com/callsathi/app/callaudio/:
+- ShellContext.kt (from FakeContext.java and Workarounds.java)
+- CallAudioRecord.kt (from audio/AudioDirectCapture.java and Workarounds.java)
+- CallAudioMain.kt (the provider lookup, from wrappers/ActivityManager.java and wrappers/ContentProvider.java)

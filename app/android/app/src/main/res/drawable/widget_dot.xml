@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One amber pixel: "new" on the widget's inquiries line. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@color/widget_amber" />
+    <corners android:radius="1.5dp" />
+    <size android:width="6dp" android:height="6dp" />
+</shape>

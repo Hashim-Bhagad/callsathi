@@ -1,5 +1,5 @@
 /// The sample Memory: Raju the dakiya, Ramesh the tile supplier (20 boxes at
-/// ₹12,000), Mehta ji, Sunita and one scam call. Every row has
+/// ₹12,000), Mehta ji, Sunita, Vikram (a new inquiry) and one scam call. Every row has
 /// `is_sample = 1` and the screens label it "Sample". Used when Memory is
 /// empty, and by Debug "Seed sample Memory".
 library;
@@ -7,7 +7,7 @@ library;
 import 'dart:convert';
 
 import 'package:callsathi_core/callsathi_core.dart';
-import 'package:callsathi_core/memory.dart' show splitNoteSections;
+import 'package:callsathi_core/memory.dart' show LiveLine, liveTranscriptKey, splitNoteSections, writeLiveTranscript;
 
 import '../ui/format.dart' show formatDayMonth;
 import 'clock.dart';
@@ -23,6 +23,7 @@ abstract final class SampleKeys {
   static const sunitaMissed = 'sample:sunita-2';
   static const scam = 'sample:scam-1';
   static const replay = 'sample:replay-1';
+  static const inquiry = 'sample:vikram-1';
 }
 
 /// True when the sample is already in [db].
@@ -185,7 +186,20 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
       }
     }
 
-    void passage(int callId, int personId, String personText, int idx, int from, int to, String en, String keywords) {
+    /// [item] and [paise] are what a digest finds in a Passage, each with the
+    /// Turn that says it: they put calls about the same thing in one topic.
+    void passage(
+      int callId,
+      int personId,
+      String personText,
+      int idx,
+      int from,
+      int to,
+      String en,
+      String keywords, {
+      (int, String)? item,
+      (int, String, int)? paise,
+    }) {
       final rows = x.select(
         'SELECT MIN(t_start_ms) AS a, MAX(t_end_ms) AS b, group_concat(text_original, \' \') AS t FROM turn WHERE call_id = ? AND idx BETWEEN ? AND ?',
         [callId, from, to],
@@ -201,6 +215,15 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
         'INSERT INTO passage_fts(rowid, rewrite_en, keywords_en, person_text, text_original) VALUES (?, ?, ?, ?, ?)',
         [id, en, keywords, personText, r['t']],
       );
+      if (item case (final turn, final raw)) {
+        x.execute("INSERT INTO entity(passage_id, call_id, turn_idx, kind, raw_text) VALUES (?, ?, ?, 'item', ?)", [id, callId, turn, raw]);
+      }
+      if (paise case (final turn, final raw, final value)) {
+        x.execute(
+          "INSERT INTO entity(passage_id, call_id, turn_idx, kind, raw_text, value_num, unit) VALUES (?, ?, ?, 'amount', ?, ?, 'paise')",
+          [id, callId, turn, raw, value],
+        );
+      }
     }
 
     void promise(
@@ -305,6 +328,7 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
       3,
       'Raju the courier (dakiya) says a parcel arrived from Jaipur. He will deliver it today by 12 noon.',
       'courier dakiya postman mailman parcel delivery jaipur noon',
+      item: (0, 'parcel'),
     );
     promise(c1, raju, 2, 'other', 'Bring the Jaipur parcel', due: at(0, 12), phrase: 'aaj dopahar 12 baje tak');
     voice(c1, [0.04, 0.07, 0.03, 0.11, 0.06, 0.05]);
@@ -337,6 +361,7 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
       1,
       'You asked Raju the courier to leave parcels with the shop next door when you are out.',
       'courier dakiya parcel neighbour shop leave',
+      item: (0, 'parcel'),
     );
     voice(c2, [0.05, 0.09, 0.06]);
 
@@ -354,7 +379,13 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
         '20 boxes of 2x2 vitrified tiles cost ₹12,000 in total, loading free.',
         'He delivers by Friday; you send a ₹5,000 advance today.',
       ],
-      recap: 'As discussed: 20 boxes by Friday, ₹12,000 total. I will send ₹5,000 advance today.',
+      recap:
+          'As discussed:\n'
+          'Item: 2x2 vitrified tiles\n'
+          'Quantity: 20 boxes\n'
+          'Total: ₹12,000, loading free\n'
+          'Delivery: by Friday\n'
+          'Payment: ₹5,000 advance today',
     );
     turns(c3, [
       (
@@ -379,6 +410,8 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
       2,
       'Ramesh from Shree Tiles says the 2x2 vitrified tiles have arrived. 20 boxes cost ₹12,000 in total, loading free.',
       'tile tiles quote rate price cost boxes vitrified supplier 12000',
+      item: (0, 'vitrified tiles'),
+      paise: (2, '12,000 rupaye', 1200000),
     );
     passage(
       c3,
@@ -439,7 +472,11 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
         'You send the tile quote by Thursday and a fitter on Friday morning.',
         'He pays ₹8,000 on Saturday.',
       ],
-      recap: 'As discussed: quote by Thursday, fitter on Friday morning, ₹8,000 on Saturday.',
+      recap:
+          'As discussed:\n'
+          'Item: bathroom tiles, quote by Thursday\n'
+          'Fitting: Friday morning\n'
+          'Payment: ₹8,000 on Saturday',
     );
     turns(c4, [
       ('user', 2400, 7000, 'Mehta ji, namaste. Bathroom ka tile quote aapko Thursday tak bhej deta hoon.'),
@@ -456,6 +493,7 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
       3,
       'You will send Mehta ji the bathroom tile quote by Thursday and a fitter on Friday morning. Mehta ji will pay ₹8,000 on Saturday.',
       'quote bathroom tiles fitter fitting friday thursday payment 8000 saturday',
+      item: (0, 'bathroom tiles'),
     );
     promise(
       c4,
@@ -506,6 +544,7 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
       1,
       'You promised Sunita her tiles will be delivered on Friday.',
       'delivery tiles friday customer',
+      item: (0, 'tiles'),
     );
     promise(
       c5,
@@ -626,6 +665,70 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
     event(c7, 9000, 'voice', 'ai', ai.toJson());
     event(c7, 9500, 'level', 'be_careful');
 
+    // A new inquiry, yesterday: an Unsaved interior designer who found the User on Instagram.
+    final vikram = person(
+      name: 'Vikram',
+      source: 'inferred',
+      evidence: 'self_intro',
+      role: 'interior designer',
+      org: 'Kapoor Interiors',
+      profile: 'Vikram from Kapoor Interiors asked about floor tiling for a 3BHK flat.',
+      phones: ['+919812345605'],
+    );
+    final c9 = call(
+      personId: vikram,
+      key: SampleKeys.inquiry,
+      e164: '+919812345605',
+      dir: 'in',
+      started: at(1, 17, 20),
+      durationS: 96,
+      summary: [
+        'Vikram from Kapoor Interiors called. He found you on Instagram.',
+        'He wants floor tiling for a 3BHK flat, about 1,400 sq ft, up to ₹2.5 lakh.',
+        'You said you would send a quote on WhatsApp by tomorrow.',
+      ],
+      recap: 'Thanks for calling, Vikram. I will send the quote for the 3BHK flooring on WhatsApp by tomorrow.',
+    );
+    turns(c9, [
+      ('other', 1200, 6800, 'Hello, aap tiles ka kaam karte ho na? Main Vikram bol raha hoon, Kapoor Interiors se.'),
+      ('user', 7000, 8200, 'Haan ji, boliye.'),
+      ('other', 8400, 14000, 'Instagram pe aapka page dekha, aapka kaam bahut accha laga.'),
+      ('other', 14200, 22500, 'Mujhe ek 3BHK flat ke liye flooring chahiye, around 1400 square feet.'),
+      ('user', 22700, 25000, 'Ho jayega. Budget kya soch rahe ho?'),
+      ('other', 25200, 34000, 'Material aur labour milake 2.5 lakh tak. Aur mahine ke end tak kaam khatam hona chahiye.'),
+      ('user', 34200, 39000, 'Theek hai, main kal tak WhatsApp pe quote bhej deta hoon.'),
+      ('other', 39200, 41500, 'Perfect, kal baat karte hain.'),
+    ]);
+    passage(
+      c9,
+      vikram,
+      'Vikram, interior designer, Kapoor Interiors, unsaved',
+      0,
+      0,
+      7,
+      'Vikram from Kapoor Interiors, who found you on Instagram, wants floor tiling for a 3BHK flat of about '
+          '1,400 sq ft, up to 2.5 lakh for material and labour, done by the end of the month. You will send a '
+          'quote on WhatsApp by tomorrow.',
+      'inquiry new client flooring 3bhk quote whatsapp budget lakh instagram kapoor interiors',
+    );
+    x.execute(
+      "INSERT INTO inquiry(call_id, brief_json, state, proc_version, created_at, updated_at) VALUES (?, ?, 'new', 'sample', ?, ?)",
+      [
+        c9,
+        jsonEncode({
+          'want': {'text': 'Floor tiling for a 3BHK flat, about 1,400 sq ft', 'turn_idx': 3},
+          'budget': {'text': 'Up to ₹2.5 lakh for material and labour', 'turn_idx': 5},
+          'timing': {'text': 'Work finished by the end of the month', 'turn_idx': 5},
+          'source': {'text': 'Found you on Instagram', 'turn_idx': 2},
+          'next_step': {'text': 'You send a quote on WhatsApp by tomorrow', 'turn_idx': 6},
+          'caller_name': {'text': 'Vikram', 'turn_idx': 0},
+          'company': {'text': 'Kapoor Interiors', 'turn_idx': 0},
+        }),
+        nowMs,
+        nowMs,
+      ],
+    );
+
     // Notes, with their sections in note_section and note_fts as the core's
     // NoteRepository writes them, so sample Ask and Pitch can find them. No
     // embedding job: the sample store has no vectors.
@@ -678,7 +781,7 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
     );
 
     // Person counters and briefs.
-    for (final pid in [raju, ramesh, mehta, sunita, scammer, demo]) {
+    for (final pid in [raju, ramesh, mehta, sunita, scammer, demo, vikram]) {
       x.execute(
         '''UPDATE person SET
           call_count = (SELECT COUNT(*) FROM call WHERE person_id = ?1),
@@ -755,4 +858,141 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
     brief(scammer, CallerBrief.newNumber);
     brief(demo, CallerBrief.newNumber);
   });
+}
+
+/// Debug "Add supplier examples": two finished Sample calls in which two
+/// steel suppliers quote the same Fe500 TMT for the same 2 tons, so Compare
+/// quotes has a matched pair. One includes transport, the other does not
+/// say. Only into the throwaway sample store; every row has `is_sample = 1`.
+/// Returns the calls added: 0 when they are already there.
+abstract final class SupplierExampleKeys {
+  static const first = 'sample:steel-1';
+  static const second = 'sample:steel-2';
+}
+
+int addSampleSupplierExamples(MemoryDatabase db, {DateTime? now}) {
+  if (db.db.select('SELECT 1 FROM call WHERE source_key = ?', [SupplierExampleKeys.first]).isNotEmpty) return 0;
+  final nowMs = (now ?? appNow()).millisecondsSinceEpoch;
+  final x = db.db;
+  const ask = 'Fe500 TMT ka rate batao, 2 ton chahiye.';
+  final examples = [
+    (
+      key: SupplierExampleKeys.first,
+      name: 'Balaji Steel',
+      e164: '+12025550131',
+      agoMin: 50,
+      turns: [
+        ('other', 'Namaste ji, Balaji Steel se bol raha hoon.'),
+        ('user', ask),
+        ('other', 'Fe500 TMT 65 rupaye kilo, GST included. Transport free.'),
+      ],
+      summary: ['Balaji Steel quoted Fe500 TMT steel.', '₹65 per kg, GST included, transport free.'],
+      rewrite: 'Balaji Steel quotes Fe500 TMT at ₹65 per kg for 2 tons, GST included, transport free.',
+    ),
+    (
+      key: SupplierExampleKeys.second,
+      name: 'Om Steel Traders',
+      e164: '+12025550132',
+      agoMin: 35,
+      turns: [
+        ('other', 'Haan ji, Om Steel Traders.'),
+        ('user', ask),
+        ('other', 'Fe500 TMT 63 rupaye kilo, GST included.'),
+      ],
+      summary: ['Om Steel Traders quoted Fe500 TMT steel.', '₹63 per kg, GST included.'],
+      rewrite: 'Om Steel Traders quotes Fe500 TMT at ₹63 per kg for 2 tons, GST included.',
+    ),
+  ];
+  db.transaction(() {
+    for (final e in examples) {
+      const role = 'steel supplier';
+      x.execute(
+        '''INSERT INTO person(display_name, name_source, name_confidence, role, role_confidence, role_source,
+             aliases_json, profile_text, is_sample, updated_at)
+           VALUES (?, 'inferred', 0.9, ?, 0.8, 'inferred', '[]', ?, 1, ?)''',
+        [e.name, role, '${e.name}, a steel supplier.', nowMs],
+      );
+      final person = x.lastInsertRowId;
+      x.execute('INSERT INTO person_phone(e164, person_id) VALUES (?, ?)', [e.e164, person]);
+      x.execute(
+        'INSERT INTO person_fts(rowid, display_name, role, org, aliases, profile_text) VALUES (?, ?, ?, ?, ?, ?)',
+        [person, e.name, role, null, '', '${e.name}, a steel supplier.'],
+      );
+      final started = nowMs - e.agoMin * 60000;
+      const durationS = 15;
+      x.execute(
+        '''INSERT INTO call(person_id, source_key, e164, direction, started_at, ended_at, duration_s, trust_level,
+             trust_reasons_json, audio_source, speaker_confidence, summary_en, ingest_state, is_sample, is_replay)
+           VALUES (?, ?, ?, 'in', ?, ?, ?, 'looks_real', '[]', 'none', 0.86, ?, 'indexed', 1, 0)''',
+        [person, e.key, e.e164, started, started + durationS * 1000, durationS, jsonEncode(e.summary)],
+      );
+      final call = x.lastInsertRowId;
+      for (final (i, (who, text)) in e.turns.indexed) {
+        x.execute(
+          'INSERT INTO turn(call_id, idx, speaker, t_start_ms, t_end_ms, text_original) VALUES (?, ?, ?, ?, ?, ?)',
+          [call, i, who, i * 5000, i * 5000 + 4000, text],
+        );
+      }
+      final said = e.turns.map((t) => t.$2).join(' ');
+      x.execute(
+        '''INSERT INTO passage(call_id, person_id, idx, turn_from, turn_to, t_start_ms, t_end_ms, text_original, rewrite_en, keywords_en, embed_ver)
+           VALUES (?, ?, 0, 0, ?, 0, ?, ?, ?, 'steel tmt fe500 rate', 'sample')''',
+        [call, person, e.turns.length - 1, (e.turns.length - 1) * 5000 + 4000, said, e.rewrite],
+      );
+      x.execute(
+        'INSERT INTO passage_fts(rowid, rewrite_en, keywords_en, person_text, text_original) VALUES (?, ?, ?, ?, ?)',
+        [x.lastInsertRowId, e.rewrite, 'steel tmt fe500 rate', e.name, said],
+      );
+      x.execute("INSERT INTO entity(call_id, turn_idx, kind, raw_text) VALUES (?, 2, 'item', 'Fe500 TMT')", [call]);
+    }
+  });
+  return examples.length;
+}
+
+/// Debug "Preview pending inquiry": a copy of Vikram's Sample inquiry as it
+/// looks while the recording is still being processed: live text only, no
+/// transcript, no summary yet. Only in the throwaway sample store, marked
+/// Sample. The finished Vikram call stays as it was. Returns the copy's id,
+/// or null when the Sample has no Vikram call.
+const samplePendingInquiryKey = 'sample:vikram-pending';
+
+int? addSamplePendingInquiry(MemoryDatabase db, {DateTime? now}) {
+  final x = db.db;
+  final had = x.select('SELECT id FROM call WHERE source_key = ?', [samplePendingInquiryKey]);
+  if (had.isNotEmpty) return had.first['id'] as int;
+  final from = x.select('SELECT id, person_id, e164 FROM call WHERE source_key = ?', [SampleKeys.inquiry]);
+  if (from.isEmpty) return null;
+  final source = from.first['id'] as int;
+  final lines = [
+    for (final r in x.select(
+      'SELECT t_start_ms, t_end_ms, text_original FROM turn WHERE call_id = ? ORDER BY idx LIMIT 5',
+      [source],
+    ))
+      LiveLine(startMs: r['t_start_ms'] as int, endMs: r['t_end_ms'] as int, text: r['text_original'] as String),
+  ];
+  final started = (now ?? appNow()).millisecondsSinceEpoch - 3 * 60000;
+  late int id;
+  db.transaction(() {
+    x.execute(
+      '''INSERT INTO call(person_id, source_key, e164, direction, started_at, ended_at, duration_s, live_streamed,
+           speaker_on_s, trust_level, trust_reasons_json, audio_source, ingest_state, is_sample, is_replay)
+         VALUES (?, ?, ?, 'in', ?, ?, 96, 1, 96, 'looks_real', '[]', 'none', 'transcribing', 1, 0)''',
+      [from.first['person_id'], samplePendingInquiryKey, from.first['e164'], started, started + 96000],
+    );
+    id = x.lastInsertRowId;
+    writeLiveTranscript(db, id, lines);
+  });
+  return id;
+}
+
+/// Takes the pending copy away again. True when there was one.
+bool removeSamplePendingInquiry(MemoryDatabase db) {
+  final had = db.db.select('SELECT id FROM call WHERE source_key = ?', [samplePendingInquiryKey]);
+  if (had.isEmpty) return false;
+  final id = had.first['id'] as int;
+  db.transaction(() {
+    db.db.execute('DELETE FROM call WHERE id = ?', [id]);
+    db.setMeta(liveTranscriptKey(id), null);
+  });
+  return true;
 }

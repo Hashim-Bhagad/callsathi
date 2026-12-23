@@ -1,6 +1,8 @@
 // The app's data layer over the core: CoreAskBackend, PersonLifecycle through
 // MemoryRepo, the Debug seeder, the providers and the background hooks.
 // Offline and deterministic: core fakes only, no network.
+import 'dart:async';
+
 import 'package:callsathi/data/api_keys.dart';
 import 'package:callsathi/data/ask_backend.dart';
 import 'package:callsathi/data/core_ask_backend.dart';
@@ -151,6 +153,45 @@ void main() {
       );
       expect(ask.options, hasLength(2));
       expect(ask.citations, isEmpty);
+    });
+
+    test('the 6 s cards are the moments the agent found (its last call read), else keyword matches', () async {
+      final llm = fx.FakeLlmClient()
+        ..enqueueToolCalls([
+          {'name': 'get_last_calls', 'args': {'person_id': sample.personIds['ramesh']}}
+        ])
+        ..enqueueDelayedText(const Duration(milliseconds: 400), 'late');
+      final svc = core.AskService(
+        db: db,
+        index: index,
+        embeddings: fx.FakeEmbeddingApi(),
+        llm: llm,
+        connectivity: fx.FakeConnectivity(online: true),
+      );
+      final repo = MemoryRepo(db);
+      final backend = CoreAskBackend(repo, Future.value(svc));
+      const q = 'What did he say last time?';
+      final keyword = [for (final h in repo.searchPassages(q, limit: 4)) '${h.passage.callId}@${h.tStartMs}'];
+      String ids(List<Citation> cs) => cs.map((c) => '${c.callId}@${c.tStartMs}').join(',');
+      expect(ids(await backend.sources(q)), keyword.join(','), reason: 'nothing asked yet: keyword matches');
+
+      final toolDone = Completer<void>();
+      final finished = Completer<void>();
+      backend.ask(q).listen((e) {
+        if (e is AskStepEvent && e.step.kind == AgentStepKind.toolResult && !toolDone.isCompleted) toolDone.complete();
+      }, onDone: finished.complete);
+      await toolDone.future;
+      final newest = db.db.select('SELECT id FROM call WHERE person_id = ? ORDER BY started_at DESC LIMIT 1',
+          [sample.personIds['ramesh']]).first['id'] as int;
+      final moments = db.db.select('SELECT t_start_ms FROM passage WHERE call_id = ? ORDER BY idx LIMIT 4', [newest]);
+      final interim = await backend.sources(q);
+      expect(ids(interim), [for (final m in moments) '$newest@${m['t_start_ms']}'].join(','),
+          reason: "the cards are Ramesh's last call, not keyword matches on the question");
+      expect(interim.first.personName, startsWith('Ramesh'));
+      expect(ids(await backend.sources('Something else?')), isNot(ids(interim)), reason: 'only for the question asked');
+
+      await finished.future;
+      expect(ids(await backend.sources(q)), keyword.join(','), reason: 'the run is over: keyword matches again');
     });
 
     test('confirm re-checks the core draft: a changed number is blocked, the stored one passes', () async {
@@ -395,8 +436,11 @@ void main() {
         sizeBytes: 1000,
         createdAtMs: call.startedAt + 1000,
       );
+      // Call audio allowed: the pick and Try again read the opt-in when tapped.
+      await prefs.setBool(ProfileKeys.recordingOptIn, true);
       final picks = ProviderContainer(
         overrides: [
+          sharedPrefsProvider.overrideWithValue(prefs),
           memoryDatabaseProvider.overrideWithValue(real),
           secretStoreProvider.overrideWithValue(fx.FakeSecretStore()),
           recordingSourceProvider.overrideWithValue(fx.FakeRecordingSource([file])),
@@ -424,8 +468,11 @@ void main() {
       await c.read(memoryActionsProvider).seedSampleIntoMemory();
       final call = c.read(realMemoryRepoProvider).calls().firstWhere((x) => x.ingestState == IngestState.indexed);
       real.db.execute("UPDATE call SET ingest_state = 'failed' WHERE id = ?", [call.id]);
+      // Call audio allowed: the pick and Try again read the opt-in when tapped.
+      await prefs.setBool(ProfileKeys.recordingOptIn, true);
       final retries = ProviderContainer(
         overrides: [
+          sharedPrefsProvider.overrideWithValue(prefs),
           memoryDatabaseProvider.overrideWithValue(real),
           secretStoreProvider.overrideWithValue(fx.FakeSecretStore()),
           recordingSourceProvider.overrideWithValue(fx.FakeRecordingSource()),

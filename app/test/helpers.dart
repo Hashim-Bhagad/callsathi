@@ -70,3 +70,27 @@ Future<void> dragUntilFound(WidgetTester tester, Finder finder, Finder scrollabl
     await tester.pump();
   }
 }
+
+/// Picks a tab in the bottom bar: Home, Calls, Ask or People.
+Future<void> openTab(WidgetTester tester, String label) async {
+  await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.text(label)));
+  await tester.pumpAndSettle();
+}
+
+/// The to-do count TalkBack reads on the Home tab, which shows it while
+/// another tab is open.
+Finder homeCount(int n) => find.descendant(
+  of: find.byType(NavigationBar),
+  matching: find.byWidgetPredicate((w) => w is Text && w.semanticsLabel == '$n to do'),
+);
+
+/// Opens Promises, Inquiries or Notes from "Your lists" on Home.
+Future<void> openList(WidgetTester tester, String name) async {
+  await openTab(tester, 'Home');
+  final row = find.byKey(Key('home$name'));
+  await dragUntilFound(tester, row, find.byType(Scrollable).first);
+  await tester.ensureVisible(row);
+  await tester.pumpAndSettle();
+  await tester.tap(row);
+  await tester.pumpAndSettle();
+}

@@ -23,8 +23,12 @@ extension _AskLoop on _Turn {
     var calls = const <ToolCall>[];
     var content = '';
 
-    // After the deadline the answer is out, so a late reply must do nothing.
+    // The User's Stop also ends Genkit's own loop.
+    unawaited(_stop.future.then((_) => cancel.cancel()));
+
+    // After Stop or the deadline the turn is over, so a late reply must do nothing.
     void checkOpen() {
+      if (_stopped) throw _Stopped();
       if (cancel.isCancelled) throw _HardLimit();
     }
 
@@ -113,7 +117,7 @@ extension _AskLoop on _Turn {
     final registry = genkit.Registry.childOf(_genkit.registry)..register(model);
     // One deadline for the whole turn: a slow model or tool cannot run past it.
     final left = timeLeft();
-    final result = await genkit.GenkitAI(registry).generate(
+    final result = await _orStop(genkit.GenkitAI(registry).generate(
       model: model,
       prompt: a.traceText ? question : 'ask',
       tools: [
@@ -127,7 +131,7 @@ extension _AskLoop on _Turn {
     ).timeout(left, onTimeout: () {
       cancel.cancel();
       throw _HardLimit();
-    });
+    }));
     if (failure case (final error, final stack)) Error.throwWithStackTrace(error, stack);
     if (result.finishReason != genkit.FinishReason.stop) {
       throw StateError('Ask loop ended early: ${result.finishReason.value}');

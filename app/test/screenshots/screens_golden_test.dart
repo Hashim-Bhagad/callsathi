@@ -8,8 +8,6 @@
 @Tags(['screenshots'])
 library;
 
-import 'dart:io';
-
 import 'package:callsathi/app.dart';
 import 'package:callsathi/data/ask_backend.dart';
 import 'package:callsathi/data/memory_repo.dart' show CallFilter;
@@ -19,8 +17,8 @@ import 'package:callsathi/platform/platform_api.dart';
 import 'package:callsathi/router/router.dart';
 import 'package:callsathi/theme/theme.dart';
 import 'package:callsathi/ui/overlay/overlay_widgets.dart';
+import 'package:callsathi_core/brain.dart' show AssistAnswer, AssistSource, LiveAssist, LiveAssistKind;
 import 'package:callsathi_core/callsathi_core.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:callsathi/overlay/overlay_protocol.dart';
@@ -28,30 +26,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../app_fonts.dart' show loadAppFonts;
+import '../helpers.dart' show openList, openTab;
+
 /// 412 x 915 logical at 2.625: a common 1080p Android phone.
 const _logical = Size(412, 915);
 const _dpr = 2.625;
-
-/// pubspec.yaml `flutter: fonts:` families and their files.
-const _fonts = {
-  'Geist': 'assets/fonts/Geist-Variable.ttf',
-  'GeistMono': 'assets/fonts/GeistMono-Variable.ttf',
-  'GeistPixelSquare': 'assets/fonts/GeistPixel-Square.ttf',
-  'GeistPixelGrid': 'assets/fonts/GeistPixel-Grid.ttf',
-};
-
-Future<void> _loadFonts() async {
-  for (final MapEntry(key: family, value: asset) in _fonts.entries) {
-    await (FontLoader(family)..addFont(rootBundle.load(asset))).load();
-  }
-  // Icons come from the Flutter SDK's copy of the Material Icons font.
-  final root = Platform.environment['FLUTTER_ROOT'];
-  final icons = File('$root/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf');
-  if (root != null && icons.existsSync()) {
-    final bytes = icons.readAsBytesSync();
-    await (FontLoader('MaterialIcons')..addFont(Future.value(ByteData.sublistView(bytes)))).load();
-  }
-}
 
 /// The phone surface. Animations off, so the pixel bars draw a still frame
 /// and pumpAndSettle settles.
@@ -70,6 +50,7 @@ void _usePhone(WidgetTester tester) {
 Future<ProviderContainer> _pumpApp(
   WidgetTester tester, {
   bool onboarded = true,
+  FakePlatformApi? platform,
   List<Override> overrides = const [],
 }) async {
   _usePhone(tester);
@@ -79,7 +60,7 @@ Future<ProviderContainer> _pumpApp(
     ProviderScope(
       overrides: [
         sharedPrefsProvider.overrideWithValue(prefs),
-        platformApiProvider.overrideWithValue(FakePlatformApi()),
+        platformApiProvider.overrideWithValue(platform ?? FakePlatformApi()),
         askBackendProvider.overrideWith(
           (ref) => SampleAskBackend(ref.watch(memoryRepoProvider), stepDelay: Duration.zero),
         ),
@@ -156,7 +137,7 @@ Future<void> _onboardTo(WidgetTester tester, String title) async {
 }
 
 void main() {
-  setUpAll(_loadFonts);
+  setUpAll(loadAppFonts);
   // Tue 15 Dec 2026, 14:30: the sample, the feed and the Promises all read
   // this clock, so the shots are the same on every run.
   setUpAll(() => pinAppClock(() => DateTime(2026, 12, 15, 14, 30)));
@@ -175,8 +156,20 @@ void main() {
     });
   });
 
+  testWidgets('Home', (tester) async {
+    await _pumpApp(tester);
+    await _shoot('home');
+  });
+
+  testWidgets('To do', (tester) async {
+    final c = await _pumpApp(tester);
+    await _go(tester, c, Routes.toDo);
+    await _shoot('to_do');
+  });
+
   testWidgets('Calls feed', (tester) async {
     await _pumpApp(tester);
+    await openTab(tester, 'Calls');
     await _shoot('calls_feed');
   });
 
@@ -196,10 +189,15 @@ void main() {
     await _shoot('call_detail_business');
   });
 
+  testWidgets('Ask before a question', (tester) async {
+    await _pumpApp(tester);
+    await openTab(tester, 'Ask');
+    await _shoot('ask_empty');
+  });
+
   testWidgets('Ask with an answer', (tester) async {
     await _pumpApp(tester);
-    await tester.tap(find.text('Memory'));
-    await tester.pumpAndSettle();
+    await openTab(tester, 'Ask');
     await tester.enterText(find.byKey(const Key('askField')), 'What did the tile guy quote?');
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('askSend')));
@@ -209,8 +207,7 @@ void main() {
 
   testWidgets('Ask: "Which one do you mean?" with options', (tester) async {
     await _pumpApp(tester);
-    await tester.tap(find.text('Memory'));
-    await tester.pumpAndSettle();
+    await openTab(tester, 'Ask');
     await tester.enterText(find.byKey(const Key('askField')), 'What did the courier say?');
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('askSend')));
@@ -220,14 +217,13 @@ void main() {
 
   testWidgets('Promises', (tester) async {
     await _pumpApp(tester);
-    await tester.tap(find.text('Promises'));
-    await tester.pumpAndSettle();
+    await openList(tester, 'Promises');
     await _shoot('promises');
   });
 
   testWidgets('People', (tester) async {
-    final c = await _pumpApp(tester);
-    await _go(tester, c, Routes.people);
+    await _pumpApp(tester);
+    await openTab(tester, 'People');
     await _shoot('people');
   });
 
@@ -240,9 +236,17 @@ void main() {
   });
 
   testWidgets('Notes', (tester) async {
-    final c = await _pumpApp(tester);
-    await _go(tester, c, Routes.notes);
+    await _pumpApp(tester);
+    await openList(tester, 'Notes');
     await _shoot('notes');
+  });
+
+  testWidgets('Notes: a Pitch Note as it shows on a call', (tester) async {
+    await _pumpApp(tester);
+    await openList(tester, 'Notes');
+    await tester.tap(find.text('See it on a call').first);
+    await tester.pumpAndSettle();
+    await _shoot('notes_preview');
   });
 
   testWidgets('Settings', (tester) async {
@@ -257,7 +261,63 @@ void main() {
     await _shoot('on_phone_ai');
   });
 
+  group('Voice models', () {
+    // The pair in use, measured on this phone.
+    FakePlatformApi pairPhone() => FakePlatformApi()
+      ..aiFacts = const OnPhoneAiFacts(
+        modelId: 'voiceguard-pair-v0.2-int8',
+        executionProvider: 'CPU',
+        msPerWindow: 3400,
+      );
+
+    testWidgets('the cards', (tester) async {
+      final c = await _pumpApp(tester, platform: pairPhone());
+      await _go(tester, c, Routes.voiceModels);
+      await _shoot('voice_models');
+    });
+
+    testWidgets('the pair open, at its test bars', (tester) async {
+      final c = await _pumpApp(tester, platform: pairPhone());
+      await _go(tester, c, Routes.voiceModel('voiceguard-pair-v0.2-int8'));
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -560));
+      await tester.pumpAndSettle();
+      await _shoot('voice_models_pair_open');
+    });
+
+    testWidgets('the pair open, noise and parts', (tester) async {
+      final c = await _pumpApp(tester, platform: pairPhone());
+      await _go(tester, c, Routes.voiceModel('voiceguard-pair-v0.2-int8'));
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -1450));
+      await tester.pumpAndSettle();
+      await _shoot('voice_models_pair_more');
+    });
+  });
+
   group('overlay', () {
+    testWidgets('caption', (tester) async {
+      _usePhone(tester);
+      await tester.pumpWidget(
+        _overlayStage(
+          OverlayCaption(
+            view: LiveCallView(trust: _levels['looks_real']!, streaming: true, speakerOn: true),
+            assist: const LiveAssist(
+              token: 't1',
+              sequence: 1,
+              kind: LiveAssistKind.tip,
+              answer: AssistAnswer(
+                source: AssistSource.word,
+                text: 'Late 4 of the last 5 times',
+                detail: 'Usually by 3 days',
+              ),
+            ),
+            onDismiss: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _shoot('overlay_caption');
+    });
+
     for (final MapEntry(key: name, value: trust) in _levels.entries) {
       testWidgets('pill at $name', (tester) async {
         _usePhone(tester);

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 230" width="1280" height="230" role="img" aria-label="The three Trust levels: Looks real, Be careful, Likely scam">
+<title>The three Trust levels: Looks real, Be careful, Likely scam</title>
+<rect width="1280" height="230" rx="20" fill="#0B0B0C"/>
+<rect x="24.0" y="24" width="397.3333333333333" height="182" rx="14" fill="#101012" stroke="#7FD1B9" stroke-width="2"/>
+<circle cx="68.0" cy="76" r="20" fill="#7FD1B9" fill-opacity="0.16" stroke="#7FD1B9" stroke-width="2"/>
+<path transform="translate(68.0 76)" d="M-8 0 L-2 7 L9 -7" fill="none" stroke="#7FD1B9" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="104.0" y="84" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="26" fill="#7FD1B9" font-weight="700" text-anchor="start">Looks real</text>
+<text x="104.0" y="108" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#8E8E93" font-weight="400" text-anchor="start">#7FD1B9</text>
+<text x="52.0" y="146" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#EDEDED" font-weight="400" text-anchor="start">Voice and talk show no scam signs so far.</text>
+<text x="52.0" y="170" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#EDEDED" font-weight="400" text-anchor="start">CallSathi keeps checking.</text>
+<rect x="441.3333333333333" y="24" width="397.3333333333333" height="182" rx="14" fill="#101012" stroke="#F5E663" stroke-width="2"/>
+<circle cx="485.3333333333333" cy="76" r="20" fill="#F5E663" fill-opacity="0.16" stroke="#F5E663" stroke-width="2"/>
+<path transform="translate(485.3333333333333 76)" d="M0 -9 L0 3 M0 9 L0 9.5" fill="none" stroke="#F5E663" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="521.3333333333333" y="84" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="26" fill="#F5E663" font-weight="700" text-anchor="start">Be careful</text>
+<text x="521.3333333333333" y="108" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#8E8E93" font-weight="400" text-anchor="start">#F5E663</text>
+<text x="469.3333333333333" y="146" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#EDEDED" font-weight="400" text-anchor="start">An AI voice alone, urgency alone, or payment</text>
+<text x="469.3333333333333" y="170" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#EDEDED" font-weight="400" text-anchor="start">details that just changed.</text>
+<rect x="858.6666666666666" y="24" width="397.3333333333333" height="182" rx="14" fill="#101012" stroke="#FF4D4D" stroke-width="2"/>
+<circle cx="902.6666666666666" cy="76" r="20" fill="#FF4D4D" fill-opacity="0.16" stroke="#FF4D4D" stroke-width="2"/>
+<path transform="translate(902.6666666666666 76)" d="M-8 -8 L8 8 M8 -8 L-8 8" fill="none" stroke="#FF4D4D" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="938.6666666666666" y="84" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="26" fill="#FF4D4D" font-weight="700" text-anchor="start">Likely scam</text>
+<text x="938.6666666666666" y="108" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#8E8E93" font-weight="400" text-anchor="start">#FF4D4D</text>
+<text x="886.6666666666666" y="146" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#EDEDED" font-weight="400" text-anchor="start">An OTP request, an arrest threat, a</text>
+<text x="886.6666666666666" y="170" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#EDEDED" font-weight="400" text-anchor="start">remote-access app, or an AI voice plus</text>
+<text x="886.6666666666666" y="194" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#EDEDED" font-weight="400" text-anchor="start">money.</text>
+</svg>

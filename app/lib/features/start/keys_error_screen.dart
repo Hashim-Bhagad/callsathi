@@ -74,7 +74,7 @@ class KeysErrorScreen extends ConsumerWidget {
                 PrimaryAction(
                   key: const Key('keysErrorExportLog'),
                   label: 'Share the log',
-                  icon: Icons.ios_share,
+                  icon: Icons.share_outlined,
                   onPressed: () => _exportLog(context, ref),
                 ),
               ],

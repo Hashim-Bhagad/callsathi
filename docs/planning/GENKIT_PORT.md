@@ -1,6 +1,6 @@
 ---
 title: Port the Ask agent to Genkit Dart, with promptfoo evals
-status: built and scored on branch feat/genkit-evals; the User keeps it apart from main for now (Dec 16)
+status: built and scored on Dec 16; brought up to date with main and merged on Dec 23 at the User's request
 date: 2026-12-16
 decided_by: the User, Dec 16 2026
 replaces: the "Amendment, Dec 15 2026" of ADR-0009 (langchain_openai as the HTTP client), once merged
@@ -31,7 +31,7 @@ Terms follow the glossary: User, Person, Call, Passage, Note, Promise, Task, Mem
 - Genkit's agents and sessions (still experimental), its retry step, and any code generation.
 - Hiding private details before text goes to Fireworks. The design is at the end; it is a separate decision.
 
-**`main` is not touched.** The app works on `main` today. This branch merges only when the User says yes.
+**`main` was not touched while this was built.** The User said yes to the merge on Dec 23.
 
 ## What must not change
 
@@ -129,6 +129,17 @@ Every answer was graded with the same checks. "Only the mark" means a right answ
 - **Scored code:** the date-fix column is commit `0dd2b0b`. After it, the date check was rewritten to be faster, with the same rules and more tests, and not scored again.
 - **Not tested:** on a phone.
 
+### Since the scores, 23 December 2026
+
+`main` moved on after the scores above, and the port took these over:
+
+- **The limit is 15 s,** not 8 s, because requests go through the credit gateway. "8 s" in this document is the value at the time.
+- **Stop.** The User can stop a question. The turn ends at once, and a late reply from the model or a tool starts nothing.
+- **Eleven tools:** `get_last_calls` and `check_calendar` are new.
+- **The date check** is the later version from `main`.
+
+The evals were not run again after this.
+
 ## Order of work
 
 1. ✅ `tools/ask_lab`: the agent as a Genkit flow.
@@ -137,7 +148,7 @@ Every answer was graded with the same checks. "Only the mark" means a right answ
 4. ✅ Release test, CI job, docs and ADR.
 5. ✅ Score again and compare. Review by two other models. Both stopped at the date check; it was fixed. A second look at the fix was cut short and is still open.
 6. ✅ Fix the date bug in the number check, then score once more.
-7. Draft pull request. The User decides on the merge.
+7. ✅ Pull request. The User decided on the merge.
 
 ## Found while planning, not part of the port
 

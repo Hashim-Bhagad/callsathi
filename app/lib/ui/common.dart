@@ -9,6 +9,13 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme/theme.dart';
 import '../theme/tokens.dart';
+import 'kit.dart' show SampleScope;
+import 'pixel/pixel_field.dart';
+import 'pixel/pixel_motion.dart' show CommitBurst;
+
+export 'kit.dart';
+// Screens mark their own commitment buttons (Save, Confirm) with it.
+export 'pixel/pixel_motion.dart' show CommitBurst;
 
 /// The label style: Geist Mono 11, tracked, uppercase, grey-500.
 class Eyebrow extends StatelessWidget {
@@ -60,7 +67,8 @@ class _PressScaleState extends State<PressScale> {
   }
 }
 
-/// The one filled amber action of a screen, with the pressed scale.
+/// The one filled amber action of a screen, with the pressed scale and the
+/// pixel burst of a commitment action ([CommitBurst]).
 /// [busy] shows a small spinner and blocks taps while work runs.
 class PrimaryAction extends StatelessWidget {
   const PrimaryAction({super.key, required this.label, required this.onPressed, this.icon, this.expand = true, this.busy = false});
@@ -87,26 +95,34 @@ class PrimaryAction extends StatelessWidget {
     }
     return PressScale(
       enabled: tap != null,
-      child: expand ? SizedBox(width: double.infinity, child: button) : button,
+      child: CommitBurst(child: expand ? SizedBox(width: double.infinity, child: button) : button),
     );
   }
 }
 
 /// A small outlined tag in mono caps: "SAMPLE", "REPLAY", "UNVERIFIED".
 class Tag extends StatelessWidget {
-  const Tag(this.text, {super.key, this.color = Palette.grey500, this.icon});
+  const Tag(this.text, {super.key, this.color = Palette.grey500, this.icon, this.caps = true}) : _sample = false;
+  const Tag._sample({super.key}) : text = 'Sample', color = Palette.grey500, icon = null, caps = true, _sample = true;
   final String text;
   final Color color;
   final IconData? icon;
 
-  /// Every seeded item says so (user story 98).
-  const Tag.sample({Key? key}) : this('Sample', key: key);
+  /// Off for text with a unit in it ("69 ms").
+  final bool caps;
+
+  final bool _sample;
+
+  /// Every seeded item says so (user story 98). Where the screen's title
+  /// already carries the tag ([SampleScope]), the row does not repeat it.
+  const Tag.sample({Key? key}) : this._sample(key: key);
 
   /// Every replayed call says so.
   const Tag.replay({Key? key}) : this('REPLAY', key: key, color: Palette.paper, icon: Icons.replay);
 
   @override
   Widget build(BuildContext context) {
+    if (_sample && SampleScope.labelledIn(context)) return const SizedBox.shrink();
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
@@ -119,7 +135,7 @@ class Tag extends StatelessWidget {
         if (icon != null) ...[Icon(icon, size: 11, color: color), const SizedBox(width: 3)],
         Flexible(
           child: Text(
-            text.toUpperCase(),
+            caps ? text.toUpperCase() : text,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: CsType.of(context).label.copyWith(color: color, fontSize: 10, letterSpacing: 0.8),
@@ -193,7 +209,12 @@ class CallSathiLogo extends StatelessWidget {
     return Row(mainAxisSize: MainAxisSize.min, children: [
       mark,
       const SizedBox(width: 8),
-      Text('CallSathi', style: Theme.of(context).textTheme.titleLarge),
+      // At the largest font sizes the app bar actions leave little room:
+      // the word mark fades out rather than overflowing.
+      Flexible(
+        child: Text('CallSathi',
+            maxLines: 1, softWrap: false, overflow: TextOverflow.fade, style: Theme.of(context).textTheme.titleLarge),
+      ),
     ]);
   }
 }
@@ -229,17 +250,28 @@ class _GrainPainter extends CustomPainter {
 }
 
 /// Empty and error states: one line of what happened and what to do.
+/// [sonar] puts the pixel field behind a screen that is empty because
+/// nothing has happened yet (no calls, no Promises, no Notes), never behind
+/// an error.
 class EmptyState extends StatelessWidget {
-  const EmptyState({super.key, required this.title, this.body, this.icon = Icons.inbox_outlined, this.action});
+  const EmptyState({
+    super.key,
+    required this.title,
+    this.body,
+    this.icon = Icons.inbox_outlined,
+    this.action,
+    this.sonar = false,
+  });
   final String title;
   final String? body;
   final IconData icon;
   final Widget? action;
+  final bool sonar;
 
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    return Center(
+    final state = Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -254,6 +286,7 @@ class EmptyState extends StatelessWidget {
         ]),
       ),
     );
+    return sonar ? PixelField(child: state) : state;
   }
 }
 

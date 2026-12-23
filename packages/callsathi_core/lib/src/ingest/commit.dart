@@ -14,8 +14,10 @@ import '../memory/people.dart';
 import '../memory/repositories.dart';
 import '../memory/tasks.dart';
 import '../memory/values.dart';
+import 'call_sides.dart';
 import 'chunker.dart';
 import 'digest.dart';
+import 'live_transcript.dart';
 import 'stt.dart';
 
 /// Below this, speakers are stored as unknown and Promises need review.
@@ -31,13 +33,19 @@ class IngestCommitter {
       store.m.db.select('SELECT 1 FROM call WHERE id = ? AND ingest_rev = ?', [callId, rev]).isNotEmpty;
 
   /// Stores speech-to-text turns unchanged (speakers unknown until the digest).
-  bool storeTurns(int callId, int rev, List<SttTurn> turns) => store.tx(() {
+  /// With [sides], who spoke when in the same audio, each turn gets its
+  /// speaker here, and no digest changes it.
+  bool storeTurns(int callId, int rev, List<SttTurn> turns, {CallSides? sides}) => store.tx(() {
     if (!isCurrent(callId, rev)) return false;
     final db = store.m.db;
     db.execute('DELETE FROM turn WHERE call_id = ?', [callId]);
     // New turns have new speaker ids: a "Swap speakers" on the old ones no
     // longer applies.
     db.execute('DELETE FROM meta WHERE key = ?', [userSpeakersKey(callId)]);
+    // The batch transcript replaces the live text.
+    db.execute('DELETE FROM meta WHERE key = ?', [liveTranscriptKey(callId)]);
+    final named = sides?.name(turns);
+    if (named != null) turns = named;
     if (turns.isNotEmpty) {
       final stmt = db.prepare(
         'INSERT INTO turn(call_id, idx, speaker_id, speaker, t_start_ms, t_end_ms, text_original) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -50,8 +58,19 @@ class IngestCommitter {
         stmt.close();
       }
     }
+    if (named != null && named.isNotEmpty) {
+      store.m.setMeta(userSpeakersKey(callId), CallSides.userId);
+      _labelTurns(callId, CallSides.userId);
+    }
     return true;
   });
+
+  /// Labels every turn from the User's speaker id, or as unknown without one.
+  void _labelTurns(int callId, String? userSpeakerId) => store.m.db.execute(
+    "UPDATE turn SET speaker = CASE WHEN ?1 IS NULL THEN 'unknown' WHEN speaker_id = ?1 THEN 'user' ELSE 'other' END "
+    'WHERE call_id = ?2',
+    [userSpeakerId, callId],
+  );
 
   /// Writes the digest. Returns false (writing nothing) when the Call is gone
   /// or its rev changed.
@@ -76,14 +95,7 @@ class IngestCommitter {
     final known = sure();
 
     // Turns: speaker labels only (text stays as spoken).
-    if (!known) {
-      db.execute("UPDATE turn SET speaker = 'unknown' WHERE call_id = ?", [callId]);
-    } else {
-      db.execute("UPDATE turn SET speaker = CASE WHEN speaker_id = ? THEN 'user' ELSE 'other' END WHERE call_id = ?", [
-        out.userSpeakerId,
-        callId,
-      ]);
-    }
+    _labelTurns(callId, known ? out.userSpeakerId : null);
 
     final writtenPassages = _writePassages(callId, call.personId, chunks, byIdx, {
       for (final p in out.passages) p.id: p,
@@ -189,7 +201,8 @@ class IngestCommitter {
     final call = store.calls.byId(callId);
     if (call == null) return false;
     final byIdx = {for (final t in store.calls.turns(callId)) t.idx: t};
-    db.execute("UPDATE turn SET speaker = 'unknown' WHERE call_id = ?", [callId]);
+    final user = store.m.getMeta(userSpeakersKey(callId));
+    _labelTurns(callId, user);
     final writtenPassages = _writePassages(callId, call.personId, chunks, byIdx, const {});
     // What an earlier digest found no longer stands: only the transcript
     // does. The User's confirmed Promises and saved details stay, and so
@@ -198,10 +211,10 @@ class IngestCommitter {
     db.execute('DELETE FROM entity WHERE call_id = ? AND user_saved = 0', [callId]);
     db.execute("DELETE FROM promise WHERE call_id = ? AND user_confirmed = 0 AND status = 'open'", [callId]);
     db.execute(
-      'UPDATE call SET ingest_state = ?, proc_version = ?, user_speaker_id = NULL, speaker_confidence = NULL, '
+      'UPDATE call SET ingest_state = ?, proc_version = ?, user_speaker_id = ?, speaker_confidence = ?, '
       'summary_en = CASE WHEN summary_is_draft = 1 THEN summary_en ELSE NULL END, recap_draft = NULL, '
       'scam_signals_json = NULL WHERE id = ?',
-      [IngestState.needsReprocessing.wire, failedDigestVersion, callId],
+      [IngestState.needsReprocessing.wire, failedDigestVersion, user, user == null ? null : 1.0, callId],
     );
     store.refresher.refresh(call.personId);
     _writeSearchText(call, writtenPassages);
@@ -257,8 +270,8 @@ class IngestCommitter {
     return out;
   }
 
-  /// "Swap speakers" is the User's word on who is who: a later digest of the
-  /// same turns keeps it, and Promises the model put on the wrong side are
+  /// Who the User is was heard, or is the User's word ("Swap speakers"): a
+  /// digest of the same turns keeps it, and Promises the model put on the wrong side are
   /// turned round, so a reprocess neither undoes nor duplicates the swap. A
   /// model that did not know the sides only guessed them: then a Promise stays
   /// on the side it is stored on, and a new one belongs to whoever speaks in
@@ -333,7 +346,7 @@ class IngestCommitter {
     final stored = store.promises.forCall(c.id);
     final settled = stored.where(_settled).toList();
     final settledKeys = {for (final p in settled) p.extractionKey};
-    final said = _saidOnce(out.promises, c.startedAt);
+    final said = promisesSaidOnce(out.promises, c.startedAt);
 
     // One row per extraction key; two commitments in one turn by one side merge.
     final merged = <String, DigestPromise>{};
@@ -492,27 +505,6 @@ String callTitle(PersonRow person, CallRow call) {
   return 'Call with $name ($tags), ${formatLongDate(call.startedAt)}, $dir';
 }
 
-/// [promises] with one said again in the same call kept once: the same side,
-/// words, amount and due time. Anything that differs stays a second Promise,
-/// and so do two times on one day that were not understood ("kal subah",
-/// "kal shaam").
-Iterable<DigestPromise> _saidOnce(Iterable<DigestPromise> promises, int callStartMs) {
-  final once = <(OwedBy, String, int?, int?, String?), DigestPromise>{};
-  for (final p in promises) {
-    final phrase = p.duePhrase;
-    final key = (
-      p.owedBy,
-      _normWhat(p.what),
-      p.amountPaise,
-      resolveDueAtMs(phrase, p.dueDate, callStartMs),
-      phrase == null || dueTimeOfDayMinutes(phrase) != null ? null : _normWhat(phrase),
-    );
-    final first = once[key];
-    if (first == null || p.confidence > first.confidence) once[key] = p;
-  }
-  return once.values;
-}
-
 /// Whether the User already decided on this Promise: confirmed, done or
 /// cancelled.
 bool _settled(PromiseRow p) => p.userConfirmed || p.status != 'open';
@@ -535,5 +527,4 @@ bool _samePromise(PromiseRow q, DigestPromise p) {
   return a.intersection(b).length * 2 >= a.union(b).length;
 }
 
-/// A Promise's words with case, spaces and end punctuation set aside.
-String _normWhat(String s) => s.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').replaceAll(RegExp(r'[\s.!?,।]+$'), '').trim();
+String _normWhat(String s) => normPromiseWhat(s);

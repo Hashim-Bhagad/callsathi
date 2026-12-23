@@ -3,6 +3,7 @@ library;
 
 import 'dart:convert';
 
+import '../calendar/device_calendar.dart';
 import '../llm/fireworks.dart';
 import '../memory/database.dart';
 import '../memory/vector_index.dart';
@@ -30,6 +31,7 @@ class AskService {
     String model = FireworksModels.deepseekFlash,
     Duration embedTimeout = const Duration(seconds: 3),
     bool traceText = false,
+    DeviceCalendar? calendar,
   })  : search = CallSearch(
           db: db,
           index: index,
@@ -41,7 +43,7 @@ class AskService {
         confirmer = DraftConfirmer(db, clock: clock) {
     agent = AskAgent(
       llm: llm,
-      tools: AskTools(db: db, search: search, clock: clock),
+      tools: AskTools(db: db, search: search, clock: clock, calendar: calendar),
       search: search,
       guard: AnswerGuard(db: db, search: search),
       connectivity: connectivity,

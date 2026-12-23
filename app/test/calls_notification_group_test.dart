@@ -1,5 +1,6 @@
 import 'package:callsathi/platform/adapters/notifier.dart';
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart' show CallNotificationSpec;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -94,12 +95,32 @@ void main() {
       for (final c in calls.where((c) => c.method == 'cancel')) (c.arguments as Map<Object?, Object?>)['id'],
     ];
     // The digest may name the erased Person too (Jobs M5).
-    expect(cancelled, [421, 422, LocalNotifier.digestId]);
+    expect(cancelled, [421, 422, 423, LocalNotifier.digestId]);
     // One call is still showing, so the summary stays.
     expect(calls.where((c) => c.method == 'getActiveNotifications'), hasLength(1));
     calls.clear();
     await LocalNotifier.cancelCalls(const []);
     expect(calls, isEmpty, reason: 'nothing to cancel, nothing asked of the plugin');
+  });
+
+  test('a failure notice stays out of the calls group and is never counted as a ready call', () async {
+    await LocalNotifier().show(CallNotificationSpec.failed(callId: 42));
+    final posted = shown().single;
+    expect(posted['id'], 423);
+    expect(android(posted)['groupKey'], isNull);
+    calls.clear();
+    // Even one left in the group by an older version is not a ready call.
+    active = [callNotification(421), callNotification(433)];
+    await LocalNotifier.syncCallsSummary();
+    expect(shown(), isEmpty, reason: 'one ready call shows on its own');
+  });
+
+  test('a recap for a Call takes its old failure notice down', () async {
+    await LocalNotifier().show(CallNotificationSpec.recap(callId: 42, title: 'Ramesh: recap ready', body: 'b'));
+    final cancelled = [
+      for (final c in calls.where((c) => c.method == 'cancel')) (c.arguments as Map<Object?, Object?>)['id'],
+    ];
+    expect(cancelled, [423]);
   });
 
   test('other notifications are not counted as calls', () async {

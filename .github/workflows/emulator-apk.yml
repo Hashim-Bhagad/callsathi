@@ -1,0 +1,90 @@
+# Builds an x86_64 profile APK for the Android emulator on GitHub's machines,
+# so a laptop does not have to. The arm64 APK crashes on an x86_64 emulator
+# (ONNX Runtime under ARM translation), so the emulator needs its own build.
+#
+# Run by hand: `gh workflow run emulator-apk.yml -f ref=<branch>`.
+# The app talks to tools/mock_cloud on the host (10.0.2.2:8787 from inside
+# the emulator), with placeholder keys. No real keys or signing key are used.
+# Start the mock with `dart run bin/mock_cloud.dart --port 8787` in
+# tools/mock_cloud before opening the app.
+name: Emulator APK
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/emulator-apk.yml'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch, tag or commit to build'
+        type: string
+        default: main
+
+concurrency:
+  group: emulator-apk-${{ github.ref }}-${{ inputs.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: 3.50.3
+
+jobs:
+  build:
+    name: Android build (emulator x86_64 profile APK)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Free disk space
+        working-directory: .
+        run: |
+          for d in /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/share/swift; do
+            sudo rm -rf "$d" &
+          done
+          wait
+          df -h /
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      # Read only: the CI workflow on main owns these caches.
+      - name: Restore Gradle downloads
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            !~/.gradle/caches/build-cache-1
+          key: gradle-deps-${{ runner.os }}-${{ hashFiles('app/android/**/*.gradle.kts', 'app/android/gradle.properties', 'app/android/gradle/wrapper/gradle-wrapper.properties', 'app/pubspec.lock') }}
+          restore-keys: gradle-deps-${{ runner.os }}-
+      - run: flutter pub get
+      - name: Build the emulator APK (x86_64, profile)
+        env:
+          CALLSATHI_EMULATOR: '1'
+        run: |
+          jq -n '{CLOUD_BASE_URL: "http://10.0.2.2:8787", FIREWORKS_API_KEY: "mock", SARVAM_API_KEY: "mock", VECTOR_INDEX: ""}' \
+            > "$RUNNER_TEMP/defines.json"
+          flutter build apk --profile --target-platform android-x64 \
+            --dart-define-from-file="$RUNNER_TEMP/defines.json"
+          apk=build/app/outputs/flutter-apk/app-profile.apk
+          ls -l "$apk"
+          sha256sum "$apk"
+          unzip -l "$apk" 'lib/x86_64/libonnxruntime.so' > /dev/null || { echo "::error::x86_64 ONNX Runtime is missing"; exit 1; }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: callsathi-emulator-x86_64-apk
+          path: app/build/app/outputs/flutter-apk/app-profile.apk
+          retention-days: 7

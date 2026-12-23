@@ -139,7 +139,7 @@ Take away the phone and there is no product. The problem happens during a phone 
 
 - **The AI-voice check runs on the phone.** It works with no internet, and no audio is uploaded for it.
 - **Your call memory is stored only on the phone, encrypted.** We keep no copy of your calls, contacts or recordings.
-- **Two things do leave, and only after you agree on the first screen.** Call audio goes to Sarvam to be turned into text. Text goes to Fireworks AI to write summaries and answers, and it doesn't store it.
+- **Two things do leave, and only after you agree on the first screen.** Call audio goes to Sarvam to be turned into text, or to Microsoft or ElevenLabs when Sarvam is down. Text goes to online AI hosts to write summaries and answers, and we only use hosts that say they don't store it.
 - **People you mark as Private are never recorded.**
 - Recordings are deleted after 30 days unless you keep them. Recording is off until you turn it on, in line with India's DPDP Act 2023.
 

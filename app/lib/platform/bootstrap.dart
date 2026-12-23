@@ -20,6 +20,7 @@ import 'dev_log.dart';
 import 'platform_api.dart';
 import 'providers.dart';
 import 'storage.dart';
+import 'widget_actions.dart';
 
 /// The phone's key store failed: a Keystore or flutter_secure_storage error
 /// (`resetOnError` is off on purpose, so a failure throws instead of making a
@@ -109,6 +110,12 @@ Future<List<Override>> platformOverrides({KeystoreSecretStore? keyStore}) async 
 
   GuardService.init();
   await DeepLinks.start();
+  // "Mark done" on the home-screen widget runs in home_widget's own engine.
+  try {
+    await registerWidgetActions();
+  } on Object catch (e) {
+    log.log('Bootstrap', LogLevel.warn, 'widget actions not registered: ${e.runtimeType}');
+  }
   try {
     await BackgroundJobs.register();
   } on Object catch (e) {

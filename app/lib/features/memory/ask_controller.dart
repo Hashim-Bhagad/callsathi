@@ -34,6 +34,7 @@ class AskTurn {
     this.fallback,
     this.error,
     this.byVoice = false,
+    this.stopped = false,
   });
 
   final int id;
@@ -49,9 +50,20 @@ class AskTurn {
   final List<Citation>? fallback;
   final String? error;
 
-  bool get done => answer != null || people != null || error != null;
+  /// The User pressed Stop while it ran ([AskController.stop]): nothing
+  /// that arrives later is shown, spoken or saved.
+  final bool stopped;
 
-  AskTurn copyWith({List<AgentStep>? steps, AskAnswer? answer, AskPeopleEvent? people, List<Citation>? fallback, String? error}) =>
+  bool get done => answer != null || people != null || error != null || stopped;
+
+  AskTurn copyWith({
+    List<AgentStep>? steps,
+    AskAnswer? answer,
+    AskPeopleEvent? people,
+    List<Citation>? fallback,
+    String? error,
+    bool? stopped,
+  }) =>
       AskTurn(
         id: id,
         question: question,
@@ -61,6 +73,7 @@ class AskTurn {
         people: people ?? this.people,
         fallback: fallback ?? this.fallback,
         error: error ?? this.error,
+        stopped: stopped ?? this.stopped,
       );
 }
 
@@ -781,6 +794,21 @@ class AskController extends Notifier<List<AskTurn>> {
     _lastAt = _now();
     state = [...state, AskTurn(id: id, question: q, byVoice: byVoice)];
     _start(id, q, personId: ref.read(askPersonProvider));
+  }
+
+  /// Stop: turn [id] stops running. Its run is cancelled (the agent stops
+  /// waiting for the model) and forgotten, so a step or answer that still
+  /// arrives is dropped: nothing more is shown, spoken or saved. The turn
+  /// keeps its question, its steps so far and any source cards already
+  /// shown, and offers Ask again ([retry]).
+  void stop(int id) {
+    final t = state.where((x) => x.id == id).firstOrNull;
+    if (t == null || t.done) return;
+    _subs.remove(id)?.cancel();
+    _timers.remove(id)?.cancel();
+    _runs.remove(id);
+    _hush(t);
+    _update(id, (t) => t.copyWith(stopped: true));
   }
 
   /// Retry replaces the turn's result with a fresh run, about the same

@@ -37,6 +37,15 @@ class SpeakerWatch {
     _timer = Timer.periodic(interval, (_) => tick());
   }
 
+  /// One reading. False when Android does not say.
+  Future<bool> isOn() async {
+    try {
+      return await _am.isSpeakerphoneOn();
+    } on Exception {
+      return false;
+    }
+  }
+
   void stop() {
     _generation++;
     _timer?.cancel();

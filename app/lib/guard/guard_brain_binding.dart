@@ -12,6 +12,7 @@ import '../data/providers.dart' show ProfileKeys, sarvamLanguageCode;
 import '../platform/adapters/call_log_source.dart';
 import '../platform/adapters/connectivity.dart';
 import '../platform/adapters/contacts_source.dart';
+import '../platform/adapters/ear_voice.dart';
 import '../platform/adapters/npu_voiceguard_engine.dart';
 import '../platform/adapters/notifier.dart';
 import '../platform/adapters/overlay_sink.dart';
@@ -21,6 +22,7 @@ import '../platform/adapters/sms_gateway.dart';
 import '../platform/adapters/vault_stt.dart';
 import '../platform/adapters/widget_refresher.dart';
 import '../platform/audio_vault.dart';
+import '../platform/build_variant.dart';
 import '../platform/phone_numbers.dart';
 import '../platform/storage.dart';
 import 'guard_brain.dart';
@@ -39,9 +41,11 @@ Future<GuardBrain> createGuardBrain({
   DeviceConnectivity? network;
   FireworksClient? fireworks;
   SarvamBatchClient? batch;
+  SttBackupClient? backup;
   Future<void> close() async {
     fireworks?.close();
     batch?.close();
+    backup?.close();
     try {
       await network?.dispose();
     } finally {
@@ -57,6 +61,7 @@ Future<GuardBrain> createGuardBrain({
     final connectivity = network = DeviceConnectivity();
     final client = fireworks = CloudClients.fireworks();
     final stt = batch = CloudClients.sarvamBatch();
+    final sttBackup = backup = CloudClients.sttBackup();
     final llm = ApiKeys.hasFireworks ? client : _UnavailableLlm();
     RealtimeTranscriber realtime() {
       if (!ApiKeys.hasSarvam) throw StateError('Transcription unavailable');
@@ -67,6 +72,7 @@ Future<GuardBrain> createGuardBrain({
       store: store,
       recordings: _GuardRecordings(prefs),
       stt: VaultStt(stt, AudioVault.device),
+      sttBackup: sttBackup == null ? null : VaultSttBackup(sttBackup, AudioVault.device),
       files: AudioVault.device,
       llm: llm,
       embeddings: CloudClients.embeddings(client),
@@ -75,6 +81,8 @@ Future<GuardBrain> createGuardBrain({
       notifier: LocalNotifier(),
       widget: HomeScreenWidgetRefresher(),
       log: log,
+      // An Unsaved person's first calls get an inquiry brief.
+      inquiryBriefs: true,
     );
     final guard = GuardBrain(
       pipeline: pipeline,
@@ -94,12 +102,13 @@ Future<GuardBrain> createGuardBrain({
         await prefs.reload();
         return guardSettings(prefs, db);
       },
-      pcm: GuardPcmSource(prefs),
+      pcm: GuardPcmSource(prefs, log: log),
       speaker: SpeakerWatch(),
       sendToApp: sendToApp,
       log: log,
       closeResources: close,
       sendToOverlay: overlay.sendExtra,
+      earVoice: EarVoice(clock: store.clock, log: log),
     );
     overlay.scope = () => (token: guard.token, challengeId: guard.challengeId, pitchMode: guard.pitchMode);
     return guard;
@@ -108,6 +117,12 @@ Future<GuardBrain> createGuardBrain({
     rethrow;
   }
 }
+
+/// Who gets the Likely scam SMS. None in the download APK: it cannot send
+/// SMS (no SEND_SMS), so the alert is never attempted there, even when the
+/// full APK saved a contact before.
+String? emergencyContactFor(SharedPreferences prefs, {BuildVariant variant = BuildVariant.current}) =>
+    variant.isDownload ? null : toE164(prefs.getString(ProfileKeys.emergencyE164));
 
 GuardSettings guardSettings(SharedPreferences prefs, MemoryDatabase db) {
   final language = sarvamLanguageCode(prefs.getString(ProfileKeys.language) ?? '');
@@ -120,7 +135,7 @@ GuardSettings guardSettings(SharedPreferences prefs, MemoryDatabase db) {
     recordingAllowed: prefs.getBool(ProfileKeys.recordingOptIn) ?? false,
     brain: BrainSettings(
       userName: profile.name ?? '',
-      emergencyContactE164: toE164(prefs.getString(ProfileKeys.emergencyE164)),
+      emergencyContactE164: emergencyContactFor(prefs),
       languageCode: profile.languageCode,
       livenessLanguage: language.split('-').first,
       keyterms: buildKeyterms(db, profile),
@@ -130,6 +145,7 @@ GuardSettings guardSettings(SharedPreferences prefs, MemoryDatabase db) {
       // streamed call with an Unsaved person; its replies also fill the chips.
       periodicConfirm: true,
       pitchMode: prefs.getBool(ProfileKeys.pitchMode) ?? false,
+      liveCheckAllCalls: prefs.getBool(ProfileKeys.liveCheckAllCalls) ?? false,
     ),
   );
 }

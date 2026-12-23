@@ -111,6 +111,33 @@ void main() {
       expect(items[2].reason, 'Be careful: flagged call · called once');
     });
 
+    test('a soft voice level call is risky but never "Be careful"', () {
+      final b = Mem();
+      final soft = b.person(saved: false);
+      final strong = b.person(saved: false);
+      final sc = b.call(soft, istMs(2026, 12, 15, 18), direction: 'missed', trust: 'be_careful');
+      b.m.db.execute('UPDATE call SET trust_reasons_json = ? WHERE id = ?', ['[{"code":"voice_unsure","text":"Voice sounds unusual. Check who this is.","strong":false}]', sc]);
+      final hc = b.call(strong, istMs(2026, 12, 15, 17), direction: 'missed', trust: 'be_careful');
+      b.m.db.execute('UPDATE call SET trust_reasons_json = ? WHERE id = ?', [
+        '[{"code":"ai_voice","text":"The voice sounds AI-made","strong":false}]',
+        hc,
+      ]);
+      final items = {for (final i in rankMissedCalls(b.m, nowMs: now)) i.personId: i};
+      expect(items[soft]!.risky, isTrue, reason: 'still something to check');
+      expect(items[soft]!.softVoice, isTrue);
+      expect(items[soft]!.reason, 'Called once');
+      expect(items[strong]!.softVoice, isFalse);
+      expect(items[strong]!.reason, 'Be careful: flagged call · called once');
+    });
+
+    test('storedSoftVoice reads the stored level and reasons', () {
+      expect(storedSoftVoice('be_careful', '[{"code":"voice_unsure","text":"Voice sounds unusual. Check who this is.","strong":false}]'), isTrue);
+      expect(storedSoftVoice('likely_scam', '[{"code":"voice_unsure","text":"Voice sounds unusual. Check who this is.","strong":false}]'), isFalse);
+      expect(storedSoftVoice('be_careful', '[]'), isFalse);
+      expect(storedSoftVoice('be_careful', 'not json'), isFalse);
+      expect(storedSoftVoice('be_careful', null), isFalse);
+    });
+
     test('equal scores: the more recent miss first', () {
       final b = Mem();
       final a = b.person(name: 'A');

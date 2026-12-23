@@ -24,6 +24,10 @@ Future<void> _openPicker(WidgetTester tester, Map<String, Object> prefs) async {
   await tester.pumpAndSettle();
   await tester.tap(find.byTooltip('Settings'));
   await tester.pumpAndSettle();
+  // Below the fold in Settings.
+  await dragUntilFound(tester, find.text('Private people'), find.byType(Scrollable).first);
+  await tester.ensureVisible(find.text('Private people'));
+  await tester.pumpAndSettle();
   await tester.tap(find.text('Private people'));
   await tester.pumpAndSettle();
 }

@@ -18,6 +18,7 @@ export 'src/trust/liveness.dart';
 export 'src/trust/otp_shield.dart';
 export 'src/trust/policy.dart';
 export 'src/trust/sarvam_realtime.dart';
+export 'src/trust/scenario.dart';
 export 'src/trust/session.dart';
 export 'src/trust/voice_state.dart';
 export 'src/trust/voiceguard_runner.dart';

@@ -326,6 +326,49 @@ void main() {
     });
   });
 
+  group('after Stop', () {
+    setUp(() => h = Harness());
+    tearDown(() => h.close());
+
+    /// Stops [run] once [ready], lets the late reply arrive, and checks that
+    /// it starts nothing.
+    Future<void> expectStopped(AskRun run, Future<void> ready, Completer<void> late, {required int toolCalls}) async {
+      final steps = <AgentStep>[];
+      run.steps.listen(steps.add);
+      await ready;
+      run.cancel();
+      await expectLater(run.answer, throwsA(isA<AskCancelled>()));
+      final logged = h.log.withTag(AgentStep.logTag).length;
+
+      late.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(h.llm.requests, hasLength(1));
+      expect(steps.where((s) => s.kind == AgentStepKind.toolCall), hasLength(toolCalls));
+      expect(steps.where((s) => s.kind == AgentStepKind.toolResult), isEmpty);
+      expect(h.log.withTag(AgentStep.logTag), hasLength(logged));
+    }
+
+    test('a late model reply starts no tool and no request', () async {
+      final asked = Completer<void>(), late = Completer<void>();
+      h.llm.responder = (_) async {
+        asked.complete();
+        await late.future;
+        return parseChatResponse(rawToolCall('c', 'get_contact', '{"name_or_role":"tiles"}'));
+      };
+      await expectStopped(h.service.ask('tile quote?'), asked.future, late, toolCalls: 0);
+    });
+
+    test('a late tool result starts no other tool and no request', () async {
+      final late = Completer<void>(), searching = Completer<void>();
+      final service = _service(h, embeddings: _Gated(late.future, onCall: searching.complete));
+      h.llm.enqueueToolCalls([
+        {'name': 'search_calls', 'args': {'query': 'tile quote'}},
+        {'name': 'get_promises', 'args': {}},
+      ]);
+      await expectStopped(service.ask('tile quote?'), searching.future, late, toolCalls: 1);
+    });
+  });
+
   group('Genkit traces', () {
     const question = 'What did the tile guy quote?';
     const answer = 'Ramesh quoted twelve thousand';
@@ -432,11 +475,13 @@ AskService _service(Harness h,
 
 /// Embeddings that wait for [gate].
 class _Gated extends FakeEmbeddingApi {
-  _Gated(this.gate);
+  _Gated(this.gate, {this.onCall});
   final Future<void> gate;
+  final void Function()? onCall;
 
   @override
   Future<List<Float32List>> embed(List<String> texts, {Duration? timeout}) async {
+    onCall?.call();
     await gate;
     return super.embed(texts, timeout: timeout);
   }

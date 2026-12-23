@@ -19,6 +19,17 @@
 # The workflow never sees the Fireworks and Sarvam keys, so they cannot end
 # up in the APK.
 #
+# Every run builds two APKs from the same code, side by side:
+#   full      the plain `flutter build apk`, unchanged. Installs over USB
+#             (adb). It has the OTP shield, the Emergency-contact SMS and
+#             the accessibility service.
+#   download  adds --dart-define=CALLSATHI_DOWNLOAD_BUILD=true. It leaves out
+#             every permission and service Google Play Protect blocks for an
+#             app installed from a link (SMS, notification listener,
+#             accessibility), so it installs from a browser or chat. A check
+#             below fails the run if any of them is still in it.
+# Both use the same applicationId and signing key, so they are the same app.
+#
 # A green run proves the release build compiles and packs the QNN libraries.
 # It does not prove the shrunk app runs: install it on the phone and run the
 # On-phone AI model check (load and one inference) before relying on it.
@@ -53,9 +64,15 @@ env:
 
 jobs:
   release:
-    name: Android build (release APK)
+    name: Android build (release APK, ${{ matrix.variant }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [full, download]
+    env:
+      VARIANT: ${{ matrix.variant }}
     defaults:
       run:
         working-directory: app
@@ -92,9 +109,11 @@ jobs:
       - run: flutter pub get
       - name: Build the release APK (arm64)
         if: inputs.version == ''
-        run: >-
-          flutter build apk --release --target-platform android-arm64
-          --dart-define-from-file=dart_defines.example.json
+        run: |
+          extra=()
+          [[ "$VARIANT" == download ]] && extra+=(--dart-define=CALLSATHI_DOWNLOAD_BUILD=true)
+          flutter build apk --release --target-platform android-arm64 \
+            --dart-define-from-file=dart_defines.example.json "${extra[@]}"
       - name: Build the signed public APK (arm64)
         if: inputs.version != ''
         env:
@@ -104,6 +123,9 @@ jobs:
           APP_TOKEN: ${{ secrets.APP_TOKEN }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           CALLSATHI_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          # A repo variable, not a secret: a PKCE client ID is public. Empty
+          # keeps the paste box in Settings > Slack.
+          SLACK_CLIENT_ID: ${{ vars.SLACK_CLIENT_ID }}
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version must look like 0.1.2"; exit 1; }
           [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "::error::build_number must be a whole number"; exit 1; }
@@ -116,10 +138,12 @@ jobs:
           base64 -d <<< "$KEYSTORE_BASE64" > "$CALLSATHI_KEYSTORE"
           # The Worker takes the same app token for both providers.
           jq -n '{CLOUD_BASE_URL: env.CLOUD_BASE_URL, FIREWORKS_API_KEY: env.APP_TOKEN, SARVAM_API_KEY: env.APP_TOKEN,
-            APP_VERSION: (env.VERSION + "+" + env.BUILD_NUMBER)}' > "$RUNNER_TEMP/defines.json"
+            APP_VERSION: (env.VERSION + "+" + env.BUILD_NUMBER), SLACK_CLIENT_ID: (env.SLACK_CLIENT_ID // "")}' > "$RUNNER_TEMP/defines.json"
+          extra=()
+          [[ "$VARIANT" == download ]] && extra+=(--dart-define=CALLSATHI_DOWNLOAD_BUILD=true)
           flutter build apk --release --target-platform android-arm64 \
             --build-name "$VERSION" --build-number "$BUILD_NUMBER" \
-            --dart-define-from-file="$RUNNER_TEMP/defines.json"
+            --dart-define-from-file="$RUNNER_TEMP/defines.json" "${extra[@]}"
           rm -f "$CALLSATHI_KEYSTORE" "$RUNNER_TEMP/defines.json"
           signer=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
           certs=$("$signer" verify --print-certs build/app/outputs/flutter-apk/app-release.apk)
@@ -154,18 +178,49 @@ jobs:
             done
           done
           exit $bad
+      # Google Play Protect blocks an app installed from a link when it
+      # declares RECEIVE_SMS, READ_SMS, a notification listener or an
+      # accessibility service. The download APK must have none of them (nor
+      # the other SMS and MMS permissions); the full APK must keep them, so a
+      # switch that leaked into the full build also fails here.
+      - name: Check the permissions
+        run: |
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          aapt2=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)aapt2
+          perms=$("$aapt2" dump permissions "$apk")
+          tree=$("$aapt2" dump xmltree --file AndroidManifest.xml "$apk")
+          echo "$perms"
+          blocked='android\.permission\.(RECEIVE_SMS|READ_SMS|SEND_SMS|WRITE_SMS|RECEIVE_MMS|RECEIVE_WAP_PUSH|BIND_NOTIFICATION_LISTENER_SERVICE|BIND_ACCESSIBILITY_SERVICE)\b'
+          services='android\.permission\.(BIND_ACCESSIBILITY_SERVICE|BIND_NOTIFICATION_LISTENER_SERVICE)|android\.accessibilityservice\.AccessibilityService|android\.service\.notification\.NotificationListenerService'
+          if [[ "$VARIANT" == download ]]; then
+            bad=0
+            if grep -E "$blocked" <<< "$perms"; then
+              echo "::error::The download APK declares a permission Play Protect blocks"
+              bad=1
+            fi
+            if grep -E "$services" <<< "$tree"; then
+              echo "::error::The download APK has an accessibility service or a notification listener"
+              bad=1
+            fi
+            exit $bad
+          fi
+          for want in RECEIVE_SMS READ_SMS SEND_SMS; do
+            grep -qE "android\.permission\.$want\b" <<< "$perms" || { echo "::error::The full APK lost $want"; exit 1; }
+          done
+          grep -q 'android.permission.BIND_ACCESSIBILITY_SERVICE' <<< "$tree" \
+            || { echo "::error::The full APK lost its accessibility service"; exit 1; }
       - name: Keep the R8 mapping and usage reports
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: r8-reports
+          name: r8-reports-${{ matrix.variant }}
           path: app/build/app/outputs/mapping/release/
           if-no-files-found: ignore
           retention-days: 5
       - name: Keep the APK for 5 days
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ inputs.version == '' && 'callsathi-release-apk-no-keys' || 'callsathi-public-apk' }}
+          name: ${{ inputs.version == '' && 'callsathi-release-apk-no-keys' || 'callsathi-public-apk' }}${{ matrix.variant == 'download' && '-download' || '' }}
           path: app/build/app/outputs/flutter-apk/app-release.apk
           retention-days: 5
 
@@ -181,13 +236,33 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: callsathi-public-apk
+          path: full
+      - uses: actions/download-artifact@v8
+        with:
+          name: callsathi-public-apk-download
+          path: download
       - name: Create the draft
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |
-          apk="callsathi-v$VERSION-arm64.apk"
-          mv app-release.apk "$apk"
-          sum=$(sha256sum "$apk" | cut -d' ' -f1)
-          gh release create "v$VERSION" "$apk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease \
-            --title "CallSathi $VERSION" --notes "SHA-256 of \`$apk\`: \`$sum\`"
+          full="callsathi-v$VERSION-arm64.apk"
+          download="callsathi-v$VERSION-arm64-download.apk"
+          mv full/app-release.apk "$full"
+          mv download/app-release.apk "$download"
+          # Both must carry the same key, or one cannot update the other.
+          signer=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          cert() { "$signer" verify --print-certs "$1" | grep 'certificate SHA-256 digest'; }
+          [[ "$(cert "$full")" == "$(cert "$download")" ]] || { echo "::error::The two APKs are signed with different keys"; exit 1; }
+          full_sum=$(sha256sum "$full" | cut -d' ' -f1)
+          download_sum=$(sha256sum "$download" | cut -d' ' -f1)
+          notes=$(printf '%s\n' \
+            "Two APKs of the same app, signed with the same key:" \
+            "" \
+            "- \`$download\`: install from a link (browser or chat). No OTP shield, no automatic SMS to your Emergency contact, no accessibility service." \
+            "- \`$full\`: install over USB (adb). Everything, including the OTP shield." \
+            "" \
+            "SHA-256 of \`$download\`: \`$download_sum\`" \
+            "SHA-256 of \`$full\`: \`$full_sum\`")
+          gh release create "v$VERSION" "$download" "$full" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease \
+            --title "CallSathi $VERSION" --notes "$notes"
