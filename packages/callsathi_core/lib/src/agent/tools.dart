@@ -525,7 +525,11 @@ class AskTools {
       ctx.personIds.add(r['person_id'] as int);
       ctx.promises[r['id'] as int] = r['person_id'] as int;
     }
-    return ToolOutcome({'promises': list}, label: '$start, ${list.length} found', count: list.length);
+    return ToolOutcome({
+      'promises': list,
+      // A real model stopped here and said "no one owes you", though a call said so.
+      if (list.isEmpty) 'note': 'No saved Promise fits. A call may still say it: use search_calls before you say there is none.',
+    }, label: '$start, ${list.length} found', count: list.length);
   }
 
   ToolOutcome _getCall(Map<String, dynamic> a, TurnContext ctx, String start) {

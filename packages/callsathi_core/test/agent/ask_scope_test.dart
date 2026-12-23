@@ -1,5 +1,6 @@
 import 'package:callsathi_core/ask.dart';
 import 'package:callsathi_core/memory.dart' show AskTurnStatus;
+import 'package:callsathi_core/src/agent/prompt.dart' show searchFirst;
 import 'package:test/test.dart';
 
 import 'agent_test.dart' show Harness;
@@ -39,6 +40,53 @@ void main() {
     h.llm.enqueueText('Well, the capital is Paris. [[no:general]]');
     final a = await h.service.ask('Paris is where?').answer;
     expect((a.outcome, a.text), (AskOutcome.declined, OffScope.general.line));
+  });
+
+  test('a question the model calls general is searched for once before it is declined', () async {
+    const mark = '[[no:general]]';
+    // It looks after all, and a call says it.
+    h.llm
+      ..enqueueText(mark)
+      ..enqueueToolCalls([
+        {'name': 'search_calls', 'args': {'query': 'tiles quote'}},
+      ])
+      ..enqueueText('Ramesh quoted 12,000 [[p:${h.demo.pTileQuote}]].');
+    final found = await h.service.ask('How much is a box of tiles?').answer;
+    expect(found.outcome, AskOutcome.answered);
+    expect(h.llm.requests, hasLength(3));
+    expect(h.llm.requests[1].messages.last, {'role': 'user', 'content': searchFirst});
+
+    // It looks, and no call says it.
+    h.llm
+      ..enqueueText(mark)
+      ..enqueueToolCalls([
+        {'name': 'search_calls', 'args': {'query': 'capital of France'}},
+      ])
+      ..enqueueText(mark);
+    expect((await h.service.ask('Paris is where?').answer).text, OffScope.general.line);
+    expect(h.llm.requests, hasLength(6));
+
+    // It does not look: asked once, not again and again, and its words stay out.
+    h.llm
+      ..enqueueText(mark)
+      ..enqueueText('Paris is in France.');
+    expect((await h.service.ask('Paris is where?').answer).text, OffScope.general.line);
+    expect(h.llm.requests, hasLength(8));
+
+    // Code, harm and the others are declined at once.
+    h.llm.enqueueText('[[no:code]]');
+    expect((await h.service.ask('Paris is where?').answer).text, OffScope.code.line);
+    expect(h.llm.requests, hasLength(9));
+  });
+
+  test('no saved Promise is not the end of the search', () async {
+    h.llm
+      ..enqueueToolCalls([
+        {'name': 'get_promises', 'args': {'owed_by': 'other', 'person_id': 999999}},
+      ])
+      ..enqueueText('ok');
+    await h.service.ask('Who owes me money?').answer;
+    expect(h.toolMessages(1).single['content'], contains('use search_calls before you say there is none'));
   });
 
   test('a mark next to a cited answer does not hide the answer', () async {

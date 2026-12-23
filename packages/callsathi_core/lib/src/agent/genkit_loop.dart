@@ -62,14 +62,34 @@ extension _AskLoop on _Turn {
       fn: (_, _) => guarded(() async {
         checkOpen();
         final allowTools = rounds < maxRounds;
-        final res = await a.llm.chat(
-          model: a.model,
-          messages: messages,
-          tools: allowTools ? definitions : null,
-          temperature: a.temperature,
-          timeout: timeLeft(),
-        );
+        Future<ChatResult> ask() => a.llm.chat(
+              model: a.model,
+              messages: messages,
+              tools: allowTools ? definitions : null,
+              temperature: a.temperature,
+              timeout: timeLeft(),
+            );
+        var res = await ask();
         checkOpen();
+        // "What must I not eat any more?" sounds like general advice, yet a
+        // doctor said it on a call. The model may not turn such a question
+        // down before it has looked. If it still does not look, or this
+        // second request fails, the mark stands.
+        if (!heard && rounds == 0 && res.toolCalls.isEmpty && declineIn(res.content ?? '') == OffScope.general) {
+          messages.addAll([res.message, {'role': 'user', 'content': searchFirst}]);
+          ChatResult? second;
+          try {
+            second = await ask();
+          } on Object {
+            // Stop and the deadline are checked next.
+          }
+          checkOpen();
+          if (second != null && second.toolCalls.isNotEmpty) {
+            res = second;
+          } else {
+            messages.length -= 2;
+          }
+        }
         // History rule: the assistant message exactly as returned.
         messages.add(res.message);
         if (res.toolCalls.isEmpty) {
