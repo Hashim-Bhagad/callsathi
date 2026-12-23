@@ -213,8 +213,8 @@ class AskTools {
       'query': {'type': 'string', 'description': 'English search words, e.g. "price quote rate"'},
       'person_id': {'type': 'integer', 'description': 'Only this Person (resolve with get_contact first)'},
       'role': {'type': 'string', 'description': 'Only People with this role or alias, e.g. "plumber"'},
-      'date_from': {'type': 'string', 'description': 'YYYY-MM-DD, inclusive'},
-      'date_to': {'type': 'string', 'description': 'YYYY-MM-DD, inclusive'},
+      'date_from': {'type': 'string', 'description': 'Only calls made on or after this day, YYYY-MM-DD. Not the day of something they talked about'},
+      'date_to': {'type': 'string', 'description': 'Only calls made on or before this day, YYYY-MM-DD'},
       'has_kind': {'type': 'string', 'enum': entityKinds, 'description': 'Only calls that mention this kind of detail'},
       'k': {'type': 'integer', 'minimum': 1, 'maximum': SearchRequest.maxK, 'description': 'Results, default 8'},
     }, required: ['query']),
@@ -428,23 +428,36 @@ class AskTools {
     final query = _str(a, 'query', required: true)!;
     final kind = _str(a, 'has_kind');
     if (kind != null && !entityKinds.contains(kind)) throw ToolArgumentError('has_kind must be one of $entityKinds');
-    final res = await search.search(SearchRequest(
-      query: query,
-      rawQuery: ctx.question,
-      personId: _int(a, 'person_id'),
-      role: _str(a, 'role'),
-      dateFrom: _date(a, 'date_from'),
-      dateTo: _date(a, 'date_to', endOfDay: true),
-      hasKind: kind,
-      k: _int(a, 'k') ?? SearchRequest.defaultK,
-    ));
+    final from = _date(a, 'date_from'), to = _date(a, 'date_to', endOfDay: true);
+    Future<SearchResult> find({required bool filtered}) => search.search(SearchRequest(
+          query: query,
+          rawQuery: ctx.question,
+          personId: _int(a, 'person_id'),
+          role: _str(a, 'role'),
+          dateFrom: filtered ? from : null,
+          dateTo: filtered ? to : null,
+          hasKind: filtered ? kind : null,
+          k: _int(a, 'k') ?? SearchRequest.defaultK,
+        ));
+    var res = await find(filtered: true);
+    // "When is my interview?" made a real model look only at calls from today
+    // on, and the call that says it was last week.
+    var unfiltered = false;
+    if (res.hits.isEmpty && (from != null || to != null || kind != null)) {
+      res = await find(filtered: false);
+      unfiltered = res.hits.isNotEmpty;
+    }
     // With an end date the User asks about that time, not about now.
-    final newer = a['date_to'] == null ? _newerAmounts(res.hits) : const <int, PassageHit>{};
+    final newer = to == null || unfiltered ? _newerAmounts(res.hits) : const <int, PassageHit>{};
     ctx.addHits([...res.hits, ...newer.values]);
     if (res.offline) ctx.offline = true;
     return ToolOutcome(
       {
         if (res.offline) 'note': 'Offline results: keyword matches only',
+        if (unfiltered)
+          'filters': 'No call fits the dates or has_kind you gave, so these are without them. "date" is the day of the call.'
+        else if (res.hits.isEmpty)
+          'next': 'No call says it in these words. Try search_notes, or other words, before you say there is nothing.',
         'results': [
           for (final h in res.hits)
             {

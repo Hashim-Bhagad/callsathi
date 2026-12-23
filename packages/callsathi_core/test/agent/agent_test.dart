@@ -297,6 +297,28 @@ void main() {
       expect(r2, hasLength(r1.length + 2));
     });
 
+    test('filters that leave nothing are dropped, and the model is told', () async {
+      Future<Map<String, dynamic>> found(Map<String, Object?> args) async {
+        h.llm
+          ..enqueueToolCalls([
+            {'name': 'search_calls', 'args': {'query': 'tiles quote', ...args}}
+          ])
+          ..enqueueText('ok');
+        await h.service.ask('When will the tiles come?').answer;
+        return jsonDecode(h.toolMessages(h.llm.requests.length - 1).last['content'] as String) as Map<String, dynamic>;
+      }
+
+      // The day the tiles come, not the day of a call.
+      final late = await found({'date_from': '2026-12-31'});
+      expect(late['results'], isNotEmpty);
+      expect(late['filters'], contains('without them'));
+      expect((await found({}))['filters'], isNull);
+      // Another Person's calls are never offered in place of these.
+      final nobody = await found({'role': 'astronaut', 'date_from': '2026-12-31'});
+      expect(nobody['results'], isEmpty);
+      expect(nobody['next'], contains('search_notes'));
+    });
+
     test('an amount that was changed on a later call comes with the newer one', () async {
       final s = AskSeed(h.mdb, embeddings: h.emb, index: h.index);
       final caterer = s.person(name: 'Lakshmi', role: 'caterer');

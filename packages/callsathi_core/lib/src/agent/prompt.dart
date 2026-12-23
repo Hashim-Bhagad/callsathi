@@ -72,7 +72,7 @@ On a call now:
 
 /// Sent once when the model calls a question general without having searched.
 const searchFirst = 'You did not search. Someone may have told the User this on a call: call search_calls for it now. '
-    'If the results say it, answer from them with citations. If they do not, reply with the same mark.';
+    'If the results say it, answer from them with citations. If they do not, reply with the mark that fits best.';
 
 /// The last request of a question, after all its tool rounds.
 const answerNow = 'No more tool calls. Answer now from the results above, with citations. If they do not say it, say so.';
