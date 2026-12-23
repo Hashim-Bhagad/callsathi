@@ -12,6 +12,7 @@ import '../data/providers.dart' show ProfileKeys, sarvamLanguageCode;
 import '../platform/adapters/call_log_source.dart';
 import '../platform/adapters/connectivity.dart';
 import '../platform/adapters/contacts_source.dart';
+import '../platform/adapters/ear_voice.dart';
 import '../platform/adapters/npu_voiceguard_engine.dart';
 import '../platform/adapters/notifier.dart';
 import '../platform/adapters/overlay_sink.dart';
@@ -107,6 +108,7 @@ Future<GuardBrain> createGuardBrain({
       log: log,
       closeResources: close,
       sendToOverlay: overlay.sendExtra,
+      earVoice: EarVoice(clock: store.clock, log: log),
     );
     overlay.scope = () => (token: guard.token, challengeId: guard.challengeId, pitchMode: guard.pitchMode);
     return guard;

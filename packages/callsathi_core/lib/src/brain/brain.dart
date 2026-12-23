@@ -16,6 +16,7 @@ import '../ingest/live_draft.dart' show LiveDraftSummarizer;
 import '../retrieval/pitch_matcher.dart';
 import '../retrieval/quote_matcher.dart';
 import 'assist.dart';
+import 'tips.dart';
 import 'model_lifecycle.dart';
 import 'overlay_throttle.dart';
 import 'ports.dart';
@@ -295,8 +296,9 @@ final class CallBrain {
 
   /// In-call assist timing (design 19 Dec): wait this long after a final
   /// for a split turn, read the finals of this window, hide an answer
-  /// after this long, and reuse a local answer for this long.
-  static const assistDebounceMs=350, assistWindowMs=8000, assistShowMs=12000, assistCacheMs=30000;
+  /// after this long, and reuse a local answer for this long. After
+  /// [assistHoldMs] on screen, a new offer or tip may take its place.
+  static const assistDebounceMs=350, assistWindowMs=8000, assistHoldMs=12000, assistShowMs=20000, assistCacheMs=30000;
 
   /// At most this many research suggestions per call.
   static const maxResearchPerCall=3;

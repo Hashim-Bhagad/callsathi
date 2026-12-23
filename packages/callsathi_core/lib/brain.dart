@@ -9,6 +9,7 @@ export 'src/brain/assist.dart'
         ResearchField, ResearchInitiator, ResearchKind, ResearchSuggestion, detectResearch, gradesConflict, gradesIn, isAssistQuestion,
         liveUnit, quoteChange, safeResearchField;
 export 'src/brain/session.dart' show BrainPhase;
+export 'src/brain/tips.dart' show InCallTips, promisedDay;
 export 'src/brain/capture_files.dart' show IoCaptureFiles;
 export 'src/ingest/live_draft.dart' show LiveDraftSummarizer;
 export 'src/brain/ports.dart';

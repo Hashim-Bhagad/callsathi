@@ -35,8 +35,21 @@ import 'quote_words.dart';
 /// without a [quote] is about something else, so the old quote must go.
 typedef QuoteCheck = ({bool priced, LastQuote? quote});
 
+/// The price just said, and what each other Person last quoted for the same
+/// thing. [paise] is null when no price was said.
+typedef OtherQuotes = ({int? paise, String? unit, List<LastQuote> quotes});
+
 class QuoteMatcher {
-  QuoteMatcher(this._m, {required this.personId, required this.callId});
+  QuoteMatcher(this._m, {required this.personId, required this.callId}) : _others = false;
+
+  /// Reads every Person but [personId], over the last [othersDays] days. A
+  /// real call never meets Sample or replay Memory.
+  QuoteMatcher.others(this._m, {required this.personId, required this.callId}) : _others = true;
+
+  final bool _others;
+
+  /// Another supplier's price older than this is not today's market.
+  static const othersDays = 60;
 
   final MemoryDatabase _m;
   final int personId;
@@ -65,24 +78,8 @@ class QuoteMatcher {
   /// [text] is the new final segment, [earlier] the final segments of the last
   /// [topicSeconds] before it, oldest first.
   QuoteCheck onFinalSegment(String text, {List<String> earlier = const []}) {
-    const nothing = (priced: false, quote: null);
-    final said = cleanText(text);
-    final chips = [
-      for (final c in ChipExtractor.extract(said, nowMs: 0))
-        if (c.kind == EntityKind.amount && c.valueNum != null) c,
-    ];
-    if (chips.isEmpty) return nothing;
-    final before = [for (final s in earlier) cleanText(s)].join('\n');
-    final offset = before.isEmpty ? 0 : before.length + 1;
-    final spans = <AmountSpan>[];
-    for (final c in chips) {
-      var at = said.indexOf(c.rawText);
-      while (at >= 0 && spans.any((s) => s.start == offset + at)) {
-        at = said.indexOf(c.rawText, at + 1);
-      }
-      if (at >= 0) spans.add(AmountSpan(offset + at, offset + at + c.rawText.length, (c.valueNum! * 100).round()));
-    }
-    final talk = Talk(before.isEmpty ? said : '$before\n$said', spans);
+    final talk = _talk(text, earlier);
+    if (talk == null) return (priced: false, quote: null);
     var priced = false;
     // The last price said is the one on the table.
     for (final amount in talk.amounts.reversed) {
@@ -93,14 +90,59 @@ class QuoteMatcher {
     return (priced: priced, quote: null);
   }
 
-  QuoteCheck _check(Talk talk, AmountSpan amount) {
+  /// For [QuoteMatcher.others]: one quote per Person, their latest, for the
+  /// last price in [text].
+  OtherQuotes onPrice(String text, {List<String> earlier = const []}) {
+    final talk = _talk(text, earlier);
+    for (final amount in talk?.amounts.reversed ?? const <AmountSpan>[]) {
+      final basis = talk!.basis(amount, talk.ownWords(amount));
+      final unit = basis.perUnit == null ? null : unitLabels[basis.perUnit];
+      final r = _findAll(talk, amount);
+      if (!r.priced) continue;
+      final byPerson = <int, _Found>{};
+      for (final f in r.found) {
+        final p = f.passage.personId, last = byPerson[p];
+        if (last == null || f.passage.startedAt > last.passage.startedAt) byPerson[p] = f;
+      }
+      return (
+        paise: amount.paise,
+        unit: unit,
+        quotes: [
+          for (final f in byPerson.values)
+            if (f.amount case final a? when !a.byUser) _quoteOf(f, a, amount.paise),
+        ],
+      );
+    }
+    return (paise: null, unit: null, quotes: const []);
+  }
+
+  Talk? _talk(String text, List<String> earlier) {
+    final said = cleanText(text);
+    final chips = [
+      for (final c in ChipExtractor.extract(said, nowMs: 0))
+        if (c.kind == EntityKind.amount && c.valueNum != null) c,
+    ];
+    if (chips.isEmpty) return null;
+    final before = [for (final s in earlier) cleanText(s)].join('\n');
+    final offset = before.isEmpty ? 0 : before.length + 1;
+    final spans = <AmountSpan>[];
+    for (final c in chips) {
+      var at = said.indexOf(c.rawText);
+      while (at >= 0 && spans.any((s) => s.start == offset + at)) {
+        at = said.indexOf(c.rawText, at + 1);
+      }
+      if (at >= 0) spans.add(AmountSpan(offset + at, offset + at + c.rawText.length, (c.valueNum! * 100).round()));
+    }
+    return Talk(before.isEmpty ? said : '$before\n$said', spans);
+  }
+
+  /// The past Passages that price the same thing, best match first.
+  ({bool priced, List<_Found> found}) _findAll(Talk talk, AmountSpan amount) {
     final own = talk.ownWords(amount);
     final basis = talk.basis(amount, own);
-    if (basis.perUnit == null && talk.isPayment(amount, own)) return (priced: false, quote: null);
-
-    const miss = (priced: true, quote: null);
+    if (basis.perUnit == null && talk.isPayment(amount, own)) return (priced: false, found: const []);
     // "1 lakh 20 hazaar" read as 20,000: compare nothing.
-    if (!talk.isWhole(amount)) return miss;
+    if (!talk.isWhole(amount)) return (priced: true, found: const []);
     final found = <_Found>[];
     var payment = false;
     for (final p in _past) {
@@ -113,7 +155,7 @@ class QuoteMatcher {
       final hit = _compare(p, amount.paise, basis, talk.quantityIn(topic.words), topic);
       if (hit != null) found.add(hit);
     }
-    if (found.isEmpty) return (priced: !payment, quote: null);
+    if (found.isEmpty) return (priced: !payment, found: const []);
     // Best match, then the most recent call, then the latest words in it.
     found.sort((a, b) {
       final byScore = b.score.compareTo(a.score);
@@ -121,6 +163,13 @@ class QuoteMatcher {
       final byCall = b.passage.startedAt.compareTo(a.passage.startedAt);
       return byCall != 0 ? byCall : b.atMs.compareTo(a.atMs);
     });
+    return (priced: true, found: found);
+  }
+
+  QuoteCheck _check(Talk talk, AmountSpan amount) {
+    final (:priced, :found) = _findAll(talk, amount);
+    if (found.isEmpty) return (priced: priced, quote: null);
+    const miss = (priced: true, quote: null);
     final best = found.first, past = best.amount;
     if (past == null) return miss;
     // The User's own counter-offer is not what this Person quoted.
@@ -128,19 +177,18 @@ class QuoteMatcher {
         found.any((f) => f.passage.callId == best.passage.callId && f.amount?.byUser == false && f.amount!.paise != past.paise)) {
       return miss;
     }
-    return (
-      priced: true,
-      quote: LastQuote(
-        callId: best.passage.callId,
-        calledAtMs: best.passage.startedAt,
-        atMs: best.atMs,
-        amountPaise: past.paise,
-        unit: past.basis.perUnit == null ? null : unitLabels[past.basis.perUnit],
-        line: best.passage.lineFor(past.paise),
-        same: past.paise == amount.paise,
-      ),
-    );
+    return (priced: true, quote: _quoteOf(best, past, amount.paise));
   }
+
+  static LastQuote _quoteOf(_Found f, _PastAmount past, int paise) => LastQuote(
+    callId: f.passage.callId,
+    calledAtMs: f.passage.startedAt,
+    atMs: f.atMs,
+    amountPaise: past.paise,
+    unit: past.basis.perUnit == null ? null : unitLabels[past.basis.perUnit],
+    line: f.passage.lineFor(past.paise),
+    same: past.paise == paise,
+  );
 
   /// What [amount] is about, as far as [p] goes: the words it shares with
   /// [p], found in the amount's own clause or the nearest sentence before it.
@@ -230,8 +278,9 @@ class QuoteMatcher {
 
   List<_PastPassage> _load() {
     final rows = _m.db.select(
-      'SELECT p.id, p.call_id, p.turn_from, p.t_start_ms, p.text_original, p.rewrite_en, p.keywords_en, c.started_at '
-      'FROM passage p JOIN call c ON c.id = p.call_id WHERE c.person_id = ?1 AND c.id <> ?2 AND EXISTS '
+      'SELECT p.id, p.call_id, c.person_id, p.turn_from, p.t_start_ms, p.text_original, p.rewrite_en, p.keywords_en, c.started_at '
+      'FROM passage p JOIN call c ON c.id = p.call_id '
+      'WHERE ${_others ? othersCalls(othersDays) : 'c.person_id = ?1'} AND c.id <> ?2 AND EXISTS '
       "(SELECT 1 FROM entity e WHERE e.passage_id = p.id AND e.kind = 'amount' AND e.unit = 'paise' AND e.value_num > 0) "
       'ORDER BY c.started_at DESC, p.id DESC LIMIT ?3',
       [personId, callId, maxPassages],
@@ -250,6 +299,13 @@ class QuoteMatcher {
     return [for (final r in rows) _PastPassage(r, entities[r['id']] ?? const [])];
   }
 }
+
+/// SQL for the calls `c` of every Person but ?1 that the live Call ?2 may be
+/// compared with: recent ones, and never Sample or replay Memory on a real call.
+String othersCalls(int days) =>
+    'c.person_id <> ?1 AND EXISTS (SELECT 1 FROM call now WHERE now.id = ?2 '
+    'AND c.started_at >= now.started_at - ${days * 86400000} '
+    'AND (now.is_replay = 1 OR (c.is_sample = now.is_sample AND c.is_replay = 0)))';
 
 class _Topic {
   const _Topic({this.words = const [], this.naming = const [], this.payment = false});
@@ -286,6 +342,7 @@ class _PastAmount {
 class _PastPassage {
   _PastPassage(Row r, List<Row> entities)
     : callId = r['call_id'] as int,
+      personId = r['person_id'] as int,
       startedAt = r['started_at'] as int,
       startMs = r['t_start_ms'] as int,
       rewrite = cleanText(r['rewrite_en'] as String? ?? '') {
@@ -346,6 +403,7 @@ class _PastPassage {
   }
 
   final int callId;
+  final int personId;
   final int startedAt;
   final int startMs;
   final String rewrite;

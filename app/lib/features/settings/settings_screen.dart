@@ -8,6 +8,7 @@ import '../../app.dart';
 import '../../data/ask_history.dart';
 import '../../data/providers.dart';
 import '../../guard/daily_digest_job.dart' show dailyDigestSettingProvider;
+import '../../platform/adapters/ear_voice.dart' show speakInEarbudsProvider;
 import '../../platform/adapters/warning_alerts.dart' show vibrateOnWarningsProvider;
 import '../../platform/locked_audio.dart';
 import '../../platform/build_variant.dart';
@@ -327,6 +328,15 @@ class SettingsScreen extends ConsumerWidget {
                 'Two short taps for Be careful, three long ones for Likely scam, so you feel it with the phone at your ear.',
               ),
               onChanged: (v) => ref.read(vibrateOnWarningsProvider.notifier).set(v),
+            ),
+            SwitchListTile(
+              key: const Key('speakInEarbudsSwitch'),
+              value: ref.watch(speakInEarbudsProvider).value ?? false,
+              title: const Text('Speak in my earbuds'),
+              subtitle: const Text(
+                'Short tips in your ear during a call, in a voice that runs on the phone. The same words show on screen. Spoken only when earbuds or a headset are connected, never on loudspeaker.',
+              ),
+              onChanged: (v) => ref.read(speakInEarbudsProvider.notifier).set(v),
             ),
             SwitchListTile(
               key: const Key('pitchModeSwitch'),

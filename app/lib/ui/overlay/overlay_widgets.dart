@@ -313,6 +313,92 @@ class _OverlayPillState extends State<OverlayPill> {
   }
 }
 
+/// Collapsed, with a tip or an answer: its words in place of the pill, so
+/// the User can read what the earbuds say (or miss it and still have it).
+/// The icon keeps the level. A tap opens the card; the cross brings the
+/// pill back. Never built under a warning (`OverlayFrame.caption`).
+class OverlayCaption extends StatelessWidget {
+  const OverlayCaption({super.key, required this.view, required this.assist, this.onTap, this.onDismiss});
+  final LiveCallView view;
+  final LiveAssist assist;
+  final VoidCallback? onTap;
+  final VoidCallback? onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final answer = assist.answer!;
+    final source = '${assist.replay ? 'Replay · ' : ''}${answer.label}';
+    final t = Theme.of(context).textTheme;
+    final c = TrustColors.of(context).forLevel(view.trust.level);
+    // The window has a fixed height, as the pill's has.
+    return MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.3,
+      child: OverlaySurface(
+        padding: const EdgeInsets.fromLTRB(Space.lg, Space.md, 0, Space.md),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Semantics(
+                button: true,
+                liveRegion: true,
+                label: '${answer.text}. ${answer.detail == null ? '' : '${answer.detail}. '}$source. '
+                    'Trust check: ${trustWords(view.trust)}. Tap to open.',
+                excludeSemantics: true,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onTap,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(trustStateIcon(view.trust), size: 20, color: c),
+                      const SizedBox(width: Space.sm),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              answer.text,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: t.titleMedium?.copyWith(color: Palette.paper, fontSize: 16),
+                            ),
+                            if (answer.detail != null)
+                              Text(
+                                answer.detail!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: t.bodyMedium?.copyWith(color: Palette.paper),
+                              ),
+                            const SizedBox(height: Space.xxs),
+                            Text(
+                              source,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            IconButton(
+              key: const Key('captionDismiss'),
+              tooltip: 'Hide',
+              icon: const Icon(Icons.close, size: 18),
+              onPressed: onDismiss,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// Expanded: the Caller brief or the level, then the safe next step, the
 /// reasons, the Live check, the meter and chips. Read top to bottom in the
 /// order a User on a call needs them.
@@ -1405,8 +1491,9 @@ class _OtpShieldState extends State<OtpShield> with SingleTickerProviderStateMix
 }
 
 /// The automatic item in the Quick answer slot: a local answer from Memory
-/// with its tappable, dated source, or "Look this up?" for a rate someone
-/// said they would check. Two short lines; the full record is in the app.
+/// with its tappable, dated source, a tip nobody asked for ("GOOD TO KNOW",
+/// the same two lines), or "Look this up?" for a rate someone said they
+/// would check. The source opens a past call only when there is one. Two short lines; the full record is in the app.
 class AssistInset extends StatelessWidget {
   const AssistInset({super.key, required this.assist, this.onOpenSource, this.onResearch, this.onDismiss});
   final LiveAssist assist;
@@ -1430,10 +1517,13 @@ class AssistInset extends StatelessWidget {
     final t = Theme.of(context).textTheme;
     final label = CsType.of(context).label;
     final body = t.bodyMedium?.copyWith(color: Palette.paper);
-    final answer = assist.kind == LiveAssistKind.answer ? assist.answer : null;
+    final tip = assist.kind == LiveAssistKind.tip;
+    final answer = assist.kind == LiveAssistKind.answer || tip ? assist.answer : null;
     final research = assist.kind == LiveAssistKind.research ? assist.research : null;
     final heading = research != null
         ? 'LOOK THIS UP?'
+        : tip
+        ? 'GOOD TO KNOW'
         : assist.possible
         ? 'POSSIBLE QUESTION'
         : 'QUICK ANSWER';

@@ -339,6 +339,7 @@ extension _Live on CallBrain {
     // The same words again (a repeated final) change nothing.
     if(live.assistFinals.lastOrNull?.text==said) return;
     live.assistFinals.add((atMs:now,text:said));
+    _tipsFor(a)?.hear(said);
     while(live.assistFinals.length>2) {
       live.assistFinals.removeAt(0);
     }
@@ -371,12 +372,36 @@ extension _Live on CallBrain {
         names:_assistNames(a));
     if(research!=null) _suggestResearch(a,research);
     final question=_assistQuestion(live);
-    if(question==null) return;
-    final answer=_assistLookup(a,question);
-    // Nothing local: stay quiet. A tap still asks.
-    if(answer==null || !_active(a) || sequence!=live.assistSequence) return;
-    if(live.assistShown==answer.key) return;
-    _showAssist(a,answer.key,LiveAssistKind.answer,answer:answer);
+    final answer=question==null ? null : _assistLookup(a,question);
+    // A research offer just took the slot.
+    if(!_active(a) || sequence!=live.assistSequence) return;
+    if(answer!=null) {
+      if(live.assistShown!=answer.key) _showAssist(a,answer.key,LiveAssistKind.answer,answer:answer);
+      return;
+    }
+    // This Person never said: someone else may have. Else something useful
+    // about the words themselves. Nothing local: stay quiet, a tap still asks.
+    final tip=(question==null ? null : _askOthers(a,question)) ??
+        live.tips?.next(finals.last.text,earlier:[for(final f in finals.take(finals.length-1)) f.text],
+            nowMs:_wall.nowMs(),slotEmpty:_slotFree(live));
+    if(tip==null || live.assistShown==tip.key) return;
+    live.tips?.given(tip);
+    _showAssist(a,tip.key,LiveAssistKind.tip,answer:tip);
+  }
+
+  InCallTips? _tipsFor(Attempt a) {
+    final live=a.live!;
+    final call=live.store.memory.calls.byId(live.ref.call.id);
+    if(call==null) return null;
+    final current=live.tips;
+    if(current!=null && current.personId==call.personId) return current;
+    return live.tips=InCallTips(live.store.m,personId:call.personId,callId:call.id);
+  }
+
+  AssistAnswer? _askOthers(Attempt a,String question) {
+    final live=a.live!, tips=live.tips;
+    if(tips==null) return null;
+    return (live.othersLookup??=AssistLookup.others(live.store.m,personId:tips.personId,callId:tips.callId)).answer(question);
   }
 
   /// The question in the last two finals of the window, at most
@@ -416,6 +441,8 @@ extension _Live on CallBrain {
       return current;
     }
     live.assistLookupRevision=_memoryRevision;
+    live.othersLookup=null;
+    live.tips?.refresh();
     return live.assistLookup=AssistLookup(live.store.m,personId:call.personId,callId:call.id,pitch:pitch);
   }
 
@@ -451,14 +478,19 @@ extension _Live on CallBrain {
         replay:a.replay);
     log.log('Guard',LogLevel.debug,'research suggestion ${s.sequence}');
     _research.add(s);
-    // The slot asks "Look this up?" unless an answer is showing.
-    if(live.assistShown==null) _showAssist(a,s.id,LiveAssistKind.research,research:s);
+    // The slot asks "Look this up?" unless an answer just went up.
+    if(_slotFree(live)) _showAssist(a,s.id,LiveAssistKind.research,research:s);
   }
+
+  /// Nothing in the slot, or something the User has had time to read.
+  bool _slotFree(LiveSession live)=>
+      live.assistShown==null || _elapsed-live.assistShownAtMs>=CallBrain.assistHoldMs;
 
   /// Puts one thing in the slot and hides it after [CallBrain.assistShowMs].
   void _showAssist(Attempt a,String key,LiveAssistKind kind,{AssistAnswer? answer,ResearchSuggestion? research}) {
     final live=a.live!;
     live.assistShown=key;
+    live.assistShownAtMs=_elapsed;
     live.assistExpiry?.call();
     _emitAssist(a,kind,answer:answer,research:research);
     final token=live.ref.token;
@@ -481,6 +513,8 @@ extension _Live on CallBrain {
   void _clearAssist(Attempt a,LiveSession live) {
     live.assistCache.clear();
     live.assistLookup=null;
+    live.othersLookup=null;
+    live.tips?.refresh();
     // The past call behind a changed quote may be the one just deleted.
     if(live.changedQuote!=null) {
       live.changedQuote=null;
