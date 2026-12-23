@@ -45,7 +45,7 @@ FIREWORKS_KEY_FILE=/path/to/key npm run eval:digest
 
 Each of the 32 calls goes through the app's own summary step and is saved in an empty Memory. The fixed checks (`evals/digest_checks.cjs`) compare the Promises (who owes, how much, by when), amounts, dates, speakers and scam signals with the truth written next to each call. The second model reads the summary and the English text. The options above work here too.
 
-First score, 16 December 2026, each call three times: 50 of 60 summaries fully right, 40 of 44 Promises right and 8 wrong or extra, about 24 seconds each. The app was not changed for it, so later changes compare with this.
+First score, 16 December 2026, on the first 20 calls, three times each: 50 of 60 summaries fully right, 40 of 44 Promises right and 8 wrong or extra, about 24 seconds each. The app was not changed for it, so later changes compare with this.
 
 ## Watch one question
 

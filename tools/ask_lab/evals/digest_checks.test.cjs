@@ -365,10 +365,10 @@ function simulatePassages(turns, gapAfter) {
   return count;
 }
 
-test('calls.yaml has 20 unique valid calls with valid ISO dates and passage counts', () => {
+test('calls.yaml has 32 unique valid calls with valid ISO dates and passage counts', () => {
   const calls = yaml.load(fs.readFileSync(path.join(__dirname, 'calls.yaml'), 'utf8'));
   assert.ok(Array.isArray(calls));
-  assert.equal(calls.length, 20);
+  assert.equal(calls.length, 32);
 
   const ids = new Set();
   const langs = {};
@@ -420,5 +420,5 @@ test('calls.yaml has 20 unique valid calls with valid ISO dates and passage coun
     for (const s of expect.scam ?? []) assert.ok(SCAM_CATEGORIES.has(s), `${c.description}: bad scam ${s}`);
   }
 
-  assert.deepEqual(langs, { en: 4, 'hi-Latn': 3, 'hi-Deva': 2, mr: 3, ta: 3, mixed: 5 });
+  assert.deepEqual(langs, { en: 6, 'hi-Latn': 5, 'hi-Deva': 4, mr: 5, ta: 5, mixed: 7 });
 });
