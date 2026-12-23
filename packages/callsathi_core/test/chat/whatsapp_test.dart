@@ -259,12 +259,13 @@ void main() {
       const one = 'ok we will do the review at 7', two = 'let us begin the review at 7';
       r.take('Amit Shah', [(one, ten), (two, ten + 60000)]);
       r.facts([
-        {...r.fact(0, one, due: 'at 7', date: '2026-12-16', owedBy: 'both'), 'kind': 'promise', 'what': 'Hold the meeting'},
+        {...r.fact(0, one, due: 'at 7', date: '2026-12-16', owedBy: 'both'), 'kind': 'promise', 'what': 'Hold the meeting', 'summary': 'They will meet at 7.'},
         {...r.fact(1, two, due: 'at 7', date: '2026-12-16', owedBy: 'both'), 'kind': 'promise', 'what': 'Start the meeting'},
       ]);
       r.overview([]);
       await r.sync.run();
       expect(r.chats.openPlans().single.what, 'Hold the meeting');
+      expect(r.chats.openPlans().single.statement(), 'You and Amit Shah will meet at 7');
       expect(r.chats.forPerson(a.person), hasLength(1));
     });
 
@@ -288,6 +289,9 @@ void main() {
       expect(of['Send the logo']!.summary, 'They will send you the logo by Friday.');
       expect(of['Send the logo']!.message, texts[0]);
       expect([of['Send the photos']!.summary, of['Send the bill']!.summary], [null, null]);
+      expect([for (final p in of.values) p.statement()], unorderedEquals([
+        'Amit Shah will send you the logo by Friday', 'Amit Shah asks you to send the photos', 'Amit Shah will send the bill', //
+      ]));
     });
 
     test('a Plan moves with the latest word, and goes once its day is over', () async {

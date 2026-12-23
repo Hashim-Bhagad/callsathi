@@ -158,7 +158,7 @@ class PersonScreen extends ConsumerWidget {
           ],
           if (messages.isNotEmpty) ...[
             SectionTitle('Messages', count: messages.length),
-            ChatFactsCard(facts: messages, showPerson: false),
+            ChatFactsCard(facts: messages),
           ],
           SectionTitle('Calls', count: d.calls.length),
           Card(

@@ -309,121 +309,118 @@ String _planTime(ChatFactRow f) {
   return '${day[0].toUpperCase()}${day.substring(1)}${phrase.isEmpty ? '' : ' · "$phrase"'}';
 }
 
-/// A Promise, a Plan or new terms found in a message: what it is and who sent
-/// it, the terms, the AI's sentence, then the message itself, word for word.
-/// Once a later message changed it, that message is the one shown.
-class ChatFactTile extends ConsumerWidget {
-  const ChatFactTile({super.key, required this.fact, this.showPerson = true});
+/// A Promise, a Plan or new terms found in a message, in a small card: one
+/// sentence that says it all, who sent it, and the start of the message. A tap
+/// on the message opens it word for word, with where it is and what changed.
+class ChatFactTile extends ConsumerStatefulWidget {
+  const ChatFactTile({super.key, required this.fact});
   final ChatFactRow fact;
 
-  /// False on the Person's own page, where no tab says which side owes it.
-  final bool showPerson;
+  @override
+  ConsumerState<ChatFactTile> createState() => _ChatFactTileState();
+}
+
+class _ChatFactTileState extends ConsumerState<ChatFactTile> {
+  bool _all = false;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final f = fact;
+  Widget build(BuildContext context) {
+    final f = widget.fact;
     final t = Theme.of(context).textTheme;
-    final mono = CsType.of(context).mono;
+    final mono = CsType.of(context).mono.copyWith(fontSize: 12);
     final open = f.status == 'open';
     final origin = f.kind == 'promise' ? ref.watch(promiseOriginProvider(DealRef.chat(f.id))) : null;
     final said = origin?.factId == null || origin!.factId == f.id ? f : ref.watch(chatFactProvider(origin.factId!)) ?? f;
     final overdue = open && !f.isPlan && f.dueAt != null && f.dueAt! < appNow().millisecondsSinceEpoch;
     // Who said it matters: nobody owes a thing only because the other side
-    // wrote so. The sender and the tab already say the rest.
-    final side = switch ((f.owedBy == OwedBy.user, f.byUser)) {
-      _ when f.kind != 'promise' => null,
-      _ when f.isPlan => showPerson ? null : 'Plan for you both',
-      (true, true) => showPerson ? 'You promised ${f.personName}' : 'You promised',
-      (true, false) => 'They say you owe this',
-      (false, false) => showPerson ? null : 'They promised you',
-      (false, true) => 'You say ${showPerson ? f.personName : 'they'} owes you this'.replaceFirst('they owes', 'they owe'),
-    };
-    return Padding(
-      padding: const EdgeInsets.only(top: Space.md, bottom: Space.sm),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      f.what,
-                      style: t.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                        decoration: open ? null : TextDecoration.lineThrough,
-                        color: open ? Palette.paper : Palette.grey500,
-                      ),
+    // wrote so. The heading already says the rest.
+    final side = f.kind == 'promise' && !f.isPlan && f.owedBy == OwedBy.user && !f.byUser ? 'They say you owe this' : null;
+    return Card(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(Space.md, Space.md, f.kind == 'promise' ? Space.xs : Space.md, Space.sm),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: EdgeInsets.only(right: f.kind == 'promise' ? Space.sm : 0),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          said.statement(plan: f.isPlan),
+                          maxLines: _all ? null : 3,
+                          overflow: _all ? null : TextOverflow.ellipsis,
+                          style: t.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            decoration: open ? null : TextDecoration.lineThrough,
+                            color: open ? Palette.paper : Palette.grey500,
+                          ),
+                        ),
+                        const SizedBox(height: Space.xxs),
+                        Wrap(
+                          spacing: Space.sm,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (f.amountPaise != null) Text(formatPaise(f.amountPaise!), style: mono),
+                            if (f.dueAt != null) Text(f.isPlan ? _planTime(f) : dueLabel(f.dueAt!, null, overdue: overdue), style: mono),
+                            if (origin?.changed ?? false) Text('Changed', style: t.bodySmall?.copyWith(color: Palette.amber500)),
+                            if (side != null) Text(side, style: t.bodySmall),
+                          ],
+                        ),
+                      ],
                     ),
-                    if (side != null || f.amountPaise != null || f.dueAt != null) ...[
-                      const SizedBox(height: Space.xs),
-                      Wrap(
-                        spacing: Space.md,
-                        runSpacing: Space.xs,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          if (f.amountPaise != null) Text(formatPaise(f.amountPaise!), style: mono),
-                          if (f.dueAt != null) Text(f.isPlan ? _planTime(f) : dueLabel(f.dueAt!, null, overdue: overdue), style: mono),
-                          if (side != null) Text(side, style: t.bodySmall),
-                        ],
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(width: Space.md),
-              ConstrainedBox(constraints: const BoxConstraints(maxWidth: 128), child: _Sender(said)),
-            ],
-          ),
-          if (said.summary != null && !said.messageDeleted) ...[
-            const SizedBox(height: Space.md),
-            Text(said.summary!, style: t.bodyMedium),
-          ],
-          const SizedBox(height: Space.sm),
-          _ExactMessage(said),
-          const SizedBox(height: Space.xs),
-          Row(
-            children: [
-              Expanded(
-                child: Wrap(
-                  spacing: Space.sm,
-                  children: [
-                    ChatChip(fact: said, label: 'Open ${said.app.label}'),
-                    // Another message said more about it.
-                    if (origin != null && origin.versions > 1)
-                      HistoryChip(
-                        deal: DealRef.chat(f.id),
-                        what: f.what,
-                        personName: f.personName,
-                        label: origin.changed ? 'Changed' : '${origin.versions} messages',
-                      ),
-                  ],
-                ),
-              ),
-              if (f.kind == 'promise')
-                CommitBurst(
-                  child: IconButton(
-                  tooltip: open ? 'Mark done' : 'Done. Tap to open it again',
-                  icon: Icon(open ? Icons.radio_button_unchecked : Icons.check_circle, color: Palette.grey500),
-                  onPressed: () {
-                    final actions = ref.read(chatActionsProvider);
-                    actions.setStatus(f.id, open ? 'done' : 'open');
-                    if (open) {
-                      _snack(
-                        context,
-                        'Marked done.',
-                        action: SnackBarAction(label: 'Undo', onPressed: () => actions.setStatus(f.id, 'open')),
-                      );
-                    }
-                  },
                   ),
-                ),
-            ],
-          ),
-        ],
+                  const SizedBox(width: Space.md),
+                  ConstrainedBox(constraints: const BoxConstraints(maxWidth: 120), child: _Sender(said)),
+                ],
+              ),
+            ),
+            const SizedBox(height: Space.xs),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(child: _ExactMessage(said, all: _all, onTap: () => setState(() => _all = !_all))),
+                if (f.kind == 'promise')
+                  CommitBurst(
+                    child: IconButton(
+                      tooltip: open ? 'Mark done' : 'Done. Tap to open it again',
+                      icon: Icon(open ? Icons.radio_button_unchecked : Icons.check_circle, color: Palette.grey500),
+                      onPressed: () {
+                        final actions = ref.read(chatActionsProvider);
+                        actions.setStatus(f.id, open ? 'done' : 'open');
+                        if (open) {
+                          _snack(
+                            context,
+                            'Marked done.',
+                            action: SnackBarAction(label: 'Undo', onPressed: () => actions.setStatus(f.id, 'open')),
+                          );
+                        }
+                      },
+                    ),
+                  ),
+              ],
+            ),
+            if (_all)
+              Wrap(
+                spacing: Space.sm,
+                children: [
+                  ChatChip(fact: said, label: 'Open ${said.app.label}'),
+                  // Another message said more about it.
+                  if (origin != null && origin.versions > 1)
+                    HistoryChip(
+                      deal: DealRef.chat(f.id),
+                      what: f.what,
+                      personName: f.personName,
+                      label: origin.changed ? 'What changed' : '${origin.versions} messages',
+                    ),
+                ],
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -444,12 +441,12 @@ class _Sender extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          Text(name, style: t.bodyMedium, maxLines: 1, overflow: TextOverflow.ellipsis),
-          const SizedBox(height: Space.xs),
+          Text(name, style: t.bodySmall?.copyWith(color: Palette.paper), maxLines: 1, overflow: TextOverflow.ellipsis),
+          const SizedBox(height: Space.xxs),
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(sourceIcon(fact.app), size: 14, color: Palette.grey500),
+              Icon(sourceIcon(fact.app), size: 12, color: Palette.grey500),
               const SizedBox(width: Space.xs),
               Flexible(child: Text(formatDayMonth(fact.sentAt), style: t.bodySmall, maxLines: 1, overflow: TextOverflow.ellipsis)),
             ],
@@ -460,46 +457,43 @@ class _Sender extends StatelessWidget {
   }
 }
 
-/// The message word for word. A long one opens with a tap.
-class _ExactMessage extends StatefulWidget {
-  const _ExactMessage(this.fact);
+/// The message word for word: its first line, or all of it once opened.
+class _ExactMessage extends StatelessWidget {
+  const _ExactMessage(this.fact, {required this.all, required this.onTap});
   final ChatFactRow fact;
-
-  @override
-  State<_ExactMessage> createState() => _ExactMessageState();
-}
-
-class _ExactMessageState extends State<_ExactMessage> {
-  static const _long = 280;
-  bool _all = false;
+  final bool all;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final f = widget.fact;
-    final t = Theme.of(context).textTheme;
-    final cut = f.message.length > _long && !_all;
+    final style = Theme.of(context).textTheme.bodySmall;
     return Material(
       color: Palette.ink3,
       shape: const PixelBubbleBorder(),
       clipBehavior: Clip.hardEdge,
       child: InkWell(
-        onTap: cut ? () => setState(() => _all = true) : null,
+        onTap: onTap,
         child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.fromLTRB(Space.md, 10 + PixelBubbleBorder.tail, Space.md, 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          constraints: const BoxConstraints(minHeight: 48),
+          padding: const EdgeInsets.fromLTRB(Space.md, Space.sm + PixelBubbleBorder.tail, Space.sm, Space.sm),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              Text(
-                f.messageDeleted ? 'Message deleted' : '"${f.message}"',
-                style: t.bodyMedium?.copyWith(color: f.messageDeleted ? Palette.grey500 : null),
-                maxLines: cut ? 5 : null,
-                overflow: cut ? TextOverflow.ellipsis : null,
+              Expanded(
+                child: Text(
+                  fact.messageDeleted ? 'Message deleted' : '"${fact.message}"',
+                  style: fact.messageDeleted ? style : style?.copyWith(color: Palette.paper),
+                  maxLines: all ? null : 1,
+                  overflow: all ? null : TextOverflow.ellipsis,
+                ),
               ),
-              if (cut) ...[
-                const SizedBox(height: Space.xs),
-                Text('Show the whole message', style: t.labelMedium?.copyWith(color: Palette.amber500)),
-              ],
+              const SizedBox(width: Space.sm),
+              Icon(
+                all ? Icons.expand_less : Icons.expand_more,
+                size: 18,
+                color: Palette.amber500,
+                semanticLabel: all ? 'Show less' : 'Show the whole message',
+              ),
             ],
           ),
         ),
@@ -508,25 +502,19 @@ class _ExactMessageState extends State<_ExactMessage> {
   }
 }
 
-/// A card of such rows with dividers.
+/// Such cards under one another.
 class ChatFactsCard extends StatelessWidget {
-  const ChatFactsCard({super.key, required this.facts, this.showPerson = true});
+  const ChatFactsCard({super.key, required this.facts});
   final List<ChatFactRow> facts;
-  final bool showPerson;
 
   @override
-  Widget build(BuildContext context) => Card(
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: Space.lg, vertical: Space.xs),
-      child: Column(
-        children: [
-          for (final (i, f) in facts.indexed) ...[
-            if (i > 0) const Divider(),
-            ChatFactTile(key: ValueKey('chat-${f.id}'), fact: f, showPerson: showPerson),
-          ],
-        ],
-      ),
-    ),
+  Widget build(BuildContext context) => Column(
+    children: [
+      for (final (i, f) in facts.indexed) ...[
+        if (i > 0) const SizedBox(height: Space.sm),
+        ChatFactTile(key: ValueKey('chat-${f.id}'), fact: f),
+      ],
+    ],
   );
 }
 

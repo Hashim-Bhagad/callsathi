@@ -284,7 +284,7 @@ void main() {
       expect(find.text('You owe (1)'), findsOneWidget);
       expect(find.text('Owed to you (1)'), findsOneWidget, reason: 'the one from the call');
       expect(find.text('You owe nothing right now'), findsNothing);
-      expect(find.text('Pay the agreed rate'), findsOneWidget);
+      expect(find.text('Amit Shah asks you to pay the agreed rate'), findsOneWidget);
       expect(find.text('They say you owe this'), findsOneWidget);
       expectNoFakeWord(tester);
     });
@@ -310,10 +310,12 @@ void main() {
       expect(find.text('You owe (0)'), findsOneWidget);
       expect(find.text('Owed to you (1)'), findsOneWidget, reason: 'the one from the call');
       expect(find.text('Plans\u20021'), findsOneWidget);
-      expect(find.text('Meet about the website'), findsOneWidget);
+      expect(find.text('You and Amit Shah will meet on Friday'), findsOneWidget);
       expect(find.text('Amit Shah'), findsWidgets, reason: 'who sent it');
-      expect(find.text('You both meet on Friday.'), findsOneWidget);
       expect(find.text('"$text"'), findsOneWidget);
+      expect(find.text('Open WhatsApp'), findsNothing);
+      await r.tap(tester, find.byIcon(Icons.expand_more));
+      expect(find.text('Open WhatsApp'), findsOneWidget, reason: 'the card opens for the rest');
       expect(find.textContaining('Due'), findsNothing);
       expectNoFakeWord(tester);
     });

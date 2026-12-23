@@ -150,6 +150,41 @@ class ChatFactRow {
 
   /// Its writer deleted the message, so its words are gone.
   bool get messageDeleted => quote.isEmpty;
+
+  /// Who does what and when, enough to act on without reading the message:
+  /// "Amit will send you the logo on Saturday". It is the AI's sentence with
+  /// the name put in here, because the AI never sees the name; without one it
+  /// is made from [what]. [plan]: the Promise this message is about is a Plan.
+  String statement({bool plan = false}) {
+    final who = personName, both = isPlan || plan;
+    if (summary != null && !messageDeleted) {
+      final s = summary!.replaceFirst(RegExp(r'[.\s]+$'), '');
+      if (both) {
+        final m = RegExp(r'^(?:(?:You|They) will(?: both)?|You both(?: will)?) ').firstMatch(s);
+        if (m != null) return 'You and $who will ${s.substring(m.end)}';
+      }
+      final they = RegExp(r"^They (\S+)").firstMatch(s);
+      if (they != null) {
+        final verb = they[1]!;
+        final one = _one[verb] ?? (_plain.contains(verb) ? '${verb}s' : verb);
+        return '$who $one${s.substring(they.end)}';
+      }
+      // "You will send them the photos": the one right after the verb is the Person.
+      return s.replaceFirstMapped(RegExp(r'^(You (?:will |need to |have to )?\w+) them (?=\S)'), (m) => '${m[1]} $who ');
+    }
+    if (kind != 'promise') return what;
+    final act = what.length > 1 && what[1] == what[1].toLowerCase() ? what[0].toLowerCase() + what.substring(1) : what;
+    if (both) return 'You and $who will $act';
+    return switch ((owedBy == OwedBy.user, byUser)) {
+      (true, true) => 'You will $act',
+      (true, false) => '$who asks you to $act',
+      (false, false) => '$who will $act',
+      (false, true) => 'You say $who will $act',
+    };
+  }
+
+  static const _one = {'are': 'is', 'have': 'has', 'were': 'was', 'do': 'does', "don't": "doesn't", "aren't": "isn't", "haven't": "hasn't", 'promise': 'promises'};
+  static const _plain = {'ask', 'say', 'want', 'need', 'owe', 'plan', 'expect', 'offer', 'suggest', 'propose', 'think', 'hope', 'tell', 'remind', 'request'};
 }
 
 /// Where a chat message came from.

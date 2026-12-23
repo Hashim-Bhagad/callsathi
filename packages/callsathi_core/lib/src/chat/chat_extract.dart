@@ -217,9 +217,10 @@ class ChatExtractor {
           'two do together. what: a title in plain '
           'English, 2 to 7 words, that starts with a verb and says what will be done, so it makes sense without the message: "Deliver '
           'the website", "Pay the agreed rate", "Meet about the app". Never only a noun such as "rate" or "meeting time". Leave out '
-          'the amount, the date, the time and the other person. summary: one short plain English sentence to the User, who is "you"; '
-          'the other person is "they". It says who does what, and when: "They will send you the logo by Friday.", "They moved the logo '
-          'from Friday to Saturday.", "They ask you to send the photos by Friday.", "They say you owe them 40,000 for the banner.", "You both meet at 7.". Copy amounts and times as '
+          'the amount, the date, the time and the other person. summary: one short plain English sentence of '
+          'at most 14 words to the User, who is "you"; the other person is "they". It must be enough to act on without the message: '
+          'who does what, and when, as it stands after this message: "They will send you the logo by Friday.", "They will send you '
+          'the logo on Saturday, not Friday.", "They ask you to send the photos by Friday.", "They say you owe them 40,000 for the banner.", "You will both meet at 7.". Copy amounts and times as '
           'written, add nothing, and never say that anyone agreed. What the User has to do only because the other person wrote so always starts with "They ask" or "They say". quote: the words of that message that say it, copied exactly.',
       'amount_text: the rupee amount exactly as written in that message, for example "5.2L". amount_paise: the same amount in '
           'paise (5.2L is 52000000). due_phrase: the words for the date, copied exactly. due_date: that date as yyyy-mm-dd, worked out '
