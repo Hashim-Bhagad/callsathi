@@ -4,7 +4,7 @@ extension _Live on CallBrain {
   void _activate(Attempt a) {
     if(!_allowed(a)) return;
     final live=a.live!, ref=a.live!.ref;
-    live.store.checkpoint(ref,offHook:a.offHook);
+    if(!live.voiceOnly) live.store.checkpoint(ref,offHook:a.offHook);
     _phase=BrainPhase.active;
     final clock=ElapsedClock(scheduler,_wall);
     live.speakerInterval(_elapsed,a.speaker);
@@ -13,9 +13,11 @@ extension _Live on CallBrain {
     final trust=TrustSession(
       party:live.party,userName:_settings.userName,savedName:live.contact?.displayName,
       otherPartyNumber:a.number,direction:a.direction,clock:clock,speakerOn:a.speaker,
-      emergencyContactE164:_settings.emergencyContactE164,
+      // A Private person's call never texts anyone: nothing of it is kept,
+      // so not even a claim row can stop a second text.
+      emergencyContactE164:live.voiceOnly ? null : _settings.emergencyContactE164,
       sms:ClaimedGateway(live,a.replay ? replay!.sms : sms,
-          (to)=>to==_settings.emergencyContactE164 && _active(a)),
+          (to)=>!live.voiceOnly && to==_settings.emergencyContactE164 && _active(a)),
       llm:a.replay ? replay!.llm : llm,voiceGuard:runner,policy:_settings.policy,
       periodicConfirm:_settings.periodicConfirm,alertRequiresAttribution:_settings.alertRequiresAttribution,
       language:_settings.livenessLanguage,log:log,
@@ -23,7 +25,7 @@ extension _Live on CallBrain {
     live.trust=trust;
     // "Check words on every call": a Saved contact's call opts in at once,
     // the same as the User tapping "Check what they're saying".
-    if(_settings.liveCheckAllCalls && _settings.allowSavedOptIn && !live.unsaved && !a.replay) {
+    if(_settings.liveCheckAllCalls && _settings.allowSavedOptIn && !live.unsaved && !live.voiceOnly && !a.replay) {
       live.optedIn=true;
       trust.enableSavedStreaming();
     }
@@ -47,7 +49,7 @@ extension _Live on CallBrain {
     })));
     _present(a);
     if(!a.replay) {
-      unawaited(_openFile(a,live));
+      if(!live.voiceOnly) unawaited(_openFile(a,live));
       _mic=_mic.then((_) => _safe(() async {
         if(!_active(a)) return;
         live.capturing=true;
@@ -84,7 +86,7 @@ extension _Live on CallBrain {
   }
 
   void _record(LiveSession live,TrustEvent e) {
-    if(e.kind!=TrustEventKind.alert) live.store.record(live.ref,e,live.trust!.state);
+    if(e.kind!=TrustEventKind.alert && !live.voiceOnly) live.store.record(live.ref,e,live.trust!.state);
     live.persisted++;
   }
 
@@ -169,12 +171,14 @@ extension _Live on CallBrain {
     final live=a.live!, trust=a.live!.trust!;
     final online=connectivity.isOnline;
     PitchMatcher? pitch;
-    if(_settings.pitchMode && !a.replay) {
+    if(_settings.pitchMode && !a.replay && !live.voiceOnly) {
       pitch=live.pitch??=PitchMatcher(live.store.m,clock:ElapsedClock(scheduler,_wall),
           personId:live.store.memory.calls.byId(live.ref.call.id)!.personId,
           embeddings:afterCall?.embeddings,log:log);
     }
-    if(!online || !a.speaker || live.captureFailed || !(live.unsaved || live.optedIn || pitch?.hasPitch==true)) {
+    // A voice-only call never streams: its words stay on the phone.
+    if(!online || !a.speaker || live.captureFailed || live.voiceOnly ||
+        !(live.unsaved || live.optedIn || pitch?.hasPitch==true)) {
       _disconnect(live);
       trust.setOnline(online);
       _present(a);
@@ -548,6 +552,12 @@ extension _Live on CallBrain {
     final live=a.live!;
     final section=live.highlight?.section;
     final trust=live.trust?.state??TrustState.initial;
+    // A Private person's call stays out of sight until the voice check warns
+    // or a live check runs. Once up, the overlay follows the call to its end.
+    if(live.voiceOnly && !_overlay.isOpen && trust.level.rank<TrustLevel.beCareful.rank &&
+        live.trust?.liveness==null) {
+      return;
+    }
     final windowMs=live.runner?.available==true ? live.runner!.lastLatencyMs : null;
     final view=LiveCallView(trust:trust,
         stats:LiveStats(windowMs:windowMs,provider:windowMs==null ? null : _model.engine.executionProvider,
@@ -604,7 +614,9 @@ extension _Live on CallBrain {
     final identifying=a!=null && _phase==BrainPhase.identifying && a.live==null;
     if(identifying) {
       if(a.number==null || _store.isPrivate(a.number!)) return;
-    } else if(a!=null && !_allowed(a)) {
+    } else if(a!=null && (!_allowed(a) || a.live!.voiceOnly)) {
+      // A Private person's call: no OTP shield, during or after (nothing of
+      // the call is kept to hang a window on).
       return;
     }
     if(!windows.firstSighting(signal.eventId)) return;

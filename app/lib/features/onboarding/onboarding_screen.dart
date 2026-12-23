@@ -770,7 +770,8 @@ class _PrivateStep extends StatelessWidget {
       builder: (context, list, save, canSave) => _StepScaffold(
         title: 'Private people',
         intro:
-            'Pick family and friends. Their calls are ignored completely: no Trust check, no recording, nothing stored. '
+            'Pick family and friends. Their calls are not recorded, written down or stored. CallSathi only checks '
+            'for an AI voice, on this phone, and warns you if it hears one. '
             'Starred contacts are ticked for you. You can change this later in Settings.',
         // Saves the ticks too; "Save" read wrong with nobody to pick.
         primaryLabel: 'Continue',

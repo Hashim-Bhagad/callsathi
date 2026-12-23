@@ -109,14 +109,15 @@ void main() {
     expect(h.sockets.single,same(socket));
   });
 
-  test('Private gate precedes pitch and capture',() async {
+  test('Private gate precedes pitch: the voice check only',() async {
     note();
     h.store.gate.addNumbers([first]);
     enable();
     await h.active();
-    expect(h.brain.phase,BrainPhase.suppressed);
+    expect(h.brain.phase,BrainPhase.active);
     expect(h.sockets,isEmpty);
-    expect(h.mic.starts,isEmpty);
+    expect(h.mic.starts,hasLength(1));
+    expect(h.files.opened,isEmpty);
     expect(h.views,isEmpty);
   });
 

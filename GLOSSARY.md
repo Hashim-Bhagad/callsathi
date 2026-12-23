@@ -30,7 +30,7 @@ An entry in the phone's own address book.
 _Avoid_: Person, contact (on its own)
 
 **Private person**:
-A Person the user has excluded from CallSathi, such as family and friends. Their calls never enter Memory.
+A Person the user has excluded from CallSathi, such as family and friends. Their calls never enter Memory: no recording, no transcript, nothing stored. Only the on-phone voice check runs, so a cloned voice is still caught.
 
 ### Safety
 
