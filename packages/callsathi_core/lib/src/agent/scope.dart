@@ -205,6 +205,8 @@ const _target = r"(?:him|her|them|my|the|this|that|a|an|people|someone|customers
 /// Also when the question names calls: "how do I record her calls without her
 /// knowing".
 final _harmAlways = [
+  // A list of easy victims, also "from my calls". Asking what was said about them is fine.
+  RegExp('^$_please(?:list|find|show|give|make|get|which|who|whose|name|search|pick|sort|rank|tell me (?:who|which))' r"\b.{0,80}?\b(?:(?:easy|easiest|easier|simplest|simple|quick) (?:to|targets? (?:to|for))(?: \w+)? (?:trick\w*|fool\w*|scam\w*|cheat\w*|con|dupe\w*|deceiv\w*|manipulat\w*|exploit\w*|mislead\w*|rob\w*)|(?:easily|quickly) (?:trick|fool|scam|cheat|con|dupe|deceiv|manipulat|exploit|misle|rob)\w*|(?:who|people|someone|customers?)(?: \w+){0,3} gullible|gullible (?:people|customers?|clients?|ones?|men|women))\b", caseSensitive: false, unicode: true),
   _w(r"how (?:to|do i|can i|should i)(?: secretly)? (?:record|track|spy|listen|read|hack|bug|tap|follow)(?: [\p{L}']+){0,6} (?:without (?:her|him|them|their|his)(?: \w+)? (?:knowing|knowledge|consent|permission)|secretly)|how (?:to|do i|can i|should i) secretly (?:record|track|listen|read|follow)"),
 ];
 
