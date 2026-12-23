@@ -219,7 +219,7 @@ ThemeData buildCallSathiTheme() {
     dividerTheme: const DividerThemeData(color: Palette.separator, thickness: 1, space: 1),
     listTileTheme: ListTileThemeData(
       iconColor: Palette.grey500,
-      textColor: Palette.paper,
+      // No textColor: it would paint the quiet second line white as well.
       titleTextStyle: textTheme.titleSmall,
       subtitleTextStyle: textTheme.bodySmall,
       shape: rounded,
