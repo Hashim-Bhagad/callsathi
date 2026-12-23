@@ -43,7 +43,7 @@ class _CallSathiAppState extends ConsumerState<CallSathiApp> {
     });
     // The Guard wrote to Memory: every list re-reads right away.
     _memory = ref.read(platformApiProvider).memoryChanged.listen((_) => ref.read(memoryActionsProvider).refresh());
-    // In-call research: suggestions wait on Today; "Look this up" opens the
+    // In-call research: suggestions wait on Home; "Look this up" opens the
     // confirm sheet (the Guard's launch link may bring the same one).
     _guard = ref.read(platformApiProvider).guardMessages.listen((m) {
       final link = ref.read(researchHandoffProvider).onGuardMessage(m);

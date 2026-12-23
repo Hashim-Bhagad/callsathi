@@ -28,10 +28,9 @@ import '../shell.dart';
 import 'ask_controller.dart';
 import 'ask_source_quote.dart';
 
-/// Memory's own places, named in words: start over, People, and Past
-/// questions.
-class _MemoryShortcuts extends StatelessWidget {
-  const _MemoryShortcuts({required this.canStartOver, required this.onNewQuestion});
+/// Ask's own places, named in words: start over and Past questions.
+class _AskShortcuts extends StatelessWidget {
+  const _AskShortcuts({required this.canStartOver, required this.onNewQuestion});
 
   /// A conversation (or a Person filter) is open, so there is something to clear.
   final bool canStartOver;
@@ -48,7 +47,7 @@ class _MemoryShortcuts extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    // The outlines sit a little outside the text edge so all three fit one
+    // The outlines sit a little outside the text edge so they fit one
     // line on a 412 dp phone; their labels line up with the content.
     padding: const EdgeInsets.symmetric(horizontal: Space.sm),
     child: SizedBox(
@@ -67,13 +66,6 @@ class _MemoryShortcuts extends StatelessWidget {
               label: const Text('New question'),
             ),
           OutlinedButton.icon(
-            key: const Key('askPeople'),
-            style: _style,
-            onPressed: () => context.push(Routes.people),
-            icon: const Icon(Icons.people_outline, size: 18),
-            label: const Text('People'),
-          ),
-          OutlinedButton.icon(
             key: const Key('askHistory'),
             style: _style,
             onPressed: () => context.push(Routes.askHistory),
@@ -89,8 +81,9 @@ class _MemoryShortcuts extends StatelessWidget {
 class AskScreen extends ConsumerStatefulWidget {
   const AskScreen({super.key, this.personId});
 
-  /// From `/memory?person=<id>` ("Ask about this Person"): starts a session
-  /// bound to that Person.
+  /// From "Ask about this Person" (a page over the one it was opened from)
+  /// or `/memory?person=<id>` (a notification): starts a session bound to
+  /// that Person.
   final int? personId;
 
   @override
@@ -106,7 +99,7 @@ class _AskScreenState extends ConsumerState<AskScreen> {
   void initState() {
     super.initState();
     // An idle session ends when Ask is shown again (the tab is kept alive,
-    // so the shell also calls this when the Memory tab is picked).
+    // so the shell also calls this when the Ask tab is picked).
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) ref.read(askControllerProvider.notifier).opened();
     });
@@ -223,14 +216,14 @@ class _AskScreenState extends ConsumerState<AskScreen> {
       composer: _composer,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Memory'),
-          // Settings sits where it does on every tab; Memory's own places
+          title: const Text('Ask'),
+          // Settings sits where it does on every tab; Ask's own places
           // are the labelled row below.
           actions: const [SettingsAction(), SizedBox(width: 4)],
         ),
         body: Column(
           children: [
-            _MemoryShortcuts(
+            _AskShortcuts(
               canStartOver: turns.isNotEmpty || boundId != null,
               onNewQuestion: () {
                 if (ref.read(voiceAskAvailableProvider)) unawaited(ref.read(voiceAskProvider).stopSpeaking());

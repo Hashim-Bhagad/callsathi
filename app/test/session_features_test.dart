@@ -20,22 +20,17 @@ void main() {
     askBackendProvider.overrideWith((ref) => SampleAskBackend(ref.watch(memoryRepoProvider), stepDelay: Duration.zero)),
   ];
 
-  testWidgets('Calls: "Call back first" puts Sunita on top (you owe her a delivery) and opens her Person page',
-      (tester) async {
+  testWidgets('To do: Sunita (you owe her a delivery) can be called in one tap, and People opens her page', (tester) async {
     final (_, api) = await pumpApp(tester);
-    // "Call back first" rows sit in the one Needs you card.
-    expect(find.text('NEEDS YOU'), findsOneWidget);
-    final row = find.byWidgetPredicate((w) => w.key is ValueKey<String> && (w.key! as ValueKey<String>).value.startsWith('triage-'));
-    expect(row, findsOneWidget);
+    final card = find.byKey(const Key('toDoCard'));
     // Titled like her Call row: her name was inferred, so "Probably: ".
-    expect(find.descendant(of: row, matching: find.text('Probably: Sunita, customer')), findsOneWidget);
-    expect(find.descendant(of: row, matching: find.textContaining('You owe: Deliver tiles to Sunita')), findsOneWidget);
-
-    await tester.tap(find.byTooltip(RegExp(r'^Call Sunita')).first);
+    expect(find.descendant(of: card, matching: find.text('Probably: Sunita, customer')), findsOneWidget);
+    await tester.tap(find.descendant(of: card, matching: find.byTooltip(RegExp(r'^Call .*Sunita'))).first);
     await tester.pump();
     expect(api.dialed, contains('+919812345604'));
 
-    await tester.tap(row);
+    await openTab(tester, 'People');
+    await tester.tap(find.text('Probably: Sunita, customer'));
     await tester.pumpAndSettle();
     expect(find.byType(PersonScreen), findsOneWidget);
     expectNoFakeWord(tester);
@@ -43,10 +38,7 @@ void main() {
 
   testWidgets('a Person page says the name once: the app bar shows it only after the header scrolls away', (tester) async {
     await pumpApp(tester);
-    await tester.tap(find.text('Memory'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('askPeople')));
-    await tester.pumpAndSettle();
+    await openTab(tester, 'People');
     await tester.tap(find.text('+91 90045 21132'));
     await tester.pumpAndSettle();
     expect(find.byType(PersonScreen), findsOneWidget);
@@ -74,10 +66,7 @@ void main() {
 
   testWidgets('Ask about this Person binds the session; the chip widens it (with Undo) and New conversation clears it', (tester) async {
     await pumpApp(tester, overrides: instant);
-    await tester.tap(find.text('Memory'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('askPeople')));
-    await tester.pumpAndSettle();
+    await openTab(tester, 'People');
     await tester.tap(find.text('Ramesh, tile supplier'));
     await tester.pumpAndSettle();
 
@@ -142,8 +131,7 @@ void main() {
   testWidgets('Confirming a dated Promise saves the Task first; it is on the calendar only if the calendar opened',
       (tester) async {
     final (_, api) = await pumpApp(tester);
-    await tester.tap(find.text('Promises'));
-    await tester.pumpAndSettle();
+    await openList(tester, 'Promises');
     final repo = ProviderScope.containerOf(tester.element(find.text('Send ₹5,000 advance to Ramesh'))).read(memoryRepoProvider);
     Map<String, Object?>? taskFor(String what) => repo.memory.db
         .select('SELECT t.state, t.target FROM task t JOIN promise p ON p.id = t.promise_id WHERE p.what = ?', [what])
@@ -180,8 +168,7 @@ void main() {
     final (_, api) = await pumpApp(tester, overrides: [
       askBackendProvider.overrideWith((ref) => _ScriptedBackend(repo = ref.watch(memoryRepoProvider))),
     ]);
-    await tester.tap(find.text('Memory'));
-    await tester.pumpAndSettle();
+    await openTab(tester, 'Ask');
     await tester.enterText(find.byKey(const Key('askField')), 'What is my tile pitch?');
     await tester.pump();
     await tester.tap(find.byKey(const Key('askSend')));

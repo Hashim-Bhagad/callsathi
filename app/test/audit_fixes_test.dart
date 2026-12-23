@@ -59,8 +59,7 @@ class _RetryBackend implements AskBackend {
 }
 
 Future<void> _ask(WidgetTester tester, String q) async {
-  await tester.tap(find.text('Memory'));
-  await tester.pumpAndSettle();
+  await openTab(tester, 'Ask');
   await tester.enterText(find.byKey(const Key('askField')), q);
   await tester.pump();
   await tester.tap(find.byKey(const Key('askSend')));
@@ -151,6 +150,7 @@ void main() {
     // The Calls list counts it with the risky calls and tags it.
     c.read(routerProvider).pop();
     await tester.pumpAndSettle();
+    await openTab(tester, 'Calls');
     await tester.ensureVisible(find.text('Risky'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Risky'));

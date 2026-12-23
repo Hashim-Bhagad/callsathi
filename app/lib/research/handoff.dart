@@ -5,7 +5,7 @@
 ///
 /// A suggestion reaches the app engine two ways:
 /// - `researchSuggestion`: detected on a live call. It waits in memory
-///   ([researchInboxProvider]) as "Look this up?" on Today. Replays never do.
+///   ([researchInboxProvider]) as "Look this up?" on Home. Replays never do.
 /// - `researchOpen`: the User tapped "Look this up" on the overlay. The Guard
 ///   also launches [researchOpenLink], which carries the same typed fields,
 ///   so a cold start opens the same sheet. [ResearchHandoff] opens it once.

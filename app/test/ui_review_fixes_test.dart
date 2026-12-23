@@ -348,7 +348,7 @@ void main() {
   // ------------------------------------------------------------------ H10, M3, L2
 
   group('Promise counts', () {
-    testWidgets('H10: screen, badge and widget agree; Check who owes is listed apart', (tester) async {
+    testWidgets('H10: screen, Home and widget agree; Check who owes is listed apart', (tester) async {
       final real = _realMemory();
       addTearDown(real.close);
       _promise(real, callId: 1, personId: 1, what: 'Send the quote');
@@ -358,12 +358,9 @@ void main() {
       await MemoryRepo(real).refreshWidget(widget);
 
       await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
-      // The nav badge (shown while another tab is open) counts the same Tasks.
-      final badge = tester.widget<Badge>(find.byType(Badge));
-      expect(badge.isLabelVisible, isTrue);
-      expect((badge.label! as Text).data, '1');
-      await tester.tap(find.text('Promises'));
-      await tester.pumpAndSettle();
+      // The Promises row on Home counts the same Tasks.
+      expect(find.text('You owe 1 · Owed to you 0'), findsOneWidget);
+      await openList(tester, 'Promises');
       final screen = (youOwe: find.text('You owe (1)'), owed: find.text('Owed to you (0)'));
       expect(screen.youOwe, findsOneWidget);
       expect(screen.owed, findsOneWidget);
@@ -445,6 +442,7 @@ void main() {
       final db = many(150);
       addTearDown(db.close);
       await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+      await openTab(tester, 'Calls');
       final more = find.byKey(const Key('showOlderCalls'));
       await dragUntilFound(tester, more, find.byType(Scrollable).first, dy: -3000);
       expect(find.text('Showing the newest 100 of 150 calls'), findsOneWidget);
@@ -478,8 +476,7 @@ void main() {
       _promise(real, callId: 1, personId: 1, what: 'Send the quote', dueAt: due, confidence: 0.9);
       final api = FakePlatformApi();
       await pumpApp(tester, platform: api, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
-      await tester.tap(find.text('Promises'));
-      await tester.pumpAndSettle();
+      await openList(tester, 'Promises');
       await tester.tap(find.widgetWithText(OutlinedButton, 'Add to calendar'));
       await tester.pumpAndSettle();
       expect(find.textContaining('23:59'), findsNothing);
@@ -515,7 +512,7 @@ void main() {
       expect(find.text('1 call waits for a newer summary. The words are saved.'), findsOneWidget);
       expect(find.textContaining('still being turned into text'), findsNothing);
       expect(find.text("1 call didn't finish. Open to try again."), findsOneWidget);
-      await tester.tap(find.byKey(const Key('feedFailed')));
+      await tester.tap(find.byKey(const Key('toDoFailed')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('tryAgain')), findsNothing); // no audio or words: nothing to try from
       expect(find.text('Failed'), findsWidgets);
@@ -527,6 +524,8 @@ void main() {
       real.db.execute('UPDATE call SET pinned = 1 WHERE id = 1');
       final handle = tester.ensureSemantics();
       await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
+      expect(find.bySemanticsLabel(RegExp(r'CallSathi.*CallSathi')), findsNothing);
+      await openTab(tester, 'Calls');
       expect(find.bySemanticsLabel(RegExp('Incoming call')), findsWidgets);
       expect(find.bySemanticsLabel(RegExp('Pinned')), findsWidgets);
       expect(find.bySemanticsLabel(RegExp(r'CallSathi.*CallSathi')), findsNothing);

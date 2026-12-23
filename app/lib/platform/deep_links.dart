@@ -96,7 +96,7 @@ class DeepLinks {
 
   /// The go_router location for a deep link, or null if the app does not
   /// route it. Accepted: `/promises`, `/promises?side=owe|owed` (with
-  /// `&promise=<id>` to point at one row), `/calls`, `/calls/inquiries`,
+  /// `&promise=<id>` to point at one row), `/home`, `/calls`, `/calls/inquiries`,
   /// `/calls/<id>`, `/calls/<id>?at=<ms>`, `/memory` and
   /// `/memory?person=<id>` (digits only), `/call-back` (the Guard, after
   /// the User tapped "Call back on a number you already trust") and
@@ -107,7 +107,7 @@ class DeepLinks {
     if (l == null) return null;
     final uri = Uri.tryParse(l);
     final path = uri?.path ?? '';
-    if (path == '/calls' || path == '/calls/inquiries' || path == '/call-back') return path;
+    if (path == '/home' || path == '/calls' || path == '/calls/inquiries' || path == '/call-back') return path;
     if (uri != null && path == researchRoute) return researchLocation(uri);
     if (path == '/promises') {
       final side = uri?.queryParameters['side'];

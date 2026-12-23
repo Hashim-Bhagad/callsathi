@@ -43,18 +43,15 @@ void main() {
     expect(lastCallIcon(TrustLevel.likelyScam), trustIcon(TrustLevel.likelyScam));
   });
 
-  testWidgets('Needs you: the soft line, not "Be careful"', (tester) async {
+  testWidgets('To do: the soft line, not "Be careful"', (tester) async {
     await pumpApp(tester);
     final c = _container(tester);
     final soft = _missed(c, _softReasons, '+919811100001');
     await tester.pumpAndSettle();
-    final row = find.byKey(Key('triage-$soft'));
-    // Risky call backs sort last: open the whole card first.
-    final more = find.byKey(const Key('needsYouMore'));
-    if (more.evaluate().isEmpty) await dragUntilFound(tester, more, find.byType(Scrollable).first);
-    if (more.evaluate().isNotEmpty && row.evaluate().isEmpty) {
-      await tester.ensureVisible(more);
-      await tester.tap(more);
+    final row = find.byKey(Key('today-$soft'));
+    // Risky call backs sort last: they can be past the rows on Home.
+    if (row.evaluate().isEmpty) {
+      await tester.tap(find.byKey(const Key('toDoAll')));
       await tester.pumpAndSettle();
     }
     await dragUntilFound(tester, row, find.byType(Scrollable).first);
@@ -70,7 +67,7 @@ void main() {
     final c = _container(tester);
     final soft = _missed(c, _softReasons, '+919811100002');
     final strong = _missed(c, '[{"code":"ai_voice","text":"The voice sounds AI-made","strong":false}]', '+919811100003');
-    c.read(routerProvider).go(Routes.today);
+    c.read(routerProvider).go(Routes.toDo);
     await tester.pumpAndSettle();
     final softRow = find.byKey(Key('today-$soft'));
     await dragUntilFound(tester, softRow, find.byType(Scrollable).first);

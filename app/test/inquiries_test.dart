@@ -44,16 +44,16 @@ MemoryDatabase _memoryWithInquiries() {
 }
 
 void main() {
-  testWidgets('Calls shows the New count; the list is newest first, Not a lead hides one, and a card opens its call', (
+  testWidgets('Home shows the New count; the list is newest first, Not a lead hides one, and a card opens its call', (
     tester,
   ) async {
     final db = _memoryWithInquiries();
     addTearDown(db.close);
     await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
 
-    final entry = find.byKey(const Key('newInquiries'));
+    final entry = find.byKey(const Key('homeInquiries'));
     expect(entry, findsOneWidget);
-    expect(find.text('2 new inquiries'), findsOneWidget);
+    expect(find.descendant(of: entry, matching: find.textContaining('2 new · ')), findsOneWidget);
     await tester.tap(entry);
     await tester.pumpAndSettle();
     expect(find.byType(InquiriesScreen), findsOneWidget);

@@ -1,11 +1,12 @@
 import 'package:callsathi/app.dart';
 import 'package:callsathi/data/memory_repo.dart';
-import 'package:callsathi/data/models.dart';
 import 'package:callsathi/data/providers.dart';
-import 'package:callsathi/features/calls/needs_you.dart';
+import 'package:callsathi/features/home/home_screen.dart';
+import 'package:callsathi/features/home/to_do.dart';
+import 'package:callsathi/features/today/today_screen.dart';
 import 'package:callsathi/platform/platform_api.dart';
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
-import 'package:callsathi_core/memory.dart' show TriageItem;
+import 'package:callsathi_core/memory.dart' show CallbackItem, CallbackKind, CallbackRow;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -87,8 +88,8 @@ void main() {
     });
   });
 
-  group('Needs you', () {
-    testWidgets('one card; a Person due a Promise and to call back is shown once', (tester) async {
+  group('To do', () {
+    testWidgets('a Person due a Promise and to call back is on the list once', (tester) async {
       await pumpApp(tester);
       final c = _container(tester);
       final db = c.read(sampleDatabaseProvider).db;
@@ -101,117 +102,80 @@ void main() {
       c.read(memoryRevisionProvider.notifier).bump();
       await tester.pumpAndSettle();
 
-      final card = find.byKey(const Key('needsYou'));
+      final card = find.byKey(const Key('toDoCard'));
       expect(card, findsOneWidget);
       expect(find.descendant(of: card, matching: find.text('Probably: Sunita, customer')), findsOneWidget);
-      expect(find.byKey(Key('triage-$sunita')), findsOneWidget);
+      expect(find.byKey(Key('today-$sunita')), findsOneWidget);
       // The old separate cards are gone.
       expect(find.text('CALL BACK FIRST'), findsNothing);
+      expect(find.text('NEEDS YOU'), findsNothing);
       expect(find.text('CALLER BRIEF'), findsNothing);
-      // New inquiries stay one tap away.
-      expect(find.descendant(of: card, matching: find.byKey(const Key('newInquiries'))), findsOneWidget);
       expectNoFakeWord(tester);
     });
 
-    testWidgets('needsYouItems: most urgent first, one row per Person, People above it left out', (tester) async {
+    testWidgets('the count on the Home tab is the length of the list, and See all opens all of it', (tester) async {
+      await pumpApp(tester);
+      final c = _container(tester);
+      final db = c.read(sampleDatabaseProvider).db;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      for (var i = 0; i < 5; i++) {
+        db.execute("INSERT INTO person(display_name, name_source, updated_at) VALUES (NULL, 'inferred', 0)");
+        final person = db.lastInsertRowId;
+        db.execute('INSERT INTO person_phone(e164, person_id) VALUES (?, ?)', ['+91981110010$i', person]);
+        db.execute(
+          'INSERT INTO call(person_id, source_key, e164, direction, started_at, is_sample) '
+          "VALUES (?, ?, ?, 'missed', ?, 1)",
+          [person, 'm$i', '+91981110010$i', now - 60000 * (i + 1)],
+        );
+      }
+      c.read(memoryRevisionProvider.notifier).bump();
+      await tester.pumpAndSettle();
+      final all = c.read(toDoProvider).length;
+      expect(all, greaterThan(HomeScreen.shown));
+      await openTab(tester, 'People');
+      expect(homeCount(all), findsOneWidget);
+      await openTab(tester, 'Home');
+      expect(tester.widget<ToDoCard>(find.byKey(const Key('toDoCard'))).items, hasLength(HomeScreen.shown));
+      await tester.tap(find.text('See all $all'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ToDoScreen), findsOneWidget);
+      expect(tester.widget<ToDoCard>(find.descendant(of: find.byType(ToDoScreen), matching: find.byType(ToDoCard))).items, hasLength(all));
+    });
+
+    testWidgets('toDoItems: most urgent first, one row per Person', (tester) async {
       await pumpApp(tester);
       final repo = _container(tester).read(memoryRepoProvider);
       final scam = repo.calls(filter: CallFilter.risky).firstWhere((x) => x.trustLevel == TrustLevel.likelyScam);
       final other = repo.calls().firstWhere((x) => x.person.id != scam.person.id).person.id;
-      TriageItem missed(int personId) => TriageItem(
+      CallbackRow due(int personId) => CallbackRow(
         personId: personId,
         label: 'x',
         displayName: null,
-        role: null,
+        items: const [CallbackItem(kind: CallbackKind.missed, callId: 1, reason: 'Called once', order: 0, group: 3)],
         e164: '+919800000009',
-        missedCount: 1,
-        lastMissedAt: 0,
-        openPromiseCount: 0,
+        canDial: true,
         trustLevel: TrustLevel.looksReal,
-        score: 1,
-        reason: 'called once',
+        inquiryCallIds: const [],
       );
-      PromiseRow owe(int id, int personId) => PromiseRow(
-        id: id,
-        callId: 1,
-        personId: personId,
-        personName: 'x',
-        owedBy: OwedBy.user,
-        what: 'Deliver tiles',
-        amountPaise: null,
-        dueAt: 0,
-        duePhrase: null,
-        status: 'open',
-        confidence: 0.9,
-        needsReview: false,
-        userConfirmed: false,
-        turnIdx: null,
-        tStartMs: null,
-        callStartedAt: 0,
-        taskState: 'draft',
-        isSample: true,
-      );
-      final items = needsYouItems(
-        pickCount: 0,
-        failedCount: 0,
+      final items = toDoItems(
+        pickCount: 1,
+        firstPick: 7,
+        failedCount: 2,
+        firstFailed: 8,
         riskyWeek: 2,
-        scamsToday: [scam],
-        callBack: [missed(scam.person.id), missed(other)],
-        due: [owe(1, scam.person.id), owe(2, other), owe(3, 999)],
-        newInquiries: 1,
+        scamsToday: [scam, scam],
+        today: [due(scam.person.id), due(other)],
       );
-      expect([for (final i in items) (i.kind, i.personId)], [
-        (NeedKind.likelyScam, scam.person.id),
-        (NeedKind.callBack, other),
-        (NeedKind.promiseDue, 999),
-        (NeedKind.inquiries, null),
-      ]);
+      expect([for (final i in items) (i.kind, i.personId, i.callId)], [
+        (ToDoKind.pickRecording, null, 7),
+        (ToDoKind.likelyScam, scam.person.id, scam.id),
+        (ToDoKind.person, other, null),
+        (ToDoKind.failed, null, 8),
+      ], reason: 'the Likely scam row already stands for the risky calls');
 
-      // The Person in the Caller brief above is not repeated below it.
-      final below = needsYouItems(
-        pickCount: 0,
-        failedCount: 0,
-        riskyWeek: 0,
-        callBack: [missed(other)],
-        exclude: {other},
-      );
-      expect(below, isEmpty);
-    });
-
-    test('duePromises: only firm Tasks due by tonight, soonest first', () {
-      final now = DateTime(2026, 12, 18, 10);
-      PromiseRow p(int id, int? due, {OwedBy by = OwedBy.user, double conf = 0.9}) => PromiseRow(
-        id: id,
-        callId: 1,
-        personId: id,
-        personName: 'x',
-        owedBy: by,
-        what: 'w',
-        amountPaise: null,
-        dueAt: due,
-        duePhrase: null,
-        status: 'open',
-        confidence: conf,
-        needsReview: false,
-        userConfirmed: false,
-        turnIdx: null,
-        tStartMs: null,
-        callStartedAt: 0,
-        taskState: 'draft',
-        isSample: false,
-      );
-      final tonight = DateTime(2026, 12, 18, 21).millisecondsSinceEpoch;
-      final yesterday = DateTime(2026, 12, 17, 9).millisecondsSinceEpoch;
-      final tomorrow = DateTime(2026, 12, 19, 9).millisecondsSinceEpoch;
-      final due = duePromises([
-        p(1, tonight),
-        p(2, yesterday),
-        p(3, tomorrow),
-        p(4, null),
-        p(5, tonight, by: OwedBy.other),
-        p(6, tonight, conf: 0.3), // Possible
-      ], now: now);
-      expect([for (final x in due) x.id], [2, 1]);
+      final quiet = toDoItems(pickCount: 0, failedCount: 0, riskyWeek: 2);
+      expect([for (final i in quiet) (i.kind, i.count)], [(ToDoKind.risky, 2)]);
+      expect(toDoItems(pickCount: 0, failedCount: 0, riskyWeek: 0), isEmpty);
     });
   });
 }

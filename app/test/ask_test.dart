@@ -87,8 +87,7 @@ class _LateBackend implements AskBackend {
 }
 
 Future<void> openMemory(WidgetTester tester) async {
-  await tester.tap(find.text('Memory'));
-  await tester.pumpAndSettle();
+  await openTab(tester, 'Ask');
 }
 
 Future<void> ask(WidgetTester tester, String q) async {

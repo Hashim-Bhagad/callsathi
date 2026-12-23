@@ -225,6 +225,9 @@ final callsProvider = Provider.family<List<CallRow>, CallFilter>(
 );
 final callDetailProvider = Provider.family<CallDetail?, int>((ref, id) => ref.watch(memoryRepoProvider).callDetail(id));
 final peopleProvider = Provider<List<PersonRow>>((ref) => ref.watch(memoryRepoProvider).people());
+
+/// See [MemoryRepo.scamPeople].
+final scamPeopleProvider = Provider<Set<int>>((ref) => ref.watch(memoryRepoProvider).scamPeople());
 final personDetailProvider = Provider.family<PersonDetail?, int>(
   (ref, id) => ref.watch(memoryRepoProvider).personDetail(id),
 );

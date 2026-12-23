@@ -27,7 +27,7 @@ enum OverlayPath {
 ///
 /// - Throttled to 5 Hz: the newest [LiveCallView] wins, older frames are dropped.
 /// - The normal overlay needs "Display over other apps" permission; otherwise the
-///   Caller brief then shows in the Calls tab (user story 16).
+///   Caller brief then shows on Home (user story 16).
 /// - The OTP code itself is never passed here.
 /// - Buzzes when the OTP shield opens. Each rise to Be careful or Likely
 ///   scam buzzes in that level's pattern and posts a heads-up notice

@@ -156,19 +156,73 @@ class MemoryRepo {
   };
 
   /// One page of the feed, newest first. [offset] skips that many calls, so
-  /// the Calls screen can show older calls past the first page.
-  List<CallRow> calls({CallFilter filter = CallFilter.all, int limit = 200, int offset = 0}) => [
-    for (final r in memory.db.select('$_callSelect ${_where(filter)} ORDER BY c.started_at DESC, c.id DESC LIMIT ? OFFSET ?', [
-      limit,
-      offset,
-    ]))
-      _call(r),
-  ];
+  /// the Calls screen can show older calls past the first page. [query]
+  /// keeps the calls that hold every word of it (see [_search]).
+  List<CallRow> calls({CallFilter filter = CallFilter.all, String query = '', int limit = 200, int offset = 0}) {
+    final (where, args) = _search(filter, query);
+    return [
+      for (final r in memory.db.select('$_callSelect $where ORDER BY c.started_at DESC, c.id DESC LIMIT ? OFFSET ?', [
+        ...args,
+        limit,
+        offset,
+      ]))
+        _call(r),
+    ];
+  }
 
-  /// How many calls [filter] matches, with no page limit.
-  int callCount({CallFilter filter = CallFilter.all}) =>
-      memory.db.select('SELECT COUNT(*) AS n FROM call c JOIN person p ON p.id = c.person_id ${_where(filter)}').first['n']
-          as int;
+  /// How many calls [filter] and [query] match, with no page limit.
+  int callCount({CallFilter filter = CallFilter.all, String query = ''}) {
+    final (where, args) = _search(filter, query);
+    return memory.db.select('SELECT COUNT(*) AS n FROM call c JOIN person p ON p.id = c.person_id $where', args).first['n']
+        as int;
+  }
+
+  /// [filter] and [query] as SQL. Every word of the query must be in the
+  /// call: in the shown name, role or number of the Person, in the summary,
+  /// or in what was said (as spoken or in English). Words match from their
+  /// start: "tile" finds "tiles".
+  (String, List<Object?>) _search(CallFilter filter, String query) {
+    final words = [
+      for (final w in query.trim().split(RegExp(r'\s+')))
+        if (RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(w)) w.toLowerCase(),
+    ];
+    final base = _where(filter);
+    // Only signs ("?"), no words: nothing can match.
+    if (words.isEmpty) return query.trim().isEmpty ? (base, const []) : ('WHERE 0', const []);
+    final everyone = people();
+    final args = <Object?>[];
+    final parts = <String>[if (base.isNotEmpty) '(${base.substring('WHERE '.length)})'];
+    for (final w in words) {
+      // "98200-11111" is a number too, however it is written.
+      final digits = RegExp(r'^[\d+().-]+$').hasMatch(w) ? w.replaceAll(RegExp(r'\D'), '') : w;
+      // The People list's own rule, so a name that is not shown is not found.
+      final ids = [
+        for (final p in everyone)
+          if ('${p.title} ${p.org ?? ''}'.toLowerCase().contains(w) || p.numbers.any((n) => n.contains(digits))) p.id,
+      ];
+      parts.add(
+        '(c.person_id IN (SELECT value FROM json_each(?)) '
+        "OR LOWER(COALESCE(c.summary_en, '')) LIKE ? ESCAPE '\\' "
+        'OR c.id IN (SELECT ps.call_id FROM passage_fts JOIN passage ps ON ps.id = passage_fts.rowid '
+        'WHERE passage_fts MATCH ?))',
+      );
+      args
+        ..add(jsonEncode(ids))
+        ..add('%${w.replaceAllMapped(RegExp(r'[\\%_]'), (m) => '\\${m[0]}')}%')
+        ..add('"${w.replaceAll('"', '""')}"*');
+    }
+    return ('WHERE ${parts.join(' AND ')}', args);
+  }
+
+  /// People with a call that was a Likely scam (or had scam signs) and that
+  /// the User did not mark a mistake: lists offer no one-tap call to them.
+  Set<int> scamPeople() => {
+    for (final r in memory.db.select(
+      "SELECT DISTINCT person_id FROM call WHERE trust_mistake = 0 AND (trust_level = 'likely_scam' "
+      "OR (scam_signals_json IS NOT NULL AND scam_signals_json NOT IN ('', '[]')))",
+    ))
+      r['person_id'] as int,
+  };
 
   /// True totals for Settings, Storage: every call in this store, those that
   /// still keep audio, and the pinned ones. Not limited to a page.
@@ -511,7 +565,7 @@ class MemoryRepo {
       ?voiceScoreOf(r['value'] as String?, _jsonMap(r['detail_json'])),
   ];
 
-  /// The newest call's Person brief, for the Calls tab when the overlay
+  /// The newest call's Person brief, for Home when the overlay
   /// cannot show (user story 16).
   (CallerBrief, CallRow)? latestBrief() {
     final latest = calls(limit: 1);

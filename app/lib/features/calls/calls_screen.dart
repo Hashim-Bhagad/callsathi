@@ -5,47 +5,46 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../data/memory_repo.dart';
+import '../../data/memory_repo.dart' show CallFilter;
 import '../../data/models.dart';
 import '../../data/providers.dart';
 import '../../platform/platform_api.dart';
-import '../../platform/providers.dart' show widgetRefresherProvider;
 import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
-import '../../research/research_action.dart' show openResearch;
+import '../../ui/call_button.dart';
 import '../../ui/format.dart';
 import '../../ui/pixel/pixel_morph.dart';
 import '../../ui/trust.dart';
-import 'needs_you.dart';
-import '../today/today_screen.dart' show TodayEntry;
-import 'protection_strip.dart';
 import 'topics_view.dart';
 import '../shell.dart';
-import '../../data/clock.dart';
 
-final _filterProvider = NotifierProvider<_Filter, CallFilter>(_Filter.new);
+/// What the Calls tab lists: one row of choices, All first.
+enum CallsShow {
+  all('All', CallFilter.all),
+  topics('Topics', null),
+  risky('Risky', CallFilter.risky),
+  unsaved('Unsaved', CallFilter.unsaved),
+  pinned('Pinned', CallFilter.pinned);
 
-class _Filter extends Notifier<CallFilter> {
+  const CallsShow(this.label, this.filter);
+  final String label;
+
+  /// Null for Topics, which groups calls instead of listing them.
+  final CallFilter? filter;
+}
+
+final callsShowProvider = NotifierProvider<CallsShowNotifier, CallsShow>(CallsShowNotifier.new);
+
+class CallsShowNotifier extends Notifier<CallsShow> {
   @override
-  CallFilter build() => CallFilter.all;
-  void set(CallFilter f) {
-    state = f;
+  CallsShow build() => CallsShow.all;
+  void set(CallsShow v) {
+    state = v;
     // A new filter starts again at its newest page.
     ref.read(_shownProvider.notifier).reset();
   }
-}
-
-/// Calls by time (the feed, the default) or by topic.
-enum CallsView { time, topics }
-
-final _viewProvider = NotifierProvider<_View, CallsView>(_View.new);
-
-class _View extends Notifier<CallsView> {
-  @override
-  CallsView build() => CallsView.time;
-  void set(CallsView v) => state = v;
 }
 
 /// How many calls the feed shows: one page, plus a page more each time the
@@ -72,13 +71,8 @@ final overlayMissingProvider = FutureProvider<List<String>>((ref) async {
 });
 
 /// Whether the overlay can show during calls; when it can't, the Caller
-/// brief appears in the Calls tab instead (user story 16).
+/// brief appears on Home instead (user story 16).
 final overlayAvailableProvider = FutureProvider<bool>((ref) async => (await ref.watch(overlayMissingProvider.future)).isEmpty);
-
-/// Lets a test open the Calls screen as a fresh app run, so the home-screen
-/// widget is filled again.
-@visibleForTesting
-void resetCallsWidgetFill() => _CallsScreenState._widgetFilled = false;
 
 class CallsScreen extends ConsumerStatefulWidget {
   const CallsScreen({super.key});
@@ -88,71 +82,48 @@ class CallsScreen extends ConsumerStatefulWidget {
 }
 
 class _CallsScreenState extends ConsumerState<CallsScreen> {
-  /// Once per app run: the home-screen widget gets the counts of real
-  /// Memory when the app opens, so a widget placed before anything else
-  /// refreshed it shows the real numbers, not zeros. A new User with no
-  /// calls (the screens show the sample) still gets 0, 0 and "No open
-  /// Promises": the fill reads real Memory, never the sample.
-  static bool _widgetFilled = false;
+  final _search = TextEditingController();
+  String _query = '';
+  Timer? _typing;
 
   @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _fillWidget());
+  void dispose() {
+    _typing?.cancel();
+    _search.dispose();
+    super.dispose();
   }
 
-  void _fillWidget() {
-    if (_widgetFilled || !mounted) return;
-    final WidgetRefresher widget;
-    try {
-      widget = ref.read(widgetRefresherProvider);
-    } on Object {
-      return; // Not wired (tests).
-    }
-    _widgetFilled = true;
-    unawaited(ref.read(realMemoryRepoProvider).refreshWidget(widget).catchError((Object _) {}));
+  /// Searches once typing pauses, not on every key.
+  void _typed(String v) {
+    _typing?.cancel();
+    _typing = Timer(const Duration(milliseconds: 200), () => _find(v));
+  }
+
+  void _find(String v) {
+    _typing?.cancel();
+    if (!mounted || v.trim() == _query) return;
+    ref.read(_shownProvider.notifier).reset();
+    setState(() => _query = v.trim());
+  }
+
+  void _clear() {
+    _search.clear();
+    _find('');
   }
 
   @override
   Widget build(BuildContext context) {
-    final view = ref.watch(_viewProvider);
-    final byTime = view == CallsView.time;
-    final filter = ref.watch(_filterProvider);
+    final show = ref.watch(callsShowProvider);
+    final searching = _query.isNotEmpty;
+    // A search looks through every call, whatever is picked below it.
+    final filter = searching ? CallFilter.all : show.filter;
     final shown = ref.watch(_shownProvider);
     final repo = ref.watch(memoryRepoProvider);
-    final calls = byTime ? repo.calls(filter: filter, limit: shown) : const <CallRow>[];
-    final total = byTime ? repo.callCount(filter: filter) : 0;
-    final sample = ref.watch(usingSampleProvider);
-    final missing = ref.watch(overlayMissingProvider).value ?? const <String>[];
-    // Without the overlay, the Caller brief of a call going on (or just
-    // ended) shows here instead (story 16). Older calls have their brief on
-    // the call and the Person page, so it does not sit on top of the feed.
-    final latest = missing.isEmpty ? null : ref.watch(latestBriefProvider);
-    final brief = latest != null && _isRecent(latest.$2) ? latest : null;
+    final calls = filter == null ? const <CallRow>[] : repo.calls(filter: filter, query: _query, limit: shown);
+    final total = filter == null ? 0 : repo.callCount(filter: filter, query: _query);
 
     return Scaffold(
-      appBar: AppBar(
-        title: const CallSathiLogo(size: 24, withWordmark: true),
-        actions: [
-          // Two labelled tools in one menu, so the logo keeps its room at
-          // large text sizes. Research is also on Today, beside Ask and
-          // behind "Look this up" on a call; Compare also on Call detail.
-          PopupMenuButton<String>(
-            key: const Key('callsTools'),
-            tooltip: 'More',
-            onSelected: (v) => switch (v) {
-              'compare' => context.push(Routes.pickQuotes()),
-              _ => openResearch(context),
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(key: Key('compareQuotes'), value: 'compare', child: Text('Compare quotes')),
-              PopupMenuItem(key: Key('checkRate'), value: 'research', child: Text('Check a rate')),
-            ],
-          ),
-          const SettingsAction(),
-          const SizedBox(width: 4),
-        ],
-      ),
+      appBar: AppBar(title: const Text('Calls'), actions: const [SettingsAction(), SizedBox(width: 4)]),
       body: RefreshIndicator(
         color: Palette.amber500,
         backgroundColor: Palette.ink2,
@@ -165,59 +136,74 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    ProtectionStrip(work: _workLines(ref)),
-                    if (sample) const _SampleLine(),
-                    const SizedBox(height: Space.sm),
-                    if (brief != null) ...[
-                      CallerBriefCard(brief: brief.$1, call: brief.$2, missing: missing),
-                      const SizedBox(height: 12),
-                    ],
-                    // Time is the feed as it always was; Topics groups calls
-                    // about the same thing.
-                    SegmentedButton<CallsView>(
-                      key: const Key('callsView'),
-                      showSelectedIcon: false,
-                      segments: const [
-                        ButtonSegment(
-                          value: CallsView.time,
-                          icon: Icon(Icons.schedule, size: 18),
-                          label: Text('Time', key: Key('callsViewTime')),
-                        ),
-                        ButtonSegment(
-                          value: CallsView.topics,
-                          icon: Icon(Icons.layers_outlined, size: 18),
-                          label: Text('Topics', key: Key('callsViewTopics')),
+                    SearchBar(
+                      key: const Key('callsSearch'),
+                      controller: _search,
+                      hintText: 'Name, number or what was said',
+                      leading: const Icon(Icons.search, color: Palette.grey500),
+                      trailing: [
+                        ListenableBuilder(
+                          listenable: _search,
+                          builder: (_, _) => _search.text.isEmpty
+                              ? const SizedBox.shrink()
+                              : IconButton(tooltip: 'Clear', icon: const Icon(Icons.close), onPressed: _clear),
                         ),
                       ],
-                      selected: {view},
-                      onSelectionChanged: (s) => ref.read(_viewProvider.notifier).set(s.first),
+                      onChanged: _typed,
+                      onSubmitted: _find,
                     ),
-                    const SizedBox(height: Space.md),
-                    if (byTime && filter == CallFilter.all) const TodayEntry(),
-                    if (byTime && filter == CallFilter.all)
-                      NeedsYouCard(
-                        onRisky: () => ref.read(_filterProvider.notifier).set(CallFilter.risky),
-                        // The Person in the Caller brief is not shown twice.
-                        exclude: {if (brief != null) brief.$2.person.id},
-                      ),
-                    if (byTime)
-                      SegmentedButton<CallFilter>(
-                        showSelectedIcon: false,
-                        segments: const [
-                          ButtonSegment(value: CallFilter.all, label: Text('All')),
-                          ButtonSegment(value: CallFilter.unsaved, label: Text('Unsaved')),
-                          ButtonSegment(value: CallFilter.risky, label: Text('Risky')),
-                          ButtonSegment(value: CallFilter.pinned, label: Text('Pinned')),
+                    const SizedBox(height: Space.sm),
+                    if (!searching)
+                      Wrap(
+                        spacing: Space.sm,
+                        children: [
+                          for (final v in CallsShow.values)
+                            ChoiceChip(
+                              key: Key('callsShow-${v.name}'),
+                              label: Text(v.label),
+                              showCheckmark: false,
+                              selected: v == show,
+                              onSelected: (_) => ref.read(callsShowProvider.notifier).set(v),
+                            ),
                         ],
-                        selected: {filter},
-                        onSelectionChanged: (s) => ref.read(_filterProvider.notifier).set(s.first),
+                      )
+                    else
+                      Text(
+                        total == 1 ? '1 call' : '$total calls',
+                        key: const Key('callsFound'),
+                        style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
+                      ),
+                    if (ref.watch(usingSampleProvider)) const SampleLine(),
+                    // Topics find quotes for the same thing; this picks the
+                    // calls by hand.
+                    if (filter == null)
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          key: const Key('compareQuotes'),
+                          onPressed: () => context.push(Routes.pickQuotes()),
+                          icon: const Icon(Icons.compare_arrows, size: 18),
+                          label: const Text('Compare quotes from any calls'),
+                        ),
                       ),
                   ],
                 ),
               ),
             ),
-            if (!byTime)
+            if (filter == null)
               const TopicsSliver()
+            else if (calls.isEmpty && searching)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 96),
+                  child: EmptyState(
+                    icon: Icons.search_off,
+                    title: 'No call matches "$_query"',
+                    body: 'Try one word, or ask a question in Ask.',
+                  ),
+                ),
+              )
             else if (calls.isEmpty)
               SliverFillRemaining(
                 hasScrollBody: false,
@@ -242,7 +228,7 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
                   action: filter == CallFilter.all
                       ? null
                       : TextButton(
-                          onPressed: () => ref.read(_filterProvider.notifier).set(CallFilter.all),
+                          onPressed: () => ref.read(callsShowProvider.notifier).set(CallsShow.all),
                           child: const Text('Show all calls'),
                         ),
                   ),
@@ -288,47 +274,9 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
   }
 }
 
-/// A call going on now, or one that ended in the last 15 minutes.
-bool _isRecent(CallRow c) {
-  if (c.isSample) return false;
-  if (c.inProgress) return true;
-  final ended = c.startedAt + c.durationS * 1000;
-  return appNow().millisecondsSinceEpoch - ended < const Duration(minutes: 15).inMilliseconds;
-}
-
-/// Background work the call rows cannot explain, one short line each,
-/// under the status strip: calls that wait for the network (or for cloud
-/// keys this build lacks), and calls waiting for a newer summary. A call
-/// being turned into text or waiting for its recording says so on its own
-/// row; calls that need the User are in Needs you.
-List<Widget> _workLines(WidgetRef ref) {
-  String n(int count, String one, String many) => '$count ${count == 1 ? one : many}';
-  // A call still going on has no after-call state yet and is left out.
-  final weekAgo = appNow().subtract(const Duration(days: 7)).millisecondsSinceEpoch;
-  final f = ref.watch(memoryRepoProvider).feedCounts(riskySinceMs: weekAgo);
-  int of(IngestState s) => f.byState[s] ?? 0;
-  // Already in words and searchable: only the summary waits for a newer model.
-  final reprocess = of(IngestState.needsReprocessing);
-  final offline = of(IngestState.queuedOffline);
-  return [
-    if (offline > 0)
-      Text(
-        // Without the keys the work waits as if offline; say the real reason.
-        ref.watch(cloudKeysProvider)
-            ? '${n(offline, 'call waits', 'calls wait')} for the network'
-            : '${n(offline, 'call waits', 'calls wait')}: this build has no cloud keys',
-      ),
-    if (reprocess > 0)
-      Text(
-        '${n(reprocess, 'call waits', 'calls wait')} for a newer summary. The words are saved.',
-        key: const Key('feedReprocess'),
-      ),
-  ];
-}
-
 /// One quiet line while the feed shows the Sample, instead of a banner.
-class _SampleLine extends StatelessWidget {
-  const _SampleLine();
+class SampleLine extends StatelessWidget {
+  const SampleLine({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -456,7 +404,7 @@ class CallTile extends StatelessWidget {
               ),
             ),
       trailing: missed
-          ? null
+          ? (showPerson ? CallButton(person: p, e164: call.e164) : null)
           : call.scamSignsUnchecked
           ? const Tag('Scam signs', icon: Icons.warning_amber_rounded, color: Palette.red500)
           : TrustBadge.of(call.trustState, compact: true),

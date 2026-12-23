@@ -1,6 +1,6 @@
-/// Today: the People to call back today, in one list (the Callback queue).
-/// The card on Calls, the list, the after-call outcome sheet, and the
-/// "Call back today" action on Call detail. Built from what Memory already
+/// Today: the People to call back today (the Callback queue). Their rows in
+/// the To do list, the whole To do page, the after-call outcome sheet, and
+/// the "Call back today" action on Call detail. Built from what Memory already
 /// holds and the times the User confirms: no model calls, no reminders.
 library;
 
@@ -14,8 +14,6 @@ import '../../data/clock.dart';
 import '../../data/memory_repo.dart';
 import '../../data/providers.dart';
 import '../../platform/platform_api.dart';
-import '../../research/handoff.dart' show ResearchSuggestionsList;
-import '../../research/research_action.dart' show ResearchAction;
 import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -23,6 +21,7 @@ import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/trust.dart';
 import '../calendar/calendar_flow.dart' show addCallbackToCalendar;
+import '../home/to_do.dart' show ToDoCard, toDoProvider;
 import '../promises/on_time_sheet.dart' show askOnTime;
 
 /// The app's wall clock as the core's [Clock] port.
@@ -72,70 +71,28 @@ void _snack(BuildContext context, String text, {SnackBarAction? action}) => Scaf
   ?..hideCurrentSnackBar()
   ..showSnackBar(SnackBar(content: Text(text), action: action));
 
-// ------------------------------------------------------------------ home card
-
-/// The card on Calls: "3 to call back today". Hidden when nobody is due.
-class TodayEntry extends ConsumerWidget {
-  const TodayEntry({super.key});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final rows = ref.watch(todayCallbacksProvider);
-    if (rows.isEmpty) return const SizedBox.shrink();
-    final t = Theme.of(context).textTheme;
-    final overdue = rows.where((r) => r.overdue).length;
-    final first = rows.first;
-    final who = ref.watch(memoryRepoProvider).person(first.personId)?.label ?? first.label;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Card(
-        clipBehavior: Clip.antiAlias,
-        child: ListTile(
-          key: const Key('todayCard'),
-          onTap: () => context.push(Routes.today),
-          leading: const Icon(Icons.phone_callback_outlined, color: Palette.amber500),
-          title: Text('${rows.length} to call back today', style: t.titleMedium),
-          subtitle: Text(
-            overdue > 0 ? '$overdue overdue · $who first' : '$who first',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          trailing: const Icon(Icons.chevron_right),
-        ),
-      ),
-    );
-  }
-}
-
 // ------------------------------------------------------------------ list
 
-class TodayScreen extends ConsumerWidget {
-  const TodayScreen({super.key});
+/// All of the To do list. Its top rows are on Home.
+class ToDoScreen extends ConsumerWidget {
+  const ToDoScreen({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final rows = ref.watch(todayCallbacksProvider);
+    final items = ref.watch(toDoProvider);
     return Scaffold(
-      appBar: AppBar(title: const Text('Call back today')),
+      appBar: AppBar(title: const Text('To do')),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(8, 4, 8, 40),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
         children: [
-          // Research: how many searches, the plus opens the form, and any
-          // "Look this up?" said on a call today (never a replay).
-          const ResearchAction.row(),
-          const ResearchSuggestionsList(),
-          const Divider(indent: 16, endIndent: 16),
-          if (rows.isEmpty)
+          if (items.isEmpty)
             const EmptyState(
-              icon: Icons.phone_callback_outlined,
-              title: 'Nobody to call back today',
-              body: 'Callbacks you set, Promises due today, new inquiries and missed calls show up here.',
+              icon: Icons.task_alt,
+              title: 'Nothing to do right now',
+              body: 'Missed calls, Promises due today, new inquiries and call back times you set show up here.',
             )
           else
-            for (final (i, row) in rows.indexed) ...[
-              if (i > 0) const Divider(indent: 16, endIndent: 16),
-              TodayRowTile(row: row),
-            ],
+            ToDoCard(items: items),
         ],
       ),
     );
@@ -385,7 +342,7 @@ class _OutcomeSheet extends ConsumerWidget {
                 Expanded(
                   child: FilledButton(
                     key: const Key('outcomeDone'),
-                    onPressed: () => finish('Done. Off Today.', (r) => callbacksOf(r).done(row.personId, callId: anchor)),
+                    onPressed: () => finish('Done. Off your To do list.', (r) => callbacksOf(r).done(row.personId, callId: anchor)),
                     child: const Text('Done'),
                   ),
                 ),
@@ -395,7 +352,7 @@ class _OutcomeSheet extends ConsumerWidget {
                     child: OutlinedButton(
                       key: const Key('outcomeNotLead'),
                       onPressed: () =>
-                          finish('Marked Not a lead. Off Today.', (r) => callbacksOf(r).notALead(row.personId, callId: anchor)),
+                          finish('Marked Not a lead. Off your To do list.', (r) => callbacksOf(r).notALead(row.personId, callId: anchor)),
                       child: const Text('Not a lead'),
                     ),
                   ),
@@ -507,7 +464,7 @@ class CallBackTodayAction extends ConsumerWidget {
           const SizedBox(width: Space.md),
           Expanded(child: Text('Call back ${_when(mark.dueAt)}', style: t.bodyLarge)),
           TextButton(onPressed: () => _pick(context, ref), child: const Text('Change')),
-          TextButton(onPressed: () => context.push(Routes.today), child: const Text('Today')),
+          TextButton(onPressed: () => context.push(Routes.toDo), child: const Text('To do')),
           // Optional, one tap: the same time on the phone's calendar.
           IconButton(
             key: const Key('callBackCalendar'),
@@ -529,8 +486,8 @@ class CallBackTodayAction extends ConsumerWidget {
     if (!ok || !context.mounted) return;
     _snack(
       context,
-      'Added to Today: call back at ${formatClock(due)}',
-      action: SnackBarAction(label: 'Open Today', onPressed: () => context.push(Routes.today)),
+      'Added to To do: call back at ${formatClock(due)}',
+      action: SnackBarAction(label: 'Open To do', onPressed: () => context.push(Routes.toDo)),
     );
   }
 }

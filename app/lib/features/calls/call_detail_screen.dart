@@ -247,15 +247,12 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
               switch (v) {
                 case 'swap':
                   _swap(c);
-                case 'person':
-                  context.push(Routes.person(c.person.id));
                 case 'compare':
                   context.push(Routes.pickQuotes(withCall: c.id));
               }
             },
             itemBuilder: (_) => [
               if (detail.turns.isNotEmpty) const PopupMenuItem(value: 'swap', child: Text('Swap speakers')),
-              const PopupMenuItem(value: 'person', child: Text('Open Person')),
               if (c.direction != CallDirection.missed && !c.inProgress)
                 const PopupMenuItem(value: 'compare', child: Text('Compare quotes')),
             ],
@@ -268,7 +265,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
         children: [
           _Header(call: c, showTrust: !risky && !unheard, callBack: !scam && !c.inProgress, saveContact: !scam),
           const SizedBox(height: 16),
-          // Puts this Person on Today with this Call as the reason. Never on
+          // Puts this Person on the To do list with this Call as the reason. Never on
           // a Likely scam: no call back to the number that called.
           if (!scam && !c.inProgress) ...[CallBackTodayAction(callId: c.id), gap],
           // Next to "Save contact": what this Unsaved caller asked for.
@@ -1926,8 +1923,7 @@ class _PersonTitle extends StatelessWidget {
     final p = person;
     final role = p.role;
     final name = Text(p.isProbable ? 'Probably: ${p.name}' : p.name, maxLines: 1, overflow: TextOverflow.ellipsis);
-    if (role == null || role.isEmpty) return name;
-    return Column(
+    final title = role == null || role.isEmpty ? name : Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1939,6 +1935,25 @@ class _PersonTitle extends StatelessWidget {
           style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Palette.grey500),
         ),
       ],
+    );
+    return Semantics(
+      button: true,
+      hint: 'Opens this Person',
+      child: InkWell(
+        key: const Key('callPerson'),
+        borderRadius: BorderRadius.circular(Shape.radiusSmall),
+        onTap: () => context.push(Routes.person(p.id)),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: Shape.minTouch),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(child: title),
+              const Icon(Icons.chevron_right, size: 18, color: Palette.grey500),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

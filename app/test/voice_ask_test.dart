@@ -110,8 +110,7 @@ void main() {
         voiceAskProvider.overrideWithValue(voice),
       ],
     );
-    await tester.tap(find.text('Memory'));
-    await tester.pumpAndSettle();
+    await openTab(tester, 'Ask');
     return ProviderScope.containerOf(tester.element(find.byKey(const Key('askVoice'))));
   }
 

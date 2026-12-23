@@ -1,7 +1,7 @@
 /// New inquiries: Unsaved callers who asked about the User's work, each as a
 /// short card built only from what was said on the call. The list, the card
-/// on Call detail, the state the User sets (New, Followed up, Not a lead) and
-/// the entry on the Calls tab.
+/// on Call detail, and the state the User sets (New, Followed up, Not a lead).
+/// The way in is "Your lists" on Home.
 library;
 
 import 'package:callsathi_core/memory.dart' show InquiryBrief, InquiryField, InquiryRow, InquiryState;
@@ -9,7 +9,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../data/clock.dart';
 import '../../data/memory_repo.dart';
 import '../../data/models.dart';
 import '../../data/providers.dart';
@@ -175,38 +174,6 @@ class InquiryCard extends StatelessWidget {
             style: t.bodySmall,
           ),
         ],
-      ),
-    );
-  }
-}
-
-/// The entry on the Calls tab: how many inquiries are New, and the newest.
-/// Hidden when there is nothing New and nothing from the last 7 days.
-class NewInquiriesEntry extends ConsumerWidget {
-  const NewInquiriesEntry({super.key});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final items = ref.watch(inquiriesProvider);
-    final n = ref.watch(newInquiryCountProvider);
-    if (items.isEmpty) return const SizedBox.shrink();
-    final latest = items.first;
-    final recent = appNow().millisecondsSinceEpoch - latest.startedAt < const Duration(days: 7).inMilliseconds;
-    if (n == 0 && !recent) return const SizedBox.shrink();
-    final t = Theme.of(context).textTheme;
-    final title = n == 0 ? 'Inquiries' : '$n new ${n == 1 ? 'inquiry' : 'inquiries'}';
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Card(
-        clipBehavior: Clip.antiAlias,
-        child: ListTile(
-          key: const Key('newInquiries'),
-          onTap: () => context.push(Routes.inquiries),
-          leading: Icon(Icons.storefront_outlined, color: n > 0 ? Palette.amber500 : Palette.grey500),
-          title: Text(title, style: t.titleMedium),
-          subtitle: Text(latest.brief.want.text, maxLines: 1, overflow: TextOverflow.ellipsis),
-          trailing: const Icon(Icons.chevron_right),
-        ),
       ),
     );
   }

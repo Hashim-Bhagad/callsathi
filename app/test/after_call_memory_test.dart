@@ -277,8 +277,7 @@ void main() {
         askBackendProvider.overrideWith((ref) => backend = _EditRecordingBackend(ref.watch(memoryRepoProvider))),
       ],
     );
-    await tester.tap(find.text('Memory'));
-    await tester.pumpAndSettle();
+    await openTab(tester, 'Ask');
     await tester.enterText(find.byKey(const Key('askField')), 'Send Ramesh a message about the tile quote');
     await tester.pump();
     await tester.tap(find.byKey(const Key('askSend')));

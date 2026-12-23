@@ -11,7 +11,6 @@ import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/trust.dart';
 import '../calendar/calendar_import_screen.dart' show CalendarPromisesStrip;
-import '../shell.dart';
 import '../slack/slack_cards.dart';
 import 'promise_tile.dart';
 import '../../data/clock.dart';
@@ -106,7 +105,7 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
     final t = Theme.of(context).textTheme;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Promises'), actions: const [SettingsAction(), SizedBox(width: 4)]),
+      appBar: AppBar(title: const Text('Promises')),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 100),
         children: [

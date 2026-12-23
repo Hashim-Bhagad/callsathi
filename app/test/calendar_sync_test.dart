@@ -71,8 +71,7 @@ Future<(_Seed, FakePlatformApi)> _pump(WidgetTester tester, {CalendarAccess acce
   final api = FakePlatformApi();
   api.calendar.state = access;
   await pumpApp(tester, platform: api, overrides: [memoryDatabaseProvider.overrideWithValue(seed.db)]);
-  await tester.tap(find.text('Promises'));
-  await tester.pumpAndSettle();
+  await openList(tester, 'Promises');
   return (seed, api);
 }
 
