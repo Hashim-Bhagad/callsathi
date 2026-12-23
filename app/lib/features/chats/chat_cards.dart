@@ -302,6 +302,12 @@ class _MessageSheetState extends ConsumerState<_MessageSheet> {
   }
 }
 
+/// "Today · "at 7"": a Plan has a time, not a deadline.
+String _planTime(ChatFactRow f) {
+  final day = formatDueDay(f.dueAt!), phrase = f.duePhrase?.trim() ?? '';
+  return '${day[0].toUpperCase()}${day.substring(1)}${phrase.isEmpty ? '' : ' · "$phrase"'}';
+}
+
 /// A Promise or new terms found in a message.
 class ChatFactTile extends ConsumerWidget {
   const ChatFactTile({super.key, required this.fact, this.showPerson = true});
@@ -315,12 +321,13 @@ class ChatFactTile extends ConsumerWidget {
     final mono = CsType.of(context).mono.copyWith(fontSize: 12);
     final open = f.status == 'open';
     final origin = f.kind == 'promise' ? ref.watch(promiseOriginProvider(DealRef.chat(f.id))) : null;
-    final overdue = open && f.dueAt != null && f.dueAt! < appNow().millisecondsSinceEpoch;
+    final overdue = open && !f.isPlan && f.dueAt != null && f.dueAt! < appNow().millisecondsSinceEpoch;
     // Who said it matters: nobody owes a thing only because the other side
     // wrote so.
     final who = switch ((f.owedBy == OwedBy.user, f.byUser)) {
       // Terms for a Promise that has its own row.
       _ when f.kind != 'promise' => f.byUser ? 'You say' : '${f.personName} says',
+      _ when f.isPlan => showPerson ? 'With ${f.personName}' : 'Plan for you both',
       (true, true) => showPerson ? 'You promised ${f.personName}' : 'You promised',
       (true, false) => '${f.personName} says you owe this',
       (false, false) => 'Promised by ${f.personName}',
@@ -355,7 +362,7 @@ class ChatFactTile extends ConsumerWidget {
                     Text(who, style: t.bodySmall),
                     if (f.amountPaise != null) Text(formatPaise(f.amountPaise!), style: mono),
                     if (f.dueAt != null)
-                      Text(dueLabel(f.dueAt!, f.duePhrase, overdue: overdue), style: mono.copyWith(color: overdue ? Palette.paper : Palette.grey500)),
+                      Text(f.isPlan ? _planTime(f) : dueLabel(f.dueAt!, f.duePhrase, overdue: overdue), style: mono.copyWith(color: overdue ? Palette.paper : Palette.grey500)),
                   ],
                 ),
                 const SizedBox(height: 4),

@@ -56,6 +56,10 @@ _Avoid_: Recording, evidence
 Something the User or a Person commits to do for the other, on a call or in a chat, such as a delivery, a payment, a quote or a callback. It records who owes it, who it is owed to, what it is, when it is due, and its Source.
 _Avoid_: Commitment, action item, to-do
 
+**Plan**:
+Something the User and a Person will do together at a stated day or time, such as a meeting. Nobody owes it, so it is not a Promise and no count includes it.
+_Avoid_: Shared promise, event, appointment
+
 **Task**:
 A Promise the user owes. Tasks are the only Promises that go to the user's calendar or to-do list.
 _Avoid_: Action item, reminder

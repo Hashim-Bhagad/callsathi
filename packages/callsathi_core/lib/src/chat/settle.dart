@@ -72,6 +72,8 @@ _Table _table(DealRef d) =>
 ({_Terms now, List<TermsStep> steps, List<Row> rows}) _replay(MemoryDatabase m, DealRef deal, {Row? current}) {
   final row = current ?? _dealRow(m, deal)!;
   final owedBy = OwedBy.fromWire(row['owed_by'] as String);
+  // Nobody owes a Plan, so either side moves it.
+  final plan = deal.rootId != null && m.db.select('SELECT 1 FROM chat_plan WHERE fact_id = ?', [deal.rootId]).isNotEmpty;
   final start = m.db.select('SELECT * FROM promise_start WHERE promise_id IS ? AND fact_id IS ?', [deal.promiseId, deal.rootId]);
   final now = _Terms.of(start.isEmpty ? row : start.first);
   _carryOver(m, deal, now, row['said_at'] as int);
@@ -106,11 +108,12 @@ _Table _table(DealRef d) =>
         }
       }
       final old = now.due;
-      if (due != null && (old == null || !_sameDay(old, due))) {
+      // "Make it 8" is the same day, in other words.
+      if (due != null && (old == null || !_sameDay(old, due) || (plan && f['due_phrase'] != now.phrase))) {
         // Whoever owes it moves their own date. The other side can only give
         // more time; less time is a demand, so it waits.
         final agreed = byUser && waiting.any((w) => w['by_user'] == 0 && w['due_at'] != null && _sameDay(w['due_at'] as int, due));
-        if (taken || byOwer || agreed || (old != null && due > old)) {
+        if (taken || plan || byOwer || agreed || (old != null && due > old)) {
           now.due = due;
           now.phrase = f['due_phrase'] as String?;
           step.dueApplied = true;

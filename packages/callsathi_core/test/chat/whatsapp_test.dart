@@ -242,15 +242,40 @@ void main() {
       r.take('Amit Shah', [(rate, ten), (meet, ten + 60000), (again, ten + 120000)]);
       r.facts([
         {...r.fact(0, rate, owedBy: 'user', amount: '4 lakhs', paise: 4 * lakh), 'what': 'pay the agreed rate'},
-        {...r.fact(1, meet, due: 'at 7', date: '2026-12-16'), 'what': 'Meet'},
+        {...r.fact(1, meet, due: 'at 7', date: '2026-12-16'), 'what': 'Meet', 'owed_by': 'both'},
         {...r.fact(2, again, due: 'at 7', date: '2026-12-16'), 'what': 'Meet', 'about_m': 1, 'about_confidence': 0.9},
       ]);
       r.overview([]);
       await r.sync.run();
       final open = r.chats.openPromises(personId: a.person);
-      expect({for (final f in open) (f.what, f.owedBy)}, {('Pay the agreed rate', OwedBy.user), ('Meet', OwedBy.other)});
+      expect([for (final f in open) (f.what, f.owedBy)], [('Pay the agreed rate', OwedBy.user)]);
+      expect(r.chats.openPlans().single.what, 'Meet', reason: 'nobody owes it');
       expect(r.terms(a.promise), startsWith('₹4,50,000'), reason: 'the call Promise is not touched');
       expect(r.chats.newTerms(), isEmpty);
+    });
+
+    test('a Plan moves with the latest word, and goes once its day is over', () async {
+      final a = r.amit();
+      const meet = 'let us meet at 7', later = 'I will come at 8', friday = 'Friday ko milte hain';
+      r.take('Amit Shah', [(meet, ten)]);
+      r.facts([{...r.fact(0, meet, due: 'at 7', date: '2026-12-16', owedBy: 'both'), 'kind': 'promise', 'what': 'Meet'}]);
+      r.overview([]);
+      await r.sync.run();
+      final plan = r.chats.openPlans(personId: a.person).single;
+      r.take('Amit Shah', [(later, ten + 60000)]);
+      // The AI says it is theirs, but it is about the Plan.
+      r.facts([{...r.fact(1, later, due: 'at 8', date: '2026-12-16'), 'about': -plan.id, 'about_confidence': 0.9}]);
+      r.overview([]);
+      await r.sync.run(personId: a.person);
+      expect(r.sent, contains(r'\"owed_by\":\"both\"'));
+      expect((r.chats.openPlans().single.id, r.chats.openPlans().single.duePhrase), (plan.id, 'at 8'));
+      r.take('Amit Shah', [(friday, ten + 120000)]);
+      r.facts([{...r.fact(2, friday, due: 'Friday', date: '2026-12-18', owedBy: 'both'), 'about': -plan.id, 'about_confidence': 0.9}]);
+      r.overview([]);
+      await r.sync.run(personId: a.person);
+      expect(formatDay(r.chats.openPlans().single.dueAt!), '18 Dec');
+      expect([...r.chats.openPromises(), ...r.chats.newTerms()], isEmpty);
+      expect(ChatStore(r.m, clock: FakeClock(istMs(2026, 12, 19, 9))).openPlans(), isEmpty);
     });
 
     test('what the User owes only by their word is said as their word', () async {

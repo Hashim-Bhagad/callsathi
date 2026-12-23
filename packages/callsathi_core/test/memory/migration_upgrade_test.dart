@@ -154,6 +154,30 @@ void main() {
     }
   });
 
+  test('v11 to v12: loose WhatsApp Promises are read once more, tied ones stay', () {
+    final path = buildAt(11);
+    final raw = sqlite3.open(path);
+    raw.execute("INSERT INTO chat_source(id, kind, account_id, external_id, name, type, created_at) VALUES (50, 'whatsapp', 'me', 'c', 'Raju', 'dm', 0)");
+    raw.execute("INSERT INTO chat_person(id, kind, account_id, external_id, display_name, state, updated_at) VALUES (50, 'whatsapp', 'me', 'c', 'Raju', 'open', 0)");
+    for (final i in [1, 2, 3]) {
+      raw.execute("INSERT INTO chat_message(id, source_id, chat_person_id, external_id, sent_at, text, state) VALUES (?, 50, 50, 'm$i', $i, 'x', 'read')", [50 + i]);
+      raw.execute(
+        "INSERT INTO chat_fact(id, source_id, chat_person_id, message_id, sent_at, kind, owed_by, what, quote, confidence, extraction_key) "
+        "VALUES (?, 50, 50, 'm$i', $i, 'promise', 'other', 'w', 'q', 0.9, 'w$i')",
+        [50 + i],
+      );
+    }
+    raw.execute("INSERT INTO chat_follow(fact_id, root_id, state) VALUES (53, 52, 'agrees')");
+    raw.close();
+    final m = MemoryDatabase.open(path, requireCipher: false);
+    try {
+      expect([for (final r in m.db.select('SELECT id FROM chat_fact WHERE source_id = 50 ORDER BY id')) r['id']], [52, 53]);
+      expect([for (final r in m.db.select("SELECT id FROM chat_message WHERE state = 'new'")) r['id']], [51]);
+    } finally {
+      m.close();
+    }
+  });
+
   test('a failing step rolls back to the old version with the data intact', () {
     final path = buildAt(1);
     // Block v2: an index with the same name as one v2 creates.

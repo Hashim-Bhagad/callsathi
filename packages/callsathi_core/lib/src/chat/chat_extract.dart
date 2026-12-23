@@ -65,7 +65,11 @@ class ExtractedFact {
     this.duePhrase,
     this.about,
     this.aboutLine,
+    this.isPlan = false,
   });
+
+  /// The two do it together: nobody owes it.
+  final bool isPlan;
   final ChatLine line;
   final int chatPersonId;
   final String kind;
@@ -111,7 +115,7 @@ Map<String, dynamic> _factsSchema(List<String> people) => _obj({
       },
       'owed_by': {
         'type': 'string',
-        'enum': ['user', 'other'],
+        'enum': ['user', 'other', 'both'],
       },
       'with': {'type': 'string', 'enum': people},
       'what': {'type': 'string'},
@@ -153,7 +157,7 @@ const _aboutMessageRule =
 Map<String, Object?> _promiseJson(LinkablePromise p, String who, [StandIns? standIns]) => {
   'id': p.deal.aiId,
   'with': who,
-  'owed_by': p.owedBy.wire,
+  'owed_by': p.isPlan ? 'both' : p.owedBy.wire,
   'what': standIns?.hide(p.what).text ?? p.what,
   if (p.amountPaise case final a?) 'amount': formatRupees(a),
   if (p.dueAt case final d?) 'due': _day(d),
@@ -191,9 +195,11 @@ class ChatExtractor {
                 '(named, mentioned, or answering each other). Skip what other people promise to each other.',
       'Find in the messages marked "new": kind "promise", an explicit commitment by one side to the other to do, pay, send or '
           'finish something; or kind "change", new terms (an amount or a date) for something in earlier_promises or in an earlier '
-          'message here. A meeting or call set for a stated time is a promise by the one who wrote it. No wishes, questions, '
+          'message here. A plan the two will do together at a stated day or time ("let us meet at 7", "we will test it at 5") is '
+          'also a promise, owed by "both". No wishes, questions, '
           'offers still being discussed, jokes, or things already done. Earlier messages without "new" are only context.',
-      'm: the message index. with: the other person. owed_by: who has to do it, "user" or "other". what: a title in plain '
+      'm: the message index. with: the other person. owed_by: who has to do it: "user", "other", or "both" for a plan the '
+          'two do together. what: a title in plain '
           'English, 2 to 7 words, that starts with a verb and says what will be done, so it makes sense without the message: "Deliver '
           'the website", "Pay the agreed rate", "Meet about the app". Never only a noun such as "rate" or "meeting time". Leave out '
           'the amount, the date and the other person. quote: the words of that message that say it, copied exactly.',
@@ -259,10 +265,11 @@ class ChatExtractor {
     final line = batch.lines[i];
     final kind = f['kind'], owed = f['owed_by'], person = personOf[f['with']];
     if (!line.isNew || confidence < minChatConfidence || person == null) return null;
-    if ((kind != 'promise' && kind != 'change') || (owed != 'user' && owed != 'other')) return null;
+    if ((kind != 'promise' && kind != 'change') || (owed != 'user' && owed != 'other' && owed != 'both')) return null;
     // Someone else's message is between the User and its writer.
     if (line.authorId != null && line.authorId != person) return null;
-    final amount = chatAmountPaise(
+    final plan = owed == 'both';
+    final amount = plan ? null : chatAmountPaise(
       message: line.text,
       said: f['amount_text'] as String?,
       modelPaise: f['amount_paise'] as num?,
@@ -270,8 +277,9 @@ class ChatExtractor {
     final phrase = f['due_phrase'] as String?;
     final due = chatDueAt(message: line.text, phrase: phrase, modelDate: f['due_date'] as String?, sentAtMs: line.sentAtMs);
     // New terms with no term that can be trusted say nothing.
-    if (kind == 'change' && amount == null && due == null) return null;
-    final owedBy = OwedBy.fromWire(owed as String);
+    // A Plan with no day is only an idea.
+    if ((kind == 'change' || plan) && amount == null && due == null) return null;
+    final owedBy = plan ? (line.authorId == null ? OwedBy.user : OwedBy.other) : OwedBy.fromWire(owed as String);
     return ExtractedFact(
       line: line,
       chatPersonId: person,
@@ -286,10 +294,13 @@ class ChatExtractor {
       about: _about(
         f,
         batch.promises.where(
-          (p) => p.isWith(chatPerson: person, person: batch.people[person]?.personId) && p.owedBy == owedBy && p.saidAtMs < line.sentAtMs,
+          (p) => p.isWith(chatPerson: person, person: batch.people[person]?.personId) &&
+              (p.isPlan || (!plan && p.owedBy == owedBy)) &&
+              p.saidAtMs < line.sentAtMs,
         ),
       ),
       aboutLine: _aboutLine(f, i, batch),
+      isPlan: plan,
     );
   }
 

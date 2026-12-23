@@ -453,7 +453,7 @@ class AskTools {
 
     final own = [
       if (status == 'open' || status == 'any')
-        for (final f in chats.openPromises(personId: personId))
+        for (final f in [...chats.openPromises(personId: personId), if (owedBy == null) ...chats.openPlans(personId: personId)])
           if (f.personId != null && !f.messageDeleted && (owedBy == null || f.owedBy.wire == owedBy) && (dueBefore == null || (f.dueAt != null && f.dueAt! <= dueBefore))) f,
     ];
     ctx.personIds.addAll([for (final f in own) f.personId!]);
@@ -462,8 +462,8 @@ class AskTools {
       for (final f in own.take(20))
         {
           'made_in': f.app.label,
-          'owed_by': f.owedBy.wire,
-          if (f.owedBy.wire == 'user' && !f.byUser) 'only_they_say_so': true,
+          'owed_by': f.isPlan ? 'both' : f.owedBy.wire,
+          if (!f.isPlan && f.owedBy.wire == 'user' && !f.byUser) 'only_they_say_so': true,
           'what': standIns.hide(f.what).text,
           if (f.amountPaise case final a?) 'amount_rupees': _rupees(a),
           if (f.dueAt case final d?) 'due_date': isoDate(d),

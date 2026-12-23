@@ -97,6 +97,7 @@ class ChatFactRow {
   ChatFactRow.fromRow(Row r)
     : id = r['id'] as int,
       kind = r['kind'] as String,
+      isPlan = r['is_plan'] == 1,
       owedBy = OwedBy.fromWire(r['owed_by'] as String),
       what = r['what'] as String,
       amountPaise = r['amount_paise'] as int?,
@@ -117,6 +118,9 @@ class ChatFactRow {
 
   /// `promise`, or `change` (new terms for something already agreed).
   final String kind;
+
+  /// The two do it together, so nobody owes it; [owedBy] is only who wrote it.
+  final bool isPlan;
   final OwedBy owedBy;
   final String what;
   final int? amountPaise;
@@ -280,7 +284,9 @@ class NewChatFact {
     this.permalink,
     this.about,
     this.aboutKey,
+    this.isPlan = false,
   });
+  final bool isPlan;
   final int chatPersonId;
   final String messageId;
   final String? threadId;
@@ -315,8 +321,12 @@ class LinkablePromise {
     this.chatPersonId,
     this.amountPaise,
     this.dueAt,
+    this.isPlan = false,
   });
   final DealRef deal;
+
+  /// Something the two do together: see [ChatFactRow.isPlan].
+  final bool isPlan;
 
   /// Of a call Promise, and of a chat Promise whose writer is linked.
   final int? personId;
@@ -549,7 +559,7 @@ class ChatStore {
   // ------------------------------------------------------------- facts
 
   static const _fact =
-      'SELECT f.*, cp.person_id, COALESCE(p.display_name, cp.display_name) AS person_name, '
+      'SELECT f.*, EXISTS (SELECT 1 FROM chat_plan pl WHERE pl.fact_id = f.id) AS is_plan, cp.person_id, COALESCE(p.display_name, cp.display_name) AS person_name, '
       's.kind AS source_kind, s.name AS source_name, s.type AS source_type FROM chat_fact f JOIN chat_person cp ON cp.id = f.chat_person_id '
       'JOIN chat_source s ON s.id = f.source_id LEFT JOIN person p ON p.id = cp.person_id';
 
@@ -561,11 +571,23 @@ class ChatStore {
   static const _ownDeal =
       'NOT EXISTS (SELECT 1 FROM fact_match fm WHERE fm.fact_id = f.id) AND NOT EXISTS (SELECT 1 FROM chat_follow cf WHERE cf.fact_id = f.id)';
 
+  static const _notPlan = 'NOT EXISTS (SELECT 1 FROM chat_plan pl WHERE pl.fact_id = f.id)';
+
+  /// Plans that are still to come, soonest first.
+  List<ChatFactRow> openPlans({int? personId}) => [
+    for (final r in m.db.select(
+      "$_fact WHERE f.kind = 'promise' AND f.status = 'open' AND $_ownDeal AND NOT $_notPlan AND f.due_at >= ?2 "
+      'AND (?1 IS NULL OR cp.person_id = ?1) ORDER BY f.due_at, f.sent_at DESC',
+      [personId, clock.nowMs()],
+    ))
+      ChatFactRow.fromRow(r),
+  ];
+
   /// Promises made in a chat, with their terms now. A message about an
   /// earlier Promise is not one of its own.
   List<ChatFactRow> openPromises({int? personId}) => [
     for (final r in m.db.select(
-      "$_fact WHERE f.kind = 'promise' AND f.status = 'open' AND $_ownDeal AND (?1 IS NULL OR cp.person_id = ?1) "
+      "$_fact WHERE f.kind = 'promise' AND f.status = 'open' AND $_ownDeal AND $_notPlan AND (?1 IS NULL OR cp.person_id = ?1) "
       'ORDER BY f.due_at IS NULL, f.due_at, f.sent_at DESC',
       [personId],
     ))
@@ -621,6 +643,7 @@ class ChatStore {
       );
       if (m.db.updatedRows == 0) continue;
       final id = m.db.lastInsertRowId;
+      if (f.isPlan) m.db.execute('INSERT INTO chat_plan(fact_id) VALUES (?)', [id]);
       if (fact(id)?.personId case final p?) touched.add(p);
       final about = f.about ?? (f.aboutKey == null ? null : _dealOfKey(f.aboutKey!));
       if (about != null) _link(id, about, touched);
@@ -699,9 +722,10 @@ class ChatStore {
     amountPaise: f.amountPaise,
     dueAt: f.dueAt,
     saidAtMs: f.sentAt,
+    isPlan: f.isPlan,
   );
 
-  /// Open Promises, from calls and chats, with these chat people. Newest
+  /// Open Promises, from calls and chats, and Plans still to come, with these chat people. Newest
   /// first. "Possible" ones are left out: too unsure to compare.
   List<LinkablePromise> linkablePromises({Iterable<int> personIds = const [], Iterable<int> chatPersonIds = const []}) {
     final ids = personIds.toSet().join(','), chats = chatPersonIds.toSet().join(',');
@@ -715,7 +739,7 @@ class ChatStore {
           _fromCall(r),
       if (ids.isNotEmpty || chats.isNotEmpty)
         for (final r in m.db.select(
-          "$_fact WHERE f.kind = 'promise' AND f.status = 'open' AND $_ownDeal "
+          "$_fact WHERE f.kind = 'promise' AND f.status = 'open' AND $_ownDeal AND ($_notPlan OR f.due_at >= ${clock.nowMs()}) "
           'AND (cp.person_id IN (${ids.isEmpty ? 'NULL' : ids}) OR cp.id IN (${chats.isEmpty ? 'NULL' : chats})) ORDER BY f.sent_at DESC LIMIT 20',
         ))
           _fromChat(ChatFactRow.fromRow(r)),
@@ -728,7 +752,7 @@ class ChatStore {
   /// call's text arrived late, or the User just said who this is).
   List<ChatFactRow> factsToLink({int limit = 30}) => [
     for (final r in m.db.select(
-      "$_fact WHERE f.status = 'open' AND cp.person_id IS NOT NULL AND $_ownDeal "
+      "$_fact WHERE f.status = 'open' AND cp.person_id IS NOT NULL AND $_ownDeal AND $_notPlan "
       "AND EXISTS (SELECT 1 FROM promise pr JOIN call c ON c.id = pr.call_id WHERE pr.person_id = cp.person_id AND pr.status = 'open' "
       'AND pr.id > f.linked_upto AND c.started_at < f.sent_at AND (pr.user_confirmed = 1 OR pr.confidence >= ?)) ORDER BY f.sent_at DESC LIMIT ?',
       [firmPromiseConfidence, limit],
@@ -760,7 +784,7 @@ class ChatStore {
       final p = _fromCall(r);
       final earlier = [
         for (final e in linkablePromises(personIds: [p.personId!]))
-          if (e.owedBy == p.owedBy && e.saidAtMs < p.saidAtMs && (e.deal.rootId != null || _hasMessages(e.deal.promiseId!, p.saidAtMs))) e,
+          if (!e.isPlan && e.owedBy == p.owedBy && e.saidAtMs < p.saidAtMs && (e.deal.rootId != null || _hasMessages(e.deal.promiseId!, p.saidAtMs))) e,
       ];
       out.add((promise: p, earlier: earlier));
     }
@@ -805,6 +829,7 @@ class ChatStore {
   void _link(int factId, DealRef about, Set<int> touched) {
     final f = fact(factId);
     if (f == null) return;
+    var plan = f.isPlan;
     var deal = about;
     if (deal.rootId case final rootId?) {
       final root = fact(rootId);
@@ -815,10 +840,16 @@ class ChatStore {
     }
     if (deal.rootId case final rootId?) {
       final root = fact(rootId)!;
-      if (rootId == factId || root.owedBy != f.owedBy || root.sentAt > f.sentAt || (root.sentAt == f.sentAt && rootId > factId)) return;
+      if (root.isPlan && !plan) {
+        // "I will come at 8" is about the Plan, whoever the AI says owes it.
+        m.db.execute('INSERT INTO chat_plan(fact_id) VALUES (?)', [factId]);
+        plan = true;
+      }
+      if (rootId == factId || root.isPlan != plan || (!plan && root.owedBy != f.owedBy) || root.sentAt > f.sentAt || (root.sentAt == f.sentAt && rootId > factId)) return;
       if (m.db.select('SELECT 1 FROM chat_follow WHERE root_id = ?', [factId]).isNotEmpty) return;
       m.db.execute("INSERT OR IGNORE INTO chat_follow(fact_id, root_id, state) VALUES (?, ?, 'agrees')", [factId, rootId]);
     } else {
+      if (plan) return;
       final rows = m.db.select('$_callPromise WHERE pr.id = ? AND pr.status = ?', [deal.promiseId, 'open']);
       if (rows.isEmpty) return;
       final p = _fromCall(rows.first);

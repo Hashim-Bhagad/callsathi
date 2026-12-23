@@ -162,6 +162,7 @@ class WhatsAppSync {
               byUser: f.line.authorId == null,
               kind: f.kind,
               owedBy: f.owedBy,
+              isPlan: f.isPlan,
               what: f.what,
               quote: f.quote,
               confidence: f.confidence,

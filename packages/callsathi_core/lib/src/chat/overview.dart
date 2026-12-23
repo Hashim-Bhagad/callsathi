@@ -235,8 +235,8 @@ class OverviewBuilder {
         _Source(
           'P${i + 1}',
           {
-            'type': 'open promise',
-            'owed_by': p.owedBy.wire,
+            'type': p.isPlan ? 'shared plan' : 'open promise',
+            'owed_by': p.isPlan ? 'both' : p.owedBy.wire,
             'what': hide(p.what),
             if (p.amountPaise case final a?) 'amount': formatRupees(a),
             if (p.dueAt case final d?) 'due': _day(d),

@@ -289,6 +289,33 @@ void main() {
       expectNoFakeWord(tester);
     });
 
+    testWidgets('a Plan has its own section and is in no count', (tester) async {
+      final r = _Rig();
+      final c = await r.on(tester);
+      const text = 'let us meet on Friday';
+      r.inbox.post('Amit Shah', text, _ms(16, 10));
+      r.llm.enqueueJson({
+        'facts': [
+          {
+            'm': 0, 'kind': 'promise', 'owed_by': 'both', 'with': 'P1', 'what': 'Meet about the website', 'quote': text, //
+            'amount_text': null, 'amount_paise': null, 'due_phrase': 'on Friday', 'due_date': '2026-12-18', //
+            'confidence': 0.9, 'about': null, 'about_m': null, 'about_confidence': 0,
+          },
+        ],
+      });
+      await c.read(whatsAppProvider.notifier).check();
+
+      c.read(routerProvider).go(Routes.promises);
+      await tester.pumpAndSettle();
+      expect(find.text('You owe (0)'), findsOneWidget);
+      expect(find.text('Owed to you (1)'), findsOneWidget, reason: 'the one from the call');
+      expect(find.text('Plans\u20021'), findsOneWidget);
+      expect(find.text('Meet about the website'), findsOneWidget);
+      expect(find.text('With Amit Shah'), findsOneWidget);
+      expect(find.textContaining('Due'), findsNothing);
+      expectNoFakeWord(tester);
+    });
+
     testWidgets('another amount waits, with Call and a WhatsApp draft', (tester) async {
       final r = _Rig();
       final c = await r.on(tester);

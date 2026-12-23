@@ -100,6 +100,7 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
     final owedBy = _side == _Side.youOwe ? OwedBy.user : OwedBy.other;
     final chats = ref.watch(chatPromisesProvider);
     final chat = chats.where((f) => f.owedBy == owedBy).toList();
+    final plans = ref.watch(chatPlansProvider);
     final chatYouOwe = chats.where((f) => f.owedBy == OwedBy.user).length;
     final now = appNow().millisecondsSinceEpoch;
     final overdue = list.where((p) => p.dueAt != null && p.dueAt! < now).length;
@@ -178,6 +179,14 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
             const SizedBox(height: 8),
             if (list.isEmpty && chat.isNotEmpty)
               const SizedBox.shrink()
+            else if (list.isEmpty && check.isEmpty && plans.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text(
+                  _side == _Side.youOwe ? 'You owe nothing right now.' : 'Nobody owes you anything right now.',
+                  style: t.bodyMedium?.copyWith(color: Palette.grey500),
+                ),
+              )
             else if (list.isEmpty && check.isEmpty)
               EmptyState(
                 sonar: true,
@@ -224,6 +233,11 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
             if (chat.isNotEmpty) ...[
               SectionTitle('From messages', count: chat.length),
               ChatFactsCard(key: const Key('fromMessages'), facts: chat),
+            ],
+            // On both sides, and in neither count: the two do these together.
+            if (plans.isNotEmpty) ...[
+              SectionTitle('Plans', count: plans.length),
+              ChatFactsCard(key: const Key('plans'), facts: plans),
             ],
             if (cited) ...[
               const SizedBox(height: 10),

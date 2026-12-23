@@ -6,5 +6,6 @@ Without the exception, anyone could change what is owed by sending a message.
 
 ## Consequences
 
+- A Plan ("let's meet at 7") is owed by nobody, so either side's latest word moves it.
 - This differs from the first Slack version, where every mismatch waits for the User to choose.
 - `fact_match` compares one chat message with one earlier call Promise. Versions in both directions need more than that.

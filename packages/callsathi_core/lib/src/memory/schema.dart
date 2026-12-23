@@ -36,6 +36,7 @@ const List<Migration> migrations = [
   _v9,
   _v10,
   _v11,
+  _v12,
 ];
 
 int get latestSchemaVersion => migrations.length;
@@ -598,4 +599,24 @@ CREATE TABLE overview_line(
   source_quote TEXT
 )''',
   'CREATE INDEX overview_line_person ON overview_line(person_id, idx)',
+];
+
+/// v12: Plans, things the User and a Person will do together ("let's meet at
+/// 7"). Nobody owes them. A row here makes a `chat_fact` a Plan.
+///
+/// Messages read before this had their Plans filed as Promises, so those
+/// still kept are read once more. A Promise that another message or a call is
+/// tied to stays as it is.
+const Migration _v12 = [
+  'CREATE TABLE chat_plan(fact_id INTEGER PRIMARY KEY REFERENCES chat_fact(id) ON DELETE CASCADE)',
+  '''
+UPDATE chat_message SET state = 'new', urgent = 1 WHERE state = 'read' AND text IS NOT NULL AND EXISTS (
+  SELECT 1 FROM chat_fact f WHERE f.source_id = chat_message.source_id AND f.message_id = chat_message.external_id AND f.status = 'open'
+  AND f.id NOT IN (SELECT fact_id FROM fact_match) AND f.id NOT IN (SELECT fact_id FROM chat_follow) AND f.id NOT IN (SELECT root_id FROM chat_follow)
+)''',
+  '''
+DELETE FROM chat_fact WHERE status = 'open'
+  AND id NOT IN (SELECT fact_id FROM fact_match) AND id NOT IN (SELECT fact_id FROM chat_follow) AND id NOT IN (SELECT root_id FROM chat_follow)
+  AND EXISTS (SELECT 1 FROM chat_message cm WHERE cm.source_id = chat_fact.source_id AND cm.external_id = chat_fact.message_id AND cm.state = 'new')
+''',
 ];
