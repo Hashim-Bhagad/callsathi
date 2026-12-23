@@ -438,16 +438,46 @@ class AskTools {
       hasKind: kind,
       k: _int(a, 'k') ?? SearchRequest.defaultK,
     ));
-    ctx.addHits(res.hits);
+    // With an end date the User asks about that time, not about now.
+    final newer = a['date_to'] == null ? _newerAmounts(res.hits) : const <PassageHit>[];
+    ctx.addHits([...res.hits, ...newer]);
     if (res.offline) ctx.offline = true;
     return ToolOutcome(
       {
         if (res.offline) 'note': 'Offline results: keyword matches only',
         'results': [for (final h in res.hits) h.toToolJson()],
+        if (newer.isNotEmpty) ...{
+          'newer_amounts': [for (final h in newer) h.toToolJson()],
+          'newer_amounts_note': 'Said later by the same People. When one is about the same thing as a result, it is the '
+              'price that counts now: answer with it. Otherwise leave it out.',
+        },
       },
       label: '$start, ${res.hits.length} found',
       count: res.hits.length,
     );
+  }
+
+  /// The last amount said on a later call by each Person whose amount was
+  /// found: a search can bring up only the first quote, and the answer would
+  /// then be a price that was changed since.
+  List<PassageHit> _newerAmounts(List<PassageHit> hits) {
+    final lastSaid = <int, int>{};
+    for (final h in hits) {
+      if (!h.entities.any((e) => e.kind == 'amount')) continue;
+      if (h.callStartedAt > (lastSaid[h.personId] ?? 0)) lastSaid[h.personId] = h.callStartedAt;
+    }
+    final found = {for (final h in hits) h.passageId};
+    final ids = [
+      for (final MapEntry(key: person, value: at) in lastSaid.entries.take(4))
+        for (final r in db.db.select(
+          'SELECT p.id FROM passage p JOIN call c ON c.id = p.call_id '
+          "WHERE c.person_id = ? AND c.started_at > ? AND EXISTS (SELECT 1 FROM entity e WHERE e.passage_id = p.id AND e.kind = 'amount') "
+          'ORDER BY c.started_at DESC, p.idx LIMIT 1',
+          [person, at],
+        ))
+          if (!found.contains(r['id'])) r['id'] as int,
+    ];
+    return search.loadPassages(ids);
   }
 
   ToolOutcome _getContact(Map<String, dynamic> a, TurnContext ctx, String start) {

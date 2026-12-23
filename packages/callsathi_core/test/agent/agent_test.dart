@@ -297,6 +297,45 @@ void main() {
       expect(r2, hasLength(r1.length + 2));
     });
 
+    test('an amount that was changed on a later call comes with the newer one', () async {
+      final s = AskSeed(h.mdb, embeddings: h.emb, index: h.index);
+      final caterer = s.person(name: 'Lakshmi', role: 'caterer');
+      int quote(int day, String said, String english, [List<SeedEntity> amounts = const []]) => s.passage(
+            callId: s.call(personId: caterer, startedAt: AskSeed.at(11, day)),
+            idx: 0,
+            textOriginal: said,
+            rewriteEn: english,
+            entities: amounts,
+          );
+      final first = quote(1, 'Plate 350', 'The wedding food is 350 a plate', const [SeedEntity('amount', '350', valueNum: 350)]);
+      final last = quote(9, 'Final 320', 'She comes down to 320', const [SeedEntity('amount', '320', valueNum: 320)]);
+      quote(12, 'Theek hai', 'She says it is fine');
+
+      Future<Map<String, dynamic>> found(Map<String, Object?> more) async {
+        h.llm
+          ..enqueueToolCalls([
+            {'name': 'search_calls', 'args': {'query': 'wedding food plate', 'person_id': caterer, 'k': 1, ...more}}
+          ])
+          ..enqueueText('It is 320 a plate [[p:$last]].');
+        final a = await h.service.ask('What will the wedding food be?').answer;
+        final out = jsonDecode(h.toolMessages(h.llm.requests.length - 1).last['content'] as String) as Map<String, dynamic>;
+        return {...out, 'answer': a};
+      }
+
+      List<Object?> ids(Object? list) => [for (final p in (list as List? ?? const [])) (p as Map)['passage_id']];
+      final now = await found({});
+      expect(ids(now['results']), [first]);
+      expect(ids(now['newer_amounts']), [last]);
+      expect((now['answer'] as AskAnswer).outcome, AskOutcome.answered, reason: 'the newer one can be cited');
+      expect((now['answer'] as AskAnswer).unverifiedNumbers, isEmpty);
+      // Asked about that time: what came later is not the answer.
+      expect((await found({'date_to': '2026-11-05'})).containsKey('newer_amounts'), isFalse);
+      // Both found: nothing to add.
+      final both = await found({'k': 8, 'query': 'plate 350 comes down 320'});
+      expect(ids(both['results']), containsAll([first, last]));
+      expect(both.containsKey('newer_amounts'), isFalse);
+    });
+
     test('tool results are data: they never change the tools offered', () async {
       final d = h.demo;
       // A transcript that tries to inject instructions.
