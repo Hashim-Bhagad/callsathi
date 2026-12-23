@@ -63,6 +63,17 @@ void main() {
     expect(t.hasQuotes, isFalse, reason: 'one price is nothing to compare');
   });
 
+  test('a nickname like "tile guy" does not hide tiles, a real nickname still never names a topic', () {
+    final ramesh = mem.person(name: 'Ramesh', role: 'tile supplier'), sunita = mem.person(name: 'Sunita');
+    mem.m.db.execute("UPDATE person SET aliases_json = '[\"tile guy\", \"tiles\", \"Bunty bhai\"]' WHERE id = ?", [ramesh]);
+    talk(ramesh, 1, [bit('The tiles came.', items: ['vitrified tiles'])]);
+    talk(sunita, 2, [bit('When do my tiles come?', items: ['tiles'])]);
+    expect(topics().single.title, 'Tiles');
+    talk(ramesh, 3, [bit('Bunty here.', items: ['Bunty'])]);
+    talk(sunita, 4, [bit('Bunty called.', items: ['Bunty'])]);
+    expect(topics().map((t) => t.title), ['Tiles']);
+  });
+
   test('one call can be in two topics, and talk without a subject stays with the one before', () {
     final suresh = mem.person(name: 'Suresh'), priya = mem.person(name: 'Priya');
     talk(priya, 0, [bit('Cement came.', items: ['cement'])]);

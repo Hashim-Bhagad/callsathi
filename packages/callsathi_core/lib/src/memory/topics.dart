@@ -336,10 +336,13 @@ List<_Bit> _load(MemoryDatabase m, int maxCalls) {
     final p = PersonRow.fromRow(r);
     shown[p.id] = shownPersonName(p);
     // "Sharma Steel": "steel" is still a subject, so only the first word of a
-    // name and its aliases are left out.
-    for (final n in [?p.displayName, ...p.aliases]) {
+    // name and its aliases are left out. An alias like "tile guy" says what a
+    // tile supplier does: it is a subject, not a name.
+    final does = [for (final w in Talk(cleanText(p.role ?? ''), const []).words) w.term];
+    for (final (n, alias) in [if (p.displayName case final d?) (d, false), for (final a in p.aliases) (a, true)]) {
       final w = Talk(cleanText(n), const []).words.firstOrNull;
-      if (w != null && w.text.length > 2) names.add(w.term);
+      if (w == null || w.text.length <= 2 || (alias && does.any(w.term.same))) continue;
+      names.add(w.term);
     }
   }
   final skip = {for (final t in [...names, ..._generic]) t.stem};
