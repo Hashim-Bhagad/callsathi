@@ -64,7 +64,10 @@ extension _AskLoop on _Turn {
         final allowTools = rounds < maxRounds;
         Future<ChatResult> ask() => a.llm.chat(
               model: a.model,
-              messages: messages,
+              // The last request has no tools. A model that is not told so
+              // may ask for one more, and some services answer that with an
+              // error instead of a reply.
+              messages: allowTools ? messages : [...messages, {'role': 'user', 'content': answerNow}],
               tools: allowTools ? definitions : null,
               temperature: a.temperature,
               timeout: timeLeft(),

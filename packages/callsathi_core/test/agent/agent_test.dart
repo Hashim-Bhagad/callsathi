@@ -6,7 +6,7 @@ import 'dart:typed_data';
 import 'package:callsathi_core/ask.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart';
-import 'package:callsathi_core/src/agent/prompt.dart' show askSystemPrompt;
+import 'package:callsathi_core/src/agent/prompt.dart' show answerNow, askSystemPrompt;
 import 'package:callsathi_core/testing.dart';
 import 'package:test/test.dart';
 
@@ -420,6 +420,7 @@ void main() {
       final a = await h.service.ask('tiles?').answer;
       expect(a.outcome, AskOutcome.answered);
       expect(h.llm.requests.last.tools, isNull);
+      expect(h.llm.requests.last.messages.last, {'role': 'user', 'content': answerNow});
     });
 
     test('defaults: 4 rounds, source cards at 6 s, stop at 15 s', () {

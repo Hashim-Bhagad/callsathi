@@ -73,5 +73,8 @@ On a call now:
 const searchFirst = 'You did not search. Someone may have told the User this on a call: call search_calls for it now. '
     'If the results say it, answer from them with citations. If they do not, reply with the same mark.';
 
+/// The last request of a question, after all its tool rounds.
+const answerNow = 'No more tool calls. Answer now from the results above, with citations. If they do not say it, say so.';
+
 /// [words] of the Other party, marked as such for the model.
 String heardOnCall(String words) => 'The Other party just said on the call: ${jsonEncode(words)}';
