@@ -28,6 +28,7 @@ import 'lexicon.dart';
 import 'liveness.dart';
 import 'otp_shield.dart';
 import 'policy.dart';
+import 'scenario.dart';
 import 'voice_state.dart';
 import 'voiceguard_runner.dart';
 
@@ -199,8 +200,18 @@ class TrustSession {
   final Map<ScamCategory, TrustReason> _confirmedWeak = {};
   TrustReason? _confirmedMoney;
   TrustReason? _confirmedCredential;
+
+  /// Tier 2's asks (Other party only, best report per ask), the tactics it
+  /// attributed to the Other party, and the latest known story.
+  final Map<ScamAsk, AskEvidence> _asks = {};
+  final Map<ScamTactic, TrustReason> _tactics = {};
+  ScamScenario _scenario = ScamScenario.unknown;
   bool _comboTriggered = false;
   bool _comboQueued = false;
+
+  /// Second signs (urgency, secrecy, a new number) already sent to tier 2
+  /// after a payment-detail change, so each is asked about once.
+  final Set<ScamCategory> _secondSignAsked = {};
 
   // Tier 2.
   _Request? _request;
@@ -385,7 +396,22 @@ class TrustSession {
           (_confirmedMoney == null ||
               !_confirmedWeak.containsKey(ScamCategory.urgency) ||
               !_confirmedWeak.containsKey(ScamCategory.secrecy));
+      // A payment-detail change is Likely scam only with a second sign the
+      // Other party gave. When one is heard after the change, ask tier 2
+      // who said it (each kind once): the change's own request may be over.
+      final followUp =
+          !strong &&
+          _hits.any((h) => ScamTaxonomy.secondSignCodes.contains(h.hit.category.code)) &&
+          hits.any(
+            (h) =>
+                ScamTaxonomy.secondSigns.contains(h.category) &&
+                !_confirmedWeak.containsKey(h.category) &&
+                _secondSignAsked.add(h.category),
+          );
       if (strong) {
+        _requestConfirmation();
+      } else if (followUp) {
+        if (_request != null) _comboQueued = true;
         _requestConfirmation();
       } else if (combo && !_comboTriggered) {
         _comboTriggered = true;
@@ -587,8 +613,7 @@ class TrustSession {
         } else {
           h.status = _HitStatus.unconfirmed;
         }
-      } else if (h.status == _HitStatus.unconfirmed &&
-          c.signals.any((s) => s.categoryCode == h.hit.category.code && !s.saidByOtherParty)) {
+      } else if (h.status == _HitStatus.unconfirmed && c.saidByUser(h.hit)) {
         // "The User said it" cancels an earlier hit too.
         h.status = _HitStatus.cancelled;
         cancelled = true;
@@ -627,6 +652,7 @@ class TrustSession {
     if (c.moneyRequest) {
       _confirmedMoney ??= _weak[ScamCategory.moneyRequest] ?? TrustReasons.ofCategory(ScamCategory.moneyRequest);
     }
+    _takeAsk(c);
     if (c.credentialRequest) {
       final hit = _hits.where(
         (h) => h.status == _HitStatus.confirmed && h.hit.category == ScamCategory.credentialRequest,
@@ -644,6 +670,32 @@ class TrustSession {
     }
     _drainQueue();
     tick();
+  }
+
+  /// Keeps the story, the ask and the tactics of one answer. Only the
+  /// Other party's words count as the ask: one the User made is dropped.
+  void _takeAsk(ScamConfirmation c) {
+    if (c.scenario != ScamScenario.unknown) _scenario = c.scenario;
+    for (final t in c.tacticsByOtherParty) {
+      _tactics.putIfAbsent(t.tactic, t.toReason);
+    }
+    var a = c.ask;
+    if (a == null || !a.saidByOtherParty) return;
+    // The story told earlier in the call still frames a later ask.
+    if (a.scenario == ScamScenario.unknown && _scenario != ScamScenario.unknown) a = a.withScenario(_scenario);
+    final prev = _asks[a.ask];
+    if (prev == null || a.rank > prev.rank) _asks[a.ask] = a;
+  }
+
+  /// A money or credential ask tier 2 attributed to the Other party, for
+  /// the "AI voice + ask" row. [highOnly]: the Emergency-alert check, where
+  /// a medium-confidence ask is not enough.
+  TrustReason? _askOf(bool Function(ScamAsk) kind, {required bool highOnly}) {
+    for (final e in _asks.values) {
+      if (!kind(e.ask) || !e.attributed) continue;
+      if (highOnly ? e.confidence == ScamConfidence.high : e.confidence.atLeastMedium) return e.toReason(strong: false);
+    }
+    return null;
   }
 
   void _onConfirmationError(_Request req, Object e) {
@@ -666,6 +718,9 @@ class TrustSession {
   ///
   /// A hit Tier 2 already answered is never taken, even while unconfirmed:
   /// only a single hit left unconfirmed by an earlier fallback joins (N1).
+  ///
+  /// Only narrow lexicon codes ([ScamTaxonomy.fallbackCodes]) can be
+  /// promoted: broad story words (a job fee, a power cut) stay unconfirmed.
   void _fallback([List<_Hit>? only]) {
     final waited = clock.nowMs() - ScamConfirmer.defaultTimeout.inMilliseconds;
     final open = _hits
@@ -676,11 +731,12 @@ class TrustSession {
         )
         .toList();
     if (open.isEmpty) return;
-    final segments = open.map((h) => h.hit.segmentIndex).toSet();
+    final eligible = open.where((h) => ScamTaxonomy.fallbackCodes.contains(h.hit.category.code)).toList();
+    final segments = eligible.map((h) => h.hit.segmentIndex).toSet();
     final status = segments.length >= 2 ? _HitStatus.confirmed : _HitStatus.unconfirmed;
     for (final h in open) {
-      h.status = status;
-      h.viaFallback = status == _HitStatus.confirmed;
+      h.status = eligible.contains(h) ? status : _HitStatus.unconfirmed;
+      h.viaFallback = h.status == _HitStatus.confirmed;
     }
     _event(TrustEventKind.llm, 'fallback', {
       'hits': open.length,
@@ -769,12 +825,20 @@ class TrustSession {
         if (h.status == _HitStatus.unconfirmed || (attributedOnly && h.viaFallback && h.status == _HitStatus.confirmed))
           TrustReasons.fromHit(h.hit),
     ],
-    weak: Map.of(_weak),
+    // The alert check counts only weak words tier 2 attributed.
+    weak: attributedOnly ? Map.of(_confirmedWeak) : Map.of(_weak),
     confirmedWeak: Map.of(_confirmedWeak),
-    confirmedMoney: _confirmedMoney,
-    confirmedCredential: _confirmedCredential,
+    confirmedMoney: _confirmedMoney ?? _askOf((a) => a.isMoney, highOnly: attributedOnly),
+    confirmedCredential: _confirmedCredential ?? _askOf((a) => a.isCredential, highOnly: attributedOnly),
     livenessFailed: _livenessFailed,
     livenessPassed: _livenessPassed,
+    // The Emergency alert never rests on a medium-confidence model read: an
+    // ask counts there only when quoted, attributed and high.
+    asks: [
+      for (final e in _asks.values)
+        if (!attributedOnly || e.confidence == ScamConfidence.high) e,
+    ],
+    tactics: Map.of(_tactics),
   );
 
   void _recompute() {
@@ -828,8 +892,11 @@ class TrustSession {
     if (!_online && !reasons.contains(TrustReasons.offline)) reasons.add(TrustReasons.offline);
     if (pending && warning) reasons.add(TrustReasons.checkingWhatWasSaid);
 
+    // The soft voice level carries its own advice (SoftVoice.advice), not
+    // "Hang up and call back on the official number".
+    final soft = warning && WarningStrength.of(TrustState(level: level, reasons: reasons)) == WarningStrength.soft;
     TrustBanner? banner;
-    if (warning) {
+    if (warning && !soft) {
       banner = TrustBanner.callBack;
     } else if (party == PartyKind.unsavedPerson && !_speakerOn && _noAudio == null) {
       banner = TrustBanner.turnOnSpeaker;

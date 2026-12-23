@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/testing.dart' show MemoryLog;
 import 'package:callsathi_core/trust.dart';
 import 'package:test/test.dart';
 
@@ -128,12 +129,16 @@ void main() {
       expect(tracker([humanLogit, humanLogit, aiLogit]).state, VoiceState.human, reason: 'one window never decides');
     });
 
-    test('unsure is the median of the last 5 at or above T_lo', () {
+    test('unsure (the soft level) is the median of the last 5 at or above T_lo', () {
       expect(tracker([humanLogit, humanLogit, unsureLogit, unsureLogit, unsureLogit]).state, VoiceState.unsure);
       expect(tracker([humanLogit, humanLogit, humanLogit, unsureLogit, unsureLogit]).state, VoiceState.human);
+      // 2 of the last 3 at T_lo is not enough on its own.
+      expect(tracker([humanLogit, humanLogit, humanLogit, unsureLogit, humanLogit, unsureLogit]).state, VoiceState.human);
       // Only the last 5 count.
       expect(tracker([unsureLogit, unsureLogit, unsureLogit, humanLogit, humanLogit, humanLogit, unsureLogit, unsureLogit])
           .state, VoiceState.human);
+      // A window above T_hi is above T_lo too.
+      expect(tracker([humanLogit, unsureLogit, aiLogit]).state, VoiceState.unsure);
     });
 
     test('human otherwise', () {
@@ -312,6 +317,43 @@ void main() {
       runner.startCall(outgoing: true);
       await feed(6, audio: (n) => tone(n, 400));
       expect(engine.windows, isEmpty);
+    });
+
+    test('gate rejections are counted per call by reason and logged at the end, numbers only', () async {
+      final log = MemoryLog();
+      final r = VoiceGuardRunner(engine: engine, clock: clock, log: log, fullWindowsOnly: true);
+      final rejected = <GateFailure>[];
+      r.rejections.listen((w) => rejected.add(w.gate.failure!));
+      r.startCall(outgoing: true);
+      r.setSpeakerOn(true);
+      Future<void> give(double seconds, Int16List Function(int n) audio) async {
+        for (var i = 0; i < (seconds * 10).round(); i++) {
+          clock.advance(const Duration(milliseconds: 100));
+          r.addPcm(bytesOf(audio(1600)));
+          await pumpEventQueue(times: 2);
+        }
+      }
+
+      await give(6, silence);
+      await give(5, (n) => tone(n, 400));
+      await pumpEventQueue();
+      final counts = r.rejectionCounts;
+      expect(counts[GateFailure.notEnoughVoice], greaterThan(0));
+      expect(counts[GateFailure.ringback], greaterThan(0));
+      expect(counts[GateFailure.clipped], 0);
+      expect(counts[GateFailure.tooShort], 0);
+      expect(counts.values.fold<int>(0, (a, b) => a + b), rejected.length);
+      expect(r.passedWindows, 0);
+      expect(log.lines, isEmpty, reason: 'nothing per window');
+      r.endCall();
+      expect(log.withTag('voiceguard').single, matches(RegExp(r'info: call windows: 0 passed; gate rejections: '
+          r'tooShort 0, notEnoughVoice \d+, clipped 0, ringback \d+$')));
+      // A new call starts from zero, and an end without a call logs nothing.
+      r.endCall();
+      r.startCall(outgoing: false);
+      expect(r.rejectionCounts.values.every((c) => c == 0), isTrue);
+      expect(log.lines, hasLength(1));
+      await r.dispose();
     });
 
     test('a load failure reports VoiceGuard could not run, and the session shows Not checked', () async {

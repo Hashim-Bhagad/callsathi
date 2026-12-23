@@ -7,13 +7,16 @@ import 'package:material_ui/material_ui.dart';
 import '../data/providers.dart';
 import '../guard/daily_digest_job.dart' show appOpenNotificationsProvider;
 import 'calls/calls_screen.dart' show overlayMissingProvider;
+import 'home/to_do.dart' show toDoProvider;
 import 'memory/ask_controller.dart' show askControllerProvider, askPersonProvider;
 import '../platform/platform_api.dart';
 import '../router/router.dart';
+import '../slack/slack_service.dart' show slackProvider;
 import '../theme/tokens.dart';
 import 'settings/permissions_list.dart';
+import 'settings/settings_screen.dart' show protectionRunningProvider;
 
-/// Bottom navigation Calls · Memory · Promises on real glass (the only
+/// Bottom navigation Home · Calls · Ask · People on real glass (the only
 /// in-app blur). Refreshes Memory on resume and restarts call protection
 /// while the app is visible (user story 9), unless the User turned it off.
 class AppShell extends ConsumerStatefulWidget {
@@ -32,7 +35,10 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
     WidgetsBinding.instance.addPostFrameCallback((_) {
       // After the start, so a Guard that just came up takes the request.
       _ensureProtection().whenComplete(_sweepRetention);
-      _resyncPrivate().whenComplete(_notificationsOnOpen);
+      _resyncPrivate().whenComplete(() {
+        _notificationsOnOpen();
+        _slackOnOpen();
+      });
     });
   }
 
@@ -47,12 +53,26 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
     if (state == AppLifecycleState.resumed) {
       ref.read(memoryActionsProvider).refresh();
       // Permissions may have changed in system Settings: the Caller brief
-      // fallback on Calls reads them again.
+      // fallback on Home reads them again.
       // overlayAvailableProvider follows it.
       ref.invalidate(overlayMissingProvider);
-      if (widget.shell.currentIndex == _memoryTab) _askOpened();
+      if (widget.shell.currentIndex == _askTab) _askOpened();
       _ensureProtection().whenComplete(_sweepRetention);
-      _resyncPrivate().whenComplete(_notificationsOnOpen);
+      _resyncPrivate().whenComplete(() {
+        _notificationsOnOpen();
+        _slackOnOpen();
+      });
+    }
+  }
+
+  /// New Slack messages, when Slack is connected. After the Private resync,
+  /// so a contact made Private meanwhile is not read.
+  Future<void> _slackOnOpen() async {
+    if (!mounted) return;
+    try {
+      await ref.read(slackProvider.notifier).checkOnOpen();
+    } on Object {
+      // The next app open tries again.
     }
   }
 
@@ -84,7 +104,7 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
     }
   }
 
-  static const _memoryTab = 1;
+  static const _askTab = 2;
 
   /// Ask is shown again: an idle session ends (see `AskController.opened`).
   void _askOpened() {
@@ -129,7 +149,10 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
       final api = ref.read(platformApiProvider);
       final wanted = await api.protectionWanted();
       if (wanted == false) return;
-      if (await api.startProtection()) {
+      final started = await api.startProtection();
+      // The status strip on Home reads the Guard's state again.
+      if (mounted) ref.invalidate(protectionRunningProvider);
+      if (started) {
         _micNoticeShown = false;
         return;
       }
@@ -180,7 +203,7 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
   @override
   Widget build(BuildContext context) {
     final shell = widget.shell;
-    final openTasks = ref.watch(openPromisesProvider).where((p) => p.isTask && !p.isPossible && !p.needsCheck).length;
+    final toDo = ref.watch(toDoProvider).length;
     return Scaffold(
       extendBody: true,
       body: shell,
@@ -194,31 +217,34 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
             child: NavigationBar(
               selectedIndex: shell.currentIndex,
               onDestinationSelected: (i) {
-                if (i == _memoryTab) _askOpened();
+                if (i == _askTab) _askOpened();
                 shell.goBranch(i, initialLocation: i == shell.currentIndex);
               },
               destinations: [
+                NavigationDestination(
+                  icon: Badge(
+                    isLabelVisible: toDo > 0,
+                    label: Text(toDo > 9 ? '9+' : '$toDo', semanticsLabel: '$toDo to do'),
+                    child: const Icon(Icons.home_outlined),
+                  ),
+                  selectedIcon: const Icon(Icons.home),
+                  label: 'Home',
+                  tooltip: toDo > 0 ? 'Home, $toDo to do' : 'Home',
+                ),
                 const NavigationDestination(
                   icon: Icon(Icons.call_outlined),
                   selectedIcon: Icon(Icons.call),
                   label: 'Calls',
                 ),
                 const NavigationDestination(
-                  icon: Icon(Icons.manage_search_outlined),
-                  selectedIcon: Icon(Icons.manage_search),
-                  label: 'Memory',
+                  icon: Icon(Icons.forum_outlined),
+                  selectedIcon: Icon(Icons.forum),
+                  label: 'Ask',
                 ),
-                NavigationDestination(
-                  icon: Badge(
-                    isLabelVisible: openTasks > 0,
-                    label: Text(openTasks > 9 ? '9+' : '$openTasks'),
-                    child: const Icon(Icons.handshake_outlined),
-                  ),
-                  selectedIcon: const Icon(Icons.handshake),
-                  label: 'Promises',
-                  tooltip: openTasks > 0
-                      ? 'Promises, $openTasks open ${openTasks == 1 ? 'Task' : 'Tasks'}'
-                      : 'Promises',
+                const NavigationDestination(
+                  icon: Icon(Icons.people_outline),
+                  selectedIcon: Icon(Icons.people),
+                  label: 'People',
                 ),
               ],
             ),

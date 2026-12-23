@@ -4,9 +4,16 @@
 library;
 
 export 'src/brain/brain.dart' show CallBrain;
+export 'src/brain/assist.dart'
+    show AssistAnswer, AssistLookup, AssistSource, LiveAssist, LiveAssistKind, QuoteChangeKind, ResearchDraft,
+        ResearchField, ResearchInitiator, ResearchKind, ResearchSuggestion, detectResearch, gradesConflict, gradesIn, isAssistQuestion,
+        liveUnit, quoteChange, safeResearchField;
 export 'src/brain/session.dart' show BrainPhase;
+export 'src/brain/tips.dart' show InCallTips, promisedDay;
 export 'src/brain/capture_files.dart' show IoCaptureFiles;
 export 'src/ingest/live_draft.dart' show LiveDraftSummarizer;
 export 'src/brain/ports.dart';
 export 'src/brain/replay.dart' show ReplaySandbox, ReplaySmsGateway, replayPcm;
+export 'src/brain/replay_demo.dart'
+    show ReplayDemoQuote, replayCallerE164, replayDemoQuotes, replayDemoSourcePrefix, seedReplaySupplierHistory;
 export 'src/trust/otp_shield.dart' show SmsSignal;

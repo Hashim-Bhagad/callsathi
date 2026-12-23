@@ -71,7 +71,7 @@ void main() {
       expect(h.recordings.copied, ['content://media/Call_9820011111_rec.m4a']);
       expect(h.stt.created, hasLength(1));
       expect(h.stt.uploads.single.path, c.audioPath);
-      expect(c.procVersion, 'digest:v1@deepseek-v4p1-flash|embed:fake-embedding@64');
+      expect(c.procVersion, 'digest:v2@deepseek-v4p1-flash|embed:fake-embedding@64');
       expect(h.count('turn'), 4);
       expect(h.count('passage'), 1);
       expect(h.notifier.shown.single.title, 'Ramesh Tiles (tile supplier): 2 Promises, recap ready');
@@ -222,11 +222,11 @@ void main() {
   });
 
   group('job queue', () {
-    test('retries at 30 s, 2 min and 10 min, then waits for a Connectivity change', () async {
+    test('online, retries at 10 s, 30 s, 2 min, then every 10 min, and never says "Queued offline"', () async {
       final h = Harness();
       final id = (await h.hangUp(durationS: 60))!;
       h.dialerFile();
-      h.stt.failNext('create', ApiTimeout('stt create'), times: 4);
+      h.stt.failNext('create', ApiTimeout('stt create'), times: 6);
       final ended = h.call(id).endedAt!;
       h.clock.now = ended + 2000;
       await h.pipeline.drain();
@@ -235,34 +235,43 @@ void main() {
 
       JobRow submit() => h.store.jobs.recent().firstWhere((j) => j.kind == JobKind.sttSubmit);
       expect(submit().attempts, 1);
-      expect(submit().nextRunAt, h.now + 30000);
-      expect(h.call(id).ingestState, IngestState.queuedOffline);
+      expect(submit().nextRunAt, h.now + 10000);
+      // The phone is online: the server was slow, so the Call keeps its step.
+      expect(h.call(id).ingestState, IngestState.transcribing);
+      expect(h.store.jobs.retrying(id)?.id, submit().id);
 
-      for (final d in [const Duration(seconds: 30), const Duration(minutes: 2), const Duration(minutes: 10)]) {
+      for (final expected in [30000, 120000, 600000, 600000, 600000]) {
         h.clock.now = submit().nextRunAt;
         await h.pipeline.drain();
-        if (submit().attempts < 4) {
-          final expected = [30000, 120000, 600000][submit().attempts - 1];
-          expect(submit().nextRunAt, h.now + expected, reason: 'after $d');
-        }
+        expect(submit().nextRunAt, h.now + expected, reason: 'after try ${submit().attempts}');
+        expect(h.call(id).ingestState, IngestState.transcribing);
       }
-      expect(submit().attempts, 4);
-      expect(submit().nextRunAt, JobQueue.parkedAt);
+      expect(submit().attempts, 6);
       expect(h.stt.created, isEmpty);
 
-      // A day later nothing has run; a Connectivity change runs it.
-      h.clock.advance(const Duration(days: 1));
-      await h.pipeline.drain();
-      expect(h.stt.created, isEmpty);
-      final sub = h.pipeline.watchConnectivity();
+      // "Try again now" runs the waiting step at once.
       h.llm.enqueueJson(standardDigest());
-      h.connectivity.online = false;
-      h.connectivity.online = true;
-      await Future<void>.delayed(Duration.zero);
-      await h.runUntilIdle();
-      await sub.cancel();
+      expect(await h.pipeline.retryNow(id, waitForQueue: true), isTrue);
       expect(h.stt.created, hasLength(1));
+      await h.runUntilIdle();
       expect(h.call(id).ingestState, IngestState.indexed);
+      expect(h.store.jobs.retrying(id), isNull);
+      expect(await h.pipeline.retryNow(id), isFalse, reason: 'nothing is waiting any more');
+    });
+
+    test('a step that fails for good marks the Call failed and tells the User', () async {
+      final h = Harness();
+      final id = (await h.hangUp(durationS: 60))!;
+      h.dialerFile();
+      h.stt.failNext('create', ApiTimeout('stt create'), times: JobQueue.maxAttempts);
+      await h.runUntilIdle(limit: const Duration(hours: 3));
+      expect(h.call(id).ingestState, IngestState.failed);
+      final notice = h.notifier.shown.whereType<CallNotificationSpec>().where((n) => n.kind == CallNotificationKind.failed);
+      expect(notice, hasLength(1));
+      // Fixed words only: no name, number or words from the call.
+      expect(notice.single.title, "A call summary didn't finish");
+      expect(notice.single.body, isNot(contains('Ramesh')));
+      expect(notice.single.deepLink, '/calls/$id');
     });
 
     test('a stored stt_job_id is polled, never resubmitted', () async {

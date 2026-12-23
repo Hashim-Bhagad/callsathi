@@ -34,3 +34,14 @@ class VaultStt implements SttBatch {
   @override
   Future<List<SttTurn>> download(String jobId) => delegate.download(jobId);
 }
+
+/// The same for the backup: it reads a decrypted copy that is then deleted.
+class VaultSttBackup implements SttBackup {
+  VaultSttBackup(this.delegate, this.vault);
+  final SttBackup delegate;
+  final AudioVault vault;
+
+  @override
+  Future<List<SttTurn>> transcribe(String filePath, {required List<String> keyterms}) =>
+      vault.withPlaintext(filePath, (plain) => delegate.transcribe(plain, keyterms: keyterms));
+}

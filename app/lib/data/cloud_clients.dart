@@ -7,7 +7,7 @@ library;
 
 import 'package:callsathi_core/ask.dart' show SarvamTranslateClient;
 import 'package:callsathi_core/callsathi_core.dart';
-import 'package:callsathi_core/memory.dart' show OffThreadEmbeddings, SarvamBatchClient;
+import 'package:callsathi_core/memory.dart' show OffThreadEmbeddings, SarvamBatchClient, SttBackupClient;
 import 'package:callsathi_core/trust.dart' show SarvamRealtimeTranscriber;
 
 import 'api_keys.dart';
@@ -31,6 +31,10 @@ abstract final class CloudClients {
   static SarvamBatchClient sarvamBatch() => usesCustomBase
       ? SarvamBatchClient(apiKey: ApiKeys.sarvam, baseUrl: _base)
       : SarvamBatchClient(apiKey: ApiKeys.sarvam);
+
+  /// Only the Worker has the backup models' key.
+  static SttBackupClient? sttBackup() =>
+      usesCustomBase ? SttBackupClient(apiKey: ApiKeys.sarvam, baseUrl: _base) : null;
 
   static SarvamTranslateClient sarvamTranslate() => usesCustomBase
       ? SarvamTranslateClient(apiKey: ApiKeys.sarvam, baseUrl: _base)

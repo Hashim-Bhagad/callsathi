@@ -1,0 +1,159 @@
+// Today (the Callback queue): the To do list on Home with why and a call
+// button, the outcome sheet, and "Call back today" on Call detail.
+import 'dart:convert';
+
+import 'package:callsathi/data/clock.dart';
+import 'package:callsathi/data/providers.dart';
+import 'package:callsathi/features/calls/call_detail_screen.dart';
+import 'package:callsathi/features/today/today_screen.dart';
+import 'package:callsathi/platform/platform_api.dart' show FakePlatformApi;
+import 'package:callsathi/router/router.dart';
+import 'package:callsathi_core/calendar.dart' show CalendarAccess;
+import 'package:callsathi_core/callsathi_core.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'helpers.dart';
+
+// Sat 19 Dec 2026, 11:00 IST.
+final _now = DateTime.utc(2026, 12, 19, 5, 30);
+final _nowMs = _now.millisecondsSinceEpoch;
+
+/// An Unsaved person who asked for a kitchen quote two hours ago (call 1),
+/// and a saved Person with an earlier call and no reason to call back (call 2).
+MemoryDatabase _memory() {
+  final db = MemoryDatabase.inMemory();
+  db.db.execute("INSERT INTO person(id, display_name, name_source, updated_at) VALUES (1, NULL, 'inferred', 0)");
+  db.db.execute("INSERT INTO person_phone(e164, person_id) VALUES ('+919800000002', 1)");
+  db.db.execute(
+    "INSERT INTO person(id, display_name, name_source, contact_lookup_key, updated_at) VALUES (2, 'Ramesh Tiles', 'saved', 'lk:r', 0)",
+  );
+  db.db.execute("INSERT INTO person_phone(e164, person_id) VALUES ('+919820011111', 2)");
+  for (final (id, person, e164, ago) in [(1, 1, '+919800000002', 7200000), (2, 2, '+919820011111', 86400000)]) {
+    db.db.execute(
+      'INSERT INTO call(id, person_id, source_key, e164, direction, started_at, ended_at, duration_s, ingest_state) '
+      "VALUES (?, ?, ?, ?, 'in', ?, ?, 60, 'indexed')",
+      [id, person, 'k$id', e164, _nowMs - ago, _nowMs - ago + 60000],
+    );
+  }
+  db.db.execute(
+    'INSERT INTO turn(call_id, idx, speaker_id, speaker, t_start_ms, t_end_ms, text_original) VALUES '
+    "(1, 0, '1', 'other', 0, 4000, 'Kitchen ka quote chahiye, kitna lagega?')",
+  );
+  db.db.execute(
+    'INSERT INTO inquiry(call_id, brief_json, proc_version, created_at, updated_at) VALUES (1, ?, ?, 0, 0)',
+    [
+      jsonEncode({
+        'want': {'text': 'A quote for a kitchen', 'turn_idx': 0},
+      }),
+      'inquiry:v1@test',
+    ],
+  );
+  return db;
+}
+
+void main() {
+  setUp(() => pinAppClock(() => _now.toLocal()));
+  tearDown(() => pinAppClock(null));
+
+  testWidgets('Home lists who to call back: why, the call button, then Done takes the row off', (tester) async {
+    final db = _memory();
+    addTearDown(db.close);
+    final (_, api) = await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+
+    await openTab(tester, 'Calls');
+    expect(homeCount(1), findsOneWidget);
+    await openTab(tester, 'Home');
+    expect(find.byKey(const Key('today-1')), findsOneWidget);
+    expect(find.byKey(const Key('today-2')), findsNothing);
+    expect(find.text('Asked about a quote for a kitchen today. Not called back yet'), findsOneWidget);
+    expectNoFakeWord(tester);
+
+    await tester.tap(find.byKey(const Key('todayCall-1')));
+    await tester.pump();
+    expect(api.dialed, ['+919800000002']);
+
+    // The outcome sheet: the source line, then Done.
+    await tester.tap(find.byKey(const Key('today-1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('todaySheet')), findsOneWidget);
+    expect(find.text('Open call line'), findsOneWidget);
+    expect(find.byKey(const Key('outcomeNotLead')), findsOneWidget);
+    expectNoFakeWord(tester);
+    await tester.tap(find.byKey(const Key('outcomeDone')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('today-1')), findsNothing);
+    expect(find.byKey(const Key('toDoEmpty')), findsOneWidget);
+    await openTab(tester, 'Calls');
+    expect(find.descendant(of: find.byType(NavigationBar), matching: find.byWidgetPredicate((w) => w is Badge && w.isLabelVisible)), findsNothing);
+    expect(db.db.select('SELECT state FROM inquiry WHERE call_id = 1').first['state'], 'followed_up');
+  });
+
+  testWidgets('"Call back today" on a Call puts the Person on Today with the reason', (tester) async {
+    final db = _memory();
+    addTearDown(db.close);
+    await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+
+    final container = ProviderScope.containerOf(tester.element(find.byType(MaterialApp).first));
+    container.read(routerProvider).push('/calls/2');
+    await tester.pumpAndSettle();
+    expect(find.byType(CallDetailScreen), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('callBackToday')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('callBackSet')), findsOneWidget);
+    expect(find.textContaining('Added to To do'), findsOneWidget);
+    expectNoFakeWord(tester);
+
+    final rows = container.read(todayCallbacksProvider);
+    expect(rows.map((r) => r.personId), containsAll([1, 2]));
+    final ramesh = rows.firstWhere((r) => r.personId == 2);
+    expect(ramesh.primary.callId, 2);
+    expect(ramesh.primary.reason, startsWith("Call yesterday, you said you'd call back today at "));
+    expect(ramesh.canDial, isTrue);
+  });
+
+  testWidgets('"Add call back to calendar" is optional and one tap, on Call detail and on the Today row', (tester) async {
+    final db = _memory();
+    addTearDown(db.close);
+    final api = FakePlatformApi()..calendar.state = CalendarAccess.granted;
+    await pumpApp(tester, platform: api, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+    final container = ProviderScope.containerOf(tester.element(find.byType(MaterialApp).first));
+    container.read(routerProvider).push('/calls/2');
+    await tester.pumpAndSettle();
+
+    // Nothing is offered until a time is set, and setting one writes nothing.
+    expect(find.byKey(const Key('callBackCalendar')), findsNothing);
+    await tester.tap(find.byKey(const Key('callBackToday')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(api.calendar.events, isEmpty);
+    expect(api.calendarDrafts, isEmpty);
+
+    await tester.tap(find.byKey(const Key('callBackCalendar')));
+    await tester.pumpAndSettle();
+    expect(find.text('Add to Google Calendar?'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'Call back Ramesh Tiles'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('calendarConfirm')));
+    await tester.pumpAndSettle();
+    final mark = callbacksOf(container.read(memoryRepoProvider)).openOnCall(2)!;
+    final e = api.calendar.events.values.single;
+    expect(e.spec.startMs, mark.dueAt);
+    expect(e.spec.description, isNot(contains('Kitchen')), reason: 'no transcript text');
+
+    // The same time from the Today row: already there, nothing added twice.
+    container.read(routerProvider).push(Routes.toDo);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('todayCalendar-1')), findsNothing, reason: 'only a set callback time is offered');
+    await tester.tap(find.byKey(const Key('todayCalendar-2')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('calendarConfirm')));
+    await tester.pumpAndSettle();
+    expect(api.calendar.events, hasLength(1));
+    expectNoFakeWord(tester);
+  });
+}

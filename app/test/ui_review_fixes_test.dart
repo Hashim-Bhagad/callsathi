@@ -15,6 +15,7 @@ import 'package:callsathi/router/router.dart';
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
 import 'package:callsathi_core/memory.dart' show endOfIstDayMs;
 import 'package:callsathi_core/testing.dart' show RecordingWidgetRefresher;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -138,14 +139,14 @@ void main() {
       await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
       final c = _containerOf(tester);
       expect(c.read(usingSampleProvider), isTrue);
-      c.read(routerProvider).push(Routes.notes);
+      c.read(routerProvider).go(Routes.notes);
       await tester.pumpAndSettle();
       // The sample Notes are tagged and cannot be edited.
       expect(find.text('Tile pitch'), findsOneWidget);
       expect(find.text('SAMPLE'), findsWidgets);
       expect(find.textContaining('Notes you write are saved in your own Memory'), findsOneWidget);
 
-      await tester.tap(find.byTooltip('New Note'));
+      await tester.tap(find.text('New Note'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const Key('noteBody')), 'Fitter charges ₹500 a day');
       await tester.tap(find.text('Pitch Note'));
@@ -175,7 +176,7 @@ void main() {
       final id = MemoryRepo(real).addNote(body: 'Old text', title: 'Rates');
       await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
       final c = _containerOf(tester);
-      c.read(routerProvider).push(Routes.notes);
+      c.read(routerProvider).go(Routes.notes);
       await tester.pumpAndSettle();
 
       await tester.tap(find.byKey(ValueKey('noteMenu-$id')));
@@ -306,18 +307,48 @@ void main() {
       }
     });
 
-    test('M13: the widget fits 3 lines by default and TalkBack hears every line', () {
+    test('M13: the widget fits its rows by default and TalkBack hears every row', () {
       final info = File('android/app/src/main/res/xml/promises_widget_info.xml').readAsStringSync();
       expect(info, contains('android:minHeight="180dp"'));
       final kt = File('android/app/src/main/kotlin/com/callsathi/app/widget/PromisesWidgetProvider.kt').readAsStringSync();
-      expect(kt, contains('listOf(counts) + visible'));
+      // Each row, count and line is its own tap target with its own words
+      // (who, what, when), so none hides another.
+      for (final words in ['R.string.widget_row_description', 'R.string.widget_count_description', 'R.string.widget_mark_done']) {
+        expect(kt, contains(words));
+      }
+    });
+
+    test('the call button fills in the number in the phone app and never calls by itself', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final saved = <String, Object?>{};
+      const channel = MethodChannel('home_widget');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final args = call.arguments as Map;
+        if (call.method == 'saveWidgetData') saved[args['id'] as String] = args['data'];
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final kt = File('android/app/src/main/kotlin/com/callsathi/app/widget/PromisesWidgetProvider.kt').readAsStringSync();
+      await HomeScreenWidgetRefresher().setCallBack((e164: '+919812345602', name: 'Ramesh'));
+      expect(saved.values, ['+919812345602', 'Ramesh']);
+      for (final key in saved.keys) {
+        expect(kt, contains('"$key"'), reason: 'the widget reads what the app saves');
+      }
+      await HomeScreenWidgetRefresher().setCallBack(null);
+      expect(saved.values, ['', '']);
+
+      expect(kt, contains('Intent.ACTION_DIAL'));
+      expect(kt, isNot(contains('ACTION_CALL')));
+      expect(File('android/app/src/main/AndroidManifest.xml').readAsStringSync(), isNot(contains('permission.CALL_PHONE')));
     });
   });
 
   // ------------------------------------------------------------------ H10, M3, L2
 
   group('Promise counts', () {
-    testWidgets('H10: screen, badge and widget agree; Check who owes is listed apart', (tester) async {
+    testWidgets('H10: screen, Home and widget agree; Check who owes is listed apart', (tester) async {
       final real = _realMemory();
       addTearDown(real.close);
       _promise(real, callId: 1, personId: 1, what: 'Send the quote');
@@ -327,18 +358,15 @@ void main() {
       await MemoryRepo(real).refreshWidget(widget);
 
       await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
-      // The nav badge (shown while another tab is open) counts the same Tasks.
-      final badge = tester.widget<Badge>(find.byType(Badge));
-      expect(badge.isLabelVisible, isTrue);
-      expect((badge.label! as Text).data, '1');
-      await tester.tap(find.text('Promises'));
-      await tester.pumpAndSettle();
+      // The Promises row on Home counts the same Tasks.
+      expect(find.text('You owe 1 · Owed to you 0'), findsOneWidget);
+      await openList(tester, 'Promises');
       final screen = (youOwe: find.text('You owe (1)'), owed: find.text('Owed to you (0)'));
       expect(screen.youOwe, findsOneWidget);
       expect(screen.owed, findsOneWidget);
       expect(widget.last!.youOwe, 1);
       expect(widget.last!.owedToYou, 0);
-      expect(find.text('Check who owes (2)'), findsOneWidget);
+      expect(find.text('Check who owes\u20022', findRichText: true), findsOneWidget);
       expect(find.text('Fitter on Friday'), findsOneWidget);
       expect(find.text('Pay ₹8,000'), findsOneWidget);
       expectNoFakeWord(tester);
@@ -414,6 +442,7 @@ void main() {
       final db = many(150);
       addTearDown(db.close);
       await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+      await openTab(tester, 'Calls');
       final more = find.byKey(const Key('showOlderCalls'));
       await dragUntilFound(tester, more, find.byType(Scrollable).first, dy: -3000);
       expect(find.text('Showing the newest 100 of 150 calls'), findsOneWidget);
@@ -440,16 +469,15 @@ void main() {
       expect(slot.start.day, DateTime.fromMillisecondsSinceEpoch(due).day);
     });
 
-    testWidgets('M2: Confirm on a date-only Promise does not say 23:59', (tester) async {
+    testWidgets('M2: Add to calendar on a date-only Promise does not say 23:59', (tester) async {
       final real = _realMemory();
       addTearDown(real.close);
       final due = endOfIstDayMs(DateTime.now().toUtc().add(const Duration(days: 3)));
       _promise(real, callId: 1, personId: 1, what: 'Send the quote', dueAt: due, confidence: 0.9);
       final api = FakePlatformApi();
       await pumpApp(tester, platform: api, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
-      await tester.tap(find.text('Promises'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(OutlinedButton, 'Confirm'));
+      await openList(tester, 'Promises');
+      await tester.tap(find.widgetWithText(ActionChip, 'Add to calendar'));
       await tester.pumpAndSettle();
       expect(find.textContaining('23:59'), findsNothing);
       expect(find.textContaining(RegExp(r'^Due ')), findsWidgets);
@@ -484,7 +512,7 @@ void main() {
       expect(find.text('1 call waits for a newer summary. The words are saved.'), findsOneWidget);
       expect(find.textContaining('still being turned into text'), findsNothing);
       expect(find.text("1 call didn't finish. Open to try again."), findsOneWidget);
-      await tester.tap(find.byKey(const Key('feedFailed')));
+      await tester.tap(find.byKey(const Key('toDoFailed')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('tryAgain')), findsNothing); // no audio or words: nothing to try from
       expect(find.text('Failed'), findsWidgets);
@@ -496,6 +524,8 @@ void main() {
       real.db.execute('UPDATE call SET pinned = 1 WHERE id = 1');
       final handle = tester.ensureSemantics();
       await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
+      expect(find.bySemanticsLabel(RegExp(r'CallSathi.*CallSathi')), findsNothing);
+      await openTab(tester, 'Calls');
       expect(find.bySemanticsLabel(RegExp('Incoming call')), findsWidgets);
       expect(find.bySemanticsLabel(RegExp('Pinned')), findsWidgets);
       expect(find.bySemanticsLabel(RegExp(r'CallSathi.*CallSathi')), findsNothing);

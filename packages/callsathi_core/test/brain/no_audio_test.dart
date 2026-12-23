@@ -34,6 +34,24 @@ void main() {
     expect(h.count('job'),0);
   });
 
+  test('call audio turned off during a call: no Live check, no file and no search for a recording',() async {
+    await h.active();
+    h.brain.onPcm(speechPcm,token:h.brain.token!,audioEpoch:h.brain.audioEpoch!,capturedAtMs:h.now);
+    await flush();
+    h.brain.onCaptureLost(token:h.brain.token!,audioEpoch:h.brain.audioEpoch!,declined:true);
+    await flush();
+    expect(codes(),['audio_off']);
+    h.brain.onCommand(StartLiveCheck(h.brain.token!));
+    await flush();
+    expect(h.brain.challengeId,0);
+    expect(h.files.paths,isEmpty);
+    await h.advance(30000);
+    h.hang();
+    await flush();
+    expect(h.store.calls.byId(h.ended.single.callId)!.ingestState,IngestState.metadataOnly);
+    expect(h.count('job'),0);
+  });
+
   test('a microphone that cannot start says so, with the speaker on or off',() async {
     h.mic.startError=StateError('busy');
     await h.active(on:true);

@@ -8,14 +8,21 @@ import '../../app.dart';
 import '../../data/ask_history.dart';
 import '../../data/providers.dart';
 import '../../guard/daily_digest_job.dart' show dailyDigestSettingProvider;
+import '../../platform/adapters/ear_voice.dart' show speakInEarbudsProvider;
+import '../../platform/adapters/warning_alerts.dart' show vibrateOnWarningsProvider;
 import '../../platform/locked_audio.dart';
+import '../../platform/build_variant.dart';
 import '../../platform/platform_api.dart';
 import '../../router/router.dart';
+import '../../slack/slack_service.dart' show slackAccountProvider, slackSourcesProvider;
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
+import '../calendar/calendar_settings_tiles.dart';
 import '../memory/ask_controller.dart' show askControllerProvider;
 import '../onboarding/onboarding_screen.dart';
+import '../onboarding/voice_model_download.dart' show voiceModelDownloadProvider;
+import 'call_audio_tile.dart';
 import 'permissions_list.dart';
 
 final protectionRunningProvider = StreamProvider<bool>((ref) => ref.watch(platformApiProvider).protectionRunning);
@@ -39,6 +46,8 @@ class SettingsScreen extends ConsumerWidget {
     final api = ref.read(platformApiProvider);
     final t = Theme.of(context).textTheme;
     final lockedAudio = ref.watch(lockedAudioFilesProvider).value ?? const <String>[];
+    // The download APK leaves out SMS and Accessibility; each spot says so.
+    final download = ref.watch(buildVariantProvider).isDownload;
     // Unsaved people marked Private leave only number HMACs: no name to list.
     // The count also holds every Saved contact's numbers, so it can only say
     // that some exist when no Saved contact is Private.
@@ -59,12 +68,16 @@ class SettingsScreen extends ConsumerWidget {
               '${profile.terms.length} business ${profile.terms.length == 1 ? 'term' : 'terms'}',
           ].join(' · ');
 
-    Widget section(String title, List<Widget> tiles) => Padding(
-      padding: const EdgeInsets.only(bottom: 20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    // A word heading over one card of rows; every row is icon, title, one
+    // short line and its control (a switch, a chevron or a small button).
+    var first = true;
+    Widget section(String title, List<Widget> tiles) {
+      final top = first ? Space.sm : Space.xxl;
+      first = false;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(padding: const EdgeInsets.only(left: 4, bottom: 8), child: Eyebrow(title)),
+          SectionTitle(title, top: top),
           Card(
             child: Column(
               children: [
@@ -73,44 +86,20 @@ class SettingsScreen extends ConsumerWidget {
             ),
           ),
         ],
-      ),
-    );
+      );
+    }
 
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
         children: [
-          // Who the summaries are about: name, business, language, terms (SPEC story 2).
-          Padding(
-            padding: const EdgeInsets.only(bottom: 20),
-            child: Card(
-              child: ListTile(
-                key: const Key('aboutYouTile'),
-                leading: const Icon(Icons.person_outline),
-                title: const Text('About you'),
-                subtitle: Text(aboutYou),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => _sheet(
-                  context,
-                  Builder(
-                    builder: (ctx) => AboutYouEditor(
-                      onSaved: () {
-                        Navigator.pop(ctx);
-                        if (context.mounted) _saved(context, 'About you saved');
-                      },
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
           section('Call protection', [
             _ProtectionTile(running: running, recordingOptIn: profile.recordingOptIn),
             ListTile(
               leading: const Icon(Icons.checklist),
               title: const Text('Permissions'),
-              subtitle: const Text('Live status of everything CallSathi needs'),
+              subtitle: const Text('What CallSathi is allowed to use, live'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => _sheet(
                 context,
@@ -119,9 +108,65 @@ class SettingsScreen extends ConsumerWidget {
                   // Sending SMS matters only with an Emergency contact.
                   child: PermissionsList(
                     exclude: profile.emergencyE164 == null ? const {PermissionItem.smsSend} : const {},
+                    callAudio: profile.recordingOptIn,
                   ),
                 ),
               ),
+            ),
+            if (download)
+              const ListTile(
+                key: Key('otpShieldDownloadNote'),
+                leading: Icon(Icons.sms_failed_outlined),
+                title: Text('OTP shield'),
+                subtitle: Text(DownloadVersionCopy.otpShield),
+              ),
+          ]),
+          section('During calls', [
+            if (download)
+              const ListTile(
+                key: Key('accessibilityDownloadNote'),
+                leading: Icon(Icons.hearing_outlined),
+                title: Text('Listening during calls'),
+                subtitle: Text(DownloadVersionCopy.accessibility),
+              ),
+            const CallAudioTile(),
+            SwitchListTile(
+              key: const Key('liveCheckAllCallsSwitch'),
+              secondary: const Icon(Icons.manage_search),
+              value: profile.liveCheckAllCalls,
+              title: const Text('Check words on every call'),
+              subtitle: const Text(
+                'Scam checks on what is said, for saved contacts too. Call audio goes to Sarvam for live text while the call lasts. Off: only numbers you have not saved.',
+              ),
+              onChanged: (v) => ref.read(profileProvider.notifier).setLiveCheckAllCalls(v),
+            ),
+            SwitchListTile(
+              key: const Key('vibrateOnWarningsSwitch'),
+              secondary: const Icon(Icons.vibration),
+              value: ref.watch(vibrateOnWarningsProvider).value ?? true,
+              title: const Text('Vibrate on warnings'),
+              subtitle: const Text('Two short taps for Be careful, three long ones for Likely scam.'),
+              onChanged: (v) => ref.read(vibrateOnWarningsProvider.notifier).set(v),
+            ),
+            SwitchListTile(
+              key: const Key('speakInEarbudsSwitch'),
+              secondary: const Icon(Icons.headphones_outlined),
+              value: ref.watch(speakInEarbudsProvider).value ?? false,
+              title: const Text('Speak in my earbuds'),
+              subtitle: const Text(
+                'Short tips in your ear during a call, in a voice that runs on the phone. The same words show on screen. Spoken only when earbuds or a headset are connected, never on loudspeaker.',
+              ),
+              onChanged: (v) => ref.read(speakInEarbudsProvider.notifier).set(v),
+            ),
+            SwitchListTile(
+              key: const Key('pitchModeSwitch'),
+              secondary: const Icon(Icons.sticky_note_2_outlined),
+              value: profile.pitchMode,
+              title: const Text('Pitch mode'),
+              subtitle: const Text(
+                'Shows the part of your Pitch Notes that fits what they say. Call audio goes to Sarvam for live text while the call lasts.',
+              ),
+              onChanged: (v) => ref.read(profileProvider.notifier).setPitchMode(v),
             ),
           ]),
           section('Privacy', [
@@ -154,15 +199,18 @@ class SettingsScreen extends ConsumerWidget {
               ),
             ),
             ListTile(
+              key: const Key('emergencyContactTile'),
               leading: const Icon(Icons.sos_outlined),
               title: const Text('Emergency contact'),
               subtitle: Text(
-                profile.emergencyName == null
+                download
+                    ? DownloadVersionCopy.emergencySms
+                    : profile.emergencyName == null
                     ? 'Optional. None chosen.'
                     : '${profile.emergencyName} gets an SMS only on Likely scam',
               ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => _sheet(
+              trailing: download ? null : const Icon(Icons.chevron_right),
+              onTap: download ? null : () => _sheet(
                 context,
                 EmergencyContactPicker(
                   builder: (ctx, list, save, hasChoice) => _SheetBody(
@@ -215,14 +263,20 @@ class SettingsScreen extends ConsumerWidget {
               ),
             ),
           ]),
-          section('Recordings', [
+          section('Call audio', [
             SwitchListTile(
+              key: const Key('useCallAudioSwitch'),
+              secondary: const Icon(Icons.mic_none_outlined),
               value: profile.recordingOptIn,
               title: const Text('Use call audio'),
               subtitle: const Text(
-                'For voice checks during calls and for Memory. Audio goes to Sarvam to be turned into text.',
+                'For voice checks and Memory. Audio goes to Sarvam for text. Backups: Microsoft, ElevenLabs.',
               ),
-              onChanged: (v) => ref.read(profileProvider.notifier).setRecordingOptIn(v),
+              onChanged: (v) async {
+                await ref.read(profileProvider.notifier).setRecordingOptIn(v);
+                // The bigger voice model is only worth its size with call audio.
+                if (v) ref.read(voiceModelDownloadProvider.notifier).start();
+              },
             ),
             ListTile(
               key: const Key('recordingFolderTile'),
@@ -264,24 +318,51 @@ class SettingsScreen extends ConsumerWidget {
               },
             ),
           ]),
-          section('During calls', [
-            SwitchListTile(
-              key: const Key('pitchModeSwitch'),
-              value: profile.pitchMode,
-              title: const Text('Pitch mode'),
-              subtitle: const Text(
-                'Shows the part of your pitch Notes that fits what they say. Call audio goes to Sarvam for live text while the call lasts.',
-              ),
-              onChanged: (v) => ref.read(profileProvider.notifier).setPitchMode(v),
-            ),
-          ]),
-          section('Reminders', [
+          section('Reminders and calendar', [
             SwitchListTile(
               key: const Key('dailyDigestSwitch'),
+              secondary: const Icon(Icons.notifications_none),
               value: ref.watch(dailyDigestSettingProvider).value ?? true,
               title: const Text('Daily digest at 8 pm'),
               subtitle: const Text('Who called, what you owe and what is due. None on quiet days.'),
               onChanged: (v) => ref.read(dailyDigestSettingProvider.notifier).set(v),
+            ),
+            const CalendarTargetTile(),
+            const WorkHoursTile(),
+          ]),
+          // Who the summaries are about: name, business, language, terms (SPEC story 2).
+          section('You', [
+            ListTile(
+              key: const Key('aboutYouTile'),
+              leading: const Icon(Icons.person_outline),
+              title: const Text('About you'),
+              subtitle: Text(aboutYou),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _sheet(
+                context,
+                Builder(
+                  builder: (ctx) => AboutYouEditor(
+                    onSaved: () {
+                      Navigator.pop(ctx);
+                      if (context.mounted) _saved(context, 'About you saved');
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ]),
+          section('Chats', [
+            ListTile(
+              key: const Key('slackTile'),
+              leading: const Icon(Icons.tag),
+              title: const Text('Slack'),
+              subtitle: Text(switch (ref.watch(slackAccountProvider)) {
+                null => 'Not connected. Shows when Slack and a call disagree.',
+                final a when a.signedOut => 'Signed out by Slack. Connect again.',
+                final a => '${a.teamName} · ${ref.watch(slackSourcesProvider).length} picked',
+              }),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => context.push(Routes.slack),
             ),
           ]),
           section('Storage and retention', [
@@ -322,9 +403,16 @@ class SettingsScreen extends ConsumerWidget {
             ListTile(
               leading: const Icon(Icons.memory_outlined),
               title: const Text('On-phone AI'),
-              subtitle: const Text('Model, execution provider and speed'),
+              subtitle: const Text('What runs the voice check here, and how fast'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => context.push(Routes.onPhoneAi),
+            ),
+            ListTile(
+              leading: const Icon(Icons.graphic_eq),
+              title: const Text('Voice models'),
+              subtitle: const Text('Which model checks voices, and how well'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => context.push(Routes.voiceModels),
             ),
           ]),
           GestureDetector(
@@ -389,6 +477,35 @@ class _ProtectionTileState extends ConsumerState<_ProtectionTile> {
     );
   }
 
+  /// The fix for "call audio is off", where the problem is shown: turns it
+  /// on, asks for the Microphone (the User tapped for exactly this), then
+  /// starts protection.
+  Future<void> _turnOnCallAudio() async {
+    final api = ref.read(platformApiProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _busy = true);
+    await ref.read(profileProvider.notifier).setRecordingOptIn(true);
+    ref.read(voiceModelDownloadProvider.notifier).start();
+    var ok = false;
+    try {
+      final mic = await api.request(PermissionItem.microphone);
+      if (mic == PermissionStatusView.granted) ok = await api.startProtection();
+    } on Object {
+      ok = false;
+    }
+    if (!mounted) return;
+    setState(() => _busy = false);
+    ref.invalidate(protectionRunningProvider);
+    if (!ok) {
+      messenger.showSnackBar(
+        const SnackBar(
+          key: Key('callAudioOnSnack'),
+          content: Text('Call audio is on. Allow the Microphone in Permissions so calls can be checked.'),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final running = widget.running;
@@ -402,12 +519,25 @@ class _ProtectionTileState extends ConsumerState<_ProtectionTile> {
             )
           : Icon(running ? Icons.shield : Icons.shield_outlined, color: running ? Palette.paper : Palette.grey500),
       title: const Text('Call protection'),
-      subtitle: Text(
-        !running
-            ? 'Off. Calls are not checked.'
-            : widget.recordingOptIn
-            ? 'On. Trust checks run on calls.'
-            : 'On, but call audio is off, so voices are not checked. Turn on Use call audio below.',
+      // Never "On" alone while call audio is off: the line says what runs,
+      // and the fix sits right under it.
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(switch ((running, widget.recordingOptIn)) {
+            (true, true) => 'On. Trust checks run on calls.',
+            (true, false) => 'On, without call audio: it shows who is calling, but voices are not checked.',
+            (false, true) => 'Off. Calls are not checked.',
+            (false, false) => 'Off. You chose not to use call audio, so calls are not checked.',
+          }),
+          if (!widget.recordingOptIn)
+            TextButton(
+              key: const Key('turnOnCallAudio'),
+              style: TextButton.styleFrom(padding: EdgeInsets.zero, alignment: Alignment.centerLeft),
+              onPressed: _busy ? null : _turnOnCallAudio,
+              child: const Text('Turn on call audio'),
+            ),
+        ],
       ),
       onChanged: _busy ? null : _set,
     );

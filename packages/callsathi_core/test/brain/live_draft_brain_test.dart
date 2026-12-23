@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:callsathi_core/brain.dart';
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart' show readLiveTranscript;
 import 'package:callsathi_core/testing.dart' show LlmRequest;
 import 'package:test/test.dart';
 import 'script.dart';
@@ -50,6 +51,27 @@ void main() {
     final req = h.llm.requests.where(isDraftRequest).single;
     expect(jsonDecode(req.messages.last['content'] as String)['live_text'],
         'Ramesh bol raha hoon, 20 boxes ka 12,000 lagega\nFriday tak delivery ho jayegi');
+  });
+
+  test('a streamed call keeps its live text at hang-up, with times from the start of talk', () async {
+    await start();
+    await h.active();
+    await h.audio(6);
+    h.sockets.single.emitFinal('Ramesh bol raha hoon, 20 boxes ka 12,000 lagega', startS: 1);
+    h.sockets.single.emitFinal('Friday tak delivery ho jayegi', startS: 5);
+    await h.advance(1000);
+    h.hang();
+    await h.advance(10);
+    final id = h.db.db.select('SELECT id FROM call ORDER BY id DESC LIMIT 1').single['id'] as int;
+    final lines = readLiveTranscript(h.db, id);
+    expect([for (final l in lines) l.text], ['Ramesh bol raha hoon, 20 boxes ka 12,000 lagega', 'Friday tak delivery ho jayegi']);
+    expect(lines.first.startMs, lessThan(lines.last.startMs));
+  });
+
+  test('a call too short to be turned into text keeps no live text', () async {
+    await start();
+    final id = await streamedCall();
+    expect(readLiveTranscript(h.db, id), isEmpty);
   });
 
   test('offline at hang-up: no request, no draft', () async {

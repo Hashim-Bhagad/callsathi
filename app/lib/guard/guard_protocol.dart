@@ -32,6 +32,27 @@ abstract final class GuardMsg {
   /// `{type: replayResult, replayId, outcome: <ReplayOutcome.name>}`.
   static const replayResult = 'replayResult';
   static const replayOutcome = 'outcome';
+
+  /// Debug demo tools, replay sandbox only:
+  /// `{type: demo, action: <GuardDemo.name>, replayId}`. The Guard answers
+  /// with a [replayResult] carrying the same replayId.
+  static const demo = 'demo';
+  static const demoAction = 'action';
+}
+
+/// What a Debug demo request asks the Guard to do. Each one touches only
+/// the replay sandbox, never the User's Memory, and sends nothing out.
+enum GuardDemo {
+  /// Add a supplier's earlier quotes for the replay number.
+  supplier,
+
+  /// Play the scripted lookup lines as a replay.
+  scriptLookup,
+
+  /// Play the scripted payment lines as a replay.
+  scriptPayment;
+
+  static GuardDemo? parse(Object? name) => values.where((v) => v.name == name).firstOrNull;
 }
 
 /// How long Debug waits for the Guard's answer to a replay request.
@@ -72,6 +93,21 @@ Future<ReplayOutcome> requestReplay(
   required Stream<Map<String, Object?>> messages,
   required void Function(Map<String, Object?>) send,
   Duration timeout = replayReplyWait,
+}) => _request({GuardMsg.type: GuardMsg.replay, GuardMsg.replayPath: path}, messages: messages, send: send, timeout: timeout);
+
+/// The same request and answer for a Debug demo tool.
+Future<ReplayOutcome> requestDemo(
+  GuardDemo action, {
+  required Stream<Map<String, Object?>> messages,
+  required void Function(Map<String, Object?>) send,
+  Duration timeout = replayReplyWait,
+}) => _request({GuardMsg.type: GuardMsg.demo, GuardMsg.demoAction: action.name}, messages: messages, send: send, timeout: timeout);
+
+Future<ReplayOutcome> _request(
+  Map<String, Object?> request, {
+  required Stream<Map<String, Object?>> messages,
+  required void Function(Map<String, Object?>) send,
+  required Duration timeout,
 }) async {
   final id = DateTime.now().microsecondsSinceEpoch.toString();
   final answer = Completer<ReplayOutcome>();
@@ -81,7 +117,7 @@ Future<ReplayOutcome> requestReplay(
     }
   });
   try {
-    send({GuardMsg.type: GuardMsg.replay, GuardMsg.replayPath: path, GuardMsg.replayId: id});
+    send({...request, GuardMsg.replayId: id});
     return await answer.future.timeout(timeout, onTimeout: () => ReplayOutcome.noReply);
   } finally {
     await sub.cancel();

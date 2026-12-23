@@ -37,13 +37,13 @@ CallSathi is an Android call companion. It tells the User who is real, and it re
   - a WhatsApp recap is drafted.
 - **Memory:** the User searches by role or topic ("mailman") or asks questions across all calls ("What did the tile guy quote?"). An agent answers with citations that jump to the exact moment in the call, and can make a Proof clip.
 
-All Memory lives in one encrypted SQLite file on the phone. There is no backend of ours. Call audio goes to Sarvam for transcription, and transcript text goes to Fireworks AI, which doesn't store it (ADR-0009).
+All Memory lives in one encrypted SQLite file on the phone. There is no backend of ours. Call audio goes to Sarvam for transcription (after a call, to Microsoft or ElevenLabs when Sarvam is down, ADR-0003), and transcript text goes to an online AI service, at hosts that say they don't store it (ADR-0009).
 
 ## User Stories
 
 ### Onboarding and consent
 
-1. As a User, I want a first-run screen in plain words, so that I know call audio goes to Sarvam, transcript text goes to Fireworks AI (which doesn't store it), Memory stays encrypted on my phone, and audio is deleted after 30 days unless pinned.
+1. As a User, I want a first-run screen in plain words, so that I know call audio goes to Sarvam (or a named backup), transcript text goes to an online AI service (at hosts that say they don't store it), Memory stays encrypted on my phone, and audio is deleted after 30 days unless pinned.
 2. As a User, I want to give my name, my business, my main language and up to 20 business terms, so that transcripts spell my product names right and summaries know who I am.
 3. As a User, I want to pick my Private people from my Saved contacts before anything is captured (with starred contacts pre-ticked), so that family and friends never enter Memory.
 4. As a User, I want a permissions checklist with live status for each permission, so that I can see what is missing and fix it in one place. The checklist covers:
@@ -67,7 +67,7 @@ All Memory lives in one encrypted SQLite file on the phone. There is no backend 
 13. As a User, I want a Caller brief within 300 ms of the call event, so that I know who it is before I answer. For a known Person it shows their name, last call in one line, open Promises both ways, and the last amount with its date.
 14. As a User, when an Unsaved person I have spoken to before calls, I want "Probably: Raju, courier (2 calls, last on Dec 3)", so that I recognise numbers I never saved.
 15. As a User, when a brand-new number calls, I want to see "New number" and a standby Trust check pill, so that I know protection is ready.
-16. As a User without the call-screening role or overlay permission, I want the Caller brief in the Calls tab instead, so that the feature degrades rather than disappears.
+16. As a User without the call-screening role or overlay permission, I want the Caller brief on Home instead, so that the feature degrades rather than disappears.
 17. As a User, I want VoiceGuard pre-loaded while the phone rings, so that the voice check starts as soon as I answer.
 
 ### During the call: Trust check
@@ -346,7 +346,7 @@ All Memory lives in one encrypted SQLite file on the phone. There is no backend 
   - If FTS5 is missing: LIKE search plus vectors.
 
 ### Ingestion
-- **Speech-to-text:** Sarvam Batch for every Call with audio and at least 10 s of talk: saaras:v4, codemix, diarization with 2 speakers, keyterms. The flow is create job → upload → start → poll status every 5 s → download JSON [verify the upload and start steps].
+- **Speech-to-text:** Sarvam Batch for every Call with audio and at least 10 s of talk: saaras:v4, codemix, diarization with 2 speakers, keyterms. The flow is create job → upload → start → poll status every 5 s → download JSON [verify the upload and start steps]. When Sarvam refuses the Call, or fails twice, public builds use the backup models of ADR-0003.
 - **Turns:** each diarized entry becomes a turn, unchanged.
 - **Chunking (Dart, no model):**
   - A Passage normally closes once it reaches 20 s or 60 words and the next turn starts after a gap of at least 1.5 s.
@@ -605,5 +605,5 @@ All Memory lives in one encrypted SQLite file on the phone. There is no backend 
   | False alarms on loudspeaker audio | k-of-n windows, own-data thresholds, the voice-only cap, liveness |
   | NPU fails | CPU int8, and say "on the phone" |
   | Wrong speaker attribution | Confirmation before any red state, unknown speakers, Swap speakers |
-  | Sarvam outages | The job queue, the lexicon, seeded Memory |
+  | Sarvam outages | The two backup models after a call (ADR-0003), the job queue, the lexicon, seeded Memory |
   | sqlite-vec won't load on top of SQLite3MultipleCiphers | BlobScanIndex over the BLOB columns: automatic at startup, same schema and results |

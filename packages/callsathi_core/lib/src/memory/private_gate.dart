@@ -15,6 +15,10 @@ import 'database.dart';
 import 'tx.dart';
 import 'values.dart';
 
+/// What the gate hashes for a Private person's chat account, which has no
+/// phone number: "slack:T1:U2".
+String chatUserKey(String kind, String accountId, String userId) => '$kind:$accountId:$userId';
+
 class PrivateGate {
   PrivateGate._(this._m, this._hmac);
 

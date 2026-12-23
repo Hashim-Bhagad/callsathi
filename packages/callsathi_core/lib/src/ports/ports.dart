@@ -61,7 +61,7 @@ class NullLog implements Log {
 }
 
 // ---------------------------------------------------------------------------
-// Cloud APIs (text only; audio goes to Sarvam only)
+// Cloud APIs (text only; audio goes to speech-to-text only, see ADR-0003)
 // ---------------------------------------------------------------------------
 
 class ApiTimeout implements Exception {

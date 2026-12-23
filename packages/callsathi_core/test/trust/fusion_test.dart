@@ -148,14 +148,72 @@ void main() {
       expect(h.state.banner, TrustBanner.callBack);
     });
 
+    // Tier 2's category list does not name these, so an answer leaves them
+    // unconfirmed (Be careful), never cancelled.
+    test('app install, job fee, guaranteed returns and power cut are strong hits', () async {
+      for (final (line, code, text) in [
+        ('download this APK I am sending', 'app_install', 'Asked you to install an app'),
+        ('pay the registration fee for the internship', 'job_fee', 'Offered a job for a fee'),
+        ('invest 10000 and get guaranteed returns', 'guaranteed_returns', 'Promised guaranteed returns'),
+        ('bijli kat jayegi, is number pe call karo', 'power_cut', 'Threatened to cut your electricity'),
+      ]) {
+        final h = Harness();
+        h.llm.enqueueJson(Harness.answer());
+        h.windows(humanLogit, 3);
+        h.say(line);
+        await pumpEventQueue();
+        expect(h.level, TrustLevel.beCareful, reason: line);
+        final r = h.state.reasons.first;
+        expect((r.code, r.text, r.strong), (code, text, true), reason: line);
+        expect(ScamCategory.fromCode(code)?.reasonText, text);
+      }
+    });
+
+    test('on a timeout a job fee is not promoted: job fee + app install stay Be careful', () async {
+      // job_fee is kept out of ScamTaxonomy.fallbackCodes (broad scenario
+      // words need the confirmer), so only narrow codes promote offline.
+      final h = Harness();
+      h.llm.responder = (_) => Completer<ChatResult>().future;
+      h.windows(humanLogit, 3);
+      h.say('part time job hai, registration fee 500 jama karo');
+      h.say('yeh app download karo');
+      h.advance(const Duration(seconds: 5));
+      expect(h.level, TrustLevel.beCareful);
+      expect(h.codes, containsAll(['job_fee', 'app_install']));
+    });
+
+    test('on a timeout two narrow new hits in separate segments count as confirmed', () async {
+      final h = Harness();
+      h.llm.responder = (_) => Completer<ChatResult>().future;
+      h.windows(humanLogit, 3);
+      h.say('yeh app download karo');
+      h.say('ab anydesk kholo');
+      h.advance(const Duration(seconds: 5));
+      expect(h.level, TrustLevel.likelyScam);
+      expect(h.codes, containsAll(['app_install', 'remote_access']));
+    });
+
+    test('work from home alone is one weak sign; with a bill update, two give Be careful', () {
+      final h = Harness();
+      h.windows(humanLogit, 3);
+      h.say('we have a work from home role');
+      expect(h.level, TrustLevel.looksReal);
+      h.say('aapka bijli bill update nahi hua');
+      expect(h.level, TrustLevel.beCareful, reason: 'two weak categories');
+      expect(h.codes, containsAll(['job_offer', 'power_bill']));
+    });
+
     test('voice unsure plus a money request', () {
       final h = Harness();
       h.windows(unsureLogit, 5);
       expect(h.session.voiceState, VoiceState.unsure);
-      expect(h.level, TrustLevel.checking);
+      // The soft level on its own (two_levels_test covers it in full).
+      expect(WarningStrength.of(h.state), WarningStrength.soft);
       h.say('aap paise bhejo');
       expect(h.level, TrustLevel.beCareful);
       expect(h.codes, containsAll(['voice_unsure', 'money_request']));
+      expect(WarningStrength.of(h.state), WarningStrength.strong, reason: 'a money request makes it a strong warning');
+      expect(h.state.banner, TrustBanner.callBack);
     });
 
     test('a failed liveness challenge gives Be careful', () {
@@ -193,6 +251,11 @@ void main() {
         'credential_request',
         'claimed_identity',
         'chips',
+        'scenario',
+        'ask',
+        'tactics',
+        'confidence',
+        'reason',
       ]);
       final user = jsonDecode(req.messages.last['content'] as String) as Map;
       expect(user['user_name'], 'Asha');

@@ -17,6 +17,14 @@ Future<void> _openOnPhoneAi(WidgetTester tester) async {
   expect(find.byType(OnPhoneAiScreen), findsOneWidget);
 }
 
+/// The ids, checksum and cipher sit folded under "Technical details".
+Future<void> _openTechnicalDetails(WidgetTester tester) async {
+  final fold = find.byKey(const Key('technicalDetails'));
+  await tester.scrollUntilVisible(fold, 200, scrollable: find.byType(Scrollable).last);
+  await tester.tap(find.text('Technical details'));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   testWidgets('On the NPU, the screen says so, with the model id and the last window', (tester) async {
     final api = FakePlatformApi()
@@ -29,13 +37,15 @@ void main() {
     await pumpApp(tester, platform: api);
     await _openOnPhoneAi(tester);
     expect(find.text('Runs on the NPU.'), findsOneWidget);
-    expect(find.text('xlsr-aasist-indic-v0.1-fp16-npu'), findsOneWidget);
-    expect(find.text('QNN_HTP'), findsOneWidget);
     expect(find.text('63'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('58 ms'), 200, scrollable: find.byType(Scrollable).last);
     expect(find.text('58 ms'), findsOneWidget);
     await tester.scrollUntilVisible(find.byKey(const Key('npuNumbers')), 200, scrollable: find.byType(Scrollable).last);
     expect(find.byKey(const Key('npuNumbers')), findsOneWidget);
+    // The raw id and provider stay one tap away, word for word.
+    await _openTechnicalDetails(tester);
+    expect(find.text('xlsr-aasist-indic-v0.1-fp16-npu'), findsOneWidget);
+    expect(find.text('QNN_HTP'), findsOneWidget);
     expectNoFakeWord(tester);
   });
 

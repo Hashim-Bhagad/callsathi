@@ -42,12 +42,18 @@ void main() {
     await pumpApp(tester);
     final failures = <String>[];
     for (final route in [
+      Routes.home,
+      Routes.toDo,
       Routes.calls,
       Routes.call(1),
       Routes.memory,
+      // Bound to a Person: the labelled row adds "New question".
+      '${Routes.memory}?person=1',
       Routes.people,
       Routes.person(1),
       Routes.notes,
+      // A cited section opens the list over Ask.
+      Routes.noteSection(1),
       Routes.promises,
       Routes.settings,
       Routes.onPhoneAi,
@@ -55,6 +61,11 @@ void main() {
       await _go(tester, route);
       failures.addAll(await _check(tester, route));
     }
+    // How a Pitch Note shows on a call.
+    await _go(tester, Routes.notes);
+    await tester.tap(find.text('See it on a call').first);
+    await tester.pumpAndSettle();
+    failures.addAll(await _check(tester, 'Pitch Note preview'));
     // The detail routes really opened (sample ids 1).
     await _go(tester, Routes.call(1));
     expect(find.byType(CallDetailScreen), findsOneWidget);
@@ -85,8 +96,24 @@ void main() {
       home: Scaffold(body: SafeArea(child: Align(alignment: Alignment.topCenter, child: child))),
     );
 
+    // The soft voice level ("Voice sounds unusual. Check who this is.").
+    const soft = TrustState(
+      level: TrustLevel.beCareful,
+      reasons: [TrustReason(code: 'voice_unsure', text: 'Voice sounds unusual. Check who this is.')],
+      meter: [0.3, 0.6, 0.6],
+    );
     for (final (name, widget) in [
       ('pill', OverlayPill(view: const LiveCallView(trust: scam, streaming: true, speakerOn: true), haptics: false)),
+      ('soft pill', OverlayPill(view: const LiveCallView(trust: soft, speakerOn: true), haptics: false)),
+      (
+        'soft card',
+        OverlayCard(
+          view: const LiveCallView(trust: soft, speakerOn: true),
+          now: () => DateTime(2026, 12, 15, 12),
+          haptics: false,
+          onCallBackTrusted: () {},
+        ),
+      ),
       (
         'card',
         OverlayCard(
@@ -162,21 +189,39 @@ void main() {
       final errors = await collect(tester, (at) async {
         await pumpApp(tester);
         for (final route in [
+          Routes.home,
+          Routes.toDo,
           Routes.calls,
           Routes.call(1),
           Routes.call(2),
           Routes.memory,
+          '${Routes.memory}?person=1',
           Routes.people,
           Routes.person(1),
           Routes.notes,
+          Routes.noteSection(1),
           Routes.promises,
           Routes.settings,
           Routes.onPhoneAi,
+          Routes.voiceModels,
+          Routes.voiceModel('xlsr-aasist-indic-v0.1-int8'),
+          Routes.voiceModel('voiceguard-pair-v0.2-int8'),
+          Routes.voiceModel('voiceguard-pair-v0.4-int8'),
         ]) {
           at(route);
           await _go(tester, route);
           await scrollThrough(tester);
         }
+        at('Pitch Note preview');
+        await _go(tester, Routes.notes);
+        // Further down at this size.
+        await tester.scrollUntilVisible(find.text('See it on a call'), 300, scrollable: find.byType(Scrollable).first);
+        await tester.ensureVisible(find.text('See it on a call'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('See it on a call'));
+        await tester.pumpAndSettle();
+        expect(find.text('On a call'), findsOneWidget);
+        await scrollThrough(tester);
       });
       expect(errors, isEmpty, reason: errors.join('\n'));
     });
@@ -211,6 +256,52 @@ void main() {
                 width: 260,
                 height: 72,
                 child: OverlayPill(view: const LiveCallView(trust: scam, streaming: true, speakerOn: true), haptics: false),
+              ),
+            ),
+          ),
+        ));
+        await tester.pumpAndSettle();
+        at('overlay pill, soft voice level');
+        await tester.pumpWidget(MaterialApp(
+          theme: buildCallSathiTheme(),
+          home: const Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 260,
+                height: 72,
+                child: OverlayPill(
+                  view: LiveCallView(
+                    trust: TrustState(
+                      level: TrustLevel.beCareful,
+                      reasons: [TrustReason(code: 'voice_unsure', text: 'Voice sounds unusual. Check who this is.')],
+                    ),
+                    speakerOn: true,
+                  ),
+                  haptics: false,
+                ),
+              ),
+            ),
+          ),
+        ));
+        await tester.pumpAndSettle();
+        at('overlay card, soft voice level');
+        await tester.pumpWidget(MaterialApp(
+          theme: buildCallSathiTheme(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: OverlayCard(
+                view: const LiveCallView(
+                  trust: TrustState(
+                    level: TrustLevel.beCareful,
+                    reasons: [TrustReason(code: 'voice_unsure', text: 'Voice sounds unusual. Check who this is.')],
+                  ),
+                  speakerOn: true,
+                  otherPartyName: 'Ravi',
+                ),
+                now: () => DateTime(2026, 12, 15, 12),
+                haptics: false,
+                onCallBackTrusted: () {},
               ),
             ),
           ),

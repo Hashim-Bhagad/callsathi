@@ -14,8 +14,10 @@ import '../memory/people.dart';
 import '../memory/repositories.dart';
 import '../memory/tasks.dart';
 import '../memory/values.dart';
+import 'call_sides.dart';
 import 'chunker.dart';
 import 'digest.dart';
+import 'live_transcript.dart';
 import 'stt.dart';
 
 /// Below this, speakers are stored as unknown and Promises need review.
@@ -31,13 +33,19 @@ class IngestCommitter {
       store.m.db.select('SELECT 1 FROM call WHERE id = ? AND ingest_rev = ?', [callId, rev]).isNotEmpty;
 
   /// Stores speech-to-text turns unchanged (speakers unknown until the digest).
-  bool storeTurns(int callId, int rev, List<SttTurn> turns) => store.tx(() {
+  /// With [sides], who spoke when in the same audio, each turn gets its
+  /// speaker here, and no digest changes it.
+  bool storeTurns(int callId, int rev, List<SttTurn> turns, {CallSides? sides}) => store.tx(() {
     if (!isCurrent(callId, rev)) return false;
     final db = store.m.db;
     db.execute('DELETE FROM turn WHERE call_id = ?', [callId]);
     // New turns have new speaker ids: a "Swap speakers" on the old ones no
     // longer applies.
     db.execute('DELETE FROM meta WHERE key = ?', [userSpeakersKey(callId)]);
+    // The batch transcript replaces the live text.
+    db.execute('DELETE FROM meta WHERE key = ?', [liveTranscriptKey(callId)]);
+    final named = sides?.name(turns);
+    if (named != null) turns = named;
     if (turns.isNotEmpty) {
       final stmt = db.prepare(
         'INSERT INTO turn(call_id, idx, speaker_id, speaker, t_start_ms, t_end_ms, text_original) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -50,8 +58,19 @@ class IngestCommitter {
         stmt.close();
       }
     }
+    if (named != null && named.isNotEmpty) {
+      store.m.setMeta(userSpeakersKey(callId), CallSides.userId);
+      _labelTurns(callId, CallSides.userId);
+    }
     return true;
   });
+
+  /// Labels every turn from the User's speaker id, or as unknown without one.
+  void _labelTurns(int callId, String? userSpeakerId) => store.m.db.execute(
+    "UPDATE turn SET speaker = CASE WHEN ?1 IS NULL THEN 'unknown' WHEN speaker_id = ?1 THEN 'user' ELSE 'other' END "
+    'WHERE call_id = ?2',
+    [userSpeakerId, callId],
+  );
 
   /// Writes the digest. Returns false (writing nothing) when the Call is gone
   /// or its rev changed.
@@ -66,20 +85,17 @@ class IngestCommitter {
     final db = store.m.db;
     final call = store.calls.byId(callId);
     if (call == null) return false;
-    out = _keepUserSpeakers(callId, out);
     final turns = store.calls.turns(callId);
     final byIdx = {for (final t in turns) t.idx: t};
-    final known = out.speakerConfidence >= speakerConfidenceThreshold && out.userSpeakerId != 'unknown';
+    bool sure() => out.speakerConfidence >= speakerConfidenceThreshold && out.userSpeakerId != 'unknown';
+    // The sides in [out] are guesses when the model did not know who is who,
+    // even if the User's swap settles that next.
+    final guessed = !sure();
+    out = _keepUserSpeakers(callId, out, byIdx);
+    final known = sure();
 
     // Turns: speaker labels only (text stays as spoken).
-    if (!known) {
-      db.execute("UPDATE turn SET speaker = 'unknown' WHERE call_id = ?", [callId]);
-    } else {
-      db.execute("UPDATE turn SET speaker = CASE WHEN speaker_id = ? THEN 'user' ELSE 'other' END WHERE call_id = ?", [
-        out.userSpeakerId,
-        callId,
-      ]);
-    }
+    _labelTurns(callId, known ? out.userSpeakerId : null);
 
     final writtenPassages = _writePassages(callId, call.personId, chunks, byIdx, {
       for (final p in out.passages) p.id: p,
@@ -94,7 +110,6 @@ class IngestCommitter {
 
     // Entities. Amounts in paise, parsed in Dart from what was said when possible.
     db.execute('DELETE FROM entity WHERE call_id = ? AND user_saved = 0', [callId]);
-    final turnAmounts = <int, List<int>>{};
     final op = out.otherParty;
     if (out.entities.isNotEmpty || op != null) {
       final insEntity = db.prepare(
@@ -109,7 +124,6 @@ class IngestCommitter {
           if (e.kind == EntityKind.amount) {
             value = parseAmountPaise(e.rawText) ?? e.valueNum;
             unit = 'paise';
-            if (value != null) turnAmounts.putIfAbsent(e.turnIdx, () => []).add(value.round());
           } else if (e.kind == EntityKind.date) {
             final iso = parseIsoDate(e.valueDate);
             date = iso != null ? isoDate(iso) : _iso(resolveDuePhrase(e.rawText, call.startedAt));
@@ -148,7 +162,7 @@ class IngestCommitter {
       }
     }
 
-    _writePromises(call, out, known, passageOfTurn, turnAmounts);
+    _writePromises(call, out, passageOfTurn, speakersKnown: known, guessed: guessed);
 
     // Scam signals, each quoted from the original turn. Signals in the
     // User's own turns never count against the Other party.
@@ -187,7 +201,8 @@ class IngestCommitter {
     final call = store.calls.byId(callId);
     if (call == null) return false;
     final byIdx = {for (final t in store.calls.turns(callId)) t.idx: t};
-    db.execute("UPDATE turn SET speaker = 'unknown' WHERE call_id = ?", [callId]);
+    final user = store.m.getMeta(userSpeakersKey(callId));
+    _labelTurns(callId, user);
     final writtenPassages = _writePassages(callId, call.personId, chunks, byIdx, const {});
     // What an earlier digest found no longer stands: only the transcript
     // does. The User's confirmed Promises and saved details stay, and so
@@ -196,10 +211,10 @@ class IngestCommitter {
     db.execute('DELETE FROM entity WHERE call_id = ? AND user_saved = 0', [callId]);
     db.execute("DELETE FROM promise WHERE call_id = ? AND user_confirmed = 0 AND status = 'open'", [callId]);
     db.execute(
-      'UPDATE call SET ingest_state = ?, proc_version = ?, user_speaker_id = NULL, speaker_confidence = NULL, '
+      'UPDATE call SET ingest_state = ?, proc_version = ?, user_speaker_id = ?, speaker_confidence = ?, '
       'summary_en = CASE WHEN summary_is_draft = 1 THEN summary_en ELSE NULL END, recap_draft = NULL, '
       'scam_signals_json = NULL WHERE id = ?',
-      [IngestState.needsReprocessing.wire, failedDigestVersion, callId],
+      [IngestState.needsReprocessing.wire, failedDigestVersion, user, user == null ? null : 1.0, callId],
     );
     store.refresher.refresh(call.personId);
     _writeSearchText(call, writtenPassages);
@@ -255,51 +270,91 @@ class IngestCommitter {
     return out;
   }
 
-  /// "Swap speakers" is the User's word on who is who: a later digest of the
-  /// same turns keeps it, and Promises the model put on the wrong side are
-  /// turned round, so a reprocess neither undoes nor duplicates the swap.
-  DigestOutput _keepUserSpeakers(int callId, DigestOutput out) {
+  /// Who the User is was heard, or is the User's word ("Swap speakers"): a
+  /// digest of the same turns keeps it, and Promises the model put on the wrong side are
+  /// turned round, so a reprocess neither undoes nor duplicates the swap. A
+  /// model that did not know the sides only guessed them: then a Promise stays
+  /// on the side it is stored on, and a new one belongs to whoever speaks in
+  /// its turn.
+  DigestOutput _keepUserSpeakers(int callId, DigestOutput out, Map<int, TurnRow> byIdx) {
     final chosen = store.m.getMeta(userSpeakersKey(callId));
-    if (chosen == null || chosen == out.userSpeakerId) return out;
-    final flip = out.userSpeakerId != 'unknown';
+    if (chosen == null) return out;
+    final guessed = out.userSpeakerId == 'unknown';
+    final stored = guessed ? store.promises.forCall(callId) : const <PromiseRow>[];
+    OwedBy side(DigestPromise p) {
+      if (!guessed) {
+        return chosen == out.userSpeakerId ? p.owedBy : (p.owedBy == OwedBy.user ? OwedBy.other : OwedBy.user);
+      }
+      final sides = {
+        for (final q in stored)
+          if (q.turnIdx == p.turnIdx && _samePromise(q, p)) q.owedBy,
+      };
+      if (sides.length == 1) return sides.single;
+      final speaker = byIdx[p.turnIdx]?.speakerId;
+      return speaker == null ? p.owedBy : (speaker == chosen ? OwedBy.user : OwedBy.other);
+    }
+
     return DigestOutput(
       userSpeakerId: chosen,
       speakerConfidence: 1.0,
       summary: out.summary,
       passages: out.passages,
       entities: out.entities,
-      promises: [
-        for (final p in out.promises)
-          flip
-              ? DigestPromise(
-                  owedBy: p.owedBy == OwedBy.user ? OwedBy.other : OwedBy.user,
-                  what: p.what,
-                  turnIdx: p.turnIdx,
-                  confidence: p.confidence,
-                  amountPaise: p.amountPaise,
-                  dueDate: p.dueDate,
-                  duePhrase: p.duePhrase,
-                )
-              : p,
-      ],
+      promises: [for (final p in out.promises) p.withOwedBy(side(p))],
       otherParty: out.otherParty,
       recapDraft: out.recapDraft,
       scamSignals: out.scamSignals,
     );
   }
 
+  /// [promises] without the ones the User already settled, for a digest that
+  /// only guessed the sides: the settled row stays as it is, and the same
+  /// Promise does not come back on either side.
+  /// Each settled commitment answers for one Promise, its own side first.
+  List<DigestPromise> _notSettledYet(Iterable<DigestPromise> promises, List<PromiseRow> stored) {
+    final open = [
+      for (final q in stored)
+        if (_settled(q)) ...List.filled(_commitments(q).length, q),
+    ];
+    bool claim(DigestPromise p, {required bool ownSide}) {
+      final i = open.indexWhere((q) => (q.owedBy == p.owedBy) == ownSide && _samePromise(q, p));
+      if (i < 0) return false;
+      open.removeAt(i);
+      return true;
+    }
+
+    final left = [
+      for (final p in promises)
+        if (!claim(p, ownSide: true)) p,
+    ];
+    // One that is stored on its own side too is a Promise of its own.
+    bool storedHere(DigestPromise p) => stored.any((q) => !_settled(q) && q.owedBy == p.owedBy && _samePromise(q, p));
+    return [
+      for (final p in left)
+        if (storedHere(p) || !claim(p, ownSide: false)) p,
+    ];
+  }
+
   void _writePromises(
     CallRow c,
     DigestOutput out,
-    bool speakersKnown,
-    int? Function(int turnIdx) passageOfTurn,
-    Map<int, List<int>> turnAmounts,
-  ) {
+    int? Function(int turnIdx) passageOfTurn, {
+    required bool speakersKnown,
+    required bool guessed,
+  }) {
     final db = store.m.db;
+    final stored = store.promises.forCall(c.id);
+    final settled = stored.where(_settled).toList();
+    final settledKeys = {for (final p in settled) p.extractionKey};
+    final said = promisesSaidOnce(out.promises, c.startedAt);
+
     // One row per extraction key; two commitments in one turn by one side merge.
     final merged = <String, DigestPromise>{};
-    for (final p in out.promises) {
-      final key = extractionKey(c.id, p.turnIdx, p.owedBy);
+    for (final p in guessed ? _notSettledYet(said, stored) : said) {
+      var key = extractionKey(c.id, p.turnIdx, p.owedBy);
+      // On a guess, never write over a row the User settled: what is left
+      // here is a different Promise, so it gets a row of its own.
+      if (guessed && settledKeys.contains(key)) key = '$key:2';
       final prev = merged[key];
       merged[key] = prev == null
           ? p
@@ -316,10 +371,8 @@ class IngestCommitter {
     }
     // A new digest can move a Promise to another turn, or mention it
     // twice. Keep the User's decision even if the extraction key changed.
-    final actedOn = {
-      for (final p in store.promises.forCall(c.id))
-        if (p.status != 'open' || p.userConfirmed) (p.owedBy, _normWhat(p.what)): p,
-    };
+    // (On a guess the settled ones are out already, and their rows stay put.)
+    final actedOn = {if (!guessed) for (final p in settled) (p.owedBy, _normWhat(p.what)): p};
     // Move these rows before any upserts. A different commitment can
     // take the old turn, regardless of which one the model lists first.
     final matched = <int>{};
@@ -349,14 +402,10 @@ class IngestCommitter {
     final ids = <int>[];
     for (final e in pending.entries) {
       final p = e.value;
-      var amount = p.amountPaise;
-      // The model gave rupees where the same turn's amount says paise.
-      final said = turnAmounts[p.turnIdx] ?? const [];
-      if (amount != null && said.any((paise) => paise == amount! * 100)) amount = amount * 100;
       final dueAt = resolveDueAtMs(p.duePhrase, p.dueDate, c.startedAt);
       // Said again on a later call ("kal tak bhej dunga" twice): the open
       // Promise from the earlier call stands, so it is not listed twice.
-      if (_openElsewhere(c, p.owedBy.wire, p.what, amount, dueAt)) continue;
+      if (_openElsewhere(c, p.owedBy.wire, p.what, p.amountPaise, dueAt)) continue;
       db.execute(
         'INSERT INTO promise(call_id, person_id, passage_id, turn_idx, owed_by, what, amount_paise, due_at, due_phrase, '
         'confidence, needs_review, extraction_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
@@ -365,7 +414,7 @@ class IngestCommitter {
         'confidence = excluded.confidence, '
         'needs_review = CASE WHEN promise.user_confirmed = 1 THEN 0 ELSE excluded.needs_review END',
         [
-          c.id, c.personId, passageOfTurn(p.turnIdx), p.turnIdx, p.owedBy.wire, p.what, amount, //
+          c.id, c.personId, passageOfTurn(p.turnIdx), p.turnIdx, p.owedBy.wire, p.what, p.amountPaise, //
           dueAt, p.duePhrase, p.confidence, speakersKnown ? 0 : 1, e.key,
         ],
       );
@@ -456,5 +505,26 @@ String callTitle(PersonRow person, CallRow call) {
   return 'Call with $name ($tags), ${formatLongDate(call.startedAt)}, $dir';
 }
 
-/// A Promise's words with case, spaces and end punctuation set aside.
-String _normWhat(String s) => s.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').replaceAll(RegExp(r'[\s.!?,।]+$'), '').trim();
+/// Whether the User already decided on this Promise: confirmed, done or
+/// cancelled.
+bool _settled(PromiseRow p) => p.userConfirmed || p.status != 'open';
+
+/// What [p] commits to: two commitments in one turn are stored as one row.
+List<String> _commitments(PromiseRow p) => p.what.split('; ');
+
+/// Whether [p] is the stored Promise [q], or one of its commitments, found
+/// again, whatever side each is on: the same amount, and the same words. In
+/// the same turn the words may be put another way, if there is an amount or
+/// half of them are shared.
+bool _samePromise(PromiseRow q, DigestPromise p) {
+  final parts = _commitments(q);
+  if (parts.length > 1 && q.turnIdx == p.turnIdx && parts.any((w) => _normWhat(w) == _normWhat(p.what))) return true;
+  if (q.amountPaise != p.amountPaise) return false;
+  if (_normWhat(q.what) == _normWhat(p.what)) return true;
+  if (q.turnIdx != p.turnIdx) return false;
+  if (p.amountPaise != null) return true;
+  final a = _normWhat(q.what).split(' ').toSet(), b = _normWhat(p.what).split(' ').toSet();
+  return a.intersection(b).length * 2 >= a.union(b).length;
+}
+
+String _normWhat(String s) => normPromiseWhat(s);

@@ -8,16 +8,27 @@ import 'dart:async';
 import 'package:callsathi_core/ask.dart' show AskService;
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
 import 'package:callsathi_core/memory.dart'
-    show AfterCallPipeline, AudioFiles, MemoryStore, PersonLifecycle, PrivateGate, SttBatch;
+    show
+        AfterCallPipeline,
+        AudioFiles,
+        EnglishStatus,
+        JobKind,
+        MemoryStore,
+        PersonLifecycle,
+        PrivateGate,
+        SttBackup,
+        SttBatch,
+        TranscriptTranslator;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../platform/adapters/notifier.dart' show LocalNotifier;
 import '../platform/adapters/vault_stt.dart';
 import '../platform/audio_vault.dart';
-import '../platform/platform_api.dart' show RecordingPickHooks;
+import '../platform/platform_api.dart' show RecordingPickHooks, platformApiProvider;
 import '../platform/providers.dart';
 import 'api_keys.dart';
 import 'cloud_clients.dart';
-import 'providers.dart' show memoryDatabaseProvider;
+import 'providers.dart' show memoryDatabaseProvider, profileProvider, usingSampleProvider;
 
 /// Builds the core PersonLifecycle. Files are the absolute paths Memory
 /// stores (app-private audio under `audioDir()`, Proof clips); a dialer
@@ -66,7 +77,51 @@ final askServiceProvider = FutureProvider<AskService>((ref) async {
   final connectivity = tryReadPort(ref, connectivityProvider);
   final log = ref.watch(logProvider);
   final index = await ref.watch(vectorIndexProvider.future);
-  return AskService(db: db, index: index, embeddings: fireworks, llm: fireworks, connectivity: connectivity, log: log);
+  // check_calendar and add_event's Free or Busy read the phone's calendar
+  // only when the User has allowed it; Ask never asks for the permission.
+  final calendar = ref.watch(platformApiProvider).calendar;
+  return AskService(
+    db: db,
+    index: index,
+    embeddings: fireworks,
+    llm: fireworks,
+    connectivity: connectivity,
+    log: log,
+    calendar: calendar,
+  );
+});
+
+// ------------------------------------------------------------ English transcript
+
+/// Makes the English lines of a Call's transcript, the first time the User
+/// reads it in English (core `TranscriptTranslator`: Fireworks over the app
+/// engine's Memory, behind the Private gate). Without the key it answers
+/// offline; for the Sample it answers not eligible and sends nothing.
+final ensureEnglishProvider = Provider<Future<EnglishStatus> Function(int callId)>((ref) {
+  final fireworks = ref.watch(fireworksClientProvider);
+  final db = ref.watch(memoryDatabaseProvider);
+  final connectivity = tryReadPort(ref, connectivityProvider);
+  final log = ref.watch(logProvider);
+  Future<TranscriptTranslator>? translator;
+  return (callId) async {
+    if (fireworks == null) return EnglishStatus.offline;
+    if (ref.read(usingSampleProvider)) return EnglishStatus.notEligible;
+    final TranscriptTranslator t;
+    try {
+      t = await (translator ??= ref.read(privateGateProvider.future).then(
+        (gate) => TranscriptTranslator(
+          store: MemoryStore(db, gate: gate),
+          llm: fireworks,
+          connectivity: connectivity,
+          log: log,
+        ),
+      ));
+    } on Object {
+      translator = null;
+      return EnglishStatus.failed;
+    }
+    return t.ensureEnglish(callId);
+  };
 });
 
 // ------------------------------------------------------------ After-call pipeline
@@ -91,16 +146,22 @@ final afterCallPipelineProvider = FutureProvider<AfterCallPipeline>((ref) async 
 
   final hasKeys = fireworks != null && ApiKeys.hasSarvam;
   SttBatch stt = const _NoCloud();
+  SttBackup? sttBackup;
   if (hasKeys) {
     final sarvam = CloudClients.sarvamBatch();
     ref.onDispose(sarvam.close);
     stt = VaultStt(sarvam, AudioVault.device);
+    if (CloudClients.sttBackup() case final backup?) {
+      ref.onDispose(backup.close);
+      sttBackup = VaultSttBackup(backup, AudioVault.device);
+    }
   }
   return AfterCallPipeline(
     store: MemoryStore(db, gate: await gateF),
     recordings: recordings,
     files: AudioVault.device,
     stt: stt,
+    sttBackup: sttBackup,
     llm: hasKeys ? fireworks : const _NoCloud(),
     embeddings: hasKeys ? CloudClients.embeddings(fireworks) : const _NoCloud(),
     vectors: await vectorsF,
@@ -108,8 +169,18 @@ final afterCallPipelineProvider = FutureProvider<AfterCallPipeline>((ref) async 
     notifier: notifier,
     widget: widget,
     log: log,
+    // An Unsaved person's first calls get an inquiry brief.
+    inquiryBriefs: true,
+    // With call audio off, no drain started here runs a step made from call
+    // audio, the same filter WorkManager uses (`backgroundSkipKinds`).
+    skipKindsNow: () => callAudioAllowed(ref) ? null : JobKind.fromCallAudio,
   );
 });
+
+/// Whether the User allows steps made from call audio right now (the
+/// recording opt-in), read at the moment of the action, not when the
+/// pipeline was built.
+bool callAudioAllowed(Ref ref) => ref.read(profileProvider).recordingOptIn;
 
 /// "Pick the recording" and "Try again" over [afterCallPipelineProvider]: the
 /// core's `candidatesForPick`, `pickRecording`, `skipPick` and `retryFailed`.
@@ -122,8 +193,14 @@ RecordingPickHooks recordingPickHooks(Ref ref) => RecordingPickHooks(
       (await ref.read(afterCallPipelineProvider.future)).pickRecording(callId, chosen, waitForQueue: false),
   onSkip: (callId) async => (await ref.read(afterCallPipelineProvider.future)).skipPick(callId, waitForQueue: false),
   tryAgain: (callId) async {
+    // Call audio turned off while a retry waits: nothing made from it runs.
+    if (!callAudioAllowed(ref)) return false;
     final pipeline = await ref.read(afterCallPipelineProvider.future);
+    // A Call waiting to try a step again runs it now ("Try again now").
+    if (await pipeline.retryNow(callId)) return true;
     if (!pipeline.retryFailed(callId)) return false;
+    // It is being tried again: its failure notice is out of date.
+    unawaited(LocalNotifier.cancelFailed(callId));
     // The Guard's drain also picks the job up; one shared run either way.
     unawaited(pipeline.drain().then((_) {}, onError: (Object _) {}));
     return true;

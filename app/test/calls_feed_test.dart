@@ -15,12 +15,14 @@ import 'helpers.dart';
 void main() {
   testWidgets('Calls feed shows the labelled sample with Trust badges and ingest states', (tester) async {
     await pumpApp(tester);
-    expect(find.textContaining('Sample calls'), findsOneWidget);
-    // Overlay permission is missing under FakePlatformApi: the brief shows in the tab.
-    expect(find.text('CALLER BRIEF'), findsOneWidget);
+    await openTab(tester, 'Calls');
+    expect(find.byKey(const Key('sampleTitleTag')), findsOneWidget);
+    // Overlay permission is missing under FakePlatformApi, but the Sample's
+    // calls are not going on now: no Caller brief on top of the feed.
+    expect(find.text('CALLER BRIEF'), findsNothing);
 
     final list = find.byType(Scrollable).first;
-    // Raju's row may start below the fold (the triage card sits on top).
+    // Raju's row may start below the fold.
     // He said his name on a call (an inferred name), so "Probably: ".
     final raju = find.text('Probably: Raju, courier (dakiya)');
     await dragUntilFound(tester, raju, list);
@@ -29,11 +31,7 @@ void main() {
     expect(find.text('Looks real'), findsWidgets);
 
     await tester.scrollUntilVisible(find.text('Likely scam'), 200, scrollable: list);
-    expect(find.byIcon(trustIcon(TrustLevel.likelyScam)), findsOneWidget);
-    // The Caller brief above the list shows the newest call, which is the
-    // replay, with its own REPLAY tag. Whether that card is still built when
-    // the replay row is depends on the clock (the triage card's height), so
-    // look for the tag inside a call row only.
+    expect(find.descendant(of: find.byType(CallTile), matching: find.byIcon(trustIcon(TrustLevel.likelyScam))), findsOneWidget);
     final replayRow = find.descendant(of: find.byType(CallTile), matching: find.text('REPLAY'));
     await dragUntilFound(tester, replayRow, list);
     expect(replayRow, findsOneWidget);
@@ -44,7 +42,9 @@ void main() {
 
   testWidgets('feed status: a call still going on is not counted; missing cloud keys are named', (tester) async {
     await pumpApp(tester, overrides: [cloudKeysProvider.overrideWithValue(false)]);
-    expect(find.text('1 call waits for the dialer recording'), findsOneWidget);
+    // Waiting for a recording is on the call's own row, not above the feed.
+    expect(find.text('1 call waits for the dialer recording'), findsNothing);
+    expect(find.textContaining('no cloud keys'), findsNothing);
 
     final container = ProviderScope.containerOf(tester.element(find.byType(CallSathiApp)));
     final db = container.read(sampleDatabaseProvider).db;
@@ -58,18 +58,24 @@ void main() {
     container.read(memoryRevisionProvider.notifier).bump();
     await tester.pumpAndSettle();
 
-    expect(find.text('1 call waits for the dialer recording'), findsNothing);
     expect(find.text('1 call waits for the network'), findsNothing);
     expect(find.text('1 call waits: this build has no cloud keys'), findsOneWidget);
   });
 
   testWidgets('Risky and Pinned filters', (tester) async {
     await pumpApp(tester);
+    await openTab(tester, 'Calls');
+    await tester.ensureVisible(find.text('Risky'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Risky'));
     await tester.pumpAndSettle();
     expect(find.text('Looks real'), findsNothing);
     expect(find.text('Likely scam'), findsOneWidget);
     expect(find.text('Be careful'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Pinned'));
+
+    await tester.pumpAndSettle();
 
     await tester.tap(find.text('Pinned'));
     await tester.pumpAndSettle();
@@ -87,6 +93,9 @@ void main() {
 
   testWidgets('scam call detail: reasons with quotes, call-back step, timeline, mistake toggle', (tester) async {
     await pumpApp(tester);
+    await openTab(tester, 'Calls');
+    await tester.ensureVisible(find.text('Risky'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Risky'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Likely scam'));
@@ -100,7 +109,10 @@ void main() {
     // No one-tap call back to the same number and no recap to send them.
     expect(find.text('Call back'), findsNothing);
     expect(find.text('Send on WhatsApp'), findsNothing);
-    expect(find.text('TIMELINE'), findsOneWidget);
+    // The verdict and the advice lead; the minute by minute record is folded.
+    expect(find.text('00:03'), findsNothing);
+    await tester.tap(find.text('What happened, minute by minute'));
+    await tester.pumpAndSettle();
     // Events are stored with clock time; the timeline shows time into the call.
     expect(find.text('00:03'), findsOneWidget);
     expect(find.text('00:16'), findsNWidgets(2));
@@ -126,8 +138,9 @@ void main() {
 
   testWidgets('a call that was never checked has no "This was a mistake"', (tester) async {
     await pumpApp(tester);
+    await openTab(tester, 'Calls');
     // Newest first: today's call waits for its recording and was not checked.
-    final ramesh = find.text('Ramesh, tile supplier');
+    final ramesh = find.descendant(of: find.byType(CallTile), matching: find.text('Ramesh, tile supplier'));
     await dragUntilFound(tester, ramesh, find.byType(Scrollable).first);
     await tester.ensureVisible(ramesh.first);
     await tester.pumpAndSettle();
@@ -135,14 +148,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(CallDetailScreen), findsOneWidget);
     expect(find.text('Awaiting recording'), findsOneWidget);
-    expect(find.text('TRUST CHECK'), findsOneWidget);
+    expect(find.textContaining('Trust check'), findsOneWidget);
     expect(find.text('This was a mistake'), findsNothing);
   });
 
-  testWidgets('Ramesh call: summary, Promises with Confirm, Possible Promises, transcript toggle, swap', (
+  testWidgets('Ramesh call: summary, Promises with Add to calendar, Possible Promises, transcript toggle, swap', (
     tester,
   ) async {
     final (_, api) = await pumpApp(tester);
+    await openTab(tester, 'Calls');
+    await tester.ensureVisible(find.text('Pinned'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Pinned'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Ramesh, tile supplier'));
@@ -153,38 +169,37 @@ void main() {
     await tester.scrollUntilVisible(find.text('Send ₹5,000 advance to Ramesh'), 200, scrollable: scroll);
     expect(find.textContaining('Possible Promises (1)'), findsOneWidget);
 
-    // Confirm the draft Task: re-check dialog, then the calendar draft.
-    final confirm = find.widgetWithText(OutlinedButton, 'Confirm');
-    expect(confirm, findsOneWidget);
-    await tester.tap(confirm);
+    // Add the draft Task to the calendar: re-check dialog, then the calendar draft.
+    final add = find.widgetWithText(ActionChip, 'Add to calendar');
+    expect(add, findsOneWidget);
+    await tester.tap(add);
     await tester.pumpAndSettle();
-    expect(find.text('Confirm this Task?'), findsOneWidget);
+    expect(find.text('Add to your calendar?'), findsOneWidget);
     // The dialog's button names what happens next.
     await tester.tap(find.widgetWithText(TextButton, 'Open calendar'));
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(OutlinedButton, 'Confirm'), findsNothing);
+    expect(find.widgetWithText(ActionChip, 'Add to calendar'), findsNothing);
     expect(api.running, isTrue, reason: 'protection restarts while the app is visible');
 
-    // Transcript: original by default, English on toggle.
-    await tester.scrollUntilVisible(
-      find.text('20 boxes ka total 12,000 rupaye padega, loading free.'),
-      200,
-      scrollable: scroll,
-    );
-    // The same line is quoted above the transcript too: bring the toggle itself into view.
-    await tester.ensureVisible(find.text('English'));
+    // Transcript: English by default (a Sample call shows its own English
+    // rewrite and is never sent), the words as said on Original.
+    await tester.scrollUntilVisible(find.textContaining('English rewrite'), 200, scrollable: scroll);
     await tester.pumpAndSettle();
+    expect(find.text('20 boxes ka total 12,000 rupaye padega, loading free.'), findsNothing);
+    await tester.ensureVisible(find.text('Original'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Original'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('English rewrite'), findsNothing);
+    expect(find.text('20 boxes ka total 12,000 rupaye padega, loading free.'), findsWidgets);
     await tester.tap(find.text('English'));
     await tester.pumpAndSettle();
     expect(find.textContaining('English rewrite'), findsOneWidget);
-    expect(find.text('20 boxes ka total 12,000 rupaye padega, loading free.'), findsNothing);
-    await tester.tap(find.text('Original'));
-    await tester.pumpAndSettle();
 
     // Swap speakers from the menu: the advance becomes owed to the User.
     await tester.tap(find.byTooltip('More'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Swap speakers'));
+    await tester.tap(find.widgetWithText(PopupMenuItem<String>, 'Swap speakers'));
     await tester.pumpAndSettle();
     await dragUntilFound(tester, find.text('Ramesh owes you'), scroll, dy: 200);
     expect(find.text('Ramesh owes you'), findsWidgets);
@@ -192,8 +207,7 @@ void main() {
 
   testWidgets('a citation opens Call detail at that moment', (tester) async {
     await pumpApp(tester);
-    await tester.tap(find.text('Promises'));
-    await tester.pumpAndSettle();
+    await openList(tester, 'Promises');
     // The row names Ramesh, so the chip says only when; the tooltip says who.
     final chip = find.byTooltip(RegExp(r'^Open the call with Ramesh at \d\d:\d\d$')).first;
     expect(
@@ -211,13 +225,14 @@ void main() {
       find.descendant(of: find.byType(CallDetailScreen), matching: find.byType(Scrollable)).first,
     );
     expect(list.position.pixels, greaterThan(0));
-    final transcript = tester.getRect(find.text('TRANSCRIPT'));
+    final transcript = tester.getRect(find.text('Transcript'));
     expect(transcript.top, lessThan(tester.view.physicalSize.height / tester.view.devicePixelRatio));
   });
 
   testWidgets('a missed call shows no Trust check, no duration and no "No recording"', (tester) async {
     await pumpApp(tester);
-    final row = find.textContaining(' · Missed', findRichText: true);
+    await openTab(tester, 'Calls');
+    final row = find.descendant(of: find.byType(CallTile), matching: find.text('Missed'));
     await dragUntilFound(tester, row, find.byType(Scrollable).first);
     await tester.ensureVisible(row.first);
     await tester.pumpAndSettle();
@@ -226,7 +241,7 @@ void main() {
     expect(find.byType(CallDetailScreen), findsOneWidget);
     expect(find.textContaining(RegExp(r'^Missed · ')), findsOneWidget);
     expect(find.textContaining('0:00'), findsNothing);
-    expect(find.text('TRUST CHECK'), findsNothing);
+    expect(find.textContaining('Trust check'), findsNothing);
     expect(find.text('No recording'), findsNothing);
     expect(find.byTooltip('Pin: keep the audio past 30 days'), findsNothing, reason: 'no audio to keep');
     expectNoFakeWord(tester);

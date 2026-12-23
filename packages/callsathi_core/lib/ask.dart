@@ -23,4 +23,5 @@ export 'src/retrieval/fts_query.dart' show ftsOrQuery, ftsTokens;
 export 'src/retrieval/like_search.dart';
 export 'src/retrieval/models.dart';
 export 'src/retrieval/pitch_matcher.dart';
+export 'src/retrieval/quote_matcher.dart';
 export 'src/retrieval/sqlite_vec_index.dart';

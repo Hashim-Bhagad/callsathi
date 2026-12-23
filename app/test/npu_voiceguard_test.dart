@@ -720,7 +720,7 @@ void main() {
       final r = await run(mobile: true);
       expect(fetches, [(npu: true, mobile: true), (npu: false, mobile: false)]);
       expect(r.downloadNeedsWifi, isTrue, reason: 'the User is asked again');
-      expect(r.downloadMegabytes, 356, reason: 'with the int8 size');
+      expect(r.downloadMegabytes, 635, reason: 'with the v0.4 int8 size');
       expect(r.error, isNull);
     });
 
@@ -738,7 +738,7 @@ void main() {
       expect(r.modelId, ModelFiles.npuId);
       expect(r.executionProvider, 'QNN_HTP');
       expect(fetches, [(npu: true, mobile: false)]);
-      expect(r.downloadMegabytes, 645);
+      expect(r.downloadMegabytes, 989, reason: 'the v0.4 NPU build');
     });
   });
 
@@ -746,8 +746,8 @@ void main() {
     test('a supported phone downloads the NPU model instead of int8, and shows its size', () async {
       host();
       expect((await NpuPlan.decide(channel: channel, settings: settings)).wanted, isTrue);
-      expect(ModelDownload.megabytesFor(npu: true), 645);
-      expect(ModelDownload.megabytesFor(npu: false), 356);
+      expect(ModelDownload.megabytesFor(npu: true), 989, reason: 'the v0.4 NPU build');
+      expect(ModelDownload.megabytesFor(npu: false), 635, reason: 'v0.4 int8');
     });
 
     test('an unsupported phone, or the switch off, downloads int8', () async {

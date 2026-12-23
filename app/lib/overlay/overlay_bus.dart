@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:isolate';
 import 'dart:ui';
 
+import 'package:callsathi_core/brain.dart' show LiveAssist, LiveAssistKind, ResearchSuggestion;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show WidgetsBinding, WidgetsBindingObserver;
@@ -22,6 +23,10 @@ class OverlayFrame {
     this.pitchMode = false,
     this.quickAnswer,
     this.shieldId,
+    this.stampVerdict = false,
+    this.assist,
+    this.changedQuote,
+    this.assistSequence = 0,
   });
 
   final LiveCallView? view;
@@ -41,12 +46,59 @@ class OverlayFrame {
   /// Which OTP shield is up, as the Guard numbered it.
   final int? shieldId;
 
+  /// True only on the frame where this call first turned Likely scam: the
+  /// card stamps its verdict once. Any later frame drops it, so collapsing
+  /// and opening the card again does not replay it.
+  final bool stampVerdict;
+
+  /// The automatic item in the Quick answer slot (a local answer or "Look
+  /// this up?"), for this call. A tapped Quick answer wins over it.
+  final LiveAssist? assist;
+
+  /// The prior quote when the price just said is a verified change.
+  final LastQuote? changedQuote;
+
+  /// The tip or answer to show as text while the overlay is collapsed, so
+  /// what the earbuds say can always be read too. Null while the card is
+  /// open (it shows the same item) and under a warning, as on the card.
+  LiveAssist? get caption {
+    final a = assist, v = view;
+    if (a == null || a.answer == null || v == null || expanded || otpShield) return null;
+    if (a.kind != LiveAssistKind.tip && a.kind != LiveAssistKind.answer) return null;
+    return v.trust.level.rank < TrustLevel.beCareful.rank ? a : null;
+  }
+
+  /// The newest assist sequence applied for this call; older ones are late.
+  final int assistSequence;
+
+  /// The same frame with the assist slot or the changed quote replaced.
+  OverlayFrame withAssist({
+    required int sequence,
+    LiveAssist? assist,
+    bool keepAssist = false,
+    LastQuote? changedQuote,
+    bool keepQuote = true,
+  }) => OverlayFrame(
+    view: view,
+    token: token,
+    challengeId: challengeId,
+    otpShield: otpShield,
+    expanded: expanded,
+    pitchMode: pitchMode,
+    quickAnswer: quickAnswer,
+    shieldId: shieldId,
+    assist: keepAssist ? this.assist : assist,
+    changedQuote: keepQuote ? this.changedQuote : changedQuote,
+    assistSequence: sequence,
+  );
+
   OverlayFrame copyWith({
     LiveCallView? view,
     bool? otpShield,
     bool? expanded,
     QuickAnswerView? quickAnswer,
     int? shieldId,
+    bool stampVerdict = false,
   }) => OverlayFrame(
     view: view ?? this.view,
     token: token,
@@ -56,6 +108,10 @@ class OverlayFrame {
     pitchMode: pitchMode,
     quickAnswer: quickAnswer ?? this.quickAnswer,
     shieldId: shieldId ?? this.shieldId,
+    stampVerdict: stampVerdict,
+    assist: assist,
+    changedQuote: changedQuote,
+    assistSequence: assistSequence,
   );
 }
 
@@ -66,6 +122,20 @@ class OverlayController {
   static const _collapsedW = 260;
   static const _collapsedH = 72;
   static const _expandedH = 440;
+
+  /// The caption's window: as wide as the card, tall enough for two lines,
+  /// a detail and a source at the pill's largest text size.
+  static const _captionH = 168;
+
+  /// The collapsed window was last sized for a caption, not the pill.
+  bool _captionSized = false;
+
+  /// The collapsed window follows the caption coming and going.
+  void _syncCaption() {
+    final f = frame.value;
+    if (f.expanded || f.otpShield || f.view == null) return;
+    if ((f.caption != null) != _captionSized) unawaited(_resize());
+  }
 
   /// The expanded card never covers more than this share of the screen; past
   /// it the card scrolls inside its window.
@@ -125,11 +195,20 @@ class OverlayController {
       return;
     }
     if (f.expanded) return;
+    if (f.caption != null) {
+      if ((size.height - _captionH).abs() > 2) unawaited(_resize());
+      return;
+    }
     if ((size.width - _collapsedW).abs() > 2 || (size.height - _collapsedH).abs() > 2) unawaited(_resize());
   }
 
   void _onMessage(dynamic raw) {
     if (raw is! Map) return;
+    _apply(raw);
+    _syncCaption();
+  }
+
+  void _apply(Map<dynamic, dynamic> raw) {
     final msg = raw.cast<String, Object?>();
     switch (msg[OverlayMsg.type]) {
       case OverlayMsg.view:
@@ -151,6 +230,9 @@ class OverlayController {
               pitchMode: msg['pitchMode'] == true,
               quickAnswer: same ? frame.value.quickAnswer : null,
               shieldId: frame.value.shieldId,
+              assist: same ? frame.value.assist : null,
+              changedQuote: same ? frame.value.changedQuote : null,
+              assistSequence: same ? frame.value.assistSequence : 0,
             );
             _alertOnScam(token);
           } on Object {
@@ -176,21 +258,64 @@ class OverlayController {
         if (answer != null && msg['token'] == frame.value.token && frame.value.token != null) {
           frame.value = frame.value.copyWith(quickAnswer: answer);
         }
+      case OverlayMsg.assist:
+        _onAssist(msg);
     }
+  }
+
+  /// Only for the call on screen, and never an older one than shown.
+  void _onAssist(Map<String, Object?> msg) {
+    final f = frame.value;
+    final a = LiveAssist.fromJson(msg['assist']);
+    if (a == null || f.token == null || a.token != f.token || msg['token'] != f.token) return;
+    if (a.sequence <= f.assistSequence) return;
+    frame.value = switch (a.kind) {
+      LiveAssistKind.answer || LiveAssistKind.tip || LiveAssistKind.research => f.withAssist(
+        sequence: a.sequence,
+        assist: a,
+      ),
+      LiveAssistKind.clear => f.withAssist(sequence: a.sequence),
+      LiveAssistKind.quote => f.withAssist(
+        sequence: a.sequence,
+        keepAssist: true,
+        keepQuote: false,
+        changedQuote: a.changedQuote,
+      ),
+    };
+  }
+
+  /// The User hides the automatic item; the Pitch highlight comes back.
+  void dismissAssist() {
+    final f = frame.value;
+    if (f.assist == null) return;
+    frame.value = f.withAssist(sequence: f.assistSequence);
+    _syncCaption();
+  }
+
+  /// "Look this up": the Guard hands the suggestion to the app's Research form.
+  void openResearch(ResearchSuggestion s) {
+    final f = frame.value;
+    if (f.token == null) return;
+    sendAction(OverlayActions.research, {'id': s.id}, f);
+    dismissAssist();
   }
 
   /// The call the Likely scam alert already went off for.
   String? _alerted;
 
   /// The first time a call turns Likely scam, the card opens by itself, so
-  /// the reasons and "Hang up and call back" are in view without a tap (the
-  /// Guard's sink buzzes the phone at the same moment). Once per call: a
-  /// User who closes the card again keeps it closed. Not over the OTP shield.
+  /// the reasons and "Hang up and call back" are in view without a tap, and
+  /// stamps its verdict once. The Guard's sink buzzes the phone at the same
+  /// moment; that is the one vibration (the widgets add none for it). Once
+  /// per call: a User who closes the card again keeps it closed. Not over
+  /// the OTP shield.
   void _alertOnScam(String? token) {
     final f = frame.value;
     if (token == null || _alerted == token || f.otpShield || f.view?.trust.level != TrustLevel.likelyScam) return;
     _alerted = token;
+    // setExpanded updates the frame before its first await.
     if (!f.expanded) unawaited(setExpanded(true));
+    frame.value = frame.value.copyWith(stampVerdict: true);
   }
 
   /// Pitch mode "Quick answer": shows "working" at once, then the Guard's answer.
@@ -276,12 +401,16 @@ class OverlayController {
   }
 
   Future<void> _resize({bool expanded = false, bool full = false, int? height}) async {
+    final caption = !expanded && !full && frame.value.caption != null;
+    _captionSized = caption;
     _expandedAt = expanded && !full ? (height ?? _expandedAt ?? _fitted ?? _expandedH) : null;
     try {
       if (full) {
         await FlutterOverlayWindow.resizeOverlay(WindowSize.matchParent, WindowSize.matchParent, false);
       } else if (expanded) {
         await FlutterOverlayWindow.resizeOverlay(WindowSize.matchParent, _expandedAt!, true);
+      } else if (caption) {
+        await FlutterOverlayWindow.resizeOverlay(WindowSize.matchParent, _captionH, true);
       } else {
         await FlutterOverlayWindow.resizeOverlay(_collapsedW, _collapsedH, true);
       }

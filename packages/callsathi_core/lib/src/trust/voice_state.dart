@@ -58,9 +58,15 @@ class VoiceWindow {
 /// | State | Rule |
 /// |---|---|
 /// | unknown | fewer than 3 valid windows, or the speaker is off |
-/// | ai | 2 of the last 3 valid windows at or above T_hi |
-/// | unsure | the median of the last 5 valid windows at or above T_lo |
+/// | ai | 2 of the last 3 valid windows at or above T_hi (strong warning) |
+/// | unsure | the median of the last 5 valid windows at or above T_lo (soft level) |
 /// | human | anything else |
+///
+/// `unsure` is the soft level ("Voice sounds unusual. Check who this is."),
+/// `ai` the strong one. One window never decides either. The v0.4
+/// thresholds were fitted for exactly this pairing (median of 5 at T_lo,
+/// 2 of 3 at T_hi); 2 of 3 at T_lo would flag about twice as many real
+/// people on the loudspeaker.
 ///
 /// Thresholds are applied per window with that window's model, so a call
 /// that switches from AASIST-L to XLS-R stays consistent. The [meter] (EMA,

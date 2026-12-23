@@ -83,6 +83,10 @@ class OnnxVoiceGuardEngine implements VoiceGuardEngine {
     log.log(_tag, LogLevel.info, 'loaded ${model.modelId} on $_provider');
   }
 
+  /// The score output of the pair models (v0.4: the 0.5/0.5 average of
+  /// `spectra_logit` and `w2v_logit`).
+  static const scoreOutput = 'spoof_logit';
+
   @override
   Future<double> infer(Float32List window) async {
     final session = _session;
@@ -93,7 +97,10 @@ class OnnxVoiceGuardEngine implements VoiceGuardEngine {
     Map<String, OrtValue> outputs = const {};
     try {
       outputs = await session.run({session.inputNames.first: input});
-      final out = outputs[session.outputNames.first] ?? outputs.values.first;
+      // The pair files carry more outputs (the two halves too): read the
+      // pair logit by name, else the first output (XLS-R, AASIST-L).
+      final name = session.outputNames.contains(scoreOutput) ? scoreOutput : session.outputNames.first;
+      final out = outputs[name] ?? outputs.values.first;
       final values = await out.asFlattenedList();
       final logit = (values.first as num).toDouble();
       sw.stop();

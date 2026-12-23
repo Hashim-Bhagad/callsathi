@@ -4,7 +4,8 @@
 
 import 'package:callsathi/app.dart';
 import 'package:callsathi/data/providers.dart';
-import 'package:callsathi/features/calls/calls_screen.dart' show CallsScreen, overlayAvailableProvider;
+import 'package:callsathi/features/calls/calls_screen.dart' show overlayAvailableProvider;
+import 'package:callsathi/features/home/home_screen.dart' show HomeScreen;
 import 'package:callsathi/platform/deep_links.dart';
 import 'package:callsathi/platform/platform_api.dart';
 import 'package:callsathi/platform/providers.dart' show privateGateProvider;
@@ -95,33 +96,31 @@ Future<void> _tapText(WidgetTester tester, String text) async {
 void main() {
   group('C1 onboarding step 7 has a way forward when protection does not start', () {
     testWidgets('without the Microphone: Allow Microphone starts it and finishes onboarding', (tester) async {
-      final (prefs, api) = await _pump(tester, prefs: {ProfileKeys.onboardingStep: 6}, api: _MicApi());
-      expect(find.text('Model check'), findsOneWidget, reason: 'M6: reopens on the step it was on');
-      await tester.tap(find.text('Run model check'));
-      await tester.pumpAndSettle();
+      final (prefs, api) = await _pump(tester, prefs: {ProfileKeys.onboardingStep: 6, ProfileKeys.recordingOptIn: true}, api: _MicApi());
+      expect(find.text('Voice check'), findsOneWidget, reason: 'M6: reopens on the step it was on');
       await _tapFilled(tester, 'Start call protection');
       expect(find.byKey(const Key('protectionStartError')), findsOneWidget);
       expect(find.textContaining('Microphone is not allowed'), findsOneWidget);
       expect(find.byKey(const Key('finishWithoutProtection')), findsOneWidget);
       expect(prefs.getBool(ProfileKeys.onboarded), isNull);
 
+      await tester.ensureVisible(find.byKey(const Key('allowMicrophone')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('allowMicrophone')));
       await tester.pumpAndSettle();
       expect(api.running, isTrue);
       expect(prefs.getBool(ProfileKeys.onboarded), isTrue);
       expect(prefs.getInt(ProfileKeys.onboardingStep), isNull, reason: 'the saved step is cleared at the end');
-      expect(find.byType(CallsScreen), findsOneWidget);
+      expect(find.byType(HomeScreen), findsOneWidget);
     });
 
     testWidgets('Finish without call protection ends onboarding, says so, and keeps it off', (tester) async {
-      final (prefs, api) = await _pump(tester, prefs: {ProfileKeys.onboardingStep: 6}, api: _MicApi());
-      await tester.tap(find.text('Run model check'));
-      await tester.pumpAndSettle();
+      final (prefs, api) = await _pump(tester, prefs: {ProfileKeys.onboardingStep: 6, ProfileKeys.recordingOptIn: true}, api: _MicApi());
       await _tapFilled(tester, 'Start call protection');
       await tester.tap(find.byKey(const Key('finishWithoutProtection')));
       await tester.pumpAndSettle();
       expect(prefs.getBool(ProfileKeys.onboarded), isTrue);
-      expect(find.byType(CallsScreen), findsOneWidget);
+      expect(find.byType(HomeScreen), findsOneWidget);
       expect(find.byKey(const Key('protectionOffNotice')), findsOneWidget);
       expect(api.wanted, isFalse);
       // Allowing the Microphone later does not start it behind the User's back.
@@ -143,8 +142,7 @@ void main() {
         },
       );
       await _openSettings(tester);
-      await tester.tap(find.text('Private people'));
-      await tester.pumpAndSettle();
+      await _tapText(tester, 'Private people');
       expect(find.text('Allow Contacts to pick them'), findsOneWidget);
       expect(tester.widget<TextButton>(find.byKey(const Key('privateSave'))).onPressed, isNull);
       expect(prefs.getStringList(ProfileKeys.privateKeys), ['mum', 'mehta']);
@@ -157,10 +155,10 @@ void main() {
     });
 
     testWidgets('Onboarding: Continue without Contacts saves nothing, so starred stay pre-ticked', (tester) async {
-      final (prefs, _) = await _pump(tester, prefs: {ProfileKeys.onboardingStep: 2});
+      final (prefs, _) = await _pump(tester, prefs: {ProfileKeys.onboardingStep: 3, ProfileKeys.recordingOptIn: true});
       expect(find.text('Allow Contacts to pick them'), findsOneWidget);
       await _tapFilled(tester, 'Continue');
-      expect(find.text('Permissions'), findsOneWidget);
+      expect(find.text('Dialer recordings'), findsOneWidget);
       expect(prefs.containsKey(ProfileKeys.privateKeys), isFalse);
 
       // Back, allow Contacts: the starred contact is still ticked for them.
@@ -295,8 +293,7 @@ void main() {
     testWidgets('denied: Allow Contacts instead of "no contacts", then the list', (tester) async {
       await _pump(tester, prefs: {'onboarded': true});
       await _openSettings(tester);
-      await tester.tap(find.text('Emergency contact'));
-      await tester.pumpAndSettle();
+      await _tapText(tester, 'Emergency contact');
       expect(find.text('Allow Contacts to pick one'), findsOneWidget);
       expect(find.text('No Saved contacts with a number yet'), findsNothing);
       await tester.tap(find.byKey(const Key('emergencyAllowContacts')));
@@ -307,8 +304,7 @@ void main() {
     testWidgets('allowed in system Settings: reloads on resume', (tester) async {
       final (_, api) = await _pump(tester, prefs: {'onboarded': true});
       await _openSettings(tester);
-      await tester.tap(find.text('Emergency contact'));
-      await tester.pumpAndSettle();
+      await _tapText(tester, 'Emergency contact');
       api.statuses[PermissionItem.contacts] = PermissionStatusView.granted;
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -353,14 +349,21 @@ void main() {
       await tester.tap(find.byTooltip('Back'));
       await tester.pumpAndSettle();
       expect(prefs.getInt(ProfileKeys.onboardingStep), 0);
-      await _tapFilled(tester, 'I agree, continue');
+      final use = find.byKey(const Key('consentUseAudio'));
+      await tester.ensureVisible(use);
+      await tester.tap(use);
+      await tester.pumpAndSettle();
       expect(find.text('Asad'), findsOneWidget, reason: 'the draft survives Back');
     });
 
     testWidgets('Settings opens About you and saves it', (tester) async {
       final (prefs, _) = await _pump(tester, prefs: {'onboarded': true, ProfileKeys.name: 'Asad'});
       await _openSettings(tester);
-      await tester.tap(find.byKey(const Key('aboutYouTile')));
+      final aboutYou = find.byKey(const Key('aboutYouTile'));
+      await dragUntilFound(tester, aboutYou, find.byType(Scrollable).first);
+      await tester.ensureVisible(aboutYou);
+      await tester.pumpAndSettle();
+      await tester.tap(aboutYou);
       await tester.pumpAndSettle();
       await tester.enterText(find.widgetWithText(TextField, 'Your business'), 'Tiles shop');
       await _tapFilled(tester, 'Save');
@@ -406,6 +409,8 @@ void main() {
       await _openSettings(tester);
       await dragUntilFound(tester, find.text('Recordings/Call'), find.byType(Scrollable).first);
       expect(find.text('Recordings/Call'), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const Key('resetRecordingFolder')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('resetRecordingFolder')));
       await tester.pumpAndSettle();
       expect(api.folderClears, 1);
@@ -437,7 +442,9 @@ void main() {
     real.db.execute("INSERT INTO private_number(hmac) VALUES ('abc')");
     await _pump(tester, prefs: {'onboarded': true}, db: real);
     await _openSettings(tester);
-    expect(find.text('Only Unsaved people you marked Private. Their calls never enter Memory.'), findsOneWidget);
+    final line = find.text('Only Unsaved people you marked Private. Their calls never enter Memory.');
+    await dragUntilFound(tester, line, find.byType(Scrollable).first);
+    expect(line, findsOneWidget);
   });
 
   test('after-call H11: Sample Calls are stamped with the version the Guard pipeline writes', () {

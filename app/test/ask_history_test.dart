@@ -83,8 +83,7 @@ const _retryable = AskAnswerEvent(AskAnswer(text: 'These calls match your words.
 ProviderContainer _container(WidgetTester tester) => ProviderScope.containerOf(tester.element(find.byType(MaterialApp)));
 
 Future<void> _openMemory(WidgetTester tester) async {
-  await tester.tap(find.text('Memory'));
-  await tester.pumpAndSettle();
+  await openTab(tester, 'Ask');
 }
 
 Future<void> _ask(WidgetTester tester, String q) async {
@@ -184,7 +183,8 @@ void main() {
     expect(find.text('A recent question'), findsOneWidget);
     expect(find.text('An old question'), findsNothing);
     expect(find.textContaining("I couldn't find that in your calls"), findsOneWidget);
-    expect(find.text('1 STEP · 0.0 s'), findsOneWidget);
+    // A Sample backend's steps are canned: no time is shown for them.
+    expect(find.text('1 step'), findsOneWidget);
     expect(c.read(askControllerProvider.notifier).conversationId, 'recent');
     expect(backend.resumed?.map((t) => t.question), ['A recent question']);
 
@@ -443,8 +443,7 @@ void main() {
       ));
       await _openMemory(tester);
       expect(find.text('A recent question'), findsOneWidget);
-      await tester.tap(find.text('Calls'));
-      await tester.pumpAndSettle();
+      await openTab(tester, 'Calls');
       now = now.add(const Duration(minutes: 11));
       await _openMemory(tester);
       expect(find.text('A recent question'), findsNothing);

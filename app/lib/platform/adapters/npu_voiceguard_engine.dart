@@ -11,10 +11,11 @@
 /// [VoiceGuardChooser] is the engine the Guard and the model check use:
 /// - NPU when the phone is supported ([NpuProbe.fromFacts]: a Snapdragon
 ///   SM8975 with QNN in the runtime), the User has not turned it off in
-///   Debug, the NPU model is on the phone with both pinned hashes, and it
+///   Debug, an NPU model is on the phone with both pinned hashes
+///   ([ModelFiles.findPreferredNpu]: the v0.4 pair's build first), and it
 ///   loads;
-/// - otherwise the CPU engine, exactly as before ([SlowModelSwitch]: int8
-///   XLS-R, or AASIST-L).
+/// - otherwise the CPU engine ([SlowModelSwitch]: the v0.4 pair, the v0.2
+///   pair, int8 XLS-R, or AASIST-L).
 ///
 /// When the NPU fails mid-call, the window that failed is scored on the CPU
 /// and the CPU keeps the rest of the call, so VoiceGuard never stops.
@@ -239,6 +240,7 @@ class NpuVoiceGuardEngine implements VoiceGuardEngine {
   NpuVoiceGuardEngine({
     required this.modelPath,
     required this.sha256,
+    this.modelId = ModelFiles.npuId,
     this.channel = const NpuChannel(),
     SharedPreferencesAsync? prefs,
     this.log = const NullLog(),
@@ -263,8 +265,10 @@ class NpuVoiceGuardEngine implements VoiceGuardEngine {
   /// Windows since the last load (the first one warms the session).
   int windowsSinceLoad = 0;
 
+  /// Which NPU model [modelPath] is ([ModelFiles.npuModelOf]); its
+  /// thresholds are looked up by this id.
   @override
-  String get modelId => ModelFiles.npuId;
+  final String modelId;
 
   @override
   String? get modelSha256 => sha256;
@@ -340,10 +344,13 @@ class NpuSettings {
   Future<bool> anySnapdragon() async => (await _prefs.getBool(anySnapdragonKey)) ?? false;
   Future<void> setAnySnapdragon(bool v) => _prefs.setBool(anySnapdragonKey, v);
 
-  /// The failure key: both pinned model hashes and the app and Android
-  /// builds, so a new model, app build or system update gets a new try.
+  /// The failure key: the pinned hashes of both NPU models (v0.4 and
+  /// XLS-R) and the app and Android builds, so a new model, app build or
+  /// system update gets a new try. One failure turns off the NPU for both
+  /// models: the cause is nearly always the phone's QNN, not the model.
   static String keyFor(String? buildKey) =>
-      '${ModelFiles.expectedNpuBinSha256}|${ModelFiles.expectedNpuOnnxSha256}|${buildKey ?? 'unknown build'}';
+      '${ModelFiles.expectedPairV04NpuBinSha256}|${ModelFiles.expectedNpuBinSha256}|'
+      '${ModelFiles.expectedNpuOnnxSha256}|${buildKey ?? 'unknown build'}';
 
   /// The stored failure, whatever its key, or null.
   Future<NpuFailureRecord?> stored() async {
@@ -415,14 +422,19 @@ class VoiceGuardChooser implements VoiceGuardEngine {
     Future<File?> Function()? findNpu,
     this.log = const NullLog(),
   }) : settings = settings ?? NpuSettings(),
-       _findNpu = findNpu ?? ModelFiles.findNpu;
+       _findNpu = findNpu ?? ModelFiles.findPreferredNpu;
 
   /// The Guard and the model check. [recordLastWindow]: false for the model
   /// check, whose noise windows are not a call's "Last window".
   factory VoiceGuardChooser.device({Log log = const NullLog(), bool recordLastWindow = true}) => VoiceGuardChooser(
     createCpu: () => SlowModelSwitch.onnx(log: log, recordLastWindow: recordLastWindow),
-    createNpu: (f, sha) =>
-        NpuVoiceGuardEngine(modelPath: f.path, sha256: sha, log: log, recordLastWindow: recordLastWindow),
+    createNpu: (f, sha) => NpuVoiceGuardEngine(
+      modelPath: f.path,
+      sha256: sha,
+      modelId: ModelFiles.npuModelOf(f).modelId,
+      log: log,
+      recordLastWindow: recordLastWindow,
+    ),
     log: log,
   );
 
@@ -510,7 +522,7 @@ class VoiceGuardChooser implements VoiceGuardEngine {
       file = null;
     }
     if (file != null) {
-      final engine = createNpu(file, ModelFiles.expectedNpuBinSha256);
+      final engine = createNpu(file, ModelFiles.npuModelOf(file).binSha256);
       try {
         await engine.load();
         _inner = engine;

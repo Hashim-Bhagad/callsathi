@@ -107,6 +107,7 @@ class BrainSettings {
     this.alertRequiresAttribution = true,
     this.periodicConfirm = false,
     this.allowSavedOptIn = false,
+    this.liveCheckAllCalls = false,
     this.pitchMode = false,
     this.correlationMs = 3000,
     this.identityWaitMs = 5000,
@@ -132,6 +133,10 @@ class BrainSettings {
   final bool periodicConfirm;
   final bool allowSavedOptIn;
 
+  /// Check what is said on every call, Saved contacts too, as if the User
+  /// tapped "Check what they're saying" at the start (needs [allowSavedOptIn]).
+  final bool liveCheckAllCalls;
+
   /// Stream eligible live calls with pitch Notes and highlight matching sections.
   final bool pitchMode;
 
@@ -149,6 +154,7 @@ class BrainSettings {
     bool clearEmergencyContact = false,
     TrustPolicy? policy,
     bool? pitchMode,
+    bool? liveCheckAllCalls,
   }) =>
       BrainSettings(
         userName: userName,
@@ -160,6 +166,7 @@ class BrainSettings {
         alertRequiresAttribution: alertRequiresAttribution,
         periodicConfirm: periodicConfirm,
         allowSavedOptIn: allowSavedOptIn,
+        liveCheckAllCalls: liveCheckAllCalls ?? this.liveCheckAllCalls,
         pitchMode: pitchMode ?? this.pitchMode,
         correlationMs: correlationMs,
         identityWaitMs: identityWaitMs,

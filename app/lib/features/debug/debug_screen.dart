@@ -10,10 +10,12 @@ import '../../data/memory_repo.dart';
 import '../../data/models.dart';
 import '../../data/providers.dart';
 import '../../guard/guard_service.dart' show GuardService;
+import '../../guard/call_audio.dart' show CallAudio, CallerSide, LearnedSide;
 import '../../guard/mic_capture.dart' show MicInput;
 import '../../platform/accessibility_channel.dart';
 import '../../platform/adapters/npu_voiceguard_engine.dart';
 import '../../platform/adapters/overlay_sink.dart' show OverlayPath;
+import '../../platform/build_variant.dart';
 import '../../platform/platform_api.dart';
 import '../../router/router.dart';
 import '../../theme/theme.dart';
@@ -22,8 +24,16 @@ import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/trust.dart';
 import '../settings/on_phone_ai_screen.dart';
+import 'demo_tools.dart';
 
 final _activeMicProvider = StreamProvider.autoDispose<String?>((ref) => GuardService.watchMic());
+
+/// The side learned on this phone. The Guard engine writes it, so read it fresh.
+final _learnedSideProvider = FutureProvider.autoDispose<CallerSide?>((ref) async {
+  final prefs = ref.watch(sharedPrefsProvider);
+  await prefs.reload();
+  return LearnedSide.of(prefs.getInt(CallAudio.sideVotesPrefKey) ?? 0);
+});
 
 final _activeOverlayProvider = StreamProvider.autoDispose<String?>((ref) => GuardService.watchOverlay());
 final _overlayConnectedProvider = FutureProvider.autoDispose<bool>((ref) {
@@ -136,6 +146,7 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
   Widget build(BuildContext context) {
     final prefs = ref.watch(sharedPrefsProvider);
     final mic = MicInput.selected(prefs);
+    final callAudio = prefs.getBool(CallAudio.prefKey) == true;
     final activeMic = ref.watch(_activeMicProvider).value;
     final useAccessibility = OverlayPath.selected(prefs) == OverlayPath.accessibility;
     final activeOverlay = ref.watch(_activeOverlayProvider).value;
@@ -171,7 +182,10 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
               key: const Key('nativeMicSwitch'),
               contentPadding: EdgeInsets.zero,
               title: const Text('Use Android AudioRecord'),
-              subtitle: Text('Active mic: ${activeMic ?? 'off'}\nNext call: ${mic.label}'),
+              subtitle: Text(
+                'Active mic: ${activeMic ?? 'off'}\n'
+                "Next call: ${callAudio ? 'call audio if ready, else ' : ''}${mic.label}",
+              ),
               value: mic == MicInput.native,
               onChanged: (enabled) async {
                 await prefs.setBool(MicInput.prefKey, enabled);
@@ -180,6 +194,41 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
               },
             ),
           ),
+          if (callAudio) ...[
+            const SizedBox(height: 12),
+            SectionCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Other party in call audio', style: t.titleMedium),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Auto picks the side with more speech on each call. '
+                    'Learned on this phone: ${ref.watch(_learnedSideProvider).value?.name ?? 'not yet'}.',
+                    style: t.bodySmall,
+                  ),
+                  const SizedBox(height: 8),
+                  SegmentedButton<CallerSide>(
+                    key: const Key('callAudioSideButtons'),
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(value: CallerSide.auto, label: Text('Auto')),
+                      ButtonSegment(value: CallerSide.left, label: Text('Left')),
+                      ButtonSegment(value: CallerSide.right, label: Text('Right')),
+                    ],
+                    selected: {CallAudio.side(prefs)},
+                    onSelectionChanged: (picked) async {
+                      await CallAudio.setSide(prefs, picked.single);
+                      GuardService.settingsChanged();
+                      if (mounted) setState(() {});
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
+          // The download APK has no accessibility service to draw it.
+          if (!BuildVariant.current.isDownload) ...[
           const SizedBox(height: 12),
           SectionCard(
             child: SwitchListTile(
@@ -199,6 +248,7 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
               },
             ),
           ),
+          ],
           const SizedBox(height: 12),
           const NpuDebugCard(),
           const SizedBox(height: 12),
@@ -376,6 +426,8 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
             ),
           ),
           const SizedBox(height: 12),
+          const DemoToolsCard(),
+          const SizedBox(height: 12),
           SectionCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -392,7 +444,7 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
                   child: OutlinedButton.icon(
                     key: const Key('exportLog'),
                     onPressed: _exportLog,
-                    icon: const Icon(Icons.ios_share, size: 18),
+                    icon: const Icon(Icons.share_outlined, size: 18),
                     label: const Text('Export log'),
                   ),
                 ),
@@ -477,7 +529,7 @@ class _MistakesCard extends StatelessWidget {
           TextButton.icon(
             key: const Key('exportCalibration'),
             onPressed: onExport,
-            icon: const Icon(Icons.ios_share, size: 18),
+            icon: const Icon(Icons.share_outlined, size: 18),
             label: const Text('Export all trust checks (CSV)'),
           ),
         ],

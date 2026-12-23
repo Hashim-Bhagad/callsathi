@@ -9,6 +9,7 @@ import 'package:callsathi/features/memory/ask_screen.dart' show askSuggestions;
 import 'package:callsathi/features/memory/person_screen.dart';
 import 'package:callsathi_core/ask.dart' show ConfirmCheck;
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -41,9 +42,52 @@ class _SlowBackend implements AskBackend {
   Future<ConfirmCheck> confirm(DraftAction draft, {String? editedBody, String? editedTitle}) => inner.confirm(draft);
 }
 
+/// A backend whose first run answers only after [late] completes (a slow
+/// model), like the core's: it notes when its listener goes away (Stop).
+/// Later runs answer at once.
+class _LateBackend implements AskBackend {
+  _LateBackend(this.inner);
+  final AskBackend inner;
+  final late = Completer<void>();
+  var runs = 0;
+  var cancelled = 0;
+
+  @override
+  bool get isSample => true;
+
+  @override
+  void newConversation() {}
+
+  @override
+  Stream<AskEvent> ask(String question, {int? personId}) {
+    final first = ++runs == 1;
+    final out = StreamController<AskEvent>(onCancel: () => cancelled++);
+    out.add(const AskStepEvent(
+      AgentStep(index: 0, kind: AgentStepKind.toolCall, label: 'Searching calls for: tile delivery', elapsedMs: 5),
+    ));
+    Future<void> answer(String text) async {
+      if (!out.hasListener || out.isClosed) return;
+      out.add(AskAnswerEvent(AskAnswer(text: text)));
+      await out.close();
+    }
+
+    if (first) {
+      unawaited(late.future.then((_) => answer('A late answer nobody asked for')));
+    } else {
+      unawaited(Future<void>.delayed(Duration.zero, () => answer('Ramesh delivers on Friday.')));
+    }
+    return out.stream;
+  }
+
+  @override
+  Future<List<Citation>> sources(String question, {int? personId}) => inner.sources(question, personId: personId);
+
+  @override
+  Future<ConfirmCheck> confirm(DraftAction draft, {String? editedBody, String? editedTitle}) => inner.confirm(draft);
+}
+
 Future<void> openMemory(WidgetTester tester) async {
-  await tester.tap(find.text('Memory'));
-  await tester.pumpAndSettle();
+  await openTab(tester, 'Ask');
 }
 
 Future<void> ask(WidgetTester tester, String q) async {
@@ -80,11 +124,15 @@ void main() {
     await ask(tester, 'What did the tile guy quote?');
 
     expect(find.textContaining('Ramesh quoted ₹12,000 for 20 boxes'), findsOneWidget);
+    // Labelled Sample once, on the title; not again on the answer.
     expect(find.text('SAMPLE'), findsOneWidget);
-    expect(find.textContaining('STEPS'), findsOneWidget);
-    // Step trace is collapsible.
+    expect(find.byKey(const Key('sampleTitleTag')), findsOneWidget);
+    // Steps are folded under the answer, with no time for canned steps.
+    expect(find.text('4 steps'), findsOneWidget);
+    final steps = tester.getTopLeft(find.byKey(const Key('askSteps')));
+    expect(steps.dy, greaterThan(tester.getTopLeft(find.textContaining('Ramesh quoted ₹12,000 for 20 boxes')).dy));
     expect(find.text("Searching calls: 'tile quote', 2 found"), findsNothing);
-    await tester.tap(find.textContaining('STEPS'));
+    await tester.tap(find.text('4 steps'));
     await tester.pumpAndSettle();
     expect(find.text("Searching calls: 'tile quote', 2 found"), findsOneWidget);
 
@@ -102,7 +150,7 @@ void main() {
     await openMemory(tester);
     await ask(tester, 'When does Mehta ji pay?');
     expect(find.text('UNVERIFIED'), findsOneWidget);
-    expect(find.text('DRAFT'), findsOneWidget);
+    expect(find.text('Draft event'), findsOneWidget);
     await tester.tap(find.widgetWithText(OutlinedButton, 'Confirm'));
     await tester.pumpAndSettle();
     expect(find.text('Open your calendar with this event?'), findsOneWidget);
@@ -110,6 +158,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.widgetWithText(OutlinedButton, 'Confirm'), findsOneWidget);
     expect(find.textContaining('Starts '), findsOneWidget);
+  });
+
+  testWidgets('an example question asks itself when tapped; public rates are one labelled tap away', (tester) async {
+    await pumpApp(tester, overrides: instant);
+    await openMemory(tester);
+    // Examples sit low, close to the field the thumb is on.
+    final example = find.text('What did the tile guy quote?');
+    // The list ends just above the field, however tall the screen.
+    final gap = tester.getTopLeft(find.byKey(const Key('askField'))).dy -
+        tester.getBottomLeft(find.byKey(const Key('askResearchEmpty'))).dy;
+    expect(gap, lessThan(64));
+    expect(find.text('mailman'), findsNothing, reason: 'examples read as questions');
+    // No magnifier in the field: it is a question, not a search.
+    expect(find.descendant(of: find.byKey(const Key('askField')), matching: find.byIcon(Icons.search)), findsNothing);
+    expect(find.byTooltip('Look up a public rate online'), findsOneWidget);
+    expect(find.byKey(const Key('askResearchEmpty')), findsOneWidget);
+    await tester.tap(example);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Ramesh quoted ₹12,000 for 20 boxes'), findsOneWidget);
+    expect(find.byKey(const Key('askResearchEmpty')), findsNothing);
   });
 
   testWidgets('a short role query takes the fast path to Person cards', (tester) async {
@@ -163,6 +231,70 @@ void main() {
     expect(find.textContaining('taking longer than usual'), findsOneWidget);
     expect(find.text('Retry'), findsOneWidget);
     expect(find.textContaining('Ramesh ·'), findsWidgets);
+    // Headed by the call: a Passage holds both sides of it.
+    expect(find.textContaining('Call with Ramesh ·'), findsWidgets);
+  });
+
+  testWidgets('Stop: Send becomes Stop while Ask works; a stopped run shows no late answer and asks again', (
+    tester,
+  ) async {
+    late _LateBackend backend;
+    await pumpApp(
+      tester,
+      overrides: [
+        askBackendProvider.overrideWith(
+          (ref) => backend = _LateBackend(SampleAskBackend(ref.watch(memoryRepoProvider))),
+        ),
+      ],
+    );
+    await openMemory(tester);
+    await tester.enterText(find.byKey(const Key('askField')), 'tile delivery friday');
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('askSend')));
+    await tester.pump();
+    expect(find.text('Searching calls for: tile delivery'), findsOneWidget);
+    expect(find.byKey(const Key('askStop')), findsOneWidget);
+    expect(find.byKey(const Key('askSend')), findsNothing);
+
+    // A long wait says so, and still offers Stop.
+    await tester.pump(const Duration(seconds: 8));
+    await tester.pump();
+    expect(find.byKey(const Key('askStillLooking')), findsOneWidget);
+    expect(find.byKey(const Key('askStop')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('askStop')));
+    await tester.pump();
+    expect(backend.cancelled, 1);
+    expect(find.byKey(const Key('askStopped')), findsOneWidget);
+    expect(find.byKey(const Key('askStop')), findsNothing);
+    expect(find.textContaining('· stopped'), findsOneWidget);
+
+    // The model answers after Stop: nothing of it appears.
+    backend.late.complete();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(find.textContaining('A late answer', findRichText: true), findsNothing);
+    expect(find.byKey(const Key('askStopped')), findsOneWidget);
+    expectNoFakeWord(tester);
+
+    // Ask again runs the same question afresh.
+    await tester.tap(find.byKey(const Key('askAgain')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(backend.runs, 2);
+    expect(find.text('Ramesh delivers on Friday.', findRichText: true), findsOneWidget);
+    expect(find.byKey(const Key('askStopped')), findsNothing);
+    await tester.pump(const Duration(seconds: 61)); // Let the loader finish.
+  });
+
+  testWidgets('the field hint follows the main language on calls; English for an English speaker', (tester) async {
+    final (prefs, _) = await pumpApp(tester, overrides: [usingSampleProvider.overrideWithValue(false)]);
+    await prefs.setString(ProfileKeys.language, 'English');
+    ProviderScope.containerOf(tester.element(find.byType(MaterialApp))).invalidate(profileProvider);
+    await tester.pumpAndSettle();
+    await openMemory(tester);
+    expect(find.text('What did I promise?'), findsOneWidget);
+    expect(find.textContaining('Hindi, English or both'), findsOneWidget);
   });
 
   group('Try questions fit the Memory they ask', () {

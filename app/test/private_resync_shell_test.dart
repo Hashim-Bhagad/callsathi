@@ -94,7 +94,9 @@ void main() {
     expect(c.read(privateNumberCountProvider), 1, reason: 'the Saved contact\'s own number');
     await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();
-    expect(find.text('1 Saved contact. Their calls never enter Memory.'), findsOneWidget);
+    final line = find.text('1 Saved contact. Their calls never enter Memory.');
+    await dragUntilFound(tester, line, find.byType(Scrollable).first);
+    expect(line, findsOneWidget);
     expect(find.textContaining('plus any Unsaved'), findsNothing);
   });
 
@@ -127,6 +129,10 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    // Below the fold in Settings.
+    await dragUntilFound(tester, find.text('Private people'), find.byType(Scrollable).first);
+    await tester.ensureVisible(find.text('Private people'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Private people'));
     await tester.pumpAndSettle();

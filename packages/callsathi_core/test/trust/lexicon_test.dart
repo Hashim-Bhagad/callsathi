@@ -92,6 +92,206 @@ void main() {
     });
   });
 
+  group('app install and remote access', () {
+    test('more remote-access apps', () {
+      for (final t in [
+        'please install AnyViewer',
+        'Splashtop kholiye',
+        'open Chrome Remote Desktop',
+        'HelpWire download karo',
+        'main aapko remote support de raha hoon',
+        'mujhe remote access chahiye',
+        'टीमव्यूअर डाउनलोड करो',
+        'रिमोट एक्सेस दीजिए',
+      ]) {
+        final h = ScamLexicon.scan(t).where((h) => h.category == ScamCategory.remoteAccess).toList();
+        expect(h, hasLength(1), reason: t);
+        expect(h.single.strong, isTrue);
+      }
+    });
+
+    test('told to install an app, an APK or a link: strong', () {
+      for (final t in [
+        'install this app',
+        'download this APK I am sending',
+        'download from this link',
+        'app download karo abhi',
+        'link bhej raha hoon, install kar lo',
+        'apk file bhej raha hoon, khol ke dekho',
+        'यह ऐप डाउनलोड करो',
+        'लिंक से ऐप इंस्टॉल कीजिए',
+        'एपीके फाइल भेज रहा हूँ',
+      ]) {
+        final h = ScamLexicon.scan(t).where((h) => h.category == ScamCategory.appInstall).toList();
+        expect(h, hasLength(1), reason: t);
+        expect(h.single.strong, isTrue);
+        expect(h.single.reasonText, 'Asked you to install an app');
+      }
+    });
+
+    test('a bare app, download or install is not a hit', () {
+      for (final t in [
+        'I downloaded the app yesterday',
+        'app khul nahi raha',
+        'download ho gaya',
+        'install karo',
+        'installed the new update',
+        'ऐप अच्छा है',
+      ]) {
+        expect(cats(t), isNot(contains('app_install')), reason: t);
+      }
+    });
+
+    test('a named remote-access app is reported as remote access, not twice', () {
+      expect(cats('AnyDesk app install karo'), {'remote_access'});
+    });
+  });
+
+  group('job and task scams', () {
+    test('a job or task with a fee or deposit: strong', () {
+      for (final t in [
+        'pay the registration fee for the internship',
+        'job confirm karne ke liye security deposit dena hoga',
+        'refundable deposit for the work from home job',
+        'telegram task ke liye 500 rupaye pay karo',
+        'joining ke liye fees dena hoga',
+        'training fee bharo, phir naukri pakki',
+        'नौकरी के लिए फीस जमा करो',
+        'जॉइनिंग फीस भरनी होगी',
+      ]) {
+        final h = ScamLexicon.scan(t).where((h) => h.category.code.startsWith('job_')).toList();
+        expect(h.map((h) => h.category), [ScamCategory.jobFee], reason: '$t: strong hides its weak sibling');
+        expect(h.single.reasonText, 'Offered a job for a fee');
+      }
+    });
+
+    test('work from home or paid tasks alone: weak only', () {
+      for (final t in [
+        'we have a work from home role',
+        'part-time job hai, daily payout milega',
+        'bas like and subscribe karna hai, per task 50 rupaye',
+        'rate the hotel and earn',
+        'ghar baithe kamaye 5000 roz',
+        'घर बैठे कमाएं',
+        'पार्ट टाइम जॉब है',
+      ]) {
+        final hits = ScamLexicon.scan(t);
+        expect(hits.map((h) => h.category), [ScamCategory.jobOffer], reason: t);
+        expect(hits.single.strong, isFalse);
+      }
+    });
+
+    test('an ordinary recruiter call has no strong hit', () {
+      for (final t in [
+        'Hi, I am calling from Infosys HR about the software engineer job. Are you free for an interview tomorrow?',
+        'there is no registration fee for this job',
+        'is naukri ke liye koi fees nahi hai',
+        'internship ka offer letter mail kar diya hai',
+      ]) {
+        expect(ScamLexicon.scan(t).where((h) => h.strong), isEmpty, reason: t);
+      }
+    });
+
+    test('a fee or deposit with no job is not a job hit', () {
+      expect(cats('flat ka security deposit kitna hai'), isNot(contains('job_fee')));
+      expect(cats('school ki fees jama karni hai'), isEmpty);
+    });
+  });
+
+  group('investment scams', () {
+    test('a returns promise alone: weak only', () {
+      for (final t in [
+        'guaranteed returns, double your money in a week',
+        'stock tips group join kijiye',
+        'trading tips milenge roz',
+        'paisa double ho jayega',
+        'पैसा डबल हो जाएगा',
+      ]) {
+        final hits = ScamLexicon.scan(t);
+        expect(hits.map((h) => h.category), [ScamCategory.investmentTip], reason: t);
+        expect(hits.single.strong, isFalse);
+      }
+    });
+
+    test('a returns promise with an investment: strong', () {
+      for (final t in [
+        'invest 10000 and get guaranteed returns',
+        'crypto investment with guaranteed profit',
+        'trading mein paisa lagao, paisa double pakka',
+        'शेयर बाजार में निवेश करो, पैसा डबल',
+      ]) {
+        final h = ScamLexicon.scan(t).where((h) => h.category == ScamCategory.guaranteedReturns).toList();
+        expect(h, hasLength(1), reason: t);
+        expect(h.single.reasonText, 'Promised guaranteed returns');
+        expect(cats(t), isNot(contains('investment_tip')), reason: t);
+      }
+    });
+
+    test('ordinary money talk is not an investment hit', () {
+      expect(cats('maine mutual fund mein invest kiya hai'), isEmpty);
+      expect(cats('stock khatam ho gaya, kal aayega'), isEmpty);
+    });
+  });
+
+  group('electricity disconnection scams', () {
+    test('a disconnection threat with call this number, pay now or tonight: strong', () {
+      for (final t in [
+        'your electricity will be disconnected tonight',
+        'bijli kat jayegi, is number pe call karo',
+        'aaj raat light connection cut ho jayega, pay now',
+        'आज रात बिजली कट जाएगी',
+        'बिजली का कनेक्शन कट होगा, इस नंबर पर कॉल करें',
+      ]) {
+        final h = ScamLexicon.scan(t).where((h) => h.category.code.startsWith('power_')).toList();
+        expect(h.map((h) => h.category), [ScamCategory.powerCut], reason: t);
+        expect(h.single.reasonText, 'Threatened to cut your electricity');
+      }
+    });
+
+    test('a threat or a bill update alone: weak only', () {
+      for (final t in ['bijli kat jayegi', 'electricity will be disconnected', 'aapka bill update nahi hua', 'बिल अपडेट करना है']) {
+        final hits = ScamLexicon.scan(t);
+        expect(hits.map((h) => h.category), [ScamCategory.powerBill], reason: t);
+        expect(hits.single.strong, isFalse);
+      }
+    });
+
+    test('tonight or call this number alone is not a hit', () {
+      expect(cats('tonight we will deliver the tiles'), isEmpty);
+      expect(cats('kal subah light chali gayi thi'), isEmpty);
+    });
+  });
+
+  group('codes', () {
+    test('every code parses back, old stored codes included', () {
+      for (final c in ScamCategory.values) {
+        expect(ScamCategory.fromCode(c.code), c);
+      }
+      for (final old in [
+        'credential_request',
+        'digital_arrest',
+        'remote_access',
+        'fake_kyc',
+        'collect_request',
+        'urgency',
+        'secrecy',
+        'authority',
+        'account_block',
+        'money_request',
+      ]) {
+        expect(ScamCategory.fromCode(old)?.code, old);
+      }
+      expect(ScamCategory.fromCode('no_such_code'), isNull);
+    });
+
+    test('reasons are plain: no em dash, never "fake"', () {
+      for (final c in ScamCategory.values) {
+        expect(c.reasonText, isNot(contains('\u2014')));
+        expect(c.reasonText.toLowerCase(), isNot(contains('fake')));
+      }
+    });
+  });
+
   group('weak categories in all five language groups', () {
     final cases = <String, Map<String, String>>{
       'urgency': {

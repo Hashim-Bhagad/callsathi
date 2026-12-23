@@ -119,6 +119,33 @@ Future<ModelCheckResult> runVoiceModelCheck({
   }
 }
 
+/// Downloads the model this phone uses (the NPU model when [plan] wants it,
+/// else XLS-R int8) and says how it went, without loading or timing it.
+Future<ModelFetchResult> fetchVoiceModel({
+  required Future<NpuPlan> Function() plan,
+  required ModelFetch fetch,
+  required bool allowMobileData,
+  void Function(ModelDownloadProgress)? onProgress,
+}) async {
+  var npu = false;
+  try {
+    npu = (await plan()).wanted;
+  } on Object {
+    // Preferences or the host could not be read: the CPU model.
+  }
+  final mb = ModelDownload.megabytesFor(npu: npu);
+  try {
+    await fetch(npu: npu, allowMobileData: allowMobileData, onProgress: onProgress);
+    return ModelFetchResult(megabytes: mb);
+  } on ModelDownloadNeedsWifi {
+    return ModelFetchResult(megabytes: mb, needsWifi: true);
+  } on ModelDownloadException catch (e) {
+    return ModelFetchResult(megabytes: mb, error: e.message);
+  } on Object catch (e) {
+    return ModelFetchResult(megabytes: mb, error: 'The download stopped (${e.runtimeType})');
+  }
+}
+
 /// Quiet noise (silence would be gated out on a real call; the model still
 /// runs on it). The first run warms the session; the second is timed. If
 /// the engine changes model on the way (XLS-R over 4 s, or the NPU fell to

@@ -114,9 +114,13 @@ class BrainStore {
       TrustEventInput(kind:e.kind.name,tMs:e.atMs,value:e.value,detail:e.detail);
 
   /// [audioDeclined]: the User has call audio off, so no recording is looked
-  /// for and the Call reads "No recording" at once.
+  /// for and the Call reads "No recording" at once. [sides]: who spoke when
+  /// in the file at [path]. [liveLines]: the live text of a streamed call,
+  /// shown until the batch transcript replaces it; kept only for a call that
+  /// is turned into text at all.
   bool finish(LiveRef ref, LiveCallRecord record, int talk, String? path,
-      {required bool ambiguous, bool audioDeclined = false}) => memory.tx(() {
+      {required CallSides sides, required bool ambiguous, bool audioDeclined = false,
+      List<LiveLine> liveLines = const []}) => memory.tx(() {
     if(!owns(ref) || isPrivate(record.e164, record.contact)) {
       discard(ref);
       return false;
@@ -131,6 +135,8 @@ class BrainStore {
     if (eligible) {
       enqueueRecordingSearch(memory.jobs,callId:id,rev:ref.call.rev,endedAtMs:record.endedAtMs,
           tempWavPath:path,speakerOnSeconds:record.speakerOnSeconds);
+      if(path != null && sides.spans.isNotEmpty) m.setMeta(callSidesKey(id),sides.encode());
+      if(liveLines.isNotEmpty) writeLiveTranscript(m,id,liveLines);
     }
     _clear(ref.token);
     return true;

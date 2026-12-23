@@ -5,6 +5,7 @@ import 'package:add_2_calendar/add_2_calendar.dart';
 import 'package:android_intent_plus/android_intent.dart';
 import 'package:app_settings/app_settings.dart';
 import 'package:callsathi_core/brain.dart' show replayPcm;
+import 'package:callsathi_core/calendar.dart' show DeviceCalendar;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:file_picker/file_picker.dart';
@@ -15,12 +16,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../guard/background_jobs.dart';
+import '../guard/call_audio.dart';
 import '../guard/guard_protocol.dart';
 import '../guard/guard_service.dart';
 import 'audio_clip.dart';
 import 'adapters/contacts_source.dart';
+import 'adapters/device_calendar_channel.dart';
 import 'adapters/recording_source.dart';
 import 'accessibility_channel.dart';
+import 'build_variant.dart';
 import 'adapters/npu_voiceguard_engine.dart';
 import 'adapters/voiceguard_engine.dart';
 import 'local_log.dart';
@@ -64,6 +68,8 @@ class AndroidPlatformApi implements PlatformApi {
   };
 
   Future<PermissionStatusView> _status(PermissionItem item) async {
+    // Not in the download APK's manifest: nothing to read or ask for.
+    if (BuildVariant.current.missingPermissions.contains(item)) return PermissionStatusView.notApplicable;
     try {
       return switch (item) {
         PermissionItem.phone => _map(await Permission.phone.status),
@@ -152,6 +158,7 @@ class AndroidPlatformApi implements PlatformApi {
 
   @override
   Future<PermissionStatusView> request(PermissionItem item) async {
+    if (BuildVariant.current.missingPermissions.contains(item)) return PermissionStatusView.notApplicable;
     final Permission? runtime = switch (item) {
       PermissionItem.phone => Permission.phone,
       PermissionItem.contacts => Permission.contacts,
@@ -194,6 +201,12 @@ class AndroidPlatformApi implements PlatformApi {
   Future<void> openRestrictedSettingsGuide() =>
       // This app's App info page; "Allow restricted settings" is in its ⋮ menu (Android 13+).
       AppSettings.openAppSettings(type: AppSettingsType.settings);
+
+  @override
+  Future<CallAudioState> callAudioState() async => (await CallAudio.status()).state;
+
+  @override
+  Future<void> requestCallAudio() => CallAudio.requestAccess();
 
   /// vivo / iQOO auto-start pages [verify on device: OriginOS moves these].
   Future<void> _openAutoStartSettings() async {
@@ -286,6 +299,24 @@ class AndroidPlatformApi implements PlatformApi {
 
   @override
   Future<bool?> protectionWanted() => _prefs.getBool(GuardService.wantedPrefKey);
+
+  /// MainActivity answers `isPowerSaveMode` (app engine only).
+  static const _deviceChannel = MethodChannel('callsathi/device');
+
+  @override
+  Future<bool> isPowerSaveMode() => readPowerSaveMode();
+
+  /// [isPowerSaveMode] before the app is built (the launch intro decides
+  /// before the first frame).
+  static Future<bool> readPowerSaveMode() async {
+    try {
+      return await _deviceChannel.invokeMethod<bool>('isPowerSaveMode') ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
 
   // ---------------------------------------------------------------------------
   // Contacts and recordings
@@ -382,22 +413,43 @@ class AndroidPlatformApi implements PlatformApi {
   }) => runVoiceModelCheck(
     plan: NpuPlan.decide,
     fetch: ({required npu, required allowMobileData, onProgress}) async {
-      if (npu) {
-        await ModelDownload.ensureNpu(onProgress: onProgress, allowMobileData: allowMobileData);
-      } else {
-        await ModelDownload.ensureXlsr(onProgress: onProgress, allowMobileData: allowMobileData);
-      }
+      await ModelDownload.ensureDefault(npu: npu, onProgress: onProgress, allowMobileData: allowMobileData);
     },
     // Its noise windows are counted but are not a call's "Last window".
     createEngine: () => VoiceGuardChooser.device(recordLastWindow: false),
     allowMobileData: allowMobileData,
     onProgress: onDownloadProgress,
     saveFacts: OnnxVoiceGuardEngine.saveLastCheck,
-    // App-private copy only; a model pushed to external storage stays.
+    // App-private copies only; a model pushed to external storage stays.
+    // Both NPU models: a remembered failure turns off the NPU for both.
     deleteNpuModel: () async {
-      final dir = await ModelFiles.npuDir();
-      if (dir.existsSync()) await dir.delete(recursive: true);
+      for (final dir in [await ModelFiles.pairV04NpuDir(), await ModelFiles.npuDir()]) {
+        if (dir.existsSync()) await dir.delete(recursive: true);
+      }
     },
+  );
+
+  @override
+  Future<ModelCheckResult> runQuickModelCheck() => runVoiceModelCheck(
+    plan: NpuPlan.decide,
+    // No download: the check runs on what is on the phone (Lite on a new one).
+    fetch: ({required npu, required allowMobileData, onProgress}) async {},
+    createEngine: () => VoiceGuardChooser.device(recordLastWindow: false),
+    allowMobileData: false,
+    saveFacts: OnnxVoiceGuardEngine.saveLastCheck,
+  );
+
+  @override
+  Future<ModelFetchResult> downloadVoiceModel({
+    void Function(ModelDownloadProgress progress)? onProgress,
+    bool allowMobileData = false,
+  }) => fetchVoiceModel(
+    plan: NpuPlan.decide,
+    fetch: ({required npu, required allowMobileData, onProgress}) async {
+      await ModelDownload.ensureDefault(npu: npu, onProgress: onProgress, allowMobileData: allowMobileData);
+    },
+    allowMobileData: allowMobileData,
+    onProgress: onProgress,
   );
 
   @override
@@ -414,6 +466,9 @@ class AndroidPlatformApi implements PlatformApi {
   // ---------------------------------------------------------------------------
 
   @override
+  final DeviceCalendar calendar = const ChannelDeviceCalendar();
+
+  @override
   Future<bool> openCalendarDraft({
     required String title,
     required DateTime start,
@@ -428,11 +483,17 @@ class AndroidPlatformApi implements PlatformApi {
     ),
   );
 
-  @override
-  Future<bool> openWhatsApp({required String e164, required String text}) {
+  /// The `wa.me` link for [e164] with [text] percent-encoded and line breaks
+  /// normalised to LF (`%0A`).
+  static Uri whatsAppUri({required String e164, required String text}) {
     final digits = e164.replaceAll(RegExp(r'\D'), '');
-    return _launch(Uri.parse('https://wa.me/$digits?text=${Uri.encodeComponent(text)}'));
+    final body = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    return Uri.parse('https://wa.me/$digits?text=${Uri.encodeComponent(body)}');
   }
+
+  @override
+  Future<bool> openWhatsApp({required String e164, required String text}) =>
+      _launch(whatsAppUri(e164: e164, text: text));
 
   @override
   Future<bool> openSms({required String e164, required String text}) =>
@@ -539,5 +600,17 @@ class AndroidPlatformApi implements PlatformApi {
   }
 
   @override
+  Future<ReplayOutcome> guardDemo(GuardDemo action) async {
+    try {
+      return await GuardService.demo(action);
+    } on PlatformException {
+      return ReplayOutcome.failed;
+    }
+  }
+
+  @override
   Stream<void> get memoryChanged => GuardService.memoryChanged;
+
+  @override
+  Stream<Map<String, Object?>> get guardMessages => GuardService.messages;
 }

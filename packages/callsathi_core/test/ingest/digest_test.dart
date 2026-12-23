@@ -569,6 +569,215 @@ void main() {
       expect(h.count('promise'), 3);
     });
 
+    test('a Promise said twice in one call is listed once', () async {
+      Map<String, dynamic> quote(int turn, {int? paise, String? phrase, double confidence = 0.9, String what = 'Send the quote'}) => {
+            'owed_by': 'other', 'what': what, 'amount_paise': paise, 'due_date': null, 'due_phrase': phrase, //
+            'turn_idx': turn, 'confidence': confidence,
+          };
+      Future<List<PromiseRow>> stored(List<Map<String, dynamic>> promises) async {
+        final h = Harness();
+        final id = await h.ingest(
+          digests: [standardDigest(promises: promises, rewrite: 'The quote is 12000 for 20 boxes, 5000 advance, at 9.')],
+          turns: const [
+            SttTurn(speakerId: '1', startMs: 0, endMs: 2000, text: '12000 ka quote kal bhej dunga'),
+            SttTurn(speakerId: '0', startMs: 2500, endMs: 4000, text: '20 box ka, 5000 advance'),
+            SttTurn(speakerId: '1', startMs: 4500, endMs: 6000, text: 'Haan pakka, kal subah 9 baje'),
+            SttTurn(speakerId: '1', startMs: 6500, endMs: 8000, text: 'parso bhi ek'),
+          ],
+        );
+        return h.store.promises.forCall(id);
+      }
+
+      final again = await stored([quote(0, phrase: 'kal'), quote(2, phrase: 'kal', what: 'send the  quote.')]);
+      expect(again.single.turnIdx, 0);
+      final surer = await stored([quote(0, phrase: 'kal', confidence: 0.4), quote(2, phrase: 'kal')]);
+      expect(surer.single.confidence, 0.9, reason: 'said for sure the second time');
+
+      // Anything that differs is kept: losing an amount or a day is worse than one line too many.
+      for (final (why, two) in [
+        ('two days', [quote(0, phrase: 'kal'), quote(3, phrase: 'parso')]),
+        ('two times', [quote(0, phrase: 'kal'), quote(2, phrase: 'kal subah 9 baje')]),
+        ('two times of one day', [quote(0, phrase: 'kal'), quote(2, phrase: 'kal subah')]),
+        ('two amounts', [quote(0, paise: 1200000), quote(2, paise: 500000)]),
+        ('an amount and a day', [quote(0, paise: 1200000), quote(2, phrase: 'kal')]),
+        ('two phrases with no date', [quote(0, phrase: 'kal bhej dunga'), quote(2, phrase: 'haan pakka')]),
+        ('two things', [quote(0), quote(2, what: 'Send the samples')]),
+        ('two sides', [quote(0), {...quote(2), 'owed_by': 'user'}]),
+      ]) {
+        expect(await stored(two), hasLength(2), reason: why);
+      }
+    });
+
+    group('speakers nobody can tell apart', () {
+      const turns = [
+        SttTurn(speakerId: '0', startMs: 0, endMs: 1000, text: '5000 kal bhej dunga'),
+        SttTurn(speakerId: '1', startMs: 1500, endMs: 2500, text: 'Theek hai'),
+      ];
+      Map<String, dynamic> digest(String user, String owedBy, {String what = 'Send the advance', List<Map<String, dynamic>> scam = const []}) =>
+          standardDigest(
+            userSpeakerId: user,
+            rewrite: 'One side will send 5000 tomorrow.',
+            entities: const [],
+            scamSignals: scam,
+            promises: [
+              {
+                'owed_by': owedBy, 'what': what, 'amount_paise': 500000, 'due_date': null, //
+                'due_phrase': 'kal', 'turn_idx': 0, 'confidence': 0.9,
+              },
+            ],
+          );
+      Future<void> redo(Harness h, int id, Map<String, dynamic> d) async {
+        h.llm.enqueueJson(d);
+        h.pipeline.reprocess(id, quiet: true);
+        await h.runUntilIdle();
+      }
+
+      test('unknown is never sure, whatever the model says', () async {
+        final h = Harness();
+        final id = await h.ingest(turns: turns, digests: [digest('unknown', 'user')]); // With confidence 0.9.
+        expect(h.store.calls.detail(id)!.offerSwapSpeakers, isTrue);
+        expect(h.store.promises.forCall(id).single.needsReview, isTrue);
+      });
+
+      test('a swap gives each Promise to whoever speaks in its turn, and settles it', () async {
+        for (final guess in ['user', 'other']) {
+          final h = Harness();
+          final id = await h.ingest(turns: turns, digests: [digest('unknown', guess)]);
+          h.store.promises.swapSpeakers(id);
+          var p = h.store.promises.forCall(id).single;
+          expect((h.call(id).userSpeakerId, p.owedBy, p.needsReview), ('0', OwedBy.user, false));
+          h.store.promises.swapSpeakers(id);
+          p = h.store.promises.forCall(id).single;
+          expect((h.call(id).userSpeakerId, p.owedBy, p.needsReview), ('1', OwedBy.other, false));
+        }
+      });
+
+      test('a swap leaves alone what the User confirmed', () async {
+        final h = Harness();
+        final id = await h.ingest(turns: turns, digests: [digest('unknown', 'other')]);
+        h.store.promises.confirm(h.store.promises.forCall(id).single.id);
+        h.store.promises.swapSpeakers(id);
+        expect(h.store.promises.forCall(id).single.owedBy, OwedBy.other);
+      });
+
+      test('the model is told who the User said they are, and a redo keeps the swap even if it answers unknown', () async {
+        final h = Harness();
+        final id = await h.ingest(turns: turns, digests: [digest('0', 'user')]);
+        expect(h.llm.requests.last.messages.first['content'], contains('Decide which speaker id is the User'));
+        h.store.promises.swapSpeakers(id);
+        await redo(h, id, digest('unknown', 'user'));
+        final system = h.llm.requests.last.messages.first['content'] as String;
+        expect(system, contains('Speaker id "1" is the User'));
+        expect(system, isNot(contains('Decide which speaker id')));
+        final p = h.store.promises.forCall(id).single;
+        expect((p.owedBy, p.needsReview), (OwedBy.other, false));
+        expect(h.count('task'), 0);
+      });
+
+      test('a Promise the User settled does not come back on the other side', () async {
+        for (final what in ['Send the advance', 'Send 5,000 rupees']) {
+          final h = Harness();
+          final id = await h.ingest(turns: turns, digests: [digest('0', 'user')]);
+          h.store.promises.markDone(h.store.promises.forCall(id).single.id);
+          await redo(h, id, digest('unknown', 'other', what: what));
+          final p = h.store.promises.forCall(id).single;
+          expect((p.owedBy, p.status), (OwedBy.user, 'done'), reason: what);
+        }
+      });
+
+      // Every way to settle some of three Promises, swap or not, and have the
+      // next digest guess the sides: what the User settled is untouched, and
+      // nothing is lost or listed twice.
+      test('a redo that only guesses the sides loses nothing and adds nothing', () async {
+        const said = [
+          SttTurn(speakerId: '0', startMs: 0, endMs: 1000, text: '5000 kal bhej dunga, 20 box bhej dena'),
+          SttTurn(speakerId: '1', startMs: 1500, endMs: 2500, text: 'Haan, 12000 parso bhej dunga'),
+        ];
+        const all = [('Send payment', 500000, 0), ('Deliver 20 boxes', null, 0), ('Send payment', 1200000, 1)];
+        Map<String, dynamic> three(String user, int sides, {double confidence = 0.9, bool reversed = false}) {
+          final promises = [
+            for (final (i, (what, paise, turn)) in all.indexed)
+              {
+                'owed_by': sides >> i & 1 == 0 ? 'user' : 'other', 'what': what, 'amount_paise': paise, //
+                'due_date': null, 'due_phrase': null, 'turn_idx': turn, 'confidence': 0.9,
+              },
+          ];
+          return standardDigest(
+            userSpeakerId: user,
+            speakerConfidence: confidence,
+            rewrite: '5000 tomorrow, 20 boxes, 12000 the day after.',
+            entities: const [],
+            promises: reversed ? promises.reversed.toList() : promises,
+          );
+        }
+
+        (Object?, Object?, Object?, Object?, Object?, Object?) row(PromiseRow p) =>
+            (p.status, p.userConfirmed, p.owedBy, p.what, p.amountPaise, p.turnIdx);
+        bool settled(PromiseRow p) => p.userConfirmed || p.status != 'open';
+
+        for (var n = 0; n < 2 * 3 * 7 * 8 * 2; n++) {
+          final first = n.isEven ? '0' : 'unknown';
+          final swap = n ~/ 2 % 3; // 0 never, 1 before settling, 2 after.
+          final settle = n ~/ 6 % 7 + 1, guess = n ~/ 42 % 8;
+          final sides = n ~/ 336 * 2; // 0: the first two are one side's, stored as one row.
+          final why = 'first $first, sides $sides, swap $swap, settle $settle, guess $guess';
+          final h = Harness();
+          final id = await h.ingest(turns: said, digests: [three(first, sides)]);
+          if (swap == 1) h.store.promises.swapSpeakers(id);
+          for (final p in h.store.promises.forCall(id)) {
+            final i = all.indexWhere((a) => p.what.startsWith(a.$1) && a.$2 == p.amountPaise);
+            if (settle >> i & 1 == 0) continue;
+            [h.store.promises.confirm, h.store.promises.markDone, h.store.promises.cancel][(n + i) % 3](p.id);
+          }
+          if (swap == 2) h.store.promises.swapSpeakers(id);
+          final before = [for (final p in h.store.promises.forCall(id)) if (settled(p)) row(p)];
+
+          for (final again in [
+            three('unknown', guess, reversed: n % 5 == 0),
+            three(h.call(id).userSpeakerId == '1' ? '1' : '0', guess, confidence: 0.6),
+          ]) {
+            await redo(h, id, again);
+            final after = h.store.promises.forCall(id);
+            expect([for (final p in after) if (settled(p)) row(p)], unorderedEquals(before), reason: why);
+            for (final (what, paise, _) in all) {
+              final found = after.where((p) => p.what.split('; ').contains(what) && (paise == null || p.amountPaise == paise));
+              expect(found, hasLength(1), reason: '$why: $what $paise in ${after.map(row)}');
+            }
+          }
+        }
+      });
+
+      test('after a swap the settled Promise of two in one turn is still found by the next digest', () async {
+        Map<String, dynamic> promise(String what, String owedBy, int? paise) => {
+              'owed_by': owedBy, 'what': what, 'amount_paise': paise, 'due_date': null, 'due_phrase': null, //
+              'turn_idx': 0, 'confidence': 0.9,
+            };
+        Map<String, dynamic> two(String user, List<Map<String, dynamic>> promises) =>
+            standardDigest(userSpeakerId: user, rewrite: '5000 tomorrow.', entities: const [], promises: promises);
+        final h = Harness();
+        final id = await h.ingest(
+          turns: turns,
+          digests: [two('unknown', [promise('Send tiles', 'other', null), promise('Send advance', 'user', 500000)])],
+        );
+        h.store.promises.markDone(h.store.promises.forCall(id).singleWhere((p) => p.what == 'Send advance').id);
+        h.store.promises.swapSpeakers(id);
+        await redo(h, id, two('0', [promise('Send 5,000 advance', 'user', 500000)]));
+        expect(h.store.promises.forCall(id).single.status, 'done');
+      });
+
+      test('a redo warns of scam signs it finds for the first time, once', () async {
+        const signs = [{'category': 'credential_request', 'turn_idx': 0}];
+        final h = Harness();
+        final id = await h.ingest(turns: turns, digests: [digest('0', 'user', scam: signs)]);
+        h.notifier.shown.clear();
+        await redo(h, id, digest('unknown', 'user', scam: signs));
+        expect(h.notifier.shown.map((n) => n.body), [scamAfterCallWarning]);
+        h.notifier.shown.clear();
+        await redo(h, id, digest('unknown', 'user', scam: signs));
+        expect(h.notifier.shown, isEmpty);
+      });
+    });
+
     test('a proc_version change rebuilds from stored turns', () async {
       final h = Harness();
       final id = await h.ingest(contact: rameshContact);
@@ -576,10 +785,14 @@ void main() {
       h.m.db.execute("UPDATE call SET proc_version = 'digest:v0@old|embed:old' WHERE id = ?", [id]);
       h.llm.enqueueJson(standardDigest());
       expect(h.pipeline.queueReprocessForVersionChange(), 1);
+      h.notifier.shown.clear();
+      final refreshes = h.widget.refreshes.length;
       await h.runUntilIdle();
       expect(h.call(id).procVersion, h.pipeline.procVersion);
       expect(h.llm.requests, hasLength(2));
       expect(h.stt.created, isEmpty);
+      expect(h.notifier.shown, isEmpty, reason: 'the User already had the notification for this Call');
+      expect(h.widget.refreshes.length, greaterThan(refreshes));
 
       // Only the embedding model changed: re-embed, no digest.
       h.m.db.execute("UPDATE call SET proc_version = ? WHERE id = ?", ['${h.pipeline.digestVersion}|embed:old', id]);
@@ -717,7 +930,7 @@ void main() {
       expect(holds(phrase: 'shukra'), isFalse, reason: 'a word part is not the phrase');
       expect(holds(date: '2025-12-19'), isFalse, reason: 'a date with no phrase');
       expect(holds(amount: 900000), isFalse, reason: 'an amount nobody said');
-      expect(holds(amount: 5000), isTrue, reason: 'rupees given as paise still matches the digits');
+      expect(holds(amount: 5000), isFalse, reason: 'rupees given as paise are put right before this check');
       expect(holds(amount: 1200000, said: {1200000}), isTrue, reason: 'an amount entity said in words');
       expect(
         promiseEvidenceHolds(
@@ -729,6 +942,50 @@ void main() {
         ),
         isTrue,
       );
+    });
+
+    test('rupees given as paise are put right, wherever the amount was said nearby', () {
+      int paise(int given, {Set<int> own = const {}, Set<int> nearby = const {}, Set<int> said = const {}, String window = ''}) =>
+          promiseAmountPaise(given, own: own, nearby: {...own, ...nearby}, said: {...own, ...nearby, ...said}, window: window);
+      expect(paise(8000, own: {800000}), 800000);
+      expect(paise(8000, nearby: {800000}), 800000);
+      expect(paise(5000, own: {500000}, window: '50 box ka 5000 kal'), 500000, reason: 'the 50 is boxes');
+      expect(paise(8000, own: {800000}, nearby: {8000}), 800000, reason: 'the own turn counts first');
+
+      // Already in paise: nothing nearby may change it.
+      expect(paise(800000, nearby: {800000}), 800000);
+      expect(paise(50000, nearby: {5000000}, window: '50,000 ka kaam, 500 visit charge'), 50000);
+      expect(paise(5000, own: {5000, 500000}), 5000);
+      expect(paise(1200, nearby: {120000}, said: {1200}), 1200, reason: 'said earlier in the call');
+      expect(paise(1200, window: 'Haan 600x1200 bhej dunga'), 1200, reason: 'a size is not an amount');
+      expect(paise(250, window: '250 grams at ₹2.50'), 250);
+      expect(paise(900000, nearby: {800000}, window: '8,000'), 900000, reason: 'nothing to go by');
+      expect(paise(500, window: '9' * 400), 500, reason: 'no amount is that long');
+
+      // ₹12,000 is said in turn 1, and the Promise is made in turn 2.
+      final out = validateDigest(
+        jsonEncode(standardDigest(promises: [
+          {
+            'owed_by': 'user', 'what': 'Send the money', 'amount_paise': 12000, 'due_date': null, //
+            'due_phrase': 'shukravar tak', 'turn_idx': 2, 'confidence': 0.9,
+          },
+        ])),
+        _input(),
+      );
+      expect((out.promises.single.amountPaise, out.promises.single.confidence), (1200000, 0.9));
+    });
+
+    test('a free thing has no amount, and stays a firm Promise', () {
+      final out = validateDigest(
+        jsonEncode(standardDigest(promises: [
+          {
+            'owed_by': 'other', 'what': 'Send the samples', 'amount_paise': 0, 'due_date': null, //
+            'due_phrase': 'kal tak', 'turn_idx': 3, 'confidence': 0.9,
+          },
+        ])),
+        _input(),
+      );
+      expect((out.promises.single.amountPaise, out.promises.single.confidence), (null, 0.9));
     });
 
     test('an unsupported Promise becomes Possible instead of rejecting the digest', () {
@@ -769,6 +1026,301 @@ void main() {
         _input(),
       );
       expect(out.promises.map((p) => p.confidence), [unsupportedPromiseConfidence, unsupportedPromiseConfidence, 0.9]);
+    });
+  });
+
+  group('recap draft', () {
+    // Wednesday 16 Dec 2026, 11:00 IST.
+    final wedDec16 = istDayTimeMs(DateTime.utc(2026, 12, 16), 11 * 60);
+
+    DigestInput callInput(List<String> lines, {int? startMs, List<String?>? speakers}) {
+      final turns = [
+        for (final (i, text) in lines.indexed)
+          DigestTurn(
+            idx: i,
+            speakerId: speakers == null ? (i.isEven ? '0' : '1') : speakers[i],
+            startMs: i * 3000,
+            endMs: i * 3000 + 2500,
+            text: text,
+          ),
+      ];
+      return DigestInput(
+        callStartMs: startMs ?? wedDec16,
+        direction: CallDirection.outgoing,
+        turns: turns,
+        chunks: [Chunk(idx: 0, turnFrom: 0, turnTo: turns.length - 1, startMs: 0, endMs: turns.last.endMs)],
+      );
+    }
+
+    DigestOutput check({
+      required List<String> turns,
+      required String? recap,
+      required String rewrite,
+      List<String>? summary,
+      List<Map<String, dynamic>> entities = const [],
+      List<Map<String, dynamic>> promises = const [],
+      String userSpeakerId = '0',
+      double speakerConfidence = 0.9,
+      int? startMs,
+    }) {
+      final d = {
+        ...standardDigest(
+          userSpeakerId: userSpeakerId,
+          speakerConfidence: speakerConfidence,
+          rewrite: rewrite,
+          entities: entities,
+          promises: promises,
+          otherParty: const {'name_said': null, 'role': null, 'org': null, 'evidence_turn_idx': null, 'confidence': 0.5},
+        ),
+        'summary_en': ?summary,
+        'recap_draft': recap,
+      };
+      return validateDigest(jsonEncode(d), callInput(turns, startMs: startMs));
+    }
+
+    test('prompt asks for the deal list and keeps the schema', () {
+      final schema = digestJsonSchema(['0', '1']);
+      expect((schema['properties'] as Map)['recap_draft'], {'type': ['string', 'null']});
+      final system = buildDigestMessages(_input()).first['content'] as String;
+      expect(system, contains('As discussed:'));
+      expect(system, contains('Item, Rate, Quantity, Total, Delivery, Payment'));
+      expect(system, contains('at most 7 lines'));
+      expect(system, contains('no calculated sums'));
+      expect(system, contains('no thanks or greetings'));
+      expect(system, contains('put something off'));
+      expect(system, contains('name neither side'));
+    });
+
+    test('keeps a full deal recap and caps output at 7 lines', () {
+      const recap = 'As discussed:\n'
+          'Item: floor tiles\n'
+          'Rate: ₹68 per sq ft\n'
+          'Quantity: 500 sq ft\n'
+          'Total: ₹34,000\n'
+          'Delivery: Dec 20\n'
+          'Payment: ₹10,000 advance by Dec 18';
+      final out = check(
+        turns: const [
+          'Floor tiles, 68 per sq ft, 500 sq ft, total 34000.',
+          'Delivery 20 December, aur 10000 advance shukravar tak.',
+        ],
+        rewrite: 'Floor tiles at 68 per sq ft, 500 sq ft, total 34000. Delivery 20 December, 10000 advance by Friday.',
+        recap: recap,
+      );
+      expect(out.recapDraft, recap);
+
+      final tooLong = check(
+        turns: const [
+          'Floor tiles, 68 per sq ft, 500 sq ft, total 34000, delivery 20 Dec, 10000 advance by Dec 18, loading free.',
+        ],
+        rewrite: 'Floor tiles, 68, 500, 34000, 20 Dec, 10000 by Dec 18, loading free.',
+        recap: '$recap\nLoading included',
+      );
+      expect(tooLong.recapDraft!.split('\n'), hasLength(7));
+      expect(tooLong.recapDraft, recap);
+    });
+
+    test('keeps only the details present and accepts CRLF normalised to LF', () {
+      final out = check(
+        turns: const ['Floor tiles, 68 per sq ft.'],
+        rewrite: 'Floor tiles at 68 per sq ft.',
+        recap: 'As discussed:\r\nItem: floor tiles\r\nRate: ₹68 per sq ft\r\n',
+      );
+      expect(out.recapDraft, 'As discussed:\nItem: floor tiles\nRate: ₹68 per sq ft');
+    });
+
+    test('drops a line with a wrong or invented number while keeping the rest and passing validation', () {
+      final out = check(
+        turns: const [
+          'Floor tiles 68 per sq ft, 500 sq ft chahiye.',
+          '12 hazaar aur 5000 advance alag se.',
+        ],
+        rewrite: 'Floor tiles 68 per sq ft, 500 sq ft. 12 hazaar and 5000 advance.',
+        // A hallucinated entity must not rescue an unsaid number.
+        entities: const [
+          {'passage_id': 0, 'turn_idx': 0, 'kind': 'amount', 'raw_text': '34000', 'value_num': 3400000, 'unit': 'paise', 'value_date': null},
+        ],
+        recap: 'As discussed:\n'
+            'Item: floor tiles\n'
+            'Rate: ₹68 per sq ft\n'
+            'Quantity: 500 sq ft\n'
+            'Total: ₹34,000\n'
+            'Payment: ₹17,000 advance\n'
+            'Balance: ₹12,000',
+      );
+      expect(
+        out.recapDraft,
+        'As discussed:\n'
+        'Item: floor tiles\n'
+        'Rate: ₹68 per sq ft\n'
+        'Quantity: 500 sq ft\n'
+        'Balance: ₹12,000',
+      );
+    });
+
+    test('does not accept ₹12k when only 12 boxes was said, or ₹12 when only 12 hazaar was said', () {
+      final inflated = check(
+        turns: const ['12 boxes chahiye.'],
+        rewrite: 'Needs 12 boxes.',
+        recap: 'As discussed:\nItem: tiles\nTotal: ₹12k',
+      );
+      expect(inflated.recapDraft, 'As discussed:\nItem: tiles');
+
+      final truncated = check(
+        turns: const ['Total 12 hazaar hoga.'],
+        rewrite: 'Total is 12 hazaar.',
+        recap: 'As discussed:\nItem: tiles\nTotal: ₹12',
+      );
+      expect(truncated.recapDraft, 'As discussed:\nItem: tiles');
+    });
+
+    test('accepts Devanagari digits, hazaar, fraction words, lakh, and comma amounts', () {
+      final out = check(
+        turns: const [
+          'Rate ६८ rupaye, quantity ५०० sq ft.',
+          '१२ हजार advance aur saadhe teen hazaar delivery.',
+          'Bada order 1.5 lakh ka aur purana balance barah hazaar.',
+          'Ek lakh bees hazaar total.',
+        ],
+        rewrite: 'Rate 68, quantity 500. 12 hazaar advance, 3500 delivery. 1.5 lakh and 12000. 120000 total.',
+        recap: 'As discussed:\n'
+            'Rate: ₹68 per sq ft\n'
+            'Quantity: 500 sq ft\n'
+            'Payment: ₹12,000.00 advance\n'
+            'Delivery: ₹3,500 charge\n'
+            'Total: ₹1,50,000\n'
+            'Balance: ₹12k',
+      );
+      expect(out.recapDraft!.split('\n'), hasLength(7));
+
+      final indianCommas = check(
+        turns: const ['Ek lakh bees hazaar hoga.'],
+        rewrite: 'It will be 120000.',
+        recap: 'As discussed:\nTotal: ₹1,20,000',
+      );
+      expect(indianCommas.recapDraft, 'As discussed:\nTotal: ₹1,20,000');
+    });
+
+    test('accepts resolved dates and times, rejects wrong or negated dates and bare date numbers as prices', () {
+      final out = check(
+        turns: const [
+          'Aaj nahi, shukravar tak advance 10000 bhej dena aur parso sample.',
+          'Delivery kal shaam saadhe 5 baje.',
+        ],
+        rewrite: 'Not today, send 10000 advance by Friday and sample day after tomorrow. Delivery tomorrow 5:30 pm.',
+        recap: 'As discussed:\n'
+            'Delivery: Dec 17 at 5:30 pm\n'
+            'Payment: ₹10,000 advance by 18/12/2026\n'
+            'Sample on 2026-12-18\n'
+            'Wrong day: Dec 16\n'
+            'Wrong month: Jan 17\n'
+            'Rate: ₹17 per sq ft',
+      );
+      // Wed Dec 16 -> kal = Dec 17, parso = Dec 18, shukravar = Dec 18.
+      // "Aaj nahi" keeps Dec 16 out; Jan 17 fails month; ₹17 is not a date.
+      expect(
+        out.recapDraft,
+        'As discussed:\n'
+        'Delivery: Dec 17 at 5:30 pm\n'
+        'Payment: ₹10,000 advance by 18/12/2026\n'
+        'Sample on 2026-12-18',
+      );
+
+      // Two relative dates in one clause resolved via verified date entities.
+      final twoInClause = check(
+        turns: const ['Kal advance somvar ko delivery.'],
+        rewrite: 'Tomorrow advance Monday delivery.',
+        entities: const [
+          {'passage_id': 0, 'turn_idx': 0, 'kind': 'date', 'raw_text': 'kal', 'value_num': null, 'unit': null, 'value_date': null},
+          {'passage_id': 0, 'turn_idx': 0, 'kind': 'date', 'raw_text': 'somvar', 'value_num': null, 'unit': null, 'value_date': null},
+        ],
+        recap: 'As discussed:\nPayment: Dec 17\nDelivery: Dec 21',
+      );
+      expect(twoInClause.recapDraft, 'As discussed:\nPayment: Dec 17\nDelivery: Dec 21');
+
+      // Explicit month-day without year allows the resolved call year.
+      final explicitWithYear = check(
+        turns: const ['Delivery 20 December tak hogi.'],
+        rewrite: 'Delivery by 20 December.',
+        recap: 'As discussed:\nDelivery: 20 Dec 2026',
+      );
+      expect(explicitWithYear.recapDraft, 'As discussed:\nDelivery: 20 Dec 2026');
+    });
+
+    test('no detail line left means no recap, and a dropped first line keeps the header', () {
+      final none = check(
+        turns: const ['20 box ka barah hazaar hoga.'],
+        rewrite: '20 boxes cost 12000.',
+        recap: 'As discussed:\nRate: ₹999 per sq ft\nTotal: ₹99,999',
+      );
+      expect(none.recapDraft, isNull);
+
+      final bareHeader = check(
+        turns: const ['20 box ka barah hazaar hoga.'],
+        rewrite: '20 boxes cost 12000.',
+        recap: 'As discussed:   ',
+      );
+      expect(bareHeader.recapDraft, isNull);
+
+      final firstLineDropped = check(
+        turns: const ['20 box ka barah hazaar hoga.'],
+        rewrite: '20 boxes cost 12000.',
+        recap: 'As discussed: 25 boxes\nTotal: ₹12,000',
+      );
+      expect(firstLineDropped.recapDraft, 'As discussed:\nTotal: ₹12,000');
+
+      final blank = check(
+        turns: const ['Hello.'],
+        rewrite: 'Hello.',
+        recap: '   \n  ',
+      );
+      expect(blank.recapDraft, isNull);
+
+      final inlineHeaderKept = check(
+        turns: const ['Floor tiles order.'],
+        rewrite: 'Floor tiles order.',
+        recap: 'As discussed: floor tiles order\nRate: ₹999',
+      );
+      expect(inlineHeaderKept.recapDraft, 'As discussed: floor tiles order');
+    });
+
+    test('old one-line recaps still work when backed, and drop to null when wrong', () {
+      final ok = validateDigest(jsonEncode(standardDigest()), _input());
+      expect(ok.recapDraft, 'As discussed: 20 boxes, ₹12,000 total.');
+
+      final bad = validateDigest(
+        jsonEncode({...standardDigest(), 'recap_draft': 'As discussed: 25 boxes, ₹12,000 total.'}),
+        _input(),
+      );
+      expect(bad.recapDraft, isNull);
+
+      final noNumbers = check(
+        turns: const ['Will send the brochure tomorrow.'],
+        rewrite: 'Will send the brochure tomorrow.',
+        recap: 'As discussed: will do the inspection and share the brochure.',
+      );
+      expect(noNumbers.recapDraft, 'As discussed: will do the inspection and share the brochure.');
+    });
+
+    test('handles English/Hindi word collisions without dropping valid lines or inventing 60 from saath', () {
+      final out = check(
+        turns: const ['Raju ke saath paint tin bhej dena.'],
+        rewrite: 'Send the paint tin with Raju.',
+        recap: 'As discussed:\nItem: paint tin\nRate: ₹60\nWill do a one-time check',
+      );
+      expect(out.recapDraft, 'As discussed:\nItem: paint tin\nWill do a one-time check');
+    });
+
+    test('unknown speakers keep a valid side-neutral multi-line recap', () {
+      final out = check(
+        turns: const ['Floor tiles 68 per sq ft, 500 sq ft.'],
+        rewrite: 'Floor tiles 68 per sq ft, 500 sq ft.',
+        userSpeakerId: 'unknown',
+        speakerConfidence: 0.4,
+        recap: 'As discussed:\nItem: floor tiles\nRate: ₹68 per sq ft\nQuantity: 500 sq ft',
+      );
+      expect(out.userSpeakerId, 'unknown');
+      expect(out.recapDraft, 'As discussed:\nItem: floor tiles\nRate: ₹68 per sq ft\nQuantity: 500 sq ft');
     });
   });
 }

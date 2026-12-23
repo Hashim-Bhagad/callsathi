@@ -8,16 +8,21 @@ import 'dart:convert';
 
 import '../dto/dtos.dart';
 import '../dto/enums.dart';
+import '../ingest/live_transcript.dart';
 import '../ports/ports.dart';
+import 'callbacks.dart' show callbackKey;
 import 'database.dart';
+import 'inquiries.dart';
 import 'jobs.dart';
 import 'keys.dart';
 import 'models.dart';
 import 'people.dart';
 import 'private_gate.dart';
 import 'tasks.dart';
+import 'turn_english.dart';
 import 'tx.dart';
 import 'values.dart';
+import 'word_record.dart';
 
 /// How long call audio is kept unless the Call is pinned.
 const Duration audioRetention = Duration(days: 30);
@@ -38,6 +43,8 @@ class MemoryStore {
   late final NoteRepository notes = NoteRepository._(this);
   late final TrustEventRepository trustEvents = TrustEventRepository._(this);
   late final ProofClipRepository proofClips = ProofClipRepository._(this);
+  late final InquiryRepository inquiries = InquiryRepository(m, clock);
+  late final TurnEnglishRepository turnsEn = TurnEnglishRepository(m, clock);
 
   T tx<T>(T Function() body) => inTx(m, body);
 }
@@ -333,7 +340,7 @@ class CallRepository {
     final id = _m.db.lastInsertRowId;
     // SQLite reuses a deleted Call's id: nothing keyed by the old Call may
     // carry over to this one.
-    _m.db.execute('DELETE FROM meta WHERE key IN (?, ?)', [ProofClipRepository.clipPinKey(id), userSpeakersKey(id)]);
+    deleteCallMeta(_m, id);
     return id;
   });
 
@@ -484,6 +491,33 @@ class CallRepository {
 // Promises and Tasks
 // ---------------------------------------------------------------------------
 
+/// The number the home-screen widget's call button dials, and the name to
+/// show on it: null when the name is unknown or only inferred.
+typedef WidgetCallBack = ({String e164, String? name});
+
+/// A widget that also has a call button. The button changes with the next
+/// [WidgetRefresher.refresh], which redraws the widget.
+abstract interface class CallBackWidget implements WidgetRefresher {
+  Future<void> setCallBack(WidgetCallBack? callBack);
+}
+
+/// One open Promise as the home-screen widget lists it: who and what, and
+/// when it is due, so the widget can say "Today" or "Late" after midnight
+/// without the app. [who] follows the widget's naming rule
+/// ([PromiseRepository.widgetPersonName]).
+typedef WidgetPromise = ({int id, bool youOwe, String who, String what, int? dueAt});
+
+/// A widget that lists Promises row by row (each opens or ticks off that
+/// Promise) and shows how many inquiries are New. Its rows change with the
+/// next [WidgetRefresher.refresh], which redraws the widget.
+abstract interface class PromiseRowsWidget implements WidgetRefresher {
+  /// How many rows a widget is given at most: the tallest widget shows
+  /// fewer, and the rest feed its count of what is due.
+  static const maxRows = 12;
+
+  Future<void> setRows(List<WidgetPromise> rows, {required int newInquiries});
+}
+
 class PromiseRepository {
   PromiseRepository._(this._s);
   final MemoryStore _s;
@@ -552,6 +586,23 @@ class PromiseRepository {
     ];
   }
 
+  List<WidgetPromise> _widgetRows(Iterable<PromiseRow> rows) {
+    final names = <int, String>{};
+    return [
+      for (final p in rows)
+        (
+          id: p.id,
+          youOwe: p.owedBy == OwedBy.user,
+          who: names[p.personId] ??= switch (_s.people.byId(p.personId)) {
+            final person? => widgetPersonName(person),
+            null => 'Unsaved person',
+          },
+          what: p.what,
+          dueAt: p.dueAt,
+        ),
+    ];
+  }
+
   /// The name the widget shows for [p], by the same rule as the app's
   /// screens: a Saved contact's or the User's own name as it is; a name
   /// inferred from what was said, with evidence, as "Probably: Raju"; and
@@ -559,15 +610,41 @@ class PromiseRepository {
   /// never shown).
   static String widgetPersonName(PersonRow p) {
     if (!p.hasShowableName) return 'Unsaved person';
-    final confirmed = p.isSavedContact || p.nameSource != 'inferred';
-    return confirmed ? p.displayName! : 'Probably: ${p.displayName!}';
+    return _isConfirmedName(p) ? p.displayName! : 'Probably: ${p.displayName!}';
   }
 
-  /// Refreshes the home-screen widget: "You owe 3 · Owed to you 2" and the next three.
-  Future<void> refreshWidget(WidgetRefresher widget) {
+  static bool _isConfirmedName(PersonRow p) => p.isSavedContact || p.nameSource != 'inferred';
+
+  /// Who the widget's call button rings: the person in its top line, on the
+  /// number of the Call that Promise comes from. Null without a number, and
+  /// for a number with any Call marked Be careful or Likely scam, or with scam
+  /// signs found afterwards, unless the User said that was a mistake.
+  WidgetCallBack? widgetCallBack() => _widgetCallBack(_widgetPromises());
+
+  WidgetCallBack? _widgetCallBack(List<PromiseRow> rows) {
+    if (rows.isEmpty) return null;
+    final e164 = _s.calls.byId(rows.first.callId)?.e164 ?? '';
+    if (!RegExp(r'^\+?\d{3,15}$').hasMatch(e164)) return null;
+    for (final r in _m.db.select('SELECT * FROM call WHERE e164 = ? AND trust_mistake = 0', [e164])) {
+      final call = CallRow.fromRow(r);
+      if (call.trustLevel.rank >= TrustLevel.beCareful.rank || call.scamSignals.isNotEmpty) return null;
+    }
+    final person = _s.people.byId(rows.first.personId);
+    final named = person != null && person.hasShowableName && _isConfirmedName(person);
+    return (e164: e164, name: named ? person.displayName : null);
+  }
+
+  /// Refreshes the home-screen widget: "You owe 3 · Owed to you 2", the next
+  /// three, the call button on widgets that have one, and the rows and New
+  /// inquiries count on widgets that list them.
+  Future<void> refreshWidget(WidgetRefresher widget) async {
     final rows = _widgetPromises();
     final mine = rows.where((p) => p.owedBy == OwedBy.user).length;
-    return widget.refresh(youOwe: mine, owedToYou: rows.length - mine, nextThree: _widgetLines(rows));
+    if (widget case final CallBackWidget w) await w.setCallBack(_widgetCallBack(rows));
+    if (widget case final PromiseRowsWidget w) {
+      await w.setRows(_widgetRows(rows.take(PromiseRowsWidget.maxRows)), newInquiries: _s.inquiries.countNew());
+    }
+    await widget.refresh(youOwe: mine, owedToYou: rows.length - mine, nextThree: _widgetLines(rows));
   }
 
   /// The widget and the daily digest only show firm Promises with a known
@@ -589,8 +666,10 @@ class PromiseRepository {
 
   /// Done or cancelled by the User: also marked as the User's, so a later
   /// digest of the Call keeps the row and never brings it back as open.
-  void markDone(int promiseId) =>
-      _update(promiseId, "UPDATE promise SET status = 'done', user_confirmed = 1 WHERE id = ?");
+  void markDone(int promiseId) => _s.tx(() {
+    _update(promiseId, "UPDATE promise SET status = 'done', user_confirmed = 1 WHERE id = ?");
+    settleOutcome(_m, promiseId, _s.clock.nowMs());
+  });
 
   void cancel(int promiseId) =>
       _update(promiseId, "UPDATE promise SET status = 'cancelled', user_confirmed = 1 WHERE id = ?");
@@ -605,7 +684,9 @@ class PromiseRepository {
 
   /// "Swap speakers": one update that flips who is the User, flips owed_by on
   /// every Promise of the Call, and rebuilds their Tasks. The User's tap
-  /// settles the labels, so review flags are cleared.
+  /// settles the labels, so review flags are cleared. With no User speaker
+  /// known before, owed_by was only a guess: each Promise then goes to whoever
+  /// speaks in its turn, except one the User confirmed.
   void swapSpeakers(int callId) => _s.tx(() {
     final call = _s.calls.byId(callId);
     if (call == null) return;
@@ -616,8 +697,6 @@ class PromiseRepository {
       ))
         r['speaker_id'] as String,
     ];
-    // Owed-by follows the speakers only when they were known: with no User
-    // speaker before, a Promise's side was never tied to a speaker id.
     final current = call.userSpeakerId;
     final knew = ids.isEmpty || (current != null && current != 'unknown');
     if (ids.isNotEmpty) {
@@ -638,26 +717,58 @@ class PromiseRepository {
       );
       _m.db.execute('UPDATE call SET speaker_confidence = 1.0 WHERE id = ?', [callId]);
     }
-    final promises = knew ? forCall(callId) : const <PromiseRow>[];
+    final user = _s.calls.byId(callId)!.userSpeakerId;
+    final speakerOf = {for (final t in _s.calls.turns(callId)) t.idx: t.speakerId};
+    OwedBy sideNow(PromiseRow p) {
+      if (knew) return p.owedBy == OwedBy.user ? OwedBy.other : OwedBy.user;
+      final speaker = speakerOf[p.turnIdx];
+      if (p.userConfirmed || speaker == null) return p.owedBy;
+      return speaker == user ? OwedBy.user : OwedBy.other;
+    }
+
+    // Ones the User settled first: they keep the key a later digest looks for.
+    final all = forCall(callId);
+    bool settled(PromiseRow p) => p.userConfirmed || p.status != 'open';
+    final promises = [...all.where(settled), ...all.where((p) => !settled(p))];
     for (final p in promises) {
       _m.db.execute("UPDATE promise SET extraction_key = 'swap:' || id WHERE id = ?", [p.id]);
     }
+    final keys = <String>{};
     for (final p in promises) {
-      final flipped = p.owedBy == OwedBy.user ? OwedBy.other : OwedBy.user;
-      _m.db.execute('UPDATE promise SET owed_by = ?, needs_review = 0, extraction_key = ? WHERE id = ?', [
-        flipped.wire,
-        extractionKey(callId, p.turnIdx ?? -p.id, flipped),
-        p.id,
-      ]);
+      final side = sideNow(p);
+      var key = extractionKey(callId, p.turnIdx ?? -p.id, side);
+      // Two guessed sides in one turn can turn out to be the same side.
+      if (!keys.add(key)) key = extractionKey(callId, -p.id, side);
+      _m.db.execute('UPDATE promise SET owed_by = ?, needs_review = 0, extraction_key = ? WHERE id = ?', [side.wire, key, p.id]);
       syncTaskForPromise(_m.db, p.id);
     }
     _s.refresher.refresh(call.personId);
   });
 }
 
-/// `meta` key of the speaker id the User chose with "Swap speakers" for a
-/// Call.
+/// `meta` key of the speaker id that is the User: heard on their own side of
+/// the call, or chosen with "Swap speakers". No digest changes it.
 String userSpeakersKey(int callId) => 'user_speaker_by_user:$callId';
+
+/// `meta` key of the live capture's `CallSides`, until its text is named.
+String callSidesKey(int callId) => 'call_sides:$callId';
+
+/// `meta` key of the stored "Read quote details" answer for one Call
+/// (`ingest/quote_read.dart`).
+String quoteDetailsKey(int callId) => 'quote_details:$callId';
+
+/// Drops what `meta` keeps for one Call: a reused id must not inherit it.
+void deleteCallMeta(MemoryDatabase m, int callId) {
+  final keys = [
+    ProofClipRepository.clipPinKey(callId),
+    userSpeakersKey(callId),
+    callSidesKey(callId),
+    liveTranscriptKey(callId),
+    callbackKey(callId),
+    quoteDetailsKey(callId),
+  ];
+  m.db.execute('DELETE FROM meta WHERE key IN (${List.filled(keys.length, '?').join(', ')})', keys);
+}
 
 class TaskRepository {
   TaskRepository._(this._s);

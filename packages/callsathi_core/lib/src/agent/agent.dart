@@ -1,6 +1,9 @@
 /// The Ask agent loop (FINAL_PLAN 5.1): DeepSeek V4.1 Flash on Fireworks,
-/// temperature 0.2, tool calling, at most 4 tool rounds and 8 s, source
+/// temperature 0.2, tool calling, at most 4 tool rounds and 15 s, source
 /// cards with Retry at 6 s. Genkit runs the tool loop (genkit_loop.dart).
+/// Every model round trip goes through the credit gateway (about 1.2 to
+/// 1.5 s each from India, more with reasoning), so 8 s was too tight for a
+/// three-round answer.
 ///
 /// History rule: the assistant message is appended exactly as returned
 /// (`ChatResult.message`, including provider fields such as
@@ -31,7 +34,7 @@ class AgentBudget {
   const AgentBudget({
     this.maxToolRounds = 4,
     this.fallbackAfter = const Duration(seconds: 6),
-    this.hardLimit = const Duration(seconds: 8),
+    this.hardLimit = const Duration(seconds: 15),
   });
   final int maxToolRounds;
 
@@ -106,9 +109,17 @@ class AskAnswer {
   static const errorText = "Couldn't reach the AI. Here are keyword matches.";
 }
 
+/// [AskRun.answer] fails with this when the User stopped the run
+/// ([AskRun.cancel]).
+class AskCancelled implements Exception {
+  const AskCancelled();
+  @override
+  String toString() => 'AskCancelled';
+}
+
 /// One Ask turn in progress.
 class AskRun {
-  AskRun._(this.steps, this.answers, this.answer);
+  AskRun._(this.steps, this.answers, this.answer, this._found, this._cancel);
 
   /// Every step, as it happens (also logged under [AgentStep.logTag]).
   final Stream<AgentStep> steps;
@@ -116,8 +127,25 @@ class AskRun {
   /// The 6 s fallback (if it fires), then the final answer.
   final Stream<AskAnswer> answers;
 
-  /// The final answer (by the 8 s limit).
+  /// The final answer (by [AgentBudget.hardLimit]).
   final Future<AskAnswer> answer;
+
+  final List<PassageHit> Function() _found;
+
+  /// The moments the agent's tools have found so far (search hits, the
+  /// Passages of get_last_calls), still in Memory, in first-seen order. The
+  /// 6 s source cards show these; empty until a tool has returned some.
+  List<PassageHit> get found => _found();
+
+  final void Function() _cancel;
+
+  /// The User pressed Stop: the run stops waiting for the model and its
+  /// tools at once, adds no more steps or answers, closes [steps] and
+  /// [answers], and [answer] fails with [AskCancelled]. Nothing of it is
+  /// recorded in the conversation, so the next question is not a follow-up
+  /// of this one. A model request already sent finishes on its own and is
+  /// ignored. No effect once the run has finished.
+  void cancel() => _cancel();
 }
 
 class AskAgent {
@@ -159,12 +187,15 @@ class AskAgent {
     final done = Completer<AskAnswer>();
     final followUp = conversation?.isFollowUpAt(clock.nowMs()) ?? false;
     final person = personId ?? (followUp ? conversation!.personId : null);
-    unawaited(_Turn(this, question, person, steps, answers, done, conversation: conversation, followUp: followUp).run());
-    return AskRun._(steps.stream, answers.stream, done.future);
+    final turn = _Turn(this, question, person, steps, answers, done, conversation: conversation, followUp: followUp);
+    unawaited(turn.run());
+    return AskRun._(steps.stream, answers.stream, done.future, () => turn._liveHits(turn.ctx.hits), turn.cancel);
   }
 }
 
 class _HardLimit implements Exception {}
+
+class _Stopped implements Exception {}
 
 class _Turn {
   _Turn(this.a, this.question, this.personId, this.steps, this.answers, this.done,
@@ -218,6 +249,22 @@ class _Turn {
   var _i = 0;
   var _finished = false;
 
+  /// Completes when the User stops the run ([cancel]).
+  final _stop = Completer<void>();
+  bool get _stopped => _stop.isCompleted;
+
+  void cancel() {
+    if (_finished || _stopped) return;
+    _stop.complete();
+  }
+
+  /// [f], unless the User stops the run first: then [_Stopped]. The losing
+  /// future's result or error is ignored.
+  Future<T> _orStop<T>(Future<T> f) {
+    if (_stopped) throw _Stopped();
+    return Future.any<T>([f, _stop.future.then<T>((_) => throw _Stopped())]);
+  }
+
   void emit(AgentStepKind kind, String label, {String? tool, Map<String, Object?>? detail}) {
     final s = AgentStep(index: _i++, kind: kind, label: label, elapsedMs: sw.elapsedMilliseconds, tool: tool, detail: detail);
     trace.add(s);
@@ -244,6 +291,9 @@ class _Turn {
       } else {
         result = await _loop();
       }
+    } on _Stopped {
+      _end(timer);
+      return;
     } on _HardLimit {
       emit(AgentStepKind.fallback, 'Stopped at ${a.budget.hardLimit.inSeconds} s: showing top sources');
       result = await _sourcesAnswer(AskOutcome.fallback, AskAnswer.timedOutText, retry: true);
@@ -258,6 +308,10 @@ class _Turn {
           offline ? AskAnswer.offlineText : AskAnswer.errorText,
           offline: offline, retry: true);
     }
+    if (_stopped) {
+      _end(timer);
+      return;
+    }
     _finished = true;
     timer.cancel();
     final withSteps = _withSteps(result);
@@ -269,6 +323,18 @@ class _Turn {
     unawaited(answers.close());
     unawaited(steps.close());
     done.complete(withSteps);
+  }
+
+  /// The User stopped the run: nothing more is shown or recorded.
+  void _end(Timer timer) {
+    _finished = true;
+    timer.cancel();
+    a.log.log(AgentStep.logTag, LogLevel.info, 'stopped by the User ${sw.elapsedMilliseconds}ms');
+    unawaited(answers.close());
+    unawaited(steps.close());
+    // Nobody may be waiting on it: the stop must not surface as an uncaught error.
+    done.future.ignore();
+    done.completeError(const AskCancelled());
   }
 
   Future<AskAnswer> _loop() async {
@@ -289,6 +355,20 @@ class _Turn {
     if (g.droppedCitationIds.isNotEmpty) {
       emit(AgentStepKind.answer, 'Dropped ${g.droppedCitationIds.length} unknown citations',
           detail: {'dropped': g.droppedCitationIds});
+    }
+    if (!g.hasCitation && ctx.calendarChecks.isNotEmpty) {
+      // A calendar question: the answer is made from the calendar itself,
+      // so no time in it is the model's own.
+      final text = {for (final c in ctx.calendarChecks) c.answer()}.join('\n');
+      emit(AgentStepKind.answer, 'Answer ready from your calendar', detail: {'drafts': ctx.drafts.length});
+      return AskAnswer(
+        outcome: AskOutcome.answered,
+        text: text,
+        parts: [TextPart(text)],
+        drafts: _liveDrafts(),
+        offline: ctx.offline,
+        evidencePeople: _people(),
+      );
     }
     if (!g.hasCitation) {
       emit(AgentStepKind.answer, 'Nothing in your calls supports an answer');
@@ -370,9 +450,9 @@ class _Turn {
       ];
 
   Future<void> _showFallback() async {
-    if (_finished) return;
+    if (_finished || _stopped) return;
     final ans = await _sourcesAnswer(AskOutcome.fallback, AskAnswer.slowText, retry: true);
-    if (_finished) return;
+    if (_finished || _stopped) return;
     emit(AgentStepKind.fallback, 'Taking longer than ${a.budget.fallbackAfter.inSeconds} s: showing top sources',
         detail: {'sources': [for (final s in ans.sources) s.passageId]});
     answers.add(_withSteps(ans));

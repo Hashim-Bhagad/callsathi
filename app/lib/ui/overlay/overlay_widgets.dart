@@ -12,14 +12,17 @@ import 'dart:async';
 
 import 'package:flutter/services.dart' show HapticFeedback, KeyUpEvent, LogicalKeyboardKey;
 
+import 'package:callsathi_core/brain.dart'
+    show AssistAnswer, LiveAssist, LiveAssistKind, ResearchField, ResearchSuggestion;
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/trust.dart' show ScamTaxonomy;
 import 'package:material_ui/material_ui.dart';
 
 import '../../overlay/overlay_protocol.dart' show QuickAnswerState, QuickAnswerView;
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../common.dart';
-import '../format.dart' show chipLabel;
+import '../format.dart' show audioSentWords, chipLabel, quotePrice, quoteShort, quoteWords, voiceCheckWords;
 import '../pixel_voice_bars.dart';
 import '../trust.dart';
 
@@ -93,22 +96,90 @@ Color _meterColor(BuildContext context, TrustLevel level) =>
 
 bool _soundsSynthetic(TrustState s) => s.reasons.any((r) => r.code == 'ai_voice');
 
-/// One haptic when the level gets worse during a call: medium for Be careful,
-/// heavy for Likely scam. Never on first build, so collapsing or expanding the
-/// overlay does not buzz again.
-void _hapticOnRise(TrustLevel from, TrustLevel to) {
-  int rank(TrustLevel l) => switch (l) {
-    TrustLevel.likelyScam => 2,
-    TrustLevel.beCareful => 1,
-    _ => 0,
-  };
-  if (rank(to) <= rank(from)) return;
-  to == TrustLevel.likelyScam ? HapticFeedback.heavyImpact() : HapticFeedback.mediumImpact();
+/// One haptic when the level rises to a strong Be careful during a call
+/// (also from the soft voice level). Never on first build, so collapsing or
+/// expanding the overlay does not buzz again. Likely scam gets none here:
+/// the Guard's sink vibrates the phone once for it (and for the OTP shield),
+/// so the User feels one vibration, not two. The soft voice level gets none
+/// here either: the Guard gives it one light tap (`BuzzPatterns.softVoice`).
+void _hapticOnRise(TrustState from, TrustState to) {
+  if (to.level != TrustLevel.beCareful || isSoftVoice(to)) return;
+  final wasStrong = from.level.rank >= TrustLevel.beCareful.rank && !isSoftVoice(from);
+  if (!wasStrong) HapticFeedback.mediumImpact();
 }
+
+/// [n] equal steps from 0 to 1: the BRAND's stepped, LED-like motion.
+class _Steps extends Curve {
+  const _Steps(this.n);
+  final int n;
+
+  @override
+  double transformInternal(double t) => (t * n).floor() / n;
+}
+
+/// The verdict lands once, like a stamp: it starts a little large and
+/// settles in 4 steps. Plays when [play] is true as it is built, or when
+/// [play] turns true. Static under reduced motion.
+class _VerdictStamp extends StatefulWidget {
+  const _VerdictStamp({required this.play, required this.child});
+  final bool play;
+  final Widget child;
+
+  static const duration = Duration(milliseconds: 240);
+  static const from = 1.06;
+
+  @override
+  State<_VerdictStamp> createState() => _VerdictStampState();
+}
+
+class _VerdictStampState extends State<_VerdictStamp> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: _VerdictStamp.duration, value: 1);
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.play) _c.forward(from: 0);
+  }
+
+  @override
+  void didUpdateWidget(_VerdictStamp old) {
+    super.didUpdateWidget(old);
+    if (widget.play && !old.play) _c.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) return widget.child;
+    return AnimatedBuilder(
+      animation: _c,
+      child: widget.child,
+      builder: (context, child) {
+        final t = const _Steps(4).transform(_c.value);
+        return Transform.scale(
+          key: const Key('verdictStamp'),
+          scale: _VerdictStamp.from - (_VerdictStamp.from - 1) * t,
+          alignment: Alignment.topLeft,
+          child: child,
+        );
+      },
+    );
+  }
+}
+
+/// The past price to show, never beside a warning (the Guard holds it back
+/// too).
+LastQuote? _quoteOf(LiveCallView v) => isRisky(v.trust.level) ? null : v.lastQuote;
 
 /// Collapsed: level icon, level word, pixel voice bars. Drag moves the window.
 /// At least 48 dp tall, tinted by the level, words in 15 sp semibold so it
-/// reads at a glance in sunlight.
+/// reads at a glance in sunlight. A new past price takes the place of the
+/// level word and the bars for [quoteFor]; the icon keeps the level.
 class OverlayPill extends StatefulWidget {
   const OverlayPill({
     super.key,
@@ -123,28 +194,56 @@ class OverlayPill extends StatefulWidget {
   final GestureDragUpdateCallback? onDragUpdate;
   final GestureDragEndCallback? onDragEnd;
 
-  /// Buzz once when the level rises to Be careful or Likely scam.
+  /// Buzz once when the level rises to Be careful.
   final bool haptics;
+
+  static const quoteFor = Duration(seconds: 10);
 
   @override
   State<OverlayPill> createState() => _OverlayPillState();
 }
 
 class _OverlayPillState extends State<OverlayPill> {
+  /// Runs while a new past price is on the pill.
+  Timer? _quoteTimer;
+
+  @override
+  void dispose() {
+    _quoteTimer?.cancel();
+    super.dispose();
+  }
+
   @override
   void didUpdateWidget(OverlayPill old) {
     super.didUpdateWidget(old);
-    if (widget.haptics) _hapticOnRise(old.view.trust.level, widget.view.trust.level);
+    if (widget.haptics) _hapticOnRise(old.view.trust, widget.view.trust);
+    final quote = _quoteOf(widget.view);
+    if (quote == _quoteOf(old.view)) return;
+    _quoteTimer?.cancel();
+    _quoteTimer = quote == null
+        ? null
+        : Timer(OverlayPill.quoteFor, () {
+            if (mounted) setState(() => _quoteTimer = null);
+          });
   }
 
   @override
   Widget build(BuildContext context) {
     final view = widget.view;
+    final quote = _quoteOf(view);
+    final showQuote = quote != null && _quoteTimer != null;
     final level = view.trust.level;
     final c = TrustColors.of(context).forLevel(level);
     final verdict = isVerdict(level);
-    final words = pillWords(view.trust);
-    final t = Theme.of(context).textTheme;
+    final words = showQuote ? quoteShort(quote) : pillWords(view.trust);
+    final text = Text(
+      words,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      // Neutral states use paper, not grey: legible outdoors.
+      style: Theme.of(context).textTheme.labelLarge
+          ?.copyWith(color: verdict ? c : Palette.paper, fontSize: 15, fontWeight: FontWeight.w600),
+    );
     // The pill's window is a fixed 260 x 72 dp: past 1.3x text, "Likely
     // scam" would end in "...". The card it opens keeps the full text size.
     return MediaQuery.withClampedTextScaling(
@@ -152,7 +251,9 @@ class _OverlayPillState extends State<OverlayPill> {
       child: Semantics(
         button: true,
         liveRegion: true,
-        label: 'Trust check: ${trustWords(view.trust)}. Tap to open.',
+        // The quote stays in the label while it stands, so going back to the
+        // level word is not announced again.
+        label: 'Trust check: ${trustWords(view.trust)}. ${quote == null ? '' : '${quoteWords(quote)}. '}Tap to open.',
         excludeSemantics: true,
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
@@ -164,43 +265,133 @@ class _OverlayPillState extends State<OverlayPill> {
             child: OverlaySurface(
               radius: 999,
               padding: const EdgeInsets.symmetric(horizontal: Space.lg, vertical: Space.md),
-              tint: verdict ? c.withValues(alpha: trustFillAlpha(level) + 0.04) : null,
-              edge: verdict ? c.withValues(alpha: trustEdgeAlpha(level)) : null,
+              tint: verdict ? c.withValues(alpha: trustStateFillAlpha(view.trust) + 0.04) : null,
+              edge: verdict ? c.withValues(alpha: trustStateEdgeAlpha(view.trust)) : null,
               edgeWidth: level == TrustLevel.likelyScam ? 1.5 : 1,
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(trustIcon(level), size: 20, color: c),
+                  Icon(trustStateIcon(view.trust), size: 20, color: c),
                   const SizedBox(width: Space.sm),
                   Flexible(
-                    child: Text(
-                      words,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      // Neutral states use paper, not grey: legible outdoors.
-                      style: t.labelLarge?.copyWith(
-                        color: verdict ? c : Palette.paper,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
+                    child: AnimatedSwitcher(
+                      // A short fade, no movement; instant under reduced motion.
+                      duration: (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ? Duration.zero : Motion.quick,
+                      layoutBuilder: (current, previous) =>
+                          Stack(alignment: Alignment.centerLeft, children: [...previous, ?current]),
+                      child: KeyedSubtree(
+                        key: ValueKey(showQuote),
+                        // A long price shrinks rather than lose its date.
+                        child: showQuote ? FittedBox(fit: BoxFit.scaleDown, child: text) : text,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  PixelVoiceBars(
-                    levels: view.trust.meter,
-                    bars: 8,
-                    rows: 4,
-                    cell: 3,
-                    gap: 1.5,
-                    color: _meterColor(context, level),
-                    rigid: _soundsSynthetic(view.trust),
-                    live: level != TrustLevel.notChecked,
-                  ),
+                  // The window is too narrow for a price, its day and the bars.
+                  if (!showQuote) ...[
+                    const SizedBox(width: 10),
+                    PixelVoiceBars(
+                      levels: view.trust.meter,
+                      bars: 8,
+                      rows: 4,
+                      cell: 3,
+                      gap: 1.5,
+                      color: _meterColor(context, level),
+                      rigid: _soundsSynthetic(view.trust),
+                      live: level != TrustLevel.notChecked,
+                    ),
+                  ],
                   if (view.replay) ...[const SizedBox(width: Space.sm), const Tag.replay()],
                 ],
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Collapsed, with a tip or an answer: its words in place of the pill, so
+/// the User can read what the earbuds say (or miss it and still have it).
+/// The icon keeps the level. A tap opens the card; the cross brings the
+/// pill back. Never built under a warning (`OverlayFrame.caption`).
+class OverlayCaption extends StatelessWidget {
+  const OverlayCaption({super.key, required this.view, required this.assist, this.onTap, this.onDismiss});
+  final LiveCallView view;
+  final LiveAssist assist;
+  final VoidCallback? onTap;
+  final VoidCallback? onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final answer = assist.answer!;
+    final source = '${assist.replay ? 'Replay · ' : ''}${answer.label}';
+    final t = Theme.of(context).textTheme;
+    final c = TrustColors.of(context).forLevel(view.trust.level);
+    // The window has a fixed height, as the pill's has.
+    return MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.3,
+      child: OverlaySurface(
+        padding: const EdgeInsets.fromLTRB(Space.lg, Space.md, 0, Space.md),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Semantics(
+                button: true,
+                liveRegion: true,
+                label:
+                    '${answer.text}. ${answer.detail == null ? '' : '${answer.detail}. '}$source. '
+                    'Trust check: ${trustWords(view.trust)}. Tap to open.',
+                excludeSemantics: true,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onTap,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(trustStateIcon(view.trust), size: 20, color: c),
+                      const SizedBox(width: Space.sm),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              answer.text,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: t.titleMedium?.copyWith(color: Palette.paper, fontSize: 16),
+                            ),
+                            if (answer.detail != null)
+                              Text(
+                                answer.detail!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: t.bodyMedium?.copyWith(color: Palette.paper),
+                              ),
+                            const SizedBox(height: Space.xxs),
+                            Text(
+                              source,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            IconButton(
+              key: const Key('captionDismiss'),
+              tooltip: 'Hide',
+              icon: const Icon(Icons.close, size: 18),
+              onPressed: onDismiss,
+            ),
+          ],
         ),
       ),
     );
@@ -220,13 +411,38 @@ class OverlayCard extends StatefulWidget {
     this.onChip,
     this.onAskAbout,
     this.onCheckWhatTheySay,
+    this.onSeeCall,
     this.now,
     this.haptics = true,
     this.quickAnswer,
     this.onQuickAnswer,
+    this.stampVerdict = false,
+    this.onCallBackTrusted,
+    this.assist,
+    this.changedQuote,
+    this.onAssistSource,
+    this.onResearch,
+    this.onAssistDismiss,
   });
   final LiveCallView view;
+
+  /// The automatic Quick answer slot (in-call assist): a local answer or
+  /// "Look this up?". A tapped Quick answer wins over it.
+  final LiveAssist? assist;
+
+  /// The prior quote when the price just said is a verified change.
+  final LastQuote? changedQuote;
+  final ValueChanged<AssistAnswer>? onAssistSource;
+  final ValueChanged<ResearchSuggestion>? onResearch;
+  final VoidCallback? onAssistDismiss;
   final VoidCallback? onCollapse;
+
+  /// "Call back on the saved number" ([showsCallBackTrusted]): the Guard
+  /// opens the dialer or the contact picker once the User hangs up.
+  final VoidCallback? onCallBackTrusted;
+
+  /// The call just turned Likely scam: the verdict stamps in once.
+  final bool stampVerdict;
   final VoidCallback? onLiveCheck;
 
   /// Pitch mode "Quick answer" (null when pitch mode is off).
@@ -240,18 +456,48 @@ class OverlayCard extends StatefulWidget {
   final ValueChanged<bool>? onManualLiveness;
   final ValueChanged<DetailChip>? onChip;
 
-  /// Saved contact whose voice raised doubt: stream this call for the full
-  /// Trust check, only on the User's tap (SPEC story 30, ADR-0007).
+  /// Saved contact: stream this call, only on the User's tap. For the full
+  /// Trust check when the voice raised doubt (SPEC story 30, ADR-0007), or to
+  /// compare prices with past calls.
   final VoidCallback? onCheckWhatTheySay;
+
+  /// "See that call" under a past price: opens the app at that Call without
+  /// playing it.
+  final ValueChanged<LastQuote>? onSeeCall;
 
   /// Clock for the 30 s countdown (tests).
   final DateTime Function()? now;
 
-  /// Buzz once when the level rises to Be careful or Likely scam.
+  /// Buzz once when the level rises to Be careful.
   final bool haptics;
 
   @override
   State<OverlayCard> createState() => _OverlayCardState();
+}
+
+/// The call-back button shows on a warning whose safe step is to call back
+/// on a number the User already trusts: a payment-detail change, a new
+/// number, a voice that may not be the Saved contact's, or the soft voice
+/// level ("Check who this is"). Never in a replay.
+bool showsCallBackTrusted(LiveCallView view) =>
+    !view.replay &&
+    isRisky(view.trust.level) &&
+    (isSoftVoice(view.trust) || view.trust.reasons.any((r) => ScamTaxonomy.callBackCodes.contains(r.code)));
+
+/// A Saved contact (the view carries their saved name) is called back on
+/// the saved number; anyone else from a number the User picks.
+String callBackTrustedLabel(LiveCallView view) {
+  final name = _savedName(view);
+  return name == null ? 'Call back on a number you already trust' : 'Call $name on the saved number';
+}
+
+String callBackTrustedHint(LiveCallView view) => _savedName(view) == null
+    ? 'After you hang up, your contacts open. Pick them there.'
+    : 'After you hang up, your dialer opens with their saved number.';
+
+String? _savedName(LiveCallView view) {
+  final name = view.otherPartyName?.trim();
+  return name == null || name.isEmpty ? null : name;
 }
 
 /// Reasons that doubt the voice itself, where checking the words helps.
@@ -266,7 +512,7 @@ class _OverlayCardState extends State<OverlayCard> {
     super.didUpdateWidget(old);
     // A new call starts with no chips, so nothing stays marked saved.
     _savedChips.retainWhere((raw) => widget.view.trust.chips.any((c) => c.rawText == raw));
-    if (widget.haptics) _hapticOnRise(old.view.trust.level, widget.view.trust.level);
+    if (widget.haptics) _hapticOnRise(old.view.trust, widget.view.trust);
   }
 
   @override
@@ -282,6 +528,14 @@ class _OverlayCardState extends State<OverlayCard> {
     final showBrief = view.brief != null && s.level == TrustLevel.checking && s.reasons.isEmpty;
     final verdict = isVerdict(s.level);
     final c = TrustColors.of(context).forLevel(s.level);
+    final quote = _quoteOf(view);
+    final check = voiceCheckWords(view.stats), sent = audioSentWords(view.stats);
+    final canStreamSaved =
+        widget.onCheckWhatTheySay != null && view.otherPartyName != null && !view.streaming && !view.replay;
+    final voiceDoubt = s.reasons.any((r) => _voiceDoubt.contains(r.code));
+    final callBack = widget.onCallBackTrusted != null && showsCallBackTrusted(view);
+    // One automatic slot: never on a risky call, and a tapped answer wins.
+    final assist = widget.quickAnswer == null && s.level.rank < TrustLevel.beCareful.rank ? widget.assist : null;
     return OverlaySurface(
       padding: const EdgeInsets.fromLTRB(Space.lg, Space.xs, Space.lg, Space.lg),
       // The card edge carries the level only when it is loud.
@@ -331,16 +585,50 @@ class _OverlayCardState extends State<OverlayCard> {
           ],
           // Before the answer the Caller brief leads; after it, the level does.
           // A warning with the speaker off carries the speaker_off reason.
-          TrustPanel(
-            s,
-            maxReasons: 3,
-            prominent: !showBrief,
-            speakerOff: !view.replay && s.reasons.any((r) => r.code == 'speaker_off'),
+          _VerdictStamp(
+            play: widget.stampVerdict,
+            child: TrustPanel(
+              s,
+              maxReasons: 3,
+              prominent: !showBrief,
+              speakerOff: !view.replay && s.reasons.any((r) => r.code == 'speaker_off'),
+            ),
           ),
           const SizedBox(height: Space.md),
+          // A payment-detail change, or a voice that may not be theirs: the
+          // safe step is a call back on a number the User already trusts.
+          if (callBack) ...[
+            PrimaryAction(
+              key: const Key('callBackTrusted'),
+              label: callBackTrustedLabel(view),
+              icon: Icons.phone_callback,
+              onPressed: widget.onCallBackTrusted,
+            ),
+            const SizedBox(height: Space.xs),
+            Text(callBackTrustedHint(view), style: t.bodySmall, textAlign: TextAlign.center),
+            const SizedBox(height: Space.md),
+          ],
+          if (quote != null) ...[
+            // A replay's past calls are not in the app's Memory.
+            _LastTime(
+              quote: quote,
+              changed: quote == widget.changedQuote,
+              onSeeCall: view.replay ? null : widget.onSeeCall,
+            ),
+            const SizedBox(height: Space.md),
+          ],
           // Pitch mode: the section of the User's pitch Notes that fits what
           // the caller just said. Swaps with a short cross-fade.
-          if (view.pitchSectionId != null) ...[
+          if (assist != null) ...[
+            AssistInset(
+              assist: assist,
+              onOpenSource: view.replay ? null : widget.onAssistSource,
+              onResearch: widget.onResearch,
+              onDismiss: widget.onAssistDismiss,
+            ),
+            const SizedBox(height: Space.md),
+          ],
+          if (view.pitchSectionId != null && assist == null) ...[
             AnimatedSwitcher(
               // A short fade, no movement; instant under reduced motion.
               duration: (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ? Duration.zero : Motion.quick,
@@ -349,44 +637,10 @@ class _OverlayCardState extends State<OverlayCard> {
               // Pin both sections to the top so a taller one doesn't shift the old one mid-fade.
               layoutBuilder: (current, previous) =>
                   Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
-              child: _Inset(
+              child: PitchSectionInset(
                 key: ValueKey(view.pitchSectionId),
-                child: Semantics(
-                  container: true,
-                  liveRegion: true,
-                  // Announce only the heading over a live call; the body stays readable on focus.
-                  label: [
-                    'From your pitch',
-                    if (view.pitchHeading != null && view.pitchHeading!.isNotEmpty) view.pitchHeading!,
-                  ].join(': '),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      ExcludeSemantics(child: Text('FROM YOUR PITCH', style: label)),
-                      if (view.pitchHeading != null && view.pitchHeading!.isNotEmpty) ...[
-                        const SizedBox(height: Space.xs),
-                        ExcludeSemantics(
-                          child: Text(
-                            view.pitchHeading!,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: t.titleSmall?.copyWith(color: Palette.paper),
-                          ),
-                        ),
-                      ],
-                      if (view.pitchBody != null) ...[
-                        const SizedBox(height: Space.xxs),
-                        // Three lines is a glance; the full Note is in Memory.
-                        Text(
-                          view.pitchBody!,
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: t.bodyMedium?.copyWith(color: Palette.paper),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
+                heading: view.pitchHeading,
+                body: view.pitchBody,
               ),
             ),
             const SizedBox(height: Space.md),
@@ -399,28 +653,52 @@ class _OverlayCardState extends State<OverlayCard> {
             _QuickAnswer(answer: widget.quickAnswer, onAsk: widget.onQuickAnswer!),
             const SizedBox(height: Space.md),
           ],
-          if (view.liveness == null) ...[
-            // On Likely scam the call-back step is the action; a Live check cannot
-            // clear scam talk, so it steps down to outlined.
-            if (s.level == TrustLevel.likelyScam)
-              OutlinedButton.icon(
-                onPressed: canHear ? widget.onLiveCheck : null,
-                icon: const Icon(Icons.sensors, size: 18),
-                label: const Text('Live check'),
-              )
-            else
-              PrimaryAction(label: 'Live check', icon: Icons.sensors, onPressed: canHear ? widget.onLiveCheck : null),
-            const SizedBox(height: Space.xs),
-            Text(
-              canHear
-                  ? 'You read out 4 digits and a colour. They say it back within 30 seconds.'
-                  : noAudio
-                  ? 'Needs call audio, so it cannot run on this call.'
-                  : 'Turn on the speaker first, so CallSathi hears them say it back.',
-              style: t.bodySmall,
-              textAlign: TextAlign.center,
-            ),
-          ] else
+          // Mid call, only what can be used now. Without call audio a Live
+          // check can never run on this call: no button. With the speaker
+          // off it waits: one line says what to do, and the button comes
+          // once it can hear them (or the panel's own "Turn on the speaker"
+          // line already says it).
+          if (view.liveness == null && widget.onLiveCheck != null && !noAudio) ...[
+            if (canHear) ...[
+              // On Likely scam the call-back step is the action; a Live check cannot
+              // clear scam talk, so it steps down to outlined. On Looks real it
+              // must not outshout the verdict either.
+              if (s.level == TrustLevel.likelyScam || s.level == TrustLevel.looksReal || callBack)
+                OutlinedButton.icon(
+                  onPressed: widget.onLiveCheck,
+                  icon: const Icon(Icons.sensors, size: 18),
+                  label: const Text('Live check'),
+                )
+              else
+                PrimaryAction(label: 'Live check', icon: Icons.sensors, onPressed: widget.onLiveCheck),
+              const SizedBox(height: Space.xs),
+              Text(
+                'You read out 4 digits and a colour. They say it back within 30 seconds.',
+                style: t.bodySmall,
+                textAlign: TextAlign.center,
+              ),
+            ] else if (!bannersFor(
+              s,
+              speakerOff: !view.replay && s.reasons.any((r) => r.code == 'speaker_off'),
+            ).any((b) => b.kind == TrustBannerKind.turnOnSpeaker))
+              Row(
+                key: const Key('liveCheckWaits'),
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.only(top: 2),
+                    child: Icon(Icons.volume_up_outlined, size: 18, color: Palette.grey500),
+                  ),
+                  const SizedBox(width: Space.sm),
+                  Expanded(
+                    child: Text(
+                      'Turn on the speaker to use a Live check.',
+                      style: t.bodyMedium?.copyWith(color: Palette.paper),
+                    ),
+                  ),
+                ],
+              ),
+          ] else if (view.liveness != null)
             _Inset(
               child: LivenessPanel(
                 liveness: view.liveness!,
@@ -430,11 +708,7 @@ class _OverlayCardState extends State<OverlayCard> {
                 now: widget.now,
               ),
             ),
-          if (widget.onCheckWhatTheySay != null &&
-              view.otherPartyName != null &&
-              !view.streaming &&
-              !view.replay &&
-              s.reasons.any((r) => _voiceDoubt.contains(r.code))) ...[
+          if (canStreamSaved && voiceDoubt) ...[
             const SizedBox(height: Space.sm),
             OutlinedButton.icon(
               onPressed: widget.onCheckWhatTheySay,
@@ -443,6 +717,24 @@ class _OverlayCardState extends State<OverlayCard> {
             ),
             const SizedBox(height: Space.xs),
             Text('Also checks their words. Only when you tap.', style: t.bodySmall, textAlign: TextAlign.center),
+          ] else if (canStreamSaved &&
+              view.speakerOn &&
+              !noAudio &&
+              !isRisky(s.level) &&
+              view.brief?.lastAmountLine != null) ...[
+            const SizedBox(height: Space.sm),
+            OutlinedButton.icon(
+              key: const Key('comparePrices'),
+              onPressed: widget.onCheckWhatTheySay,
+              icon: const Icon(Icons.history, size: 18),
+              label: const Text('Compare with past prices'),
+            ),
+            const SizedBox(height: Space.xs),
+            Text(
+              "Sends this call's audio to Sarvam to read the words. Only when you tap.",
+              style: t.bodySmall,
+              textAlign: TextAlign.center,
+            ),
           ],
           // Without call audio there is nothing to measure.
           if (!noAudio) ...[
@@ -451,7 +743,28 @@ class _OverlayCardState extends State<OverlayCard> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('AI-VOICE METER', style: label),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Flexible(child: Text('VOICE METER', style: label)),
+                      if (check != null) ...[
+                        const SizedBox(width: Space.sm),
+                        Flexible(
+                          child: Semantics(
+                            label: 'Last voice check on this phone: $check',
+                            excludeSemantics: true,
+                            child: Tag(
+                              check,
+                              key: const Key('voiceCheckBadge'),
+                              color: Palette.paper,
+                              icon: Icons.memory,
+                              caps: false,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                   const SizedBox(height: Space.sm),
                   PixelVoiceBars(
                     levels: s.meter,
@@ -464,6 +777,7 @@ class _OverlayCardState extends State<OverlayCard> {
                     live: s.level != TrustLevel.notChecked,
                     semanticLabel: verdict ? 'Voice meter, ${s.level.label}' : 'Voice meter',
                   ),
+                  if (sent != null) ...[const SizedBox(height: Space.sm), Text(sent, style: t.bodySmall)],
                 ],
               ),
             ),
@@ -502,6 +816,64 @@ class _OverlayCardState extends State<OverlayCard> {
   }
 }
 
+/// What this Person last quoted for what was just priced. Words only: on
+/// speaker, the Other party would hear a clip.
+class _LastTime extends StatelessWidget {
+  const _LastTime({required this.quote, this.onSeeCall, this.changed = false});
+  final LastQuote quote;
+
+  /// The new price differs for the same item, unit and grade.
+  final bool changed;
+  final ValueChanged<LastQuote>? onSeeCall;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final line = quote.line;
+    return _Inset(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ExcludeSemantics(
+            child: Text(
+              quote.same
+                  ? 'SAME AS LAST TIME'
+                  : changed
+                  ? 'RATE CHANGED'
+                  : 'LAST TIME',
+              style: CsType.of(context).label,
+            ),
+          ),
+          const SizedBox(height: Space.xs),
+          // Announce only the price over a live call; the line is read on focus.
+          Semantics(
+            container: true,
+            liveRegion: true,
+            label: quoteWords(quote),
+            excludeSemantics: true,
+            child: Text(quotePrice(quote), style: t.titleSmall?.copyWith(color: Palette.paper)),
+          ),
+          if (line != null) ...[
+            const SizedBox(height: Space.xxs),
+            Text(line, maxLines: 2, overflow: TextOverflow.ellipsis, style: _wellText(context)),
+          ],
+          if (onSeeCall != null)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: const Key('overlaySeeCall'),
+                style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, Shape.minTouch)),
+                onPressed: () => onSeeCall!(quote),
+                icon: const Icon(Icons.notes, size: 18),
+                label: const Text('See that call'),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Pitch mode "Quick answer": what the caller just asked, answered from
 /// Memory in a few seconds. Outlined, so Live check stays the one filled action.
 class _QuickAnswer extends StatelessWidget {
@@ -520,9 +892,8 @@ class _QuickAnswer extends StatelessWidget {
         label: const Text('Quick answer'),
       );
     }
-    final t = Theme.of(context).textTheme;
     final label = CsType.of(context).label;
-    final body = t.bodyMedium?.copyWith(color: Palette.paper);
+    final body = _wellText(context);
     return _Inset(
       // The refresh button sits in the corner so the label lines up with the
       // pitch section above while the button keeps a full 48 dp target.
@@ -553,16 +924,11 @@ class _QuickAnswer extends StatelessWidget {
               QuickAnswerState.answered => Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Four lines is a glance; the full answer is in Ask after the call.
-                  Text(a.text ?? '', maxLines: 4, overflow: TextOverflow.ellipsis, style: body),
+                  // Three lines is a glance; the full answer is in Ask after the call.
+                  Text(a.text ?? '', maxLines: 3, overflow: TextOverflow.ellipsis, style: body),
                   if (a.source != null) ...[
-                    const SizedBox(height: Space.xxs),
-                    Text(
-                      a.source!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
-                    ),
+                    const SizedBox(height: Space.xs),
+                    Text(a.source!, maxLines: 1, overflow: TextOverflow.ellipsis, style: _wellSource(context)),
                   ],
                 ],
               ),
@@ -576,9 +942,69 @@ class _QuickAnswer extends StatelessWidget {
   }
 }
 
+/// Text the User reads in a well mid call, in sunlight: larger than body
+/// text elsewhere, in paper.
+TextStyle? _wellText(BuildContext context) =>
+    Theme.of(context).textTheme.bodyLarge?.copyWith(color: Palette.paper, fontSize: 16, height: 1.35);
+
+/// Where a well's line came from: a call and its moment.
+TextStyle _wellSource(BuildContext context) => CsType.of(context).mono.copyWith(fontSize: 13, color: Palette.grey500);
+
 /// A recessed well inside the overlay card (ink-0 at 50%, hairline).
+/// The part of the User's Pitch Notes the card shows during a call: the
+/// section heading (or the Note title) and the first three lines of its text.
+/// The Notes screen uses it too, so a preview looks exactly like the call.
+class PitchSectionInset extends StatelessWidget {
+  const PitchSectionInset({super.key, this.heading, this.body});
+  final String? heading;
+  final String? body;
+
+  /// What the brain sends for a section: its first 240 characters.
+  static String excerpt(String body) => String.fromCharCodes(body.trim().runes.take(240));
+
+  /// Lines of [body] the card shows; the rest is cut with an ellipsis.
+  static const maxLines = 3;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = CsType.of(context).label;
+    final t = Theme.of(context).textTheme;
+    final h = heading != null && heading!.isNotEmpty ? heading : null;
+    return _Inset(
+      child: Semantics(
+        container: true,
+        liveRegion: true,
+        // Announce only the heading over a live call; the body stays readable on focus.
+        label: ['From your pitch', ?h].join(': '),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ExcludeSemantics(child: Text('FROM YOUR PITCH', style: label)),
+            if (h != null) ...[
+              const SizedBox(height: Space.xs),
+              ExcludeSemantics(
+                child: Text(
+                  h,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: t.titleSmall?.copyWith(color: Palette.paper),
+                ),
+              ),
+            ],
+            if (body != null) ...[
+              const SizedBox(height: Space.xxs),
+              // Three lines is a glance; the full Note is in Notes.
+              Text(body!, maxLines: maxLines, overflow: TextOverflow.ellipsis, style: _wellText(context)),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _Inset extends StatelessWidget {
-  const _Inset({super.key, required this.child, this.action});
+  const _Inset({required this.child, this.action});
   final Widget child;
 
   /// An optional 48 dp button pinned to the top right corner.
@@ -872,12 +1298,7 @@ class _LivenessPanelState extends State<LivenessPanel> {
         // FINAL_PLAN 6.4 step 3: Inconclusive also offers the call-back step.
         if (l.status == LivenessStatus.inconclusive && !widget.callBackShown) ...[
           const SizedBox(height: Space.sm),
-          InfoBanner(
-            key: const Key('livenessCallBack'),
-            icon: bannerIcon(TrustBannerKind.callBack),
-            text: 'Call back on the official number',
-            emphasis: true,
-          ),
+          const CallBackStep(key: Key('livenessCallBack'), text: 'Call back on the official number'),
         ],
         if (l.manual && pending && widget.onManual != null) ...[
           const SizedBox(height: Space.md),
@@ -900,28 +1321,52 @@ class _LivenessPanelState extends State<LivenessPanel> {
 
 /// Full screen when an OTP SMS arrives during a risky call. The code itself
 /// is never shown, stored or forwarded. One heavy haptic when it appears.
+///
+/// Dismiss (button, Back or a key) works only after [armAfter]: a caller who
+/// says "quick, close that and read me the code" cannot rush the User past
+/// it. A stepped fill across the button shows the wait. With TalkBack on it
+/// is ready at once: reaching and double-tapping the button is already
+/// deliberate, and the warning is read out first.
 class OtpShield extends StatefulWidget {
   const OtpShield({super.key, required this.onDismiss, this.replay = false, this.haptics = true});
   final VoidCallback onDismiss;
   final bool replay;
   final bool haptics;
 
+  static const armAfter = Duration(milliseconds: 1200);
+
   @override
   State<OtpShield> createState() => _OtpShieldState();
 }
 
-class _OtpShieldState extends State<OtpShield> {
+class _OtpShieldState extends State<OtpShield> with SingleTickerProviderStateMixin {
+  /// Runs once from 0 to 1 over [OtpShield.armAfter]; Dismiss works at 1.
+  late final AnimationController _arming = AnimationController(vsync: this, duration: OtpShield.armAfter)
+    ..addStatusListener((status) {
+      if (status == AnimationStatus.completed && mounted) setState(() {});
+    })
+    ..forward();
+
   @override
   void initState() {
     super.initState();
     if (widget.haptics) HapticFeedback.heavyImpact();
   }
 
+  @override
+  void dispose() {
+    _arming.dispose();
+    super.dispose();
+  }
+
   bool _closing = false;
 
-  /// One dismiss per shield, from the button, Back or a hardware key.
+  bool get _armed => _arming.isCompleted || (MediaQuery.maybeAccessibleNavigationOf(context) ?? false);
+
+  /// One dismiss per shield, from the button, Back or a hardware key, and
+  /// only once it is armed.
   void _dismiss() {
-    if (_closing) return;
+    if (_closing || !_armed) return;
     _closing = true;
     widget.onDismiss();
   }
@@ -1029,22 +1474,148 @@ class _OtpShieldState extends State<OtpShield> {
                   const SizedBox(height: Space.lg),
                   ConstrainedBox(
                     constraints: const BoxConstraints(minHeight: 64),
-                    child: OutlinedButton(
-                      key: const Key('otpShieldDismiss'),
-                      style: OutlinedButton.styleFrom(
-                        side: const BorderSide(color: Palette.glassEdge),
-                        foregroundColor: Palette.paper,
-                        textStyle: t.titleMedium,
-                        padding: const EdgeInsets.symmetric(horizontal: Space.lg, vertical: Space.md),
-                      ),
-                      onPressed: _dismiss,
-                      child: const Text('Dismiss'),
+                    child: Stack(
+                      fit: StackFit.passthrough,
+                      children: [
+                        // The wait, filling left to right in 6 steps. Gone once
+                        // armed; under reduced motion the button simply turns on.
+                        if (!_armed && !(MediaQuery.maybeDisableAnimationsOf(context) ?? false))
+                          Positioned.fill(
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(Shape.radius),
+                              child: AnimatedBuilder(
+                                animation: _arming,
+                                builder: (context, _) => FractionallySizedBox(
+                                  key: const Key('otpShieldArming'),
+                                  alignment: Alignment.centerLeft,
+                                  widthFactor: const _Steps(6).transform(_arming.value),
+                                  child: const ColoredBox(color: Color(0x1FFF4D4D)), // red-500 at 12%
+                                ),
+                              ),
+                            ),
+                          ),
+                        OutlinedButton(
+                          key: const Key('otpShieldDismiss'),
+                          style: OutlinedButton.styleFrom(
+                            side: const BorderSide(color: Palette.glassEdge),
+                            foregroundColor: Palette.paper,
+                            disabledForegroundColor: Palette.grey500,
+                            textStyle: t.titleMedium,
+                            padding: const EdgeInsets.symmetric(horizontal: Space.lg, vertical: Space.md),
+                          ),
+                          onPressed: _armed ? _dismiss : null,
+                          child: const Text('Dismiss'),
+                        ),
+                      ],
                     ),
                   ),
                 ],
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The automatic item in the Quick answer slot: a local answer from Memory
+/// with its tappable, dated source, a tip nobody asked for ("GOOD TO KNOW",
+/// the same two lines), or "Look this up?" for a rate someone said they
+/// would check. The source opens a past call only when there is one. Two short lines; the full record is in the app.
+class AssistInset extends StatelessWidget {
+  const AssistInset({super.key, required this.assist, this.onOpenSource, this.onResearch, this.onDismiss});
+  final LiveAssist assist;
+  final ValueChanged<AssistAnswer>? onOpenSource;
+  final ValueChanged<ResearchSuggestion>? onResearch;
+  final VoidCallback? onDismiss;
+
+  /// "Needs grade, unit and city", or null when nothing is missing.
+  static String? needs(ResearchSuggestion r) {
+    final words = [
+      for (final f in [ResearchField.grade, ResearchField.unit, ResearchField.location])
+        if (r.missing.contains(f)) f == ResearchField.location ? 'city' : f.name,
+    ];
+    if (words.isEmpty) return null;
+    final list = words.length == 1
+        ? words.single
+        : '${words.sublist(0, words.length - 1).join(', ')} and ${words.last}';
+    return 'Needs $list';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final label = CsType.of(context).label;
+    final body = _wellText(context);
+    final tip = assist.kind == LiveAssistKind.tip;
+    final answer = assist.kind == LiveAssistKind.answer || tip ? assist.answer : null;
+    final research = assist.kind == LiveAssistKind.research ? assist.research : null;
+    final heading = research != null
+        ? 'LOOK THIS UP?'
+        : tip
+        ? 'GOOD TO KNOW'
+        : assist.possible
+        ? 'POSSIBLE QUESTION'
+        : 'QUICK ANSWER';
+    final source = answer == null ? null : '${assist.replay ? 'Replay · ' : ''}${answer.label}';
+    final canOpen = answer?.callId != null && onOpenSource != null;
+    return _Inset(
+      action: onDismiss == null
+          ? null
+          : IconButton(
+              key: const Key('assistDismiss'),
+              tooltip: 'Hide',
+              icon: const Icon(Icons.close, size: 18),
+              onPressed: onDismiss,
+            ),
+      child: Semantics(
+        container: true,
+        liveRegion: true,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ExcludeSemantics(child: Text(heading, style: label)),
+            const SizedBox(height: Space.xs),
+            if (answer != null) ...[
+              Text(answer.text, maxLines: 2, overflow: TextOverflow.ellipsis, style: body),
+              if (answer.detail != null) ...[
+                const SizedBox(height: Space.xxs),
+                Text(answer.detail!, maxLines: 1, overflow: TextOverflow.ellipsis, style: body),
+              ],
+              if (canOpen)
+                TextButton(
+                  key: const Key('assistSource'),
+                  style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, Shape.minTouch)),
+                  onPressed: () => onOpenSource!(answer),
+                  child: Text(source!, maxLines: 1, overflow: TextOverflow.ellipsis),
+                )
+              else ...[
+                const SizedBox(height: Space.xs),
+                Text(source!, maxLines: 1, overflow: TextOverflow.ellipsis, style: _wellSource(context)),
+              ],
+            ],
+            if (research != null) ...[
+              Text(
+                ['${research.item} rate', ?research.grade, ?research.location].join(' · '),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: body,
+              ),
+              if (needs(research) case final n?) ...[
+                const SizedBox(height: Space.xxs),
+                Text(n, maxLines: 1, style: _wellSource(context)),
+              ],
+              if (onResearch != null) ...[
+                const SizedBox(height: Space.sm),
+                OutlinedButton.icon(
+                  key: const Key('assistResearch'),
+                  onPressed: () => onResearch!(research),
+                  icon: const Icon(Icons.travel_explore, size: 18),
+                  label: const Text('Look this up'),
+                ),
+              ],
+            ],
+          ],
         ),
       ),
     );

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 520" width="1280" height="520" role="img" aria-label="How VoiceGuard was trained across four versions">
+<title>How VoiceGuard was trained across four versions</title>
+<rect width="1280" height="520" rx="20" fill="#0B0B0C"/>
+<text x="24" y="44" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="26" fill="#EDEDED" font-weight="700" text-anchor="start">How we trained it</text>
+<text x="24" y="70" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#8E8E93" font-weight="400" text-anchor="start">Four versions of fine-tuning. Each bar is the number of clips in that version&#x27;s data set.</text>
+<text x="24" y="134" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="30" fill="#EDEDED" font-weight="700" text-anchor="start">v0.1</text>
+<text x="24" y="156" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">XLS-R + AASIST</text>
+<rect x="170" y="110" width="46.522" height="34" rx="8" fill="#5A5A60"/>
+<text x="230.522" y="133" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" fill="#EDEDED" font-weight="500" text-anchor="start">6,646 clips</text>
+<text x="170" y="170" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" fill="#8E8E93" font-weight="400" text-anchor="start">2.97% error on 3,733 held-out clips</text>
+<text x="24" y="226" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="30" fill="#EDEDED" font-weight="700" text-anchor="start">v0.2</text>
+<text x="24" y="248" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">The pair is born</text>
+<rect x="170" y="202" width="228.52200000000002" height="34" rx="8" fill="#5A5A60"/>
+<text x="412.52200000000005" y="225" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" fill="#EDEDED" font-weight="500" text-anchor="start">32,646 clips</text>
+<text x="170" y="262" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" fill="#8E8E93" font-weight="400" text-anchor="start">Added the newest AI voice tools (MLAAD), real app calls (RTCFake) and real voices (FLEURS, VoxPopuli)</text>
+<text x="24" y="318" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="30" fill="#EDEDED" font-weight="700" text-anchor="start">v0.3</text>
+<text x="24" y="340" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">Tried and dropped</text>
+<rect x="170" y="294" width="229.92200000000003" height="34" rx="8" fill="#3C3C41"/>
+<text x="413.922" y="317" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" fill="#EDEDED" font-weight="500" text-anchor="start">32,846 clips</text>
+<text x="170" y="354" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" fill="#8E8E93" font-weight="400" text-anchor="start">Added 200 ElevenLabs v4 clips. It was worse, so it never shipped</text>
+<text x="24" y="410" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="30" fill="#FFB224" font-weight="700" text-anchor="start">v0.4</text>
+<text x="24" y="432" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#8E8E93" font-weight="400" text-anchor="start">In the app now</text>
+<rect x="170" y="386" width="550.0110000000001" height="34" rx="8" fill="#FFB224"/>
+<text x="734.0110000000001" y="409" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" fill="#FFB224" font-weight="700" text-anchor="start">78,573 clips  (59,940 for training)</text>
+<text x="170" y="446" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" fill="#EDEDED" font-weight="400" text-anchor="start">Added real loudspeaker re-recordings (ReplayDF, EchoFake), a simulated phone line and speaker, 5 training rounds</text>
+<rect x="24" y="472" width="1232" height="1" rx="0" fill="#2A2A2E"/>
+<text x="24" y="498" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" fill="#EDEDED" font-weight="400" text-anchor="start">About 67 hours of audio as the model sees it (4 s of each of ~60k clips). Colab L4 and T4 plus Kaggle GPUs, about 58 Colab units for v0.4.</text>
+</svg>

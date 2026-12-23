@@ -103,6 +103,57 @@ void main() {
     });
   }
 
+  // main shipped v7 (inquiry) and v8 (turn_en) first; Slack's chat tables
+  // came after as v9. A phone on v8 keeps its rows and gains the chat tables,
+  // and erasing a Person still reaches every table.
+  test('a v8 Memory with an inquiry and English lines upgrades to the chat tables', () {
+    final path = buildAt(8);
+    final raw = sqlite3.open(path);
+    raw.execute('PRAGMA foreign_keys = ON');
+    raw.execute("INSERT INTO turn(call_id, idx, t_start_ms, t_end_ms, text_original) VALUES (1, 0, 0, 900, 'haan')");
+    raw.execute("INSERT INTO turn_en(call_id, idx, text_en, proc_version, created_at) VALUES (1, 0, 'Yes', 'v', 1)");
+    raw.execute(
+      "INSERT INTO inquiry(call_id, brief_json, proc_version, created_at, updated_at) VALUES (1, '{}', 'v', 1, 1)",
+    );
+    expect(raw.select("SELECT 1 FROM sqlite_master WHERE name = 'chat_fact'"), isEmpty);
+    raw.close();
+
+    final m = MemoryDatabase.open(path, requireCipher: false);
+    try {
+      final db = m.db;
+      expect(m.schemaVersion, latestSchemaVersion);
+      expect(db.select('SELECT state FROM inquiry WHERE call_id = 1').single['state'], 'new');
+      expect(db.select('SELECT text_en FROM turn_en').single['text_en'], 'Yes');
+
+      db.execute(
+        "INSERT INTO promise(id, call_id, person_id, owed_by, what, confidence, extraction_key) "
+        "VALUES (1, 1, 1, 'other', 'pay', 0.9, 'p1')",
+      );
+      db.execute(
+        "INSERT INTO chat_source(id, kind, account_id, external_id, name, type, created_at) "
+        "VALUES (1, 'slack', 'T1', 'C1', 'general', 'channel', 0)",
+      );
+      db.execute(
+        "INSERT INTO chat_person(id, kind, account_id, external_id, display_name, person_id, state, updated_at) "
+        "VALUES (1, 'slack', 'T1', 'U1', 'Raju', 1, 'linked', 0)",
+      );
+      db.execute(
+        "INSERT INTO chat_fact(id, source_id, chat_person_id, message_id, sent_at, kind, owed_by, what, quote, confidence, extraction_key) "
+        "VALUES (1, 1, 1, 'm1', 0, 'promise', 'other', 'pay', 'q', 0.9, 'k1')",
+      );
+      db.execute("INSERT INTO fact_match(fact_id, promise_id, state) VALUES (1, 1, 'differs')");
+
+      db.execute('DELETE FROM person WHERE id = 1');
+      for (final t in ['call', 'inquiry', 'turn_en', 'promise', 'chat_person', 'chat_fact', 'fact_match']) {
+        expect(db.select('SELECT 1 FROM $t'), isEmpty, reason: t);
+      }
+      // The channel itself is the User's, not the Person's.
+      expect(db.select('SELECT 1 FROM chat_source'), hasLength(1));
+    } finally {
+      m.close();
+    }
+  });
+
   test('a failing step rolls back to the old version with the data intact', () {
     final path = buildAt(1);
     // Block v2: an index with the same name as one v2 creates.

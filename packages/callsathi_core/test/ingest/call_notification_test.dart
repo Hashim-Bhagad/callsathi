@@ -70,4 +70,42 @@ void main() {
     expect(warning.title, 'Scam signs on a call');
     expect(warning.body, scamAfterCallWarning);
   });
+
+  test('a failure notice: its own id, REPLAY on a replay, and Try again only when there is something to try from', () {
+    final plain = CallNotificationSpec.failed(callId: 42);
+    expect(plain.id, 423);
+    expect(plain.callId, 42);
+    expect(CallNotificationSpec.idsFor(42), [421, 422, 423]);
+    expect(plain.title, "A call summary didn't finish");
+    expect(plain.body, 'Open the call and tap Try again.');
+    final replay = CallNotificationSpec.failed(callId: 42, replay: true, canTryAgain: false);
+    expect(replay.title, startsWith('REPLAY · '));
+    expect(replay.body, isNot(contains('Try again')));
+    for (final s in [plain.title, plain.body, replay.title, replay.body]) {
+      expect(s, isNot(contains('\u2014')));
+    }
+  });
+
+  test('a replayed Call that fails for good posts a REPLAY failure notice that says to tap Try again', () async {
+    final h = Harness();
+    addTearDown(h.m.close);
+    final id = h.store.calls.insertLiveCall(LiveCallRecord(
+      e164: ramesh,
+      direction: CallDirection.outgoing,
+      startedAtMs: h.now - 60000,
+      endedAtMs: h.now,
+      answered: true,
+      trust: const TrustState(level: TrustLevel.looksReal),
+      isReplay: true,
+    ))!;
+    h.m.db.execute("UPDATE call SET audio_path = 'calls/x.m4a' WHERE id = ?", [id]);
+    h.store.jobs.enqueue(JobKind.sttSubmit, callId: id, payload: {'rev': h.call(id).ingestRev});
+    h.stt.failNext('create', ApiError(400, 'bad', retryable: false), times: 1);
+    await h.runUntilIdle();
+    expect(h.call(id).ingestState, IngestState.failed);
+    final notice = posted(h, id * 10 + 3);
+    expect(notice.kind, CallNotificationKind.failed);
+    expect(notice.title, startsWith('REPLAY · '));
+    expect(notice.body, 'Open the call and tap Try again.');
+  });
 }
