@@ -19,12 +19,35 @@ import '../ports/ports.dart';
 import '../retrieval/call_search.dart';
 import '../retrieval/models.dart';
 import 'drafts.dart';
+import 'guardrails.dart' show numbersIn;
+import 'scope.dart' show hasCode;
 
 /// What one Ask turn has seen. Citations are checked against it.
 class TurnContext {
-  TurnContext({required this.question, this.personId});
+  TurnContext({
+    required this.question,
+    this.personId,
+    this.mayDraft = true,
+    this.heard = false,
+    this.earlier = const [],
+  });
   final String question;
   final int? personId;
+
+  /// The User asked for something to be drafted. Without it a draft comes
+  /// from the model, or from words in a call: then only one that follows up a
+  /// Promise read in this turn is taken ([promises]).
+  final bool mayDraft;
+
+  /// The question is the Other party's words on a live call: no drafts at all.
+  final bool heard;
+
+  /// Promises read in this turn, with their Person.
+  final Map<int, int> promises = {};
+
+  /// Earlier questions and answers of the session: their numbers may be used
+  /// in a draft too.
+  final List<String> earlier;
 
   /// Tool calls run since the model last replied.
   int callsThisRound = 0;
@@ -168,6 +191,8 @@ class AskTools {
   /// whole items ([_fit]).
   static const maxResultChars = 24000;
 
+  static const _drafting = {'create_task', 'add_event', 'draft_message'};
+
   static const names = [
     'search_calls',
     'get_contact',
@@ -251,6 +276,10 @@ class AskTools {
         required: ['start', 'end']),
   ]);
 
+  /// Without the tools that draft: for words heard on a call.
+  static final List<Map<String, dynamic>> readOnlyDefinitions =
+      List.unmodifiable([for (final d in definitions) if (!_drafting.contains((d['function'] as Map)['name'])) d]);
+
   static Map<String, dynamic> _fn(String name, String description, Map<String, dynamic> props,
           {List<String> required = const []}) =>
       {
@@ -312,6 +341,9 @@ class AskTools {
     if (!names.contains(name)) {
       return ToolOutcome.error('unknown tool "${name.length > 40 ? '${name.substring(0, 40)}...' : name}"', label: 'Unknown tool');
     }
+    if (_drafting.contains(name) && !_draftAllowed(name, args, ctx)) {
+      return ToolOutcome.error('refused: the User did not ask for a draft. Answer the question.', label: '$start: not asked for');
+    }
     final key = '$name ${jsonEncode(args)}';
     if (ctx.done[key] case final before?) return before;
     if (++ctx.callsThisRound > maxCallsPerRound) {
@@ -320,6 +352,16 @@ class AskTools {
     final out = _fit(await _run(name, args, ctx, start));
     if (!out.isError) ctx.done[key] = out;
     return out;
+  }
+
+  static bool _draftAllowed(String name, Map<String, dynamic> args, TurnContext ctx) {
+    if (ctx.heard) return false;
+    if (ctx.mayDraft) return true;
+    return switch (name) {
+      'create_task' => ctx.promises.containsKey(args['promise_id']),
+      'draft_message' => ctx.promises.containsValue(args['person_id']),
+      _ => false,
+    };
   }
 
   /// [out] with its longest list cut until it fits. The model is told.
@@ -478,6 +520,7 @@ class AskTools {
     for (final r in rows) {
       if (r['passage_id'] != null) ctx.passageIds.add(r['passage_id'] as int);
       ctx.personIds.add(r['person_id'] as int);
+      ctx.promises[r['id'] as int] = r['person_id'] as int;
     }
     return ToolOutcome({'promises': list}, label: '$start, ${list.length} found', count: list.length);
   }
@@ -691,6 +734,7 @@ class AskTools {
     }
     if (p['passage_id'] != null) ctx.passageIds.add(p['passage_id'] as int);
     final title = _str(a, 'title') ?? p['what'] as String;
+    _checkDraft('title', title, ctx, max: 200);
     final card = TaskDraft(
       promiseId: id,
       title: title,
@@ -792,7 +836,7 @@ class AskTools {
     if (channel == null) throw ToolArgumentError('channel must be whatsapp or sms');
     final body = _str(a, 'body_en', required: true)!.trim();
     if (body.isEmpty) throw ToolArgumentError('body_en is empty');
-    if (body.length > DraftConfirmer.maxMessageLength) throw ToolArgumentError('body_en is too long');
+    _checkDraft('body_en', body, ctx, max: DraftConfirmer.maxMessageLength);
     final p = db.db.select('SELECT ${personNameColumns()} FROM person WHERE id = ?', [personId]).firstOrNull;
     if (p == null) return ToolOutcome.error('no Person with id $personId', label: '$start: not found');
     // A guessed name with no evidence may be wrong: the message never
@@ -832,6 +876,38 @@ class AskTools {
     ctx.drafts.add(card);
     return ToolOutcome({'draft': card.toToolJson(), 'note': 'Draft only. The User edits and confirms it.'},
         label: '$start, ready to confirm', count: 1);
+  }
+
+  /// What the model wrote for a draft: no code, and no amount that neither
+  /// the User nor a call of this turn gave.
+  void _checkDraft(String field, String text, TurnContext ctx, {required int max}) {
+    if (text.length > max) throw ToolArgumentError('$field is too long');
+    if (hasCode(text)) throw ToolArgumentError('$field holds code. Write plain words only.');
+    final odd = numbersIn(text).where((n) => n >= 100 && !(n >= 1900 && n <= 2100)).toSet();
+    if (odd.isEmpty) return;
+    final known = {for (final s in [ctx.question, ...ctx.earlier]) ...numbersIn(s)};
+    final ids = jsonEncode(ctx.passageIds.toList());
+    for (final r in db.db.select(
+        'SELECT text_original, rewrite_en FROM passage WHERE id IN (SELECT value FROM json_each(?))', [ids])) {
+      known
+        ..addAll(numbersIn(r['text_original'] as String))
+        ..addAll(numbersIn(r['rewrite_en'] as String? ?? ''));
+    }
+    for (final r in db.db.select(
+        'SELECT value_num, unit FROM entity WHERE value_num IS NOT NULL AND passage_id IN (SELECT value FROM json_each(?))', [ids])) {
+      final v = (r['value_num'] as num).toDouble();
+      known.add(r['unit'] == 'paise' ? v / 100 : v);
+    }
+    for (final r in db.db.select(
+        'SELECT what, amount_paise FROM promise WHERE person_id IN (SELECT value FROM json_each(?))', [jsonEncode(ctx.personIds.toList())])) {
+      known.addAll(numbersIn(r['what'] as String));
+      if (r['amount_paise'] case final int p) known.add(p / 100);
+    }
+    final made = odd.difference(known);
+    if (made.isNotEmpty) {
+      throw ToolArgumentError('$field has an amount nobody said: ${made.take(3).map((n) => n.toStringAsFixed(n == n.roundToDouble() ? 0 : 2)).join(', ')}. '
+          'Use only amounts from the calls or the User.');
+    }
   }
 
   // -------------------------------------------------------------------------

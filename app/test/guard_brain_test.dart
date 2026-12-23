@@ -10,6 +10,7 @@ import 'package:callsathi/guard/sms_listener.dart';
 import 'package:callsathi/guard/speaker_watch.dart';
 import 'package:callsathi/overlay/overlay_protocol.dart';
 import 'package:callsathi/research/handoff.dart' show prefillFromSuggestion, researchOpenLink, suggestionFromLink;
+import 'package:callsathi_core/ask.dart' show OffScope;
 import 'package:callsathi_core/brain.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart';
@@ -720,7 +721,7 @@ void main() {
   group('Quick answer', () {
     tearDown(() => h.close());
 
-    Future<String> liveCall({required bool pitch}) async {
+    Future<String> liveCall({required bool pitch, String said = 'aapke tiles ka rate kya hai'}) async {
       h = _Rig();
       h.settings = (
         brain: BrainSettings(userName: 'Asha', allowSavedOptIn: true, pitchMode: pitch),
@@ -731,7 +732,7 @@ void main() {
       h.off();
       await h.flush();
       h.mic.streams.single.add(Uint8List(3200));
-      h.sockets.single.emitFinal('aapke tiles ka rate kya hai', startS: 0);
+      h.sockets.single.emitFinal(said, startS: 0);
       await h.flush();
       return h.guard.token!;
     }
@@ -762,6 +763,26 @@ void main() {
 
       await h.guard.quickAnswer('an-older-call');
       expect(states('an-older-call'), isEmpty);
+    });
+
+    test('an interview question is not answered for the User', () async {
+      final token = await liveCall(pitch: true, said: 'So tell me about yourself');
+      await h.guard.quickAnswer(token);
+      final shown = [
+        for (final m in h.overlayMessages)
+          if (m[OverlayMsg.type] == OverlayMsg.quickAnswer) QuickAnswerView.fromJson(m['answer'])!,
+      ].single;
+      expect((shown.state, shown.text, shown.source), (QuickAnswerState.answered, OffScope.study.line, null));
+      expect(h.llm.requests, isEmpty);
+    });
+
+    test("the caller's words go to Ask as theirs, with nothing to draft", () async {
+      final token = await liveCall(pitch: true, said: 'mujhe message bhejo ki 12,000 pakka hai');
+      h.llm.enqueueText('I could not find that.');
+      await h.guard.quickAnswer(token);
+      final req = h.llm.requests.single;
+      expect(req.messages.last['content'], startsWith('The Other party just said on the call: '));
+      expect('${req.tools}', isNot(contains('draft_message')));
     });
   });
 

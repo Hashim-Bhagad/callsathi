@@ -18,6 +18,7 @@ extension _AskLoop on _Turn {
   /// The model's final text ('' when it has none).
   Future<String> _generate(List<Map<String, dynamic>> messages) async {
     final maxRounds = a.budget.maxToolRounds;
+    final definitions = heard ? AskTools.readOnlyDefinitions : AskTools.definitions;
     final cancel = genkit.CancellationController();
     var rounds = 0;
     var calls = const <ToolCall>[];
@@ -64,7 +65,7 @@ extension _AskLoop on _Turn {
         final res = await a.llm.chat(
           model: a.model,
           messages: messages,
-          tools: allowTools ? AskTools.definitions : null,
+          tools: allowTools ? definitions : null,
           temperature: a.temperature,
           timeout: timeLeft(),
         );
@@ -86,7 +87,7 @@ extension _AskLoop on _Turn {
           for (final (i, call) in calls.indexed)
             genkit.ToolRequestPart(
               toolRequest: genkit.ToolRequest(
-                name: AskTools.names.contains(call.name) ? call.name : _rejectAction,
+                name: definitions.any((d) => (d['function'] as Map)['name'] == call.name) ? call.name : _rejectAction,
                 ref: '$rounds-$i',
                 // The position, not the arguments: they can be broken JSON,
                 // and they hold the User's words.
@@ -122,7 +123,7 @@ extension _AskLoop on _Turn {
       model: model,
       prompt: a.traceText ? question : 'ask',
       tools: [
-        for (final {'function': Map<String, dynamic> f} in AskTools.definitions)
+        for (final {'function': Map<String, dynamic> f} in definitions)
           tool(f['name'] as String, f['description'] as String),
         tool(_rejectAction, 'Answers a call to a tool that does not exist'),
       ],
