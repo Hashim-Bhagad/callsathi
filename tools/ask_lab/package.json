@@ -4,6 +4,7 @@
   "description": "promptfoo evals and the Genkit dev page for the Ask agent. Development only.",
   "scripts": {
     "eval": "bash run_evals.sh",
+    "eval:digest": "ASK_FLOW=digest bash run_evals.sh",
     "view": "PROMPTFOO_CONFIG_DIR=.promptfoo PROMPTFOO_DISABLE_TELEMETRY=1 PROMPTFOO_DISABLE_UPDATE=1 PROMPTFOO_DISABLE_SHARING=1 promptfoo view",
     "dev": "TZ=Asia/Kolkata genkit start --non-interactive -- dart run bin/serve.dart",
     "flow": "genkit flow:run --non-interactive ask",

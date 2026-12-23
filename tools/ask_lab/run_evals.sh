@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Runs the Ask evals: starts the lab server if needed, asks every question,
-# prints a pass table and keeps the full results in out/.
+# Runs the evals: starts the lab server, asks every question (or, with
+# ASK_FLOW=digest, sends every test call), prints a pass table and keeps the
+# full results in out/.
 #
 #   FIREWORKS_KEY_FILE=/path/to/key ./run_evals.sh
 #   ./run_evals.sh --filter-pattern '^hi-'          # any promptfoo option works
 #   ./run_evals.sh --filter-metadata category=date
-#   ASK_FLOW=otherFlow ./run_evals.sh               # ask another flow
+#   ASK_FLOW=digest ./run_evals.sh                  # score the after-call summary
 #   ASK_LAB_REUSE=1 ./run_evals.sh                  # score a server you started
 #
 # Needs the Fireworks key in FIREWORKS_API_KEY, or in the file that
@@ -29,7 +30,11 @@ fi
 export FIREWORKS_API_KEY
 
 export ASK_FLOW="${ASK_FLOW:-ask}"
-[[ "$ASK_FLOW" =~ ^[A-Za-z0-9_-]+$ ]] || die "ASK_FLOW must be a plain flow name"
+case "$ASK_FLOW" in
+  ask) config=evals/promptfooconfig.yaml ;;
+  digest) config=evals/digest_config.yaml ;;
+  *) die "ASK_FLOW must be ask or digest" ;;
+esac
 
 export TZ=Asia/Kolkata
 export PROMPTFOO_CONFIG_DIR="$PWD/.promptfoo"
@@ -89,7 +94,7 @@ results="out/$ASK_FLOW.json"
 rm -f "$results"
 status=0
 # Extra options come after ours, so they win.
-node_modules/.bin/promptfoo eval -c evals/promptfooconfig.yaml --no-cache --no-table --no-share \
+node_modules/.bin/promptfoo eval -c "$config" --no-cache --no-table --no-share \
   --max-concurrency 2 -o "$results" "$@" || status=$?
 [[ -s "$results" ]] || die "promptfoo wrote no results (exit code $status)"
 node evals/summary.cjs "$results"
