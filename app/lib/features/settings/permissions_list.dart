@@ -256,7 +256,7 @@ class _PermissionsListState extends ConsumerState<PermissionsList> with WidgetsB
         children: [
           const SizedBox(height: Space.xl),
           Padding(
-            padding: const EdgeInsets.only(left: Space.xs, bottom: Space.xs),
+            padding: const EdgeInsets.only(bottom: Space.xs),
             child: Row(
               children: [
                 Expanded(
@@ -275,7 +275,7 @@ class _PermissionsListState extends ConsumerState<PermissionsList> with WidgetsB
             ),
           ),
           Padding(
-            padding: const EdgeInsets.only(left: Space.xs, bottom: Space.sm),
+            padding: const EdgeInsets.only(bottom: Space.sm),
             child: Text(intro, style: t.bodySmall),
           ),
           if (action != null && !all) ...[action, const SizedBox(height: Space.sm)],

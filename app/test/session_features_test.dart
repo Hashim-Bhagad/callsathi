@@ -5,6 +5,7 @@ import 'package:callsathi/data/sample_data.dart' show SampleKeys;
 import 'package:callsathi/router/router.dart';
 import 'package:callsathi/features/memory/ask_controller.dart';
 import 'package:callsathi/features/memory/ask_screen.dart' show DraftCard;
+import 'package:callsathi/features/memory/ask_source_quote.dart' show AskSourceRow;
 import 'package:callsathi/features/memory/notes_screen.dart';
 import 'package:callsathi/features/memory/person_screen.dart';
 import 'package:callsathi/features/promises/promise_tile.dart' show PromiseTile;
@@ -44,7 +45,7 @@ void main() {
     expect(find.byType(PersonScreen), findsOneWidget);
 
     // No name: the button does not repeat the number, and the call row leads with when.
-    expect(find.text('Ask about this number'), findsOneWidget);
+    expect(find.bySemanticsLabel('Ask about this number'), findsOneWidget);
     final title = find.descendant(of: find.byType(AppBar), matching: find.byType(AnimatedOpacity));
     expect(tester.widget<AnimatedOpacity>(title).opacity, 0);
     expect(find.bySemanticsLabel('+91 90045 21132'), findsOneWidget, reason: 'the hidden title is not read twice');
@@ -54,7 +55,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Ramesh, tile supplier'));
     await tester.pumpAndSettle();
-    expect(find.text('Ask about Ramesh'), findsOneWidget);
+    expect(find.bySemanticsLabel('Ask about Ramesh'), findsOneWidget);
     // The last amount says what it is, like the Promise lines. Before 13:15 the Sample calls move back a day and the
     // line gives the date instead of "yesterday"; round3_start_people_debug_test checks both wordings.
     expect(find.textContaining(RegExp(r'^Last amount: ₹12,000 (yesterday|on \d{1,2} [A-Z][a-z]+)$')), findsOneWidget);
@@ -144,7 +145,7 @@ void main() {
       final row = find.ancestor(of: find.text(what), matching: find.byType(PromiseTile));
       await tester.ensureVisible(row);
       await tester.pumpAndSettle();
-      await tester.tap(find.descendant(of: row, matching: find.widgetWithText(OutlinedButton, 'Add to calendar')));
+      await tester.tap(find.descendant(of: row, matching: find.widgetWithText(ActionChip, 'Add to calendar')));
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(TextButton, 'Open calendar'));
       await tester.pumpAndSettle();
@@ -200,7 +201,7 @@ void main() {
     expect(find.text('Opened. Finish it there.'), findsOneWidget);
 
     // The Note chip.
-    final chip = find.widgetWithText(ActionChip, 'Note: Tile pitch');
+    final chip = find.widgetWithText(AskSourceRow, 'Note: Tile pitch');
     await tester.ensureVisible(chip);
     await tester.tap(chip);
     await tester.pumpAndSettle();

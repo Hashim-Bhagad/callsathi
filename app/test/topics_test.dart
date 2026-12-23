@@ -125,8 +125,8 @@ void main() {
       findsOneWidget,
     );
     // The newest two calls, one line each, with who said it.
-    expect(find.descendant(of: card, matching: find.textContaining('Vikas: TMT steel Friday')), findsOneWidget);
-    expect(find.descendant(of: card, matching: find.textContaining('Suresh: TMT steel 60')), findsOneWidget);
+    expect(find.descendant(of: card, matching: find.textContaining('Vikas\u2002TMT steel Friday')), findsOneWidget);
+    expect(find.descendant(of: card, matching: find.textContaining('Suresh\u2002TMT steel 60')), findsOneWidget);
     expect(find.descendant(of: card, matching: find.textContaining('Ramesh:')), findsNothing);
     expect(find.descendant(of: card, matching: find.text('QUOTES')), findsOneWidget);
     expect(find.descendant(of: card, matching: find.text('SAMPLE')), findsNothing);
@@ -225,7 +225,7 @@ void main() {
     expect(find.text('TMT steel'), findsOneWidget);
     expect(find.byKey(const Key('topicQuotes')), findsNothing);
     expect(find.byKey(const Key('openFullComparison')), findsNothing);
-    expect(find.text('WHO SAID WHAT'), findsOneWidget);
+    expect(find.text('Who said what'), findsOneWidget);
 
     await _open(tester, c, Routes.topic('999-0'));
     expect(find.text('This topic is no longer here'), findsOneWidget);

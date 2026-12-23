@@ -192,6 +192,10 @@ ThemeData buildCallSathiTheme() {
     hoverColor: Colors.white.withValues(alpha: 0.04),
     focusColor: Palette.amber500.withValues(alpha: 0.16),
     materialTapTargetSize: MaterialTapTargetSize.padded,
+    // Android's own back gesture shows the page underneath while it is held.
+    pageTransitionsTheme: const PageTransitionsTheme(
+      builders: {TargetPlatform.android: PredictiveBackPageTransitionsBuilder()},
+    ),
     extensions: [TrustColors.signal, CsType.signal],
     appBarTheme: AppBarTheme(
       backgroundColor: Palette.ink0,
@@ -200,7 +204,10 @@ ThemeData buildCallSathiTheme() {
       elevation: 0,
       scrolledUnderElevation: 0,
       centerTitle: false,
-      titleTextStyle: textTheme.titleLarge,
+      // The title sits by the back arrow, not a column away from it.
+      // Tab screens, with no arrow, set their own page padding.
+      titleSpacing: 0,
+      titleTextStyle: textTheme.headlineSmall,
     ),
     cardTheme: CardThemeData(
       color: Palette.ink1,
@@ -212,7 +219,7 @@ ThemeData buildCallSathiTheme() {
     dividerTheme: const DividerThemeData(color: Palette.separator, thickness: 1, space: 1),
     listTileTheme: ListTileThemeData(
       iconColor: Palette.grey500,
-      textColor: Palette.paper,
+      // No textColor: it would paint the quiet second line white as well.
       titleTextStyle: textTheme.titleSmall,
       subtitleTextStyle: textTheme.bodySmall,
       shape: rounded,
@@ -231,9 +238,12 @@ ThemeData buildCallSathiTheme() {
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
+        // Filled, not only outlined: a secondary action reads as something
+        // to press, on the page and inside a card.
+        backgroundColor: Palette.ink2,
         foregroundColor: Palette.paper,
         disabledForegroundColor: Palette.grey500,
-        side: const BorderSide(color: Palette.glassEdge),
+        side: const BorderSide(color: Palette.hairline),
         minimumSize: const Size(64, Shape.minTouch),
         padding: const EdgeInsets.symmetric(horizontal: Space.lg),
         shape: rounded,
@@ -386,6 +396,7 @@ ThemeData buildCallSathiTheme() {
       backgroundColor: const WidgetStatePropertyAll(Palette.ink2),
       surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
       elevation: const WidgetStatePropertyAll(0),
+      constraints: const BoxConstraints(minHeight: Shape.minTouch, maxWidth: 800),
       side: const WidgetStatePropertyAll(BorderSide(color: Palette.line)),
       shape: WidgetStatePropertyAll(rounded),
       hintStyle: WidgetStatePropertyAll(textTheme.bodyMedium?.copyWith(color: Palette.grey500)),

@@ -119,6 +119,23 @@ void main() {
       expect(d.compare([b]).columns.single[QuoteField.total], isNull);
     });
 
+    test('a size or a model number is not a price: "3BHK", "12mm", "Fe500D"', () {
+      final d = _Db();
+      for (final said in [
+        'Main 3BHK flooring ka quote bhej deta hoon.',
+        'I will send the quote for the 3 BHK flooring.',
+        'Fe500D 12mm ka rate bhej deta hoon.',
+      ]) {
+        final id = d.call(d.person(said), [('other', said)], recap: said);
+        final col = d.compare([id]).columns.single;
+        expect(col[QuoteField.unitPrice], isNull, reason: said);
+        expect(col[QuoteField.total], isNull, reason: said);
+      }
+      // Stuck to a unit or to money it is still a price.
+      final id = d.call(d.person('Verma'), [('other', 'Fe500 ka rate 62kg hai.')]);
+      expect(d.compare([id]).columns.single[QuoteField.unitPrice]!.paise, 6200);
+    });
+
     test('the English line of a turn is read too', () {
       final d = _Db();
       final id = d.call(d.person('Verma'), [('other', 'सीमेंट का भाव तीन सौ सत्तर है'), ('other', 'theek hai')]);

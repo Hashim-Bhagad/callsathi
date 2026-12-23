@@ -6,7 +6,6 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:callsathi_core/calendar.dart' show CalendarAccess, CalendarAddStatus, CalendarEventSpec;
-import 'package:callsathi_core/callsathi_core.dart' show AgentStep;
 
 import '../../data/ask_backend.dart';
 import '../../data/clock.dart';
@@ -23,60 +22,28 @@ import '../../ui/format.dart';
 import '../../ui/pixel/pixel_morph.dart';
 import '../../ui/pixel_voice_bars.dart';
 import '../calendar/calendar_flow.dart' show addToGoogleCalendar, calendarSyncProvider;
-import '../promises/promise_tile.dart';
 import '../shell.dart';
 import 'ask_controller.dart';
 import 'ask_source_quote.dart';
 
-/// Ask's own places, named in words: start over and Past questions.
-class _AskShortcuts extends StatelessWidget {
-  const _AskShortcuts({required this.canStartOver, required this.onNewQuestion});
-
-  /// A conversation (or a Person filter) is open, so there is something to clear.
-  final bool canStartOver;
-  final VoidCallback onNewQuestion;
-
-  /// Quieter than the composer and the answer: 40 dp to the eye, the full
-  /// 48 dp to the finger.
-  static final _style = OutlinedButton.styleFrom(
-    minimumSize: const Size(0, 40),
-    tapTargetSize: MaterialTapTargetSize.padded,
-    padding: const EdgeInsets.fromLTRB(Space.sm, 0, Space.md, 0),
-    // Not compact: that would shrink the padded target below 48 dp.
-  );
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    // The outlines sit a little outside the text edge so they fit one
-    // line on a 412 dp phone; their labels line up with the content.
-    padding: const EdgeInsets.symmetric(horizontal: Space.sm),
-    child: SizedBox(
-      width: double.infinity,
-      // Wraps rather than scrolls, so no place hides past the edge on a
-      // narrow phone or at large text. The 48 dp targets give the line gap.
-      child: Wrap(
-        spacing: Space.sm,
-        children: [
-          if (canStartOver)
-            OutlinedButton.icon(
-              key: const Key('askNewConversation'),
-              style: _style,
-              onPressed: onNewQuestion,
-              icon: const Icon(Icons.add, size: 18, color: Palette.amber500),
-              label: const Text('New question'),
-            ),
-          OutlinedButton.icon(
-            key: const Key('askHistory'),
-            style: _style,
-            onPressed: () => context.push(Routes.askHistory),
-            icon: const Icon(Icons.history, size: 18),
-            label: const Text('Past questions'),
-          ),
-        ],
-      ),
+/// Ask's own places, in the app bar beside Settings: start over (only when
+/// there is something to clear) and Past questions. Icons with tooltips, so
+/// they never wrap into a row of buttons above the conversation.
+List<Widget> _askActions(BuildContext context, {required bool canStartOver, required VoidCallback onNewQuestion}) => [
+  if (canStartOver)
+    IconButton(
+      key: const Key('askNewConversation'),
+      tooltip: 'New question',
+      icon: const Icon(Icons.add_comment_outlined),
+      onPressed: onNewQuestion,
     ),
-  );
-}
+  IconButton(
+    key: const Key('askHistory'),
+    tooltip: 'Past questions',
+    icon: const Icon(Icons.history),
+    onPressed: () => context.push(Routes.askHistory),
+  ),
+];
 
 class AskScreen extends ConsumerStatefulWidget {
   const AskScreen({super.key, this.personId});
@@ -175,7 +142,8 @@ class _AskScreenState extends ConsumerState<AskScreen> {
     minLines: 1,
     maxLines: 3,
     onSubmitted: _ask,
-    decoration: InputDecoration(hintText: hint, prefixIcon: const Icon(Icons.search)),
+    // No magnifier: this is a question to the calls, not a search box.
+    decoration: InputDecoration(hintText: hint),
   );
 
   void _ask(String q, {bool byVoice = false}) {
@@ -202,7 +170,6 @@ class _AskScreenState extends ConsumerState<AskScreen> {
   Widget build(BuildContext context) {
     final turns = ref.watch(askControllerProvider);
     ref.listen(askControllerProvider, (_, _) => _followNewest());
-    final t = Theme.of(context).textTheme;
     final boundId = ref.watch(askPersonProvider);
     final bound = boundId == null ? null : ref.watch(memoryRepoProvider).person(boundId);
     final voice = ref.watch(voiceAskAvailableProvider);
@@ -212,63 +179,49 @@ class _AskScreenState extends ConsumerState<AskScreen> {
     );
     // The newest question still running: Send becomes Stop for it.
     final running = turns.lastWhere((x) => !x.done, orElse: () => const AskTurn(id: -1, question: '', stopped: true));
+    // Every answer of a Sample backend is a Sample: the title says so once.
+    final sampleBackend = ref.watch(askBackendProvider).isSample;
     return _ComposerScope(
       composer: _composer,
-      child: Scaffold(
+      child: SampleScope(
+        labelled: sampleBackend,
+        child: Scaffold(
         appBar: AppBar(
-          title: const Text('Ask'),
-          // Settings sits where it does on every tab; Ask's own places
-          // are the labelled row below.
-          actions: const [SettingsAction(), SizedBox(width: 4)],
-        ),
-        body: Column(
-          children: [
-            _AskShortcuts(
+          titleSpacing: Space.lg,
+          title: ScreenTitle('Ask', sample: sampleBackend),
+          // Ask's own places, then Settings where it is on every tab.
+          actions: [
+            ..._askActions(
+              context,
               canStartOver: turns.isNotEmpty || boundId != null,
               onNewQuestion: () {
                 if (ref.read(voiceAskAvailableProvider)) unawaited(ref.read(voiceAskProvider).stopSpeaking());
                 ref.read(askControllerProvider.notifier).newConversation();
               },
             ),
+            const SettingsAction(),
+            const SizedBox(width: Space.xs),
+          ],
+        ),
+        body: Column(
+          children: [
             Expanded(
               child: turns.isEmpty
-                  ? ListView(
-                      padding: const EdgeInsets.all(20),
-                      children: [
-                        const SizedBox(height: 24),
-                        Text(bound == null ? 'Ask your calls' : 'Ask about ${bound.name}', style: t.headlineMedium),
-                        const SizedBox(height: 8),
-                        Text(
-                          bound == null
-                              ? 'In Hindi, English or both${voice ? ', typed or spoken' : ''}. Every answer shows the call and the moment it was said.'
-                              : 'Questions here search only calls with ${bound.name}. Ask in Hindi, English or both. Every answer shows the moment it was said.',
-                          style: t.bodyMedium?.copyWith(color: Palette.grey500),
-                        ),
-                        const SizedBox(height: 28),
-                        const Eyebrow('Try'),
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            for (final s in askSuggestions(
-                              sample: ref.watch(usingSampleProvider),
-                              bound: bound,
-                              people: ref.watch(peopleProvider),
-                            ))
-                              ActionChip(
-                                avatar: const Icon(Icons.north_east, size: 16),
-                                label: Text(s, maxLines: 1, overflow: TextOverflow.ellipsis),
-                                tooltip: s,
-                                onPressed: () => _ask(s),
-                              ),
-                          ],
-                        ),
-                      ],
+                  ? _AskEmpty(
+                      title: bound == null ? 'Ask your calls' : 'Ask about ${bound.name}',
+                      body: bound == null
+                          ? 'In Hindi, English or both${voice ? ', typed or spoken' : ''}. Every answer opens the moment it was said.'
+                          : 'Only calls with ${bound.name}. Every answer opens the moment it was said.',
+                      suggestions: askSuggestions(
+                        sample: ref.watch(usingSampleProvider),
+                        bound: bound,
+                        people: ref.watch(peopleProvider),
+                      ),
+                      onAsk: _ask,
                     )
                   : ListView.builder(
                       controller: _scroll,
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                      padding: const EdgeInsets.fromLTRB(Space.lg, Space.sm, Space.lg, Space.lg),
                       itemCount: turns.length,
                       itemBuilder: (_, i) => AskTurnView(turn: turns[i]),
                     ),
@@ -307,11 +260,11 @@ class _AskScreenState extends ConsumerState<AskScreen> {
                         // confirm sheet, never through Ask or its tools.
                         IconButton(
                           key: const Key('askResearch'),
-                          tooltip: 'Check a rate on the web',
+                          tooltip: 'Look up a public rate online',
                           icon: const Icon(Icons.travel_explore),
                           onPressed: () => openResearchForm(context),
                         ),
-                        const SizedBox(width: 4),
+                        const SizedBox(width: Space.xs),
                         Expanded(
                           child: voice
                               // While the mic is on, the hint says what to do next.
@@ -326,7 +279,7 @@ class _AskScreenState extends ConsumerState<AskScreen> {
                                 )
                               : _field(hint),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: Space.sm),
                         ListenableBuilder(
                           listenable: _ctrl,
                           builder: (_, _) {
@@ -346,9 +299,16 @@ class _AskScreenState extends ConsumerState<AskScreen> {
                             return PressScale(
                               enabled: !empty,
                               child: CommitBurst(
+                                // Amber, the one place to act, once there is a question.
                                 child: IconButton.filled(
                                   key: const Key('askSend'),
                                   tooltip: 'Ask',
+                                  style: IconButton.styleFrom(
+                                    backgroundColor: Palette.amber500,
+                                    foregroundColor: Palette.amberInk,
+                                    disabledBackgroundColor: Palette.ink3,
+                                    disabledForegroundColor: Palette.grey500,
+                                  ),
                                   icon: const Icon(Icons.arrow_upward),
                                   onPressed: empty ? null : () => _ask(_ctrl.text),
                                 ),
@@ -363,6 +323,7 @@ class _AskScreenState extends ConsumerState<AskScreen> {
               ],
             ),
           ],
+        ),
         ),
       ),
     );
@@ -395,6 +356,108 @@ void _snack(BuildContext context, String text, {SnackBarAction? action}) {
     );
 }
 
+/// Ask before the first question: what it does at the top, the example
+/// questions low on the page, next to the field and the thumb. A tap on an
+/// example asks it at once, like the send arrow it carries.
+class _AskEmpty extends StatelessWidget {
+  const _AskEmpty({required this.title, required this.body, required this.suggestions, required this.onAsk});
+  final String title;
+  final String body;
+  final List<String> suggestions;
+  final ValueChanged<String> onAsk;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return CustomScrollView(
+      slivers: [
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(Space.lg, Space.xxl, Space.lg, Space.lg),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(title, style: t.headlineMedium),
+                const SizedBox(height: Space.sm),
+                Text(body, style: t.bodyMedium?.copyWith(color: Palette.grey500)),
+                const Spacer(),
+                const SizedBox(height: Space.xxl),
+                Text('Tap a question to ask it', style: t.bodySmall?.copyWith(color: Palette.grey500)),
+                const SizedBox(height: Space.sm),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Palette.ink1,
+                    borderRadius: BorderRadius.circular(Shape.radius),
+                    border: Border.all(color: Palette.hairline),
+                  ),
+                  child: Material(
+                    type: MaterialType.transparency,
+                    clipBehavior: Clip.antiAlias,
+                    borderRadius: BorderRadius.circular(Shape.radius),
+                    child: Column(
+                      children: [
+                        for (final (i, s) in suggestions.indexed) ...[
+                          if (i > 0) const Divider(height: 1, thickness: 1, color: Palette.separator, indent: Space.lg),
+                          _SuggestionRow(text: s, onTap: () => onAsk(s)),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: Space.sm),
+                // Public rates are not in the calls: Research's own form.
+                Align(
+                  alignment: Alignment.centerLeft,
+                  // Quiet: a way out of Ask, not its main action.
+                  child: TextButton.icon(
+                    key: const Key('askResearchEmpty'),
+                    style: TextButton.styleFrom(foregroundColor: Palette.paper, iconColor: Palette.grey500),
+                    onPressed: () => openResearchForm(context),
+                    icon: const Icon(Icons.travel_explore, size: 18),
+                    label: const Text('Look up a public rate online'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SuggestionRow extends StatelessWidget {
+  const _SuggestionRow({required this.text, required this.onTap});
+  final String text;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    hint: 'Asks this question',
+    excludeSemantics: true,
+    label: text,
+    onTap: onTap,
+    child: InkWell(
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: Shape.minTouch + Space.xs),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(Space.lg, Space.md, Space.md, Space.md),
+          child: Row(
+            children: [
+              Expanded(child: Text(text, style: Theme.of(context).textTheme.bodyLarge)),
+              const SizedBox(width: Space.md),
+              const Icon(Icons.arrow_upward, size: 18, color: Palette.amber500),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 /// One question and what it showed. [readOnly] (a past conversation in
 /// History): no Retry, and options are shown but not picked.
 class AskTurnView extends ConsumerWidget {
@@ -406,8 +469,9 @@ class AskTurnView extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = Theme.of(context).textTheme;
     final isSample = ref.watch(askBackendProvider).isSample;
+    final sampleTurn = isSample || (turn.answer?.fromSample ?? false) || (turn.people?.fromSample ?? false);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 20),
+      padding: const EdgeInsets.only(bottom: Space.xxl),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -422,12 +486,9 @@ class AskTurnView extends ConsumerWidget {
                 child: Text(turn.question, style: t.bodyLarge),
               ),
             ),
-          const SizedBox(height: 10),
-          if (turn.steps.isNotEmpty || !turn.done)
-            _StepTrace(
-              turn: turn,
-              sample: isSample || (turn.answer?.fromSample ?? false) || (turn.people?.fromSample ?? false),
-            ),
+          const SizedBox(height: Space.md),
+          // While it works: one line of what it is doing.
+          if (!turn.done) _StepTrace(turn: turn, sample: sampleTurn),
           if (turn.error != null)
             _ErrorView(
               text: turn.error!,
@@ -455,13 +516,16 @@ class AskTurnView extends ConsumerWidget {
               sources: turn.fallback!,
               onRetry: readOnly ? null : () => ref.read(askControllerProvider.notifier).retry(turn.id),
             ),
+          // Done: how it got there, folded and quiet, after the answer.
+          if (turn.done && turn.steps.isNotEmpty) _StepTrace(turn: turn, sample: sampleTurn),
         ],
       ),
     );
   }
 }
 
-/// The agent's visible steps; collapsed once there is an answer.
+/// The agent's visible steps: one live line while it works, then folded
+/// under the answer.
 class _StepTrace extends StatelessWidget {
   const _StepTrace({required this.turn, this.sample = false});
   final AskTurn turn;
@@ -472,29 +536,16 @@ class _StepTrace extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final label = CsType.of(context).label;
     final mono = CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500);
     final small = Theme.of(context).textTheme.bodySmall;
     if (!turn.done) {
-      // Finished steps in grey with a tick, the running one in paper next to the bars.
-      final finished = turn.steps.length > 1 ? turn.steps.sublist(0, turn.steps.length - 1) : const <AgentStep>[];
+      // One line: what it is doing now, next to the logo being built.
       final current = turn.steps.isEmpty ? 'Reading your question' : turn.steps.last.label;
       return Padding(
-        padding: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.only(bottom: Space.md),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            for (final s in finished)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const SizedBox(width: 26, child: Icon(Icons.check, size: 14, color: Palette.grey500)),
-                    Expanded(child: Text(s.label, style: small)),
-                  ],
-                ),
-              ),
             Semantics(
               liveRegion: true,
               child: Row(
@@ -508,7 +559,12 @@ class _StepTrace extends StatelessWidget {
                     ),
                   ),
                   Expanded(
-                    child: Text(current, style: small?.copyWith(color: Palette.paper)),
+                    child: Text(
+                      current,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Palette.paper),
+                    ),
                   ),
                 ],
               ),
@@ -520,18 +576,24 @@ class _StepTrace extends StatelessWidget {
       );
     }
     final ms = turn.steps.isEmpty ? 0 : turn.steps.last.elapsedMs;
+    final n = turn.steps.length;
+    // A Sample's steps are canned: no time is shown for them (BRAND: real
+    // numbers only). The Sample label itself is on the title or the answer.
+    final summary = [
+      '$n ${n == 1 ? 'step' : 'steps'}',
+      if (turn.stopped) 'stopped' else if (!sample) '${(ms / 1000).toStringAsFixed(1)} s',
+    ].join(' · ');
     return Theme(
       data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
       child: ExpansionTile(
+        key: const Key('askSteps'),
         tilePadding: EdgeInsets.zero,
+        childrenPadding: const EdgeInsets.only(bottom: Space.sm),
         dense: true,
         visualDensity: VisualDensity.compact,
-        title: Text(
-          // The unit stays lower case: "2.1 s", not "2.1 S".
-          '${turn.steps.length} ${turn.steps.length == 1 ? 'STEP' : 'STEPS'} · '
-          '${turn.stopped ? 'STOPPED' : sample ? 'SAMPLE' : '${(ms / 1000).toStringAsFixed(1)} s'}',
-          style: label,
-        ),
+        iconColor: Palette.grey500,
+        collapsedIconColor: Palette.grey500,
+        title: Text(summary, style: small?.copyWith(color: Palette.grey500)),
         children: [
           for (final s in turn.steps)
             Padding(
@@ -539,10 +601,8 @@ class _StepTrace extends StatelessWidget {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  SizedBox(width: 56, child: Text('+${s.elapsedMs} ms', style: mono)),
-                  Expanded(
-                    child: Text(s.label, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Palette.paper)),
-                  ),
+                  if (!sample) SizedBox(width: 64, child: Text('+${s.elapsedMs} ms', style: mono)),
+                  Expanded(child: Text(s.label, style: small)),
                 ],
               ),
             ),
@@ -563,7 +623,8 @@ class _AnswerView extends StatelessWidget {
 
   /// Answer text with an "unverified" tag after each number no cited Passage supports.
   InlineSpan _text(BuildContext context) {
-    final style = Theme.of(context).textTheme.bodyLarge;
+    // The answer leads the turn: the largest text of it, on the page.
+    final style = Theme.of(context).textTheme.bodyLarge?.copyWith(fontSize: 18, height: 1.45);
     final spans = <InlineSpan>[];
     var rest = answer.text;
     while (rest.isNotEmpty) {
@@ -617,23 +678,18 @@ class _AnswerView extends StatelessWidget {
           for (final o in answer.options) _OptionCard(citation: o, onPick: onPick == null ? null : () => onPick!(o)),
         ],
         if (answer.citations.isNotEmpty || answer.notes.isNotEmpty) ...[
-          const SizedBox(height: 10),
+          const SizedBox(height: Space.md),
           if (answer.notFound) Text('Closest calls:', style: t.bodySmall),
           if (answer.notFound || answer.asSources)
             for (final c in answer.citations) _SourceCard(citation: c)
-          else
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                for (final c in answer.citations) CitationChip(label: c.callLabel, callId: c.callId, tStartMs: c.tStartMs),
-                for (final n in answer.notes) NoteChip(source: n),
-              ],
-            ),
+          else ...[
+            for (final c in answer.citations) AskSourceRow.call(c),
+            for (final n in answer.notes) NoteChip(source: n),
+          ],
         ],
-        for (final d in answer.drafts) ...[const SizedBox(height: 12), DraftCard(draft: d)],
+        for (final d in answer.drafts) ...[const SizedBox(height: Space.md), DraftCard(draft: d)],
         if (answer.canRetry && onRetry != null) ...[
-          const SizedBox(height: 4),
+          const SizedBox(height: Space.xs),
           Align(
             alignment: Alignment.centerLeft,
             child: OutlinedButton.icon(
@@ -648,25 +704,13 @@ class _AnswerView extends StatelessWidget {
   }
 }
 
-/// A cited Note section: opens Notes scrolled to it.
+/// A cited Note section: a source row that opens Notes scrolled to it.
 class NoteChip extends StatelessWidget {
   const NoteChip({super.key, required this.source});
   final NoteSource source;
 
   @override
-  Widget build(BuildContext context) => ActionChip(
-    avatar: const Icon(Icons.sticky_note_2_outlined, size: 16, color: Palette.amber500),
-    label: Text(
-      source.label,
-      style: CsType.of(context).mono.copyWith(fontSize: 12),
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-    ),
-    tooltip: 'Open Note',
-    // Standard density: compact shrank the touch area to 40 dp, under
-    // Android's 48 dp minimum (as CitationChip).
-    onPressed: () => context.push(Routes.noteSection(source.noteSectionId)),
-  );
+  Widget build(BuildContext context) => AskSourceRow.note(source);
 }
 
 /// One option of "Which one do you mean?": a tap picks it (the agent then
@@ -921,14 +965,7 @@ class _PeopleView extends StatelessWidget {
               ),
             ),
           ),
-        if (event.passages.isNotEmpty)
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              for (final c in event.passages) CitationChip(label: c.callLabel, callId: c.callId, tStartMs: c.tStartMs),
-            ],
-          ),
+        for (final c in event.passages) AskSourceRow.call(c),
       ],
     );
   }
@@ -1136,7 +1173,7 @@ class _DraftCardState extends ConsumerState<DraftCard> {
     final kind = switch (d.kind) {
       DraftKind.whatsapp => 'WhatsApp',
       DraftKind.sms => 'SMS',
-      DraftKind.calendar => 'Event',
+      DraftKind.calendar => 'event',
       DraftKind.task => 'Task',
     };
     return SectionCard(
@@ -1144,18 +1181,14 @@ class _DraftCardState extends ConsumerState<DraftCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Eyebrow(
-            'Draft',
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 16, color: Palette.grey500),
-                const SizedBox(width: 6),
-                Text(kind.toUpperCase(), style: CsType.of(context).label),
-              ],
-            ),
+          Row(
+            children: [
+              Icon(icon, size: 16, color: Palette.grey500),
+              const SizedBox(width: Space.sm),
+              Expanded(child: Text('Draft $kind', style: t.bodySmall?.copyWith(color: Palette.grey500))),
+            ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: Space.sm),
           Text(d.title, style: t.titleSmall),
           if (d.recipientName != null) ...[
             const SizedBox(height: 2),
@@ -1376,7 +1409,7 @@ List<String> askSuggestions({required bool sample, PersonRow? bound, required Li
     ];
   }
   if (sample) {
-    return const ['What did the tile guy quote?', 'What do I owe this week?', 'mailman', 'When does Mehta ji pay?'];
+    return const ['What did the tile guy quote?', 'What did the courier say?', 'What do I owe this week?', 'When does Mehta ji pay?'];
   }
   final recent = people.where(named).toList()..sort((a, b) => (b.lastCallAt ?? 0).compareTo(a.lastCallAt ?? 0));
   return [

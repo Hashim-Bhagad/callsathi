@@ -550,7 +550,9 @@ List<QuoteCell> analyseQuoteLine(String text, QuoteSource? source, {String? labe
     if (paise == null || paise == 0) continue;
     final rest = said.substring(mt.end);
     // "3 din", "5 baje", "15 tarikh": a time, never an amount.
-    if (_timeAhead.hasMatch(rest)) continue;
+    if (_timeAhead.hasMatch(rest) || _sizeAhead.hasMatch(rest)) continue;
+    // "Fe500D", "3BHK": part of a name, unless it is a unit or money.
+    if (_letter.hasMatch(rest) && !_unitAhead.hasMatch(rest) && !_gluedPrice.hasMatch(rest)) continue;
     if (_unitAhead.hasMatch(rest)) {
       // "rate 62 kilo" is a price; "20 bori" is not.
       final before = said.substring(0, mt.start);
@@ -843,6 +845,17 @@ final _timeAhead = RegExp(
   caseSensitive: false,
   unicode: true,
 );
+
+/// "3BHK", "12mm", "2 HP": a size or a model, never a price.
+final _sizeAhead = RegExp(
+  r'^\s*(?:bhk|rk|mm|cm|inch|inches|hp|gsm|watt|watts|bedroom|bedrooms|बीएचके)(?![\p{L}])',
+  caseSensitive: false,
+  unicode: true,
+);
+
+/// Letters stuck to a number that still leave it a price: "62rs", "62ka".
+final _gluedPrice = RegExp(r'^(?:rs|rupay\p{L}*|rupee\p{L}*|ka|ke|ki|में|का|के|की|रु\p{L}*)(?![\p{L}])', caseSensitive: false, unicode: true);
+final _letter = RegExp(r'^\p{L}', unicode: true);
 
 final _priceBefore = RegExp(r'(?:rate|rates|bhav|bhaav|price|daam|keemat|kimat|रेट|भाव|दाम|कीमत)(?![\p{L}])', unicode: true);
 

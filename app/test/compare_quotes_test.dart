@@ -83,11 +83,11 @@ void main() {
     expect(find.text('Free delivery'), findsOneWidget);
     expect(find.text('in 3 days'), findsOneWidget);
     // Ramesh never said GST or validity: questions, not blanks.
-    expect(find.text('GST not mentioned: ask'), findsOneWidget);
-    expect(find.text('Validity not mentioned: ask'), findsNWidgets(2));
+    expect(find.bySemanticsLabel('GST not mentioned: ask'), findsOneWidget);
+    expect(find.bySemanticsLabel('Validity not mentioned: ask'), findsNWidgets(2));
     // GST included on one side and unknown on the other: no lowest, and why.
     expect(find.text('LOWEST'), findsNothing);
-    await tester.scrollUntilVisible(find.text('ASK ON YOUR NEXT CALL'), 300, scrollable: find.byType(Scrollable).first);
+    await tester.scrollUntilVisible(find.text('Ask on your next call'), 300, scrollable: find.byType(Scrollable).first);
     await tester.pumpAndSettle();
     expect(find.textContaining('GST is not clear for Ramesh'), findsWidgets);
     expect(find.textContaining('Ramesh: '), findsOneWidget, reason: 'the ask list');
@@ -146,7 +146,7 @@ void main() {
     expect(find.text('Read by AI, 00:09'), findsOneWidget);
     // Both now include GST, both per box: Ramesh's ₹600 is the lowest.
     expect(find.text('LOWEST'), findsWidgets);
-    expect(find.text('GST not mentioned: ask'), findsNothing);
+    expect(find.bySemanticsLabel('GST not mentioned: ask'), findsNothing);
   });
 
   testWidgets('pick calls from the Calls tab, at least two', (tester) async {

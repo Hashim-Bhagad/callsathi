@@ -148,7 +148,7 @@ void main() {
     api.calendar.others.add(BusyBlock(startMs: due, endMs: due + 3600000, title: 'Site visit'));
 
     final tile = _tileOf('Deliver 200 bags');
-    await tester.tap(find.descendant(of: tile, matching: find.widgetWithText(OutlinedButton, 'Add to calendar')));
+    await tester.tap(find.descendant(of: tile, matching: find.widgetWithText(ActionChip, 'Add to calendar')));
     await tester.pumpAndSettle();
 
     expect(find.text('Add to Google Calendar?'), findsOneWidget);
@@ -177,7 +177,7 @@ void main() {
     // One owed to the User is offered too, as a follow-up.
     await tester.tap(find.text('Owed to you (1)'));
     await tester.pumpAndSettle();
-    await tester.tap(find.descendant(of: _tileOf('Pay ₹8,000'), matching: find.widgetWithText(OutlinedButton, 'Add to calendar')));
+    await tester.tap(find.descendant(of: _tileOf('Pay ₹8,000'), matching: find.widgetWithText(ActionChip, 'Add to calendar')));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(TextField, 'Follow up: Pay ₹8,000 · Sharma ji'), findsOneWidget);
     await tester.tap(find.byKey(const Key('calendarConfirm')));
@@ -204,7 +204,7 @@ void main() {
 
   testWidgets('permission denied: the calendar app draft, nothing written', (tester) async {
     final (_, api) = await _pump(tester, access: CalendarAccess.denied);
-    await tester.tap(find.descendant(of: _tileOf('Deliver 200 bags'), matching: find.widgetWithText(OutlinedButton, 'Add to calendar')));
+    await tester.tap(find.descendant(of: _tileOf('Deliver 200 bags'), matching: find.widgetWithText(ActionChip, 'Add to calendar')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('calendarAllow')));
     await tester.pumpAndSettle();
@@ -226,7 +226,7 @@ void main() {
 
     final add = find.byKey(ValueKey('meetingAdd-$at'));
     await tester.scrollUntilVisible(add, 200, scrollable: find.byType(Scrollable).first);
-    expect(find.text('TIMES SAID ON THIS CALL'), findsOneWidget);
+    expect(find.text('Times said on this call'), findsOneWidget);
     expect(find.byKey(ValueKey('meetingFreeBusy-$at')), findsOneWidget);
     expect(find.text('Busy: Site visit'), findsOneWidget);
     await tester.tap(add);

@@ -48,9 +48,7 @@ class ProtectionStatus {
   /// The missing permissions as words: Call screening and "Display over
   /// other apps".
   String get missingWords {
-    final names = [
-      for (final p in missing) p == PermissionItem.overlay ? '"${p.title}"' : p.title,
-    ];
+    final names = [for (final p in missing) p == PermissionItem.overlay ? '"${p.title}"' : p.title];
     if (names.length <= 1) return names.join();
     return '${names.sublist(0, names.length - 1).join(', ')} and ${names.last}';
   }
@@ -100,7 +98,11 @@ final protectionStatusProvider = FutureProvider<ProtectionStatus>((ref) async {
   if (!running) {
     final wanted = await api.protectionWanted();
     if (wanted != false && !ok(PermissionItem.microphone)) {
-      return ProtectionStatus(ProtectionState.stopped, missing: const [PermissionItem.microphone], callAudio: callAudio);
+      return ProtectionStatus(
+        ProtectionState.stopped,
+        missing: const [PermissionItem.microphone],
+        callAudio: callAudio,
+      );
     }
     return ProtectionStatus(ProtectionState.off, callAudio: callAudio);
   }

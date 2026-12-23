@@ -16,7 +16,7 @@ void main() {
   testWidgets('Calls feed shows the labelled sample with Trust badges and ingest states', (tester) async {
     await pumpApp(tester);
     await openTab(tester, 'Calls');
-    expect(find.textContaining('Sample calls'), findsOneWidget);
+    expect(find.byKey(const Key('sampleTitleTag')), findsOneWidget);
     // Overlay permission is missing under FakePlatformApi, but the Sample's
     // calls are not going on now: no Caller brief on top of the feed.
     expect(find.text('CALLER BRIEF'), findsNothing);
@@ -109,7 +109,10 @@ void main() {
     // No one-tap call back to the same number and no recap to send them.
     expect(find.text('Call back'), findsNothing);
     expect(find.text('Send on WhatsApp'), findsNothing);
-    expect(find.text('TIMELINE'), findsOneWidget);
+    // The verdict and the advice lead; the minute by minute record is folded.
+    expect(find.text('00:03'), findsNothing);
+    await tester.tap(find.text('What happened, minute by minute'));
+    await tester.pumpAndSettle();
     // Events are stored with clock time; the timeline shows time into the call.
     expect(find.text('00:03'), findsOneWidget);
     expect(find.text('00:16'), findsNWidgets(2));
@@ -145,7 +148,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(CallDetailScreen), findsOneWidget);
     expect(find.text('Awaiting recording'), findsOneWidget);
-    expect(find.text('TRUST CHECK'), findsOneWidget);
+    expect(find.textContaining('Trust check'), findsOneWidget);
     expect(find.text('This was a mistake'), findsNothing);
   });
 
@@ -167,7 +170,7 @@ void main() {
     expect(find.textContaining('Possible Promises (1)'), findsOneWidget);
 
     // Add the draft Task to the calendar: re-check dialog, then the calendar draft.
-    final add = find.widgetWithText(OutlinedButton, 'Add to calendar');
+    final add = find.widgetWithText(ActionChip, 'Add to calendar');
     expect(add, findsOneWidget);
     await tester.tap(add);
     await tester.pumpAndSettle();
@@ -175,7 +178,7 @@ void main() {
     // The dialog's button names what happens next.
     await tester.tap(find.widgetWithText(TextButton, 'Open calendar'));
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(OutlinedButton, 'Add to calendar'), findsNothing);
+    expect(find.widgetWithText(ActionChip, 'Add to calendar'), findsNothing);
     expect(api.running, isTrue, reason: 'protection restarts while the app is visible');
 
     // Transcript: English by default (a Sample call shows its own English
@@ -196,7 +199,7 @@ void main() {
     // Swap speakers from the menu: the advance becomes owed to the User.
     await tester.tap(find.byTooltip('More'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Swap speakers'));
+    await tester.tap(find.widgetWithText(PopupMenuItem<String>, 'Swap speakers'));
     await tester.pumpAndSettle();
     await dragUntilFound(tester, find.text('Ramesh owes you'), scroll, dy: 200);
     expect(find.text('Ramesh owes you'), findsWidgets);
@@ -222,14 +225,14 @@ void main() {
       find.descendant(of: find.byType(CallDetailScreen), matching: find.byType(Scrollable)).first,
     );
     expect(list.position.pixels, greaterThan(0));
-    final transcript = tester.getRect(find.text('TRANSCRIPT'));
+    final transcript = tester.getRect(find.text('Transcript'));
     expect(transcript.top, lessThan(tester.view.physicalSize.height / tester.view.devicePixelRatio));
   });
 
   testWidgets('a missed call shows no Trust check, no duration and no "No recording"', (tester) async {
     await pumpApp(tester);
     await openTab(tester, 'Calls');
-    final row = find.textContaining(' · Missed', findRichText: true);
+    final row = find.descendant(of: find.byType(CallTile), matching: find.text('Missed'));
     await dragUntilFound(tester, row, find.byType(Scrollable).first);
     await tester.ensureVisible(row.first);
     await tester.pumpAndSettle();
@@ -238,7 +241,7 @@ void main() {
     expect(find.byType(CallDetailScreen), findsOneWidget);
     expect(find.textContaining(RegExp(r'^Missed · ')), findsOneWidget);
     expect(find.textContaining('0:00'), findsNothing);
-    expect(find.text('TRUST CHECK'), findsNothing);
+    expect(find.textContaining('Trust check'), findsNothing);
     expect(find.text('No recording'), findsNothing);
     expect(find.byTooltip('Pin: keep the audio past 30 days'), findsNothing, reason: 'no audio to keep');
     expectNoFakeWord(tester);

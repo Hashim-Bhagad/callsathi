@@ -12,7 +12,8 @@ import 'dart:async';
 
 import 'package:flutter/services.dart' show HapticFeedback, KeyUpEvent, LogicalKeyboardKey;
 
-import 'package:callsathi_core/brain.dart' show AssistAnswer, LiveAssist, LiveAssistKind, ResearchField, ResearchSuggestion;
+import 'package:callsathi_core/brain.dart'
+    show AssistAnswer, LiveAssist, LiveAssistKind, ResearchField, ResearchSuggestion;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/trust.dart' show ScamTaxonomy;
 import 'package:material_ui/material_ui.dart';
@@ -240,11 +241,8 @@ class _OverlayPillState extends State<OverlayPill> {
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       // Neutral states use paper, not grey: legible outdoors.
-      style: Theme.of(context).textTheme.labelLarge?.copyWith(
-        color: verdict ? c : Palette.paper,
-        fontSize: 15,
-        fontWeight: FontWeight.w600,
-      ),
+      style: Theme.of(context).textTheme.labelLarge
+          ?.copyWith(color: verdict ? c : Palette.paper, fontSize: 15, fontWeight: FontWeight.w600),
     );
     // The pill's window is a fixed 260 x 72 dp: past 1.3x text, "Likely
     // scam" would end in "...". The card it opens keeps the full text size.
@@ -342,7 +340,8 @@ class OverlayCaption extends StatelessWidget {
               child: Semantics(
                 button: true,
                 liveRegion: true,
-                label: '${answer.text}. ${answer.detail == null ? '' : '${answer.detail}. '}$source. '
+                label:
+                    '${answer.text}. ${answer.detail == null ? '' : '${answer.detail}. '}$source. '
                     'Trust check: ${trustWords(view.trust)}. Tap to open.',
                 excludeSemantics: true,
                 child: GestureDetector(
@@ -611,7 +610,11 @@ class _OverlayCardState extends State<OverlayCard> {
           ],
           if (quote != null) ...[
             // A replay's past calls are not in the app's Memory.
-            _LastTime(quote: quote, changed: quote == widget.changedQuote, onSeeCall: view.replay ? null : widget.onSeeCall),
+            _LastTime(
+              quote: quote,
+              changed: quote == widget.changedQuote,
+              onSeeCall: view.replay ? null : widget.onSeeCall,
+            ),
             const SizedBox(height: Space.md),
           ],
           // Pitch mode: the section of the User's pitch Notes that fits what
@@ -650,29 +653,52 @@ class _OverlayCardState extends State<OverlayCard> {
             _QuickAnswer(answer: widget.quickAnswer, onAsk: widget.onQuickAnswer!),
             const SizedBox(height: Space.md),
           ],
-          if (view.liveness == null) ...[
-            // On Likely scam the call-back step is the action; a Live check cannot
-            // clear scam talk, so it steps down to outlined. On Looks real it
-            // must not outshout the verdict either.
-            if (s.level == TrustLevel.likelyScam || s.level == TrustLevel.looksReal || callBack)
-              OutlinedButton.icon(
-                onPressed: canHear ? widget.onLiveCheck : null,
-                icon: const Icon(Icons.sensors, size: 18),
-                label: const Text('Live check'),
-              )
-            else
-              PrimaryAction(label: 'Live check', icon: Icons.sensors, onPressed: canHear ? widget.onLiveCheck : null),
-            const SizedBox(height: Space.xs),
-            Text(
-              canHear
-                  ? 'You read out 4 digits and a colour. They say it back within 30 seconds.'
-                  : noAudio
-                  ? 'Needs call audio, so it cannot run on this call.'
-                  : 'Turn on the speaker first, so CallSathi hears them say it back.',
-              style: t.bodySmall,
-              textAlign: TextAlign.center,
-            ),
-          ] else
+          // Mid call, only what can be used now. Without call audio a Live
+          // check can never run on this call: no button. With the speaker
+          // off it waits: one line says what to do, and the button comes
+          // once it can hear them (or the panel's own "Turn on the speaker"
+          // line already says it).
+          if (view.liveness == null && widget.onLiveCheck != null && !noAudio) ...[
+            if (canHear) ...[
+              // On Likely scam the call-back step is the action; a Live check cannot
+              // clear scam talk, so it steps down to outlined. On Looks real it
+              // must not outshout the verdict either.
+              if (s.level == TrustLevel.likelyScam || s.level == TrustLevel.looksReal || callBack)
+                OutlinedButton.icon(
+                  onPressed: widget.onLiveCheck,
+                  icon: const Icon(Icons.sensors, size: 18),
+                  label: const Text('Live check'),
+                )
+              else
+                PrimaryAction(label: 'Live check', icon: Icons.sensors, onPressed: widget.onLiveCheck),
+              const SizedBox(height: Space.xs),
+              Text(
+                'You read out 4 digits and a colour. They say it back within 30 seconds.',
+                style: t.bodySmall,
+                textAlign: TextAlign.center,
+              ),
+            ] else if (!bannersFor(
+              s,
+              speakerOff: !view.replay && s.reasons.any((r) => r.code == 'speaker_off'),
+            ).any((b) => b.kind == TrustBannerKind.turnOnSpeaker))
+              Row(
+                key: const Key('liveCheckWaits'),
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.only(top: 2),
+                    child: Icon(Icons.volume_up_outlined, size: 18, color: Palette.grey500),
+                  ),
+                  const SizedBox(width: Space.sm),
+                  Expanded(
+                    child: Text(
+                      'Turn on the speaker to use a Live check.',
+                      style: t.bodyMedium?.copyWith(color: Palette.paper),
+                    ),
+                  ),
+                ],
+              ),
+          ] else if (view.liveness != null)
             _Inset(
               child: LivenessPanel(
                 liveness: view.liveness!,
@@ -727,7 +753,13 @@ class _OverlayCardState extends State<OverlayCard> {
                           child: Semantics(
                             label: 'Last voice check on this phone: $check',
                             excludeSemantics: true,
-                            child: Tag(check, key: const Key('voiceCheckBadge'), color: Palette.paper, icon: Icons.memory, caps: false),
+                            child: Tag(
+                              check,
+                              key: const Key('voiceCheckBadge'),
+                              color: Palette.paper,
+                              icon: Icons.memory,
+                              caps: false,
+                            ),
                           ),
                         ),
                       ],
@@ -823,7 +855,7 @@ class _LastTime extends StatelessWidget {
           ),
           if (line != null) ...[
             const SizedBox(height: Space.xxs),
-            Text(line, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.bodyMedium?.copyWith(color: Palette.paper)),
+            Text(line, maxLines: 2, overflow: TextOverflow.ellipsis, style: _wellText(context)),
           ],
           if (onSeeCall != null)
             Align(
@@ -860,9 +892,8 @@ class _QuickAnswer extends StatelessWidget {
         label: const Text('Quick answer'),
       );
     }
-    final t = Theme.of(context).textTheme;
     final label = CsType.of(context).label;
-    final body = t.bodyMedium?.copyWith(color: Palette.paper);
+    final body = _wellText(context);
     return _Inset(
       // The refresh button sits in the corner so the label lines up with the
       // pitch section above while the button keeps a full 48 dp target.
@@ -893,16 +924,11 @@ class _QuickAnswer extends StatelessWidget {
               QuickAnswerState.answered => Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Four lines is a glance; the full answer is in Ask after the call.
-                  Text(a.text ?? '', maxLines: 4, overflow: TextOverflow.ellipsis, style: body),
+                  // Three lines is a glance; the full answer is in Ask after the call.
+                  Text(a.text ?? '', maxLines: 3, overflow: TextOverflow.ellipsis, style: body),
                   if (a.source != null) ...[
-                    const SizedBox(height: Space.xxs),
-                    Text(
-                      a.source!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
-                    ),
+                    const SizedBox(height: Space.xs),
+                    Text(a.source!, maxLines: 1, overflow: TextOverflow.ellipsis, style: _wellSource(context)),
                   ],
                 ],
               ),
@@ -915,6 +941,14 @@ class _QuickAnswer extends StatelessWidget {
     );
   }
 }
+
+/// Text the User reads in a well mid call, in sunlight: larger than body
+/// text elsewhere, in paper.
+TextStyle? _wellText(BuildContext context) =>
+    Theme.of(context).textTheme.bodyLarge?.copyWith(color: Palette.paper, fontSize: 16, height: 1.35);
+
+/// Where a well's line came from: a call and its moment.
+TextStyle _wellSource(BuildContext context) => CsType.of(context).mono.copyWith(fontSize: 13, color: Palette.grey500);
 
 /// A recessed well inside the overlay card (ink-0 at 50%, hairline).
 /// The part of the User's Pitch Notes the card shows during a call: the
@@ -960,12 +994,7 @@ class PitchSectionInset extends StatelessWidget {
             if (body != null) ...[
               const SizedBox(height: Space.xxs),
               // Three lines is a glance; the full Note is in Notes.
-              Text(
-                body!,
-                maxLines: maxLines,
-                overflow: TextOverflow.ellipsis,
-                style: t.bodyMedium?.copyWith(color: Palette.paper),
-              ),
+              Text(body!, maxLines: maxLines, overflow: TextOverflow.ellipsis, style: _wellText(context)),
             ],
           ],
         ),
@@ -1508,15 +1537,16 @@ class AssistInset extends StatelessWidget {
         if (r.missing.contains(f)) f == ResearchField.location ? 'city' : f.name,
     ];
     if (words.isEmpty) return null;
-    final list = words.length == 1 ? words.single : '${words.sublist(0, words.length - 1).join(', ')} and ${words.last}';
+    final list = words.length == 1
+        ? words.single
+        : '${words.sublist(0, words.length - 1).join(', ')} and ${words.last}';
     return 'Needs $list';
   }
 
   @override
   Widget build(BuildContext context) {
-    final t = Theme.of(context).textTheme;
     final label = CsType.of(context).label;
-    final body = t.bodyMedium?.copyWith(color: Palette.paper);
+    final body = _wellText(context);
     final tip = assist.kind == LiveAssistKind.tip;
     final answer = assist.kind == LiveAssistKind.answer || tip ? assist.answer : null;
     final research = assist.kind == LiveAssistKind.research ? assist.research : null;
@@ -1560,29 +1590,20 @@ class AssistInset extends StatelessWidget {
                   child: Text(source!, maxLines: 1, overflow: TextOverflow.ellipsis),
                 )
               else ...[
-                const SizedBox(height: Space.xxs),
-                Text(
-                  source!,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
-                ),
+                const SizedBox(height: Space.xs),
+                Text(source!, maxLines: 1, overflow: TextOverflow.ellipsis, style: _wellSource(context)),
               ],
             ],
             if (research != null) ...[
               Text(
-                [
-                  '${research.item} rate',
-                  ?research.grade,
-                  ?research.location,
-                ].join(' · '),
+                ['${research.item} rate', ?research.grade, ?research.location].join(' · '),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: body,
               ),
               if (needs(research) case final n?) ...[
                 const SizedBox(height: Space.xxs),
-                Text(n, maxLines: 1, style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500)),
+                Text(n, maxLines: 1, style: _wellSource(context)),
               ],
               if (onResearch != null) ...[
                 const SizedBox(height: Space.sm),

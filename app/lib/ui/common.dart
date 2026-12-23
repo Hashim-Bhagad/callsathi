@@ -9,9 +9,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme/theme.dart';
 import '../theme/tokens.dart';
+import 'kit.dart' show SampleScope;
 import 'pixel/pixel_field.dart';
 import 'pixel/pixel_motion.dart' show CommitBurst;
 
+export 'kit.dart';
 // Screens mark their own commitment buttons (Save, Confirm) with it.
 export 'pixel/pixel_motion.dart' show CommitBurst;
 
@@ -100,7 +102,8 @@ class PrimaryAction extends StatelessWidget {
 
 /// A small outlined tag in mono caps: "SAMPLE", "REPLAY", "UNVERIFIED".
 class Tag extends StatelessWidget {
-  const Tag(this.text, {super.key, this.color = Palette.grey500, this.icon, this.caps = true});
+  const Tag(this.text, {super.key, this.color = Palette.grey500, this.icon, this.caps = true}) : _sample = false;
+  const Tag._sample({super.key}) : text = 'Sample', color = Palette.grey500, icon = null, caps = true, _sample = true;
   final String text;
   final Color color;
   final IconData? icon;
@@ -108,14 +111,18 @@ class Tag extends StatelessWidget {
   /// Off for text with a unit in it ("69 ms").
   final bool caps;
 
-  /// Every seeded item says so (user story 98).
-  const Tag.sample({Key? key}) : this('Sample', key: key);
+  final bool _sample;
+
+  /// Every seeded item says so (user story 98). Where the screen's title
+  /// already carries the tag ([SampleScope]), the row does not repeat it.
+  const Tag.sample({Key? key}) : this._sample(key: key);
 
   /// Every replayed call says so.
   const Tag.replay({Key? key}) : this('REPLAY', key: key, color: Palette.paper, icon: Icons.replay);
 
   @override
   Widget build(BuildContext context) {
+    if (_sample && SampleScope.labelledIn(context)) return const SizedBox.shrink();
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(

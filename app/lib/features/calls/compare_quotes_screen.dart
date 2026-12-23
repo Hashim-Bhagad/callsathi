@@ -5,7 +5,8 @@
 library;
 
 import 'package:callsathi_core/callsathi_core.dart' show CallDirection;
-import 'package:callsathi_core/memory.dart' show QuoteCell, QuoteColumn, QuoteComparison, QuoteField, QuoteOrigin, QuoteReadResult, RowVerdict;
+import 'package:callsathi_core/memory.dart'
+    show QuoteCell, QuoteColumn, QuoteComparison, QuoteField, QuoteOrigin, QuoteReadResult, RowVerdict;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -18,6 +19,7 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
+import 'topic_screen.dart' show quoteSpan;
 
 // ------------------------------------------------------------------ picker
 
@@ -153,7 +155,10 @@ class _CompareQuotesScreenState extends ConsumerState<CompareQuotesScreen> {
     setState(() => _reading = true);
     QuoteReadResult r;
     try {
-      r = await ref.read(readQuoteDetailsProvider)([for (final col in c.columns) if (col.canRead) col.callId]);
+      r = await ref.read(readQuoteDetailsProvider)([
+        for (final col in c.columns)
+          if (col.canRead) col.callId,
+      ]);
     } on Object {
       r = const QuoteReadResult(failed: 1);
     }
@@ -177,62 +182,77 @@ class _CompareQuotesScreenState extends ConsumerState<CompareQuotesScreen> {
     final c = ref.watch(quoteComparisonProvider(_key));
     final t = Theme.of(context).textTheme;
     final cols = c.columns;
-    final readable = [for (final col in cols) if (col.canRead) col];
+    final readable = [
+      for (final col in cols)
+        if (col.canRead) col,
+    ];
+    // Every quote a Sample: the title says so once, the columns do not.
+    final allSample = cols.isNotEmpty && cols.every((col) => col.isSample);
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('Compare quotes')),
-      body: cols.length < QuoteComparison.minCalls
-          ? EmptyState(
-              icon: Icons.compare_arrows,
-              title: 'Pick at least 2 calls',
-              body: c.leftOut > 0 ? "Some calls can't be shown: a Private person, a missed call, or a call no longer in Memory." : null,
-              action: TextButton(
-                onPressed: () => context.pushReplacement(Routes.pickQuotes()),
-                child: const Text('Pick calls'),
-              ),
-            )
-          : ListView(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
-              children: [
-                Text('Tap a value to hear where it was said.', style: t.bodySmall?.copyWith(color: Palette.grey500)),
-                if (c.leftOut > 0)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text(
-                      '${c.leftOut == 1 ? '1 call is' : '${c.leftOut} calls are'} not shown: a Private person, a missed call, or gone from Memory.',
+    return SampleScope(
+      labelled: allSample,
+      child: Scaffold(
+        appBar: AppBar(title: ScreenTitle('Compare quotes', sample: allSample)),
+        body: cols.length < QuoteComparison.minCalls
+            ? EmptyState(
+                icon: Icons.compare_arrows,
+                title: 'Pick at least 2 calls',
+                body: c.leftOut > 0
+                    ? "Some calls can't be shown: a Private person, a missed call, or a call no longer in Memory."
+                    : null,
+                action: TextButton(
+                  onPressed: () => context.pushReplacement(Routes.pickQuotes()),
+                  child: const Text('Pick calls'),
+                ),
+              )
+            : ListView(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
+                children: [
+                  Text('Tap a value to hear where it was said.', style: t.bodySmall?.copyWith(color: Palette.grey500)),
+                  if (c.leftOut > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        '${c.leftOut == 1 ? '1 call is' : '${c.leftOut} calls are'} not shown: a Private person, a missed call, or gone from Memory.',
+                        style: t.bodySmall?.copyWith(color: Palette.grey500),
+                      ),
+                    ),
+                  const SizedBox(height: Space.md),
+                  // Two or three quotes fit side by side on a phone; more scroll
+                  // sideways, one column each.
+                  if (cols.length <= _FitTable.maxColumns)
+                    _FitTable(key: const Key('quoteTable'), comparison: c)
+                  else
+                    Card(
+                      clipBehavior: Clip.antiAlias,
+                      child: SingleChildScrollView(
+                        key: const Key('quoteTable'),
+                        scrollDirection: Axis.horizontal,
+                        child: _Table(comparison: c),
+                      ),
+                    ),
+                  const SizedBox(height: Space.md),
+                  _Verdicts(comparison: c),
+                  _AskList(columns: cols),
+                  if (readable.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    PrimaryAction(
+                      key: const Key('readQuoteDetails'),
+                      label: 'Read quote details',
+                      icon: Icons.auto_awesome_outlined,
+                      busy: _reading,
+                      onPressed: () => _read(c),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Sends only the price lines of ${readable.length == 1 ? 'this call' : 'these ${readable.length} calls'} to the AI to fill gaps. Once per call.',
+                      textAlign: TextAlign.center,
                       style: t.bodySmall?.copyWith(color: Palette.grey500),
                     ),
-                  ),
-                const SizedBox(height: 12),
-                Card(
-                  clipBehavior: Clip.antiAlias,
-                  child: SingleChildScrollView(
-                    key: const Key('quoteTable'),
-                    scrollDirection: Axis.horizontal,
-                    child: _Table(comparison: c),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                _Verdicts(comparison: c),
-                _AskList(columns: cols),
-                if (readable.isNotEmpty) ...[
-                  const SizedBox(height: 16),
-                  PrimaryAction(
-                    key: const Key('readQuoteDetails'),
-                    label: 'Read quote details',
-                    icon: Icons.auto_awesome_outlined,
-                    busy: _reading,
-                    onPressed: () => _read(c),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Sends only the price lines of ${readable.length == 1 ? 'this call' : 'these ${readable.length} calls'} to the AI to fill gaps. Once per call.',
-                    textAlign: TextAlign.center,
-                    style: t.bodySmall?.copyWith(color: Palette.grey500),
-                  ),
+                  ],
                 ],
-              ],
-            ),
+              ),
+      ),
     );
   }
 }
@@ -247,8 +267,11 @@ class _Table extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cols = comparison.columns;
-    final label = CsType.of(context).label;
-    Widget labelCell(String text) => Padding(padding: const EdgeInsets.fromLTRB(12, 12, 8, 12), child: Text(text.toUpperCase(), style: label));
+    final label = Theme.of(context).textTheme.bodySmall;
+    Widget labelCell(String text) => Padding(
+      padding: const EdgeInsets.fromLTRB(12, 12, 8, 12),
+      child: Text(text, style: label),
+    );
     RowVerdict? verdictFor(QuoteField f) => switch (f) {
       QuoteField.unitPrice => comparison.unitPrice,
       QuoteField.total => comparison.total,
@@ -265,7 +288,10 @@ class _Table extends StatelessWidget {
       children: [
         TableRow(
           decoration: const BoxDecoration(color: Palette.ink2),
-          children: [const SizedBox.shrink(), for (final col in cols) _Header(column: col)],
+          children: [
+            const SizedBox.shrink(),
+            for (final col in cols) _Header(column: col),
+          ],
         ),
         for (final f in QuoteField.values)
           TableRow(
@@ -286,9 +312,72 @@ class _Table extends StatelessWidget {
   }
 }
 
+/// The comparison for two or three quotes, with no sideways scrolling: the
+/// suppliers across the top once, then for each term its name and the
+/// values side by side under it.
+class _FitTable extends StatelessWidget {
+  const _FitTable({super.key, required this.comparison});
+  final QuoteComparison comparison;
+
+  static const maxColumns = 3;
+
+  @override
+  Widget build(BuildContext context) {
+    final cols = comparison.columns;
+    final t = Theme.of(context).textTheme;
+    RowVerdict? verdictFor(QuoteField f) => switch (f) {
+      QuoteField.unitPrice => comparison.unitPrice,
+      QuoteField.total => comparison.total,
+      _ => null,
+    };
+    Widget across(List<Widget> cells) => IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final (i, w) in cells.indexed) ...[
+            if (i > 0) const VerticalDivider(width: 1, thickness: 1, color: Palette.separator),
+            Expanded(child: w),
+          ],
+        ],
+      ),
+    );
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ColoredBox(
+            color: Palette.ink2,
+            child: across([for (final col in cols) _Header(column: col, compact: true)]),
+          ),
+          for (final f in QuoteField.values) ...[
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(Space.md, Space.sm, Space.md, 0),
+              child: Text(f.label, style: t.bodySmall),
+            ),
+            across([
+              for (final col in cols)
+                _Cell(
+                  key: ValueKey('cell-${col.callId}-${f.wire}'),
+                  field: f,
+                  column: col,
+                  cell: col[f],
+                  lowest: verdictFor(f)?.lowest.contains(col.callId) ?? false,
+                  compact: true,
+                ),
+            ]),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class _Header extends StatelessWidget {
-  const _Header({required this.column});
+  const _Header({required this.column, this.compact = false});
   final QuoteColumn column;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -296,14 +385,18 @@ class _Header extends StatelessWidget {
     return InkWell(
       onTap: () => context.push(Routes.call(column.callId)),
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: EdgeInsets.all(compact ? Space.sm + Space.xxs : Space.md),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(column.supplier, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.titleSmall),
-            if (column.role != null) Text(column.role!, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.bodySmall),
+            if (column.role != null)
+              Text(column.role!, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.bodySmall),
             const SizedBox(height: 2),
-            Text(formatWhen(column.startedAt), style: CsType.of(context).mono.copyWith(fontSize: 11, color: Palette.grey500)),
+            Text(
+              formatWhen(column.startedAt),
+              style: CsType.of(context).mono.copyWith(fontSize: 11, color: Palette.grey500),
+            ),
             if (column.isSample) const Padding(padding: EdgeInsets.only(top: 4), child: Tag.sample()),
           ],
         ),
@@ -313,8 +406,18 @@ class _Header extends StatelessWidget {
 }
 
 class _Cell extends StatelessWidget {
-  const _Cell({super.key, required this.field, required this.column, required this.cell, required this.lowest});
+  const _Cell({
+    super.key,
+    required this.field,
+    required this.column,
+    required this.cell,
+    required this.lowest,
+    this.compact = false,
+  });
   final QuoteField field;
+
+  /// In [_FitTable]: tighter, beside two other cells.
+  final bool compact;
   final QuoteColumn column;
   final QuoteCell? cell;
   final bool lowest;
@@ -327,15 +430,26 @@ class _Cell extends StatelessWidget {
     final small = t.bodySmall?.copyWith(color: Palette.grey500, fontSize: 11);
     final c = cell;
     if (c == null) {
-      return Padding(
-        padding: const EdgeInsets.all(12),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Padding(padding: EdgeInsets.only(top: 1), child: Icon(Icons.help_outline, size: 14, color: Palette.grey500)),
-            const SizedBox(width: 6),
-            Expanded(child: Text(field.question, style: t.bodySmall?.copyWith(color: Palette.grey500))),
-          ],
+      return Semantics(
+        container: true,
+        label: field.question,
+        excludeSemantics: true,
+        child: Padding(
+          padding: EdgeInsets.all(compact ? Space.sm + Space.xxs : Space.md),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Padding(
+                padding: EdgeInsets.only(top: 1),
+                child: Icon(Icons.help_outline, size: 14, color: Palette.grey500),
+              ),
+              const SizedBox(width: 6),
+              // The row already names the term; a screen reader hears it whole.
+              Expanded(
+                child: Text('Not said: ask', style: t.bodySmall?.copyWith(color: Palette.grey500)),
+              ),
+            ],
+          ),
         ),
       );
     }
@@ -348,7 +462,11 @@ class _Cell extends StatelessWidget {
       QuoteOrigin.ai => at == null ? 'Read by AI' : 'Read by AI, ${formatOffset(at)}',
     };
     final plays = column.hasAudio && at != null;
-    final value = _numeric.contains(field) ? CsType.of(context).mono.copyWith(fontSize: 14) : t.bodyMedium;
+    final money = c.paise != null && {QuoteField.unitPrice, QuoteField.total, QuoteField.freight}.contains(field);
+    // Mono only for numbers: "Free delivery" is words.
+    final value = _numeric.contains(field) && c.text.contains(RegExp(r'\d'))
+        ? CsType.of(context).mono.copyWith(fontSize: 14)
+        : t.bodyMedium;
     return Semantics(
       button: src != null,
       label: '${field.label}: ${c.text}. $from',
@@ -356,13 +474,28 @@ class _Cell extends StatelessWidget {
       child: InkWell(
         onTap: src == null ? null : () => context.push(Routes.call(src.callId, atMs: at)),
         child: Padding(
-          padding: const EdgeInsets.all(12),
+          padding: EdgeInsets.all(compact ? Space.sm + Space.xxs : Space.md),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(c.text, style: value),
-              if (lowest) const Padding(padding: EdgeInsets.only(top: 4), child: Tag('Lowest', icon: Icons.south, color: Palette.mint400)),
-              if (c.note != null) Padding(padding: const EdgeInsets.only(top: 4), child: Text(c.note!, style: small)),
+              // A price reads large, in mono, with its unit in words after it.
+              if (money)
+                // Large text shrinks a price to its column: never a broken number.
+                largeText(context)
+                    ? FittedBox(fit: BoxFit.scaleDown, child: Text.rich(quoteSpan(context, c, size: 17)))
+                    : Text.rich(quoteSpan(context, c, size: 17))
+              else
+                Text(c.text, style: value),
+              if (lowest)
+                const Padding(
+                  padding: EdgeInsets.only(top: 4),
+                  child: Tag('Lowest', icon: Icons.south, color: Palette.mint400),
+                ),
+              if (c.note != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(c.note!, style: small),
+                ),
               const SizedBox(height: 4),
               Row(
                 children: [
@@ -370,7 +503,9 @@ class _Cell extends StatelessWidget {
                     Icon(plays ? Icons.play_arrow_rounded : Icons.subject, size: 13, color: Palette.amber500),
                     const SizedBox(width: 3),
                   ],
-                  Flexible(child: Text(from, style: small?.copyWith(color: src == null ? Palette.grey500 : Palette.amber500))),
+                  Flexible(
+                    child: Text(from, style: small?.copyWith(color: src == null ? Palette.grey500 : Palette.amber500)),
+                  ),
                 ],
               ),
             ],
@@ -398,12 +533,17 @@ class _Verdicts extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Eyebrow('Before you decide'),
+          Text('Before you decide', style: t.titleSmall),
           for (final (row, note) in lines)
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text.rich(
-                TextSpan(children: [TextSpan(text: '$row: ', style: t.titleSmall), TextSpan(text: note)]),
+                TextSpan(
+                  children: [
+                    TextSpan(text: '$row: ', style: t.titleSmall),
+                    TextSpan(text: note),
+                  ],
+                ),
                 style: t.bodyMedium,
               ),
             ),
@@ -425,7 +565,10 @@ class _AskList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final asks = [for (final c in columns) if (c.missing.isNotEmpty) c];
+    final asks = [
+      for (final c in columns)
+        if (c.missing.isNotEmpty) c,
+    ];
     if (asks.isEmpty) return const SizedBox.shrink();
     final t = Theme.of(context).textTheme;
     return Padding(
@@ -434,7 +577,7 @@ class _AskList extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Eyebrow('Ask on your next call'),
+            Text('Ask on your next call', style: t.titleSmall),
             for (final c in asks)
               Padding(
                 padding: const EdgeInsets.only(top: 8),

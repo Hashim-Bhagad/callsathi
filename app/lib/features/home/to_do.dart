@@ -17,6 +17,7 @@ import '../../data/providers.dart';
 import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
+import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/trust.dart';
 import '../calls/calls_screen.dart' show CallsShow, callsShowProvider;
@@ -64,7 +65,10 @@ List<ToDoItem> toDoItems({
   List<CallbackRow> today = const [],
 }) {
   final seen = <int>{};
-  final scams = [for (final c in scamsToday) if (seen.add(c.person.id)) c];
+  final scams = [
+    for (final c in scamsToday)
+      if (seen.add(c.person.id)) c,
+  ];
   return [
     if (pickCount > 0) ToDoItem(ToDoKind.pickRecording, callId: firstPick, count: pickCount),
     for (final c in scams) ToDoItem(ToDoKind.likelyScam, personId: c.person.id, callId: c.id, call: c),
@@ -109,10 +113,7 @@ class ToDoCard extends StatelessWidget {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        for (final (i, it) in items.indexed) ...[
-          if (i > 0) const Divider(height: 1),
-          _ToDoRow(item: it),
-        ],
+        for (final (i, it) in items.indexed) ...[if (i > 0) const Divider(height: 1), _ToDoRow(item: it)],
       ],
     ),
   );
@@ -139,28 +140,25 @@ class _ToDoRow extends ConsumerWidget {
       case ToDoKind.likelyScam:
         final c = it.call!;
         final red = TrustColors.of(context).forLevel(TrustLevel.likelyScam);
-        return _PlainRow(
+        return EntryRow(
           key: Key('toDoScam-${c.id}'),
-          icon: trustIcon(TrustLevel.likelyScam),
-          color: red,
+          leading: PersonAvatar(person: c.person, badge: trustIcon(TrustLevel.likelyScam), badgeColor: red),
           title: c.person.label,
-          subtitle: TextSpan(
+          time: formatClock(c.startedAt),
+          line: TextSpan(
             children: [
               TextSpan(
                 text: TrustLevel.likelyScam.label,
                 style: TextStyle(color: red, fontWeight: FontWeight.w500),
               ),
-              TextSpan(text: ' · ${formatWhen(c.startedAt)} · Never share an OTP'),
+              const TextSpan(text: ' · Never share an OTP'),
             ],
           ),
+          lineMaxLines: 2,
           onTap: open,
         );
       case ToDoKind.person:
-        return Padding(
-          // Lines the icon up with the other rows (the tile has its own 8).
-          padding: const EdgeInsets.only(left: 6),
-          child: TodayRowTile(row: it.row!),
-        );
+        return TodayRowTile(row: it.row!);
       case ToDoKind.failed:
         return _PlainRow(
           key: const Key('toDoFailed'),
@@ -182,19 +180,11 @@ class _ToDoRow extends ConsumerWidget {
   }
 }
 
-/// Icon, a title and an optional second line; a chevron when it opens something.
+/// An icon and one line about several calls; a chevron when it opens something.
 class _PlainRow extends StatelessWidget {
-  const _PlainRow({
-    super.key,
-    required this.icon,
-    required this.title,
-    this.subtitle,
-    this.color = Palette.grey500,
-    this.onTap,
-  });
+  const _PlainRow({super.key, required this.icon, required this.title, this.color = Palette.grey500, this.onTap});
   final IconData icon;
   final String title;
-  final InlineSpan? subtitle;
   final Color color;
   final VoidCallback? onTap;
 
@@ -206,21 +196,16 @@ class _PlainRow extends StatelessWidget {
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 56),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: Space.sm),
+          padding: const EdgeInsets.symmetric(horizontal: Space.lg, vertical: Space.sm),
           child: Row(
             children: [
-              Icon(icon, size: 18, color: color),
+              // In the middle of where the other rows have their picture.
+              SizedBox(width: 40, child: Icon(icon, size: 20, color: color)),
               const SizedBox(width: Space.md),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.titleSmall),
-                    if (subtitle != null) ...[
-                      const SizedBox(height: Space.xxs),
-                      Text.rich(subtitle!, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.bodySmall),
-                    ],
-                  ],
+                  children: [Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.titleSmall)],
                 ),
               ),
               if (onTap != null) const Icon(Icons.chevron_right, size: 18, color: Palette.grey500),

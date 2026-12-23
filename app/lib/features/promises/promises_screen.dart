@@ -5,7 +5,6 @@ import 'package:material_ui/material_ui.dart';
 import '../../data/models.dart';
 import '../../data/providers.dart';
 import '../../slack/slack_service.dart';
-import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
@@ -99,125 +98,131 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
     final slack = ref.watch(slackPromisesProvider).where((f) => f.owedBy == owedBy).toList();
     final now = appNow().millisecondsSinceEpoch;
     final overdue = list.where((p) => p.dueAt != null && p.dueAt! < now).length;
-    final next = list.where((p) => p.dueAt != null && p.dueAt! >= now).map((p) => p.dueAt!).fold<int?>(
-        null, (a, b) => a == null || b < a ? b : a);
+    final next = list
+        .where((p) => p.dueAt != null && p.dueAt! >= now)
+        .map((p) => p.dueAt!)
+        .fold<int?>(null, (a, b) => a == null || b < a ? b : a);
     final cited = [...list, ...check].any((p) => p.tStartMs != null);
     final t = Theme.of(context).textTheme;
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('Promises')),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 100),
-        children: [
-          // The counts live on the switch itself: one place to read them, one place to tap.
-          SegmentedButton<_Side>(
-            showSelectedIcon: false,
-            segments: [
-              ButtonSegment(value: _Side.youOwe, icon: const Icon(Icons.arrow_outward, size: 16), label: Text('You owe (${youOwe.length})')),
-              ButtonSegment(value: _Side.owedToYou, icon: const Icon(Icons.south_west, size: 16), label: Text('Owed to you (${owed.length})')),
+    final sample = ref.watch(usingSampleProvider);
+    final large = largeText(context);
+    return SampleScope(
+      labelled: sample,
+      child: Scaffold(
+        appBar: AppBar(title: ScreenTitle('Promises', sample: sample)),
+        body: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 100),
+          children: [
+            // The counts live on the switch itself: one place to read them, one place to tap.
+            // The switch has one fixed height, so its words grow only a little.
+            MediaQuery.withClampedTextScaling(
+              maxScaleFactor: 1.2,
+              child: SegmentedButton<_Side>(
+                showSelectedIcon: false,
+                segments: [
+                  ButtonSegment(
+                    value: _Side.youOwe,
+                    icon: large ? null : const Icon(Icons.arrow_outward, size: 16),
+                    label: Text('You owe (${youOwe.length})'),
+                  ),
+                  ButtonSegment(
+                    value: _Side.owedToYou,
+                    icon: large ? null : const Icon(Icons.south_west, size: 16),
+                    label: Text('Owed to you (${owed.length})'),
+                  ),
+                ],
+                selected: {_side},
+                onSelectionChanged: (s) => setState(() => _side = s.first),
+              ),
+            ),
+            // "Add upcoming to Google Calendar" and closed Promises' events;
+            // nothing at all when there is nothing to do.
+            const CalendarPromisesStrip(),
+            if (_side == _Side.youOwe)
+              for (final e in clashes.entries) ...[
+                const SizedBox(height: 12),
+                InfoBanner(
+                  icon: Icons.event_busy_outlined,
+                  color: Palette.yellow400,
+                  text:
+                      'Possible clash: ${formatWeekday(e.key)} is promised to ${e.value.length} people '
+                      '(${e.value.join(', ')}).',
+                ),
+              ],
+            if (list.isNotEmpty && (overdue > 0 || next != null)) ...[
+              const SizedBox(height: 16),
+              Text(
+                [if (overdue > 0) '$overdue overdue', if (next != null) 'Next due ${formatDueDay(next)}'].join(' · '),
+                style: t.bodyMedium?.copyWith(color: overdue > 0 ? Palette.paper : Palette.grey500),
+              ),
             ],
-            selected: {_side},
-            onSelectionChanged: (s) => setState(() => _side = s.first),
-          ),
-          // "Add upcoming to Google Calendar" and closed Promises' events;
-          // nothing at all when there is nothing to do.
-          const CalendarPromisesStrip(),
-          if (_side == _Side.youOwe)
-            for (final e in clashes.entries) ...[
+            // On both sides: what a call and Slack disagree on comes first.
+            for (final x in mismatches) ...[
               const SizedBox(height: 12),
-              InfoBanner(
-                icon: Icons.event_busy_outlined,
-                color: Palette.yellow400,
-                text: 'Possible clash: ${formatWeekday(e.key)} is promised to ${e.value.length} people '
-                    '(${e.value.join(', ')}).',
+              MismatchCard(key: ValueKey('mismatch-${x.matchId}'), mismatch: x),
+            ],
+            for (final q in ref.watch(slackQuestionsProvider)) ...[
+              const SizedBox(height: 12),
+              SamePersonCard(key: ValueKey('same-${q.person.id}'), question: q),
+            ],
+            const SizedBox(height: 8),
+            if (list.isEmpty && check.isEmpty)
+              EmptyState(
+                sonar: true,
+                icon: Icons.handshake_outlined,
+                title: _side == _Side.youOwe ? 'You owe nothing right now' : 'Nobody owes you anything right now',
+                body: 'Promises from your calls show up here, next due first.',
+              )
+            else if (list.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text(
+                  _side == _Side.youOwe
+                      ? 'You owe nothing for sure right now.'
+                      : 'Nobody owes you anything for sure right now.',
+                  style: t.bodyMedium?.copyWith(color: Palette.grey500),
+                ),
+              )
+            else
+              Card(
+                child: Column(
+                  children: [
+                    for (final (i, p) in list.indexed) ...[if (i > 0) const Divider(), _tile(p)],
+                  ],
+                ),
+              ),
+            // Who owes these is not known yet (the speakers were unsure on the
+            // call), so they sit apart and in neither count, on both sides.
+            if (check.isNotEmpty) ...[
+              SectionTitle('Check who owes', count: check.length, bottom: Space.xxs),
+              Text(
+                'The speakers were unclear on these calls. Keep the ones that are right, or swap speakers on the call.',
+                style: t.bodySmall,
+              ),
+              const SizedBox(height: 8),
+              Card(
+                key: const Key('checkWhoOwes'),
+                child: Column(
+                  children: [
+                    for (final (i, p) in check.indexed) ...[if (i > 0) const Divider(), _tile(p)],
+                  ],
+                ),
               ),
             ],
-          if (list.isNotEmpty && (overdue > 0 || next != null)) ...[
-            const SizedBox(height: 16),
-            Text(
-              [
-                if (overdue > 0) '$overdue overdue',
-                if (next != null) 'Next due ${formatDueDay(next)}',
-              ].join(' · '),
-              style: CsType.of(context).mono.copyWith(fontSize: 12, color: overdue > 0 ? Palette.paper : Palette.grey500),
-            ),
+            // Apart from the counts above, which the home-screen widget shares:
+            // those are promises made on calls.
+            if (slack.isNotEmpty) ...[
+              SectionTitle('From Slack', count: slack.length),
+              SlackFactsCard(key: const Key('fromSlack'), facts: slack),
+            ],
+            if (cited) ...[
+              const SizedBox(height: 10),
+              Text('Tap a date to open the call where it was promised.', style: t.bodySmall),
+            ],
           ],
-          // On both sides: what a call and Slack disagree on comes first.
-          for (final x in mismatches) ...[
-            const SizedBox(height: 12),
-            MismatchCard(key: ValueKey('mismatch-${x.matchId}'), mismatch: x),
-          ],
-          for (final q in ref.watch(slackQuestionsProvider)) ...[
-            const SizedBox(height: 12),
-            SamePersonCard(key: ValueKey('same-${q.person.id}'), question: q),
-          ],
-          const SizedBox(height: 8),
-          if (list.isEmpty && check.isEmpty)
-            EmptyState(
-              sonar: true,
-              icon: Icons.handshake_outlined,
-              title: _side == _Side.youOwe ? 'You owe nothing right now' : 'Nobody owes you anything right now',
-              body: 'Promises from your calls show up here, next due first.',
-            )
-          else if (list.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text(
-                _side == _Side.youOwe ? 'You owe nothing for sure right now.' : 'Nobody owes you anything for sure right now.',
-                style: t.bodyMedium?.copyWith(color: Palette.grey500),
-              ),
-            )
-          else
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                child: Column(children: [
-                  for (final (i, p) in list.indexed) ...[
-                    if (i > 0) const Divider(),
-                    _tile(p),
-                  ],
-                ]),
-              ),
-            ),
-          // Who owes these is not known yet (the speakers were unsure on the
-          // call), so they sit apart and in neither count, on both sides.
-          if (check.isNotEmpty) ...[
-            const SizedBox(height: 20),
-            Semantics(header: true, child: Text('Check who owes (${check.length})', style: t.titleSmall)),
-            const SizedBox(height: 2),
-            Text(
-              'The speakers were unclear on these calls. Keep the ones that are right, or swap speakers on the call.',
-              style: t.bodySmall,
-            ),
-            const SizedBox(height: 8),
-            Card(
-              key: const Key('checkWhoOwes'),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                child: Column(children: [
-                  for (final (i, p) in check.indexed) ...[
-                    if (i > 0) const Divider(),
-                    _tile(p),
-                  ],
-                ]),
-              ),
-            ),
-          ],
-          // Apart from the counts above, which the home-screen widget shares:
-          // those are promises made on calls.
-          if (slack.isNotEmpty) ...[
-            const SizedBox(height: 20),
-            Semantics(header: true, child: Text('From Slack (${slack.length})', style: t.titleSmall)),
-            const SizedBox(height: 8),
-            SlackFactsCard(key: const Key('fromSlack'), facts: slack),
-          ],
-          if (cited) ...[
-            const SizedBox(height: 10),
-            Text('Tap a date to open the call where it was promised.', style: t.bodySmall),
-          ],
-        ],
+        ),
       ),
     );
   }
 }
-

@@ -8,8 +8,6 @@
 @Tags(['screenshots'])
 library;
 
-import 'dart:io';
-
 import 'package:callsathi/app.dart';
 import 'package:callsathi/data/ask_backend.dart';
 import 'package:callsathi/data/memory_repo.dart' show CallFilter;
@@ -21,7 +19,6 @@ import 'package:callsathi/theme/theme.dart';
 import 'package:callsathi/ui/overlay/overlay_widgets.dart';
 import 'package:callsathi_core/brain.dart' show AssistAnswer, AssistSource, LiveAssist, LiveAssistKind;
 import 'package:callsathi_core/callsathi_core.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:callsathi/overlay/overlay_protocol.dart';
@@ -29,32 +26,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../app_fonts.dart' show loadAppFonts;
 import '../helpers.dart' show openList, openTab;
 
 /// 412 x 915 logical at 2.625: a common 1080p Android phone.
 const _logical = Size(412, 915);
 const _dpr = 2.625;
-
-/// pubspec.yaml `flutter: fonts:` families and their files.
-const _fonts = {
-  'Geist': 'assets/fonts/Geist-Variable.ttf',
-  'GeistMono': 'assets/fonts/GeistMono-Variable.ttf',
-  'GeistPixelSquare': 'assets/fonts/GeistPixel-Square.ttf',
-  'GeistPixelGrid': 'assets/fonts/GeistPixel-Grid.ttf',
-};
-
-Future<void> _loadFonts() async {
-  for (final MapEntry(key: family, value: asset) in _fonts.entries) {
-    await (FontLoader(family)..addFont(rootBundle.load(asset))).load();
-  }
-  // Icons come from the Flutter SDK's copy of the Material Icons font.
-  final root = Platform.environment['FLUTTER_ROOT'];
-  final icons = File('$root/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf');
-  if (root != null && icons.existsSync()) {
-    final bytes = icons.readAsBytesSync();
-    await (FontLoader('MaterialIcons')..addFont(Future.value(ByteData.sublistView(bytes)))).load();
-  }
-}
 
 /// The phone surface. Animations off, so the pixel bars draw a still frame
 /// and pumpAndSettle settles.
@@ -160,7 +137,7 @@ Future<void> _onboardTo(WidgetTester tester, String title) async {
 }
 
 void main() {
-  setUpAll(_loadFonts);
+  setUpAll(loadAppFonts);
   // Tue 15 Dec 2026, 14:30: the sample, the feed and the Promises all read
   // this clock, so the shots are the same on every run.
   setUpAll(() => pinAppClock(() => DateTime(2026, 12, 15, 14, 30)));

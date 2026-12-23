@@ -55,8 +55,14 @@ class _VoiceModelsScreenState extends ConsumerState<VoiceModelsScreen> {
             const SizedBox(height: Space.md),
             Text('This phone reports ${facts.modelId}, a model not listed here.', style: t.bodySmall),
           ],
-          const SizedBox(height: Space.lg),
-          for (final m in ordered) ...[
+          for (final (i, m) in ordered.indexed) ...[
+            // The model in use leads under its own heading; the rest follow.
+            if (i == 0 && active?.model == m)
+              const SectionTitle('In use', top: Space.xl)
+            else if (i == 0)
+              const SizedBox(height: Space.lg)
+            else if (i == 1 && active?.model == ordered.first)
+              const SectionTitle('Other models', top: Space.lg),
             VoiceModelCard(
               model: m,
               active: active?.model == m ? active : null,
@@ -120,23 +126,24 @@ class VoiceModelCard extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(child: Text(model.name, style: t.titleLarge)),
-                    if (inUse) ...[
-                      const SizedBox(width: Space.sm),
-                      Padding(
-                        padding: const EdgeInsets.only(top: 3),
-                        child: Tag(
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: Space.sm,
+                    runSpacing: Space.xs,
+                    children: [
+                      Text(model.name, style: t.titleLarge),
+                      if (inUse)
+                        Tag(
                           variant == null ? 'In use' : 'In use, NPU',
                           key: const Key('inUseBadge'),
                           color: Palette.amber500,
                           icon: Icons.check,
                         ),
-                      ),
                     ],
-                  ],
+                  ),
                 ),
                 const SizedBox(height: Space.xs),
                 Text(model.description, style: t.bodyMedium?.copyWith(color: Palette.grey500)),
@@ -199,13 +206,17 @@ class _FactStrip extends StatelessWidget {
     final (speed, speedNote) = measuredMs != null
         ? (formatCheckTime(measuredMs!), 'on this phone')
         : (formatCheckTime(ref.ms), ref.short ?? (v != null ? 'iQOO 16' : 'Snapdragon 768G'));
+    final all = [
+      _Fact('Size', size, model.bundled ? 'inside the app' : 'download'),
+      _Fact('Runs on', where, whereNote),
+      _Fact('Per check', speed, speedNote, highlight: measuredMs != null),
+    ];
+    if (largeText(context)) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: Space.sm, children: all);
+    }
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(child: _Fact('Size', size, model.bundled ? 'inside the app' : 'download')),
-        Expanded(child: _Fact('Runs on', where, whereNote)),
-        Expanded(child: _Fact('Per check', speed, speedNote, highlight: measuredMs != null)),
-      ],
+      children: [for (final f in all) Expanded(child: f)],
     );
   }
 }
@@ -239,15 +250,10 @@ class _Reason extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    // A line on the card, not a box inside it.
+    return SizedBox(
       key: const Key('inUseReason'),
       width: double.infinity,
-      padding: const EdgeInsets.all(Space.md),
-      decoration: BoxDecoration(
-        color: Palette.ink2,
-        borderRadius: BorderRadius.circular(Shape.radiusSmall),
-        border: Border.all(color: Palette.hairline),
-      ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -257,7 +263,7 @@ class _Reason extends StatelessWidget {
           ),
           const SizedBox(width: Space.sm),
           Expanded(
-            child: Text(text, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Palette.paper)),
+            child: Text(text, style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Palette.paper)),
           ),
         ],
       ),

@@ -35,49 +35,56 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
     final people = q.isEmpty
         ? all
         : all.where((p) => '${p.title} ${p.org ?? ''} ${p.numbers.join(' ')}'.toLowerCase().contains(q)).toList();
-    return Scaffold(
-      appBar: AppBar(title: const Text('People'), actions: const [SettingsAction(), SizedBox(width: 4)]),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
-        children: [
-          SearchBar(
-            controller: _search,
-            hintText: 'Name, role or number',
-            leading: const Icon(Icons.search, color: Palette.grey500),
-            trailing: [
-              if (_q.isNotEmpty)
-                IconButton(tooltip: 'Clear', icon: const Icon(Icons.close), onPressed: () {
-                  _search.clear();
-                  setState(() => _q = '');
-                }),
-            ],
-            onChanged: (v) => setState(() => _q = v),
-          ),
-          const SizedBox(height: 12),
-          if (all.isEmpty)
-            const EmptyState(
-              sonar: true,
-              icon: Icons.people_outline,
-              title: 'No People yet',
-              body: 'Everyone you talk to on a call shows up here, saved in your contacts or not.',
-            )
-          else if (people.isEmpty)
-            EmptyState(
-              icon: Icons.search_off,
-              title: 'No one matches "$_q"',
-              body: 'Try a role like courier or tile, or ask a question in Ask.',
-            )
-          else
-            Card(
-              clipBehavior: Clip.antiAlias,
-              child: Column(children: [
-                for (final (i, p) in people.indexed) ...[
-                  if (i > 0) const Divider(),
-                  PersonTile(person: p),
+    final sample = ref.watch(usingSampleProvider);
+    return SampleScope(
+      labelled: sample,
+      child: Scaffold(
+        appBar: AppBar(
+          titleSpacing: Space.lg,
+          title: ScreenTitle('People', sample: sample),
+          actions: const [SettingsAction(), SizedBox(width: 4)],
+        ),
+        body: ListView(
+          padding: const EdgeInsets.only(top: 4, bottom: 112),
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: Space.lg),
+              child: SearchBar(
+                controller: _search,
+                hintText: 'Name, role or number',
+                leading: const Icon(Icons.search, color: Palette.grey500),
+                trailing: [
+                  if (_q.isNotEmpty)
+                    IconButton(
+                      tooltip: 'Clear',
+                      icon: const Icon(Icons.close),
+                      onPressed: () {
+                        _search.clear();
+                        setState(() => _q = '');
+                      },
+                    ),
                 ],
-              ]),
+                onChanged: (v) => setState(() => _q = v),
+              ),
             ),
-        ],
+            const SizedBox(height: 12),
+            if (all.isEmpty)
+              const EmptyState(
+                sonar: true,
+                icon: Icons.people_outline,
+                title: 'No People yet',
+                body: 'Everyone you talk to on a call shows up here, saved in your contacts or not.',
+              )
+            else if (people.isEmpty)
+              EmptyState(
+                icon: Icons.search_off,
+                title: 'No one matches "$_q"',
+                body: 'Try a role like courier or tile, or ask a question in Ask.',
+              )
+            else
+              for (final p in people) PersonTile(person: p),
+          ],
+        ),
       ),
     );
   }
@@ -100,36 +107,25 @@ class PersonTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = person;
-    final t = Theme.of(context).textTheme;
     final reason = why(p);
-    // The count and the date never split across lines ("last 15 / Dec").
-    final calls = [
-      '${p.callCount}\u00a0${p.callCount == 1 ? 'call' : 'calls'}',
-      if (p.lastCallAt != null) 'last\u00a0${formatDayMonth(p.lastCallAt!).replaceAll(' ', '\u00a0')}',
-    ].join(' · ');
-    return ListTile(
-      contentPadding: const EdgeInsets.only(left: Space.lg, right: Space.xs),
-      leading: Icon(
-        p.isSaved ? Icons.person : Icons.person_outline,
-        color: Palette.grey500,
-        semanticLabel: p.isSaved ? 'Saved contact' : 'Unsaved person',
-      ),
-      title: Text(p.label),
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    final calls = '${p.callCount}\u00a0${p.callCount == 1 ? 'call' : 'calls'}';
+    return EntryRow(
+      onTap: () => context.push(Routes.person(p.id)),
+      leading: PersonAvatar(person: p),
+      title: p.label,
+      time: p.lastCallAt == null ? null : formatDayMonth(p.lastCallAt!).replaceAll(' ', '\u00a0'),
+      line: TextSpan(
         children: [
-          if (reason != null) Text(reason, maxLines: 1, overflow: TextOverflow.ellipsis),
-          const SizedBox(height: Space.xxs),
-          Wrap(
-            spacing: Space.sm,
-            runSpacing: Space.xs,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [Text(calls, style: t.bodySmall), if (p.isSample) const Tag.sample()],
-          ),
+          TextSpan(text: p.isSaved ? '' : 'Unsaved · '),
+          TextSpan(text: reason ?? calls),
         ],
       ),
-      trailing: CallButton(person: p),
-      onTap: () => context.push(Routes.person(p.id)),
+      meta: p.isSample && !SampleScope.labelledIn(context) ? const Tag.sample() : null,
+      // Kept wide with no button too, so the dates stay in one column.
+      action: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: Shape.minTouch),
+        child: CallButton(person: p),
+      ),
     );
   }
 }

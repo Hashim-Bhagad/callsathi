@@ -72,7 +72,9 @@ final overlayMissingProvider = FutureProvider<List<String>>((ref) async {
 
 /// Whether the overlay can show during calls; when it can't, the Caller
 /// brief appears on Home instead (user story 16).
-final overlayAvailableProvider = FutureProvider<bool>((ref) async => (await ref.watch(overlayMissingProvider.future)).isEmpty);
+final overlayAvailableProvider = FutureProvider<bool>(
+  (ref) async => (await ref.watch(overlayMissingProvider.future)).isEmpty,
+);
 
 class CallsScreen extends ConsumerStatefulWidget {
   const CallsScreen({super.key});
@@ -122,156 +124,205 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
     final calls = filter == null ? const <CallRow>[] : repo.calls(filter: filter, query: _query, limit: shown);
     final total = filter == null ? 0 : repo.callCount(filter: filter, query: _query);
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('Calls'), actions: const [SettingsAction(), SizedBox(width: 4)]),
-      body: RefreshIndicator(
-        color: Palette.amber500,
-        backgroundColor: Palette.ink2,
-        onRefresh: () async => ref.read(memoryActionsProvider).refresh(),
-        child: CustomScrollView(
-          slivers: [
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-              sliver: SliverToBoxAdapter(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    SearchBar(
-                      key: const Key('callsSearch'),
-                      controller: _search,
-                      hintText: 'Name, number or what was said',
-                      leading: const Icon(Icons.search, color: Palette.grey500),
-                      trailing: [
-                        ListenableBuilder(
-                          listenable: _search,
-                          builder: (_, _) => _search.text.isEmpty
-                              ? const SizedBox.shrink()
-                              : IconButton(tooltip: 'Clear', icon: const Icon(Icons.close), onPressed: _clear),
-                        ),
-                      ],
-                      onChanged: _typed,
-                      onSubmitted: _find,
-                    ),
-                    const SizedBox(height: Space.sm),
-                    if (!searching)
-                      Wrap(
-                        spacing: Space.sm,
-                        children: [
-                          for (final v in CallsShow.values)
-                            ChoiceChip(
-                              key: Key('callsShow-${v.name}'),
-                              label: Text(v.label),
-                              showCheckmark: false,
-                              selected: v == show,
-                              onSelected: (_) => ref.read(callsShowProvider.notifier).set(v),
-                            ),
-                        ],
-                      )
-                    else
-                      Text(
-                        total == 1 ? '1 call' : '$total calls',
-                        key: const Key('callsFound'),
-                        style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
-                      ),
-                    if (ref.watch(usingSampleProvider)) const SampleLine(),
-                    // Topics find quotes for the same thing; this picks the
-                    // calls by hand.
-                    if (filter == null)
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: TextButton.icon(
-                          key: const Key('compareQuotes'),
-                          onPressed: () => context.push(Routes.pickQuotes()),
-                          icon: const Icon(Icons.compare_arrows, size: 18),
-                          label: const Text('Compare quotes from any calls'),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-            if (filter == null)
-              const TopicsSliver()
-            else if (calls.isEmpty && searching)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 96),
-                  child: EmptyState(
-                    icon: Icons.search_off,
-                    title: 'No call matches "$_query"',
-                    body: 'Try one word, or ask a question in Ask.',
-                  ),
-                ),
-              )
-            else if (calls.isEmpty)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                // Clear of the see-through navigation bar under it.
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 96),
-                  child: EmptyState(
-                  sonar: filter == CallFilter.all,
-                  icon: Icons.call_outlined,
-                  title: switch (filter) {
-                    CallFilter.all => 'No calls yet',
-                    CallFilter.unsaved => 'No calls with Unsaved people',
-                    CallFilter.risky => 'No risky calls',
-                    CallFilter.pinned => 'No pinned calls',
-                  },
-                  body: switch (filter) {
-                    CallFilter.all => 'Your calls show up here a few minutes after they end. Pull down to check again.',
-                    CallFilter.pinned => 'Pin a call to keep its audio past 30 days.',
-                    CallFilter.risky => 'Calls that get Be careful or Likely scam show up here.',
-                    CallFilter.unsaved => null,
-                  },
-                  action: filter == CallFilter.all
-                      ? null
-                      : TextButton(
-                          onPressed: () => ref.read(callsShowProvider.notifier).set(CallsShow.all),
-                          child: const Text('Show all calls'),
-                        ),
-                  ),
-                ),
-              )
-            else ...[
+    final sample = ref.watch(usingSampleProvider);
+    return SampleScope(
+      labelled: sample,
+      child: Scaffold(
+        appBar: AppBar(
+          titleSpacing: Space.lg,
+          title: ScreenTitle('Calls', sample: sample),
+          actions: const [SettingsAction(), SizedBox(width: 4)],
+        ),
+        body: RefreshIndicator(
+          color: Palette.amber500,
+          backgroundColor: Palette.ink2,
+          onRefresh: () async => ref.read(memoryActionsProvider).refresh(),
+          child: CustomScrollView(
+            slivers: [
               SliverPadding(
-                padding: EdgeInsets.fromLTRB(8, 0, 8, calls.length < total ? 0 : 96),
-                sliver: SliverList.separated(
-                  itemCount: calls.length,
-                  separatorBuilder: (_, _) => const Divider(indent: 16, endIndent: 16),
-                  itemBuilder: (_, i) => CallTile(call: calls[i]),
-                ),
-              ),
-              // Older calls a page at a time, so a busy phone's feed stays
-              // quick and every call can still be reached.
-              if (calls.length < total)
-                SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
-                  sliver: SliverToBoxAdapter(
-                    child: Column(
-                      children: [
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                sliver: SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SearchBar(
+                        key: const Key('callsSearch'),
+                        controller: _search,
+                        hintText: 'Name, number or what was said',
+                        leading: const Icon(Icons.search, color: Palette.grey500),
+                        trailing: [
+                          ListenableBuilder(
+                            listenable: _search,
+                            builder: (_, _) => _search.text.isEmpty
+                                ? const SizedBox.shrink()
+                                : IconButton(tooltip: 'Clear', icon: const Icon(Icons.close), onPressed: _clear),
+                          ),
+                        ],
+                        onChanged: _typed,
+                        onSubmitted: _find,
+                      ),
+                      const SizedBox(height: Space.sm),
+                      if (!searching)
+                        // One line that slides, so large text never makes it two.
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          clipBehavior: Clip.none,
+                          child: Row(
+                            children: [
+                              for (final v in CallsShow.values)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: Space.sm),
+                                  child: ChoiceChip(
+                                    key: Key('callsShow-${v.name}'),
+                                    label: Text(v.label),
+                                    showCheckmark: false,
+                                    selected: v == show,
+                                    onSelected: (_) => ref.read(callsShowProvider.notifier).set(v),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        )
+                      else
                         Text(
-                          'Showing the newest ${calls.length} of $total calls',
+                          total == 1 ? '1 call' : '$total calls',
+                          key: const Key('callsFound'),
                           style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
                         ),
-                        const SizedBox(height: 8),
-                        OutlinedButton.icon(
-                          key: const Key('showOlderCalls'),
-                          onPressed: () => ref.read(_shownProvider.notifier).more(),
-                          icon: const Icon(Icons.expand_more, size: 18),
-                          label: const Text('Show older calls'),
+                      // Topics find quotes for the same thing; this picks the
+                      // calls by hand.
+                      if (filter == null)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: TextButton.icon(
+                            key: const Key('compareQuotes'),
+                            style: TextButton.styleFrom(padding: const EdgeInsets.only(right: Space.sm)),
+                            onPressed: () => context.push(Routes.pickQuotes()),
+                            icon: const Icon(Icons.compare_arrows, size: 18),
+                            label: const Text('Compare quotes from any calls'),
+                          ),
                         ),
-                      ],
-                    ),
+                    ],
                   ),
                 ),
+              ),
+              if (filter == null)
+                const TopicsSliver()
+              else if (calls.isEmpty && searching)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 96),
+                    child: EmptyState(
+                      icon: Icons.search_off,
+                      title: 'No call matches "$_query"',
+                      body: 'Try one word, or ask a question in Ask.',
+                    ),
+                  ),
+                )
+              else if (calls.isEmpty)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  // Clear of the see-through navigation bar under it.
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 96),
+                    child: EmptyState(
+                      sonar: filter == CallFilter.all,
+                      icon: Icons.call_outlined,
+                      title: switch (filter) {
+                        CallFilter.all => 'No calls yet',
+                        CallFilter.unsaved => 'No calls with Unsaved people',
+                        CallFilter.risky => 'No risky calls',
+                        CallFilter.pinned => 'No pinned calls',
+                      },
+                      body: switch (filter) {
+                        CallFilter.all =>
+                          'Your calls show up here a few minutes after they end. Pull down to check again.',
+                        CallFilter.pinned => 'Pin a call to keep its audio past 30 days.',
+                        CallFilter.risky => 'Calls that get Be careful or Likely scam show up here.',
+                        CallFilter.unsaved => null,
+                      },
+                      action: filter == CallFilter.all
+                          ? null
+                          : TextButton(
+                              onPressed: () => ref.read(callsShowProvider.notifier).set(CallsShow.all),
+                              child: const Text('Show all calls'),
+                            ),
+                    ),
+                  ),
+                )
+              else ...[
+                // One group a day; its heading stays at the top while its calls
+                // scroll, so a row only has to say the time.
+                for (final day in _byDay(calls))
+                  SliverMainAxisGroup(
+                    slivers: [
+                      PinnedHeaderSliver(child: _DayHeading(day.heading)),
+                      SliverList.builder(
+                        itemCount: day.calls.length,
+                        itemBuilder: (_, i) => CallTile(call: day.calls[i]),
+                      ),
+                    ],
+                  ),
+                if (calls.length >= total) const SliverPadding(padding: EdgeInsets.only(bottom: 96)),
+                // Older calls a page at a time, so a busy phone's feed stays
+                // quick and every call can still be reached.
+                if (calls.length < total)
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
+                    sliver: SliverToBoxAdapter(
+                      child: Column(
+                        children: [
+                          Text(
+                            'Showing the newest ${calls.length} of $total calls',
+                            style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
+                          ),
+                          const SizedBox(height: 8),
+                          OutlinedButton.icon(
+                            key: const Key('showOlderCalls'),
+                            onPressed: () => ref.read(_shownProvider.notifier).more(),
+                            icon: const Icon(Icons.expand_more, size: 18),
+                            label: const Text('Show older calls'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
   }
+}
+
+/// [calls] (newest first) split into days.
+List<({String heading, List<CallRow> calls})> _byDay(List<CallRow> calls) {
+  final days = <({String heading, List<CallRow> calls})>[];
+  for (final c in calls) {
+    final heading = formatDayHeading(c.startedAt);
+    if (days.isEmpty || days.last.heading != heading) days.add((heading: heading, calls: []));
+    days.last.calls.add(c);
+  }
+  return days;
+}
+
+class _DayHeading extends StatelessWidget {
+  const _DayHeading(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => ColoredBox(
+    color: Palette.ink0,
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(Space.lg, Space.md, Space.lg, Space.xs),
+      child: Semantics(
+        header: true,
+        child: Text(text, style: Theme.of(context).textTheme.titleSmall?.copyWith(color: Palette.grey500)),
+      ),
+    ),
+  );
 }
 
 /// One quiet line while the feed shows the Sample, instead of a banner.
@@ -284,14 +335,10 @@ class SampleLine extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: Space.xs),
       child: Row(
         children: [
-          const Tag.sample(),
+          // Said here for the whole screen, so always shown.
+          const Tag('Sample'),
           const SizedBox(width: Space.sm),
-          Expanded(
-            child: Text(
-              'Sample calls until your first call.',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ),
+          Expanded(child: Text('Sample calls until your first call.', style: Theme.of(context).textTheme.bodySmall)),
         ],
       ),
     );
@@ -316,7 +363,6 @@ class CallTile extends StatelessWidget {
       CallDirection.outgoing => Icons.call_made,
       CallDirection.missed => Icons.call_missed,
     };
-    final name = p.label;
     final missed = call.direction == CallDirection.missed;
     final dirLabel = switch (call.direction) {
       CallDirection.incoming => 'Incoming call',
@@ -328,86 +374,94 @@ class CallTile extends StatelessWidget {
         !call.inProgress &&
         call.ingestState != IngestState.indexed &&
         !(missed && call.ingestState == IngestState.metadataOnly);
-    final when = call.inProgress
-        ? '${formatWhen(call.startedAt)} · On a call now'
-        : '${formatWhen(call.startedAt)} · ${missed ? 'Missed' : formatDuration(call.durationS)}';
-    return ListTile(
-      key: ValueKey('call-${call.id}'),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      onTap: () => context.push(Routes.call(call.id)),
-      title: Row(
-        children: [
-          if (!showPerson) ...[
-            Icon(dirIcon, size: 15, color: Palette.grey500, semanticLabel: dirLabel),
-            const SizedBox(width: 6),
-          ],
-          Flexible(
-            child: Text(showPerson ? name : when, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.titleSmall),
-          ),
-          if (call.pinned) ...[
-            const SizedBox(width: 6),
-            const Icon(Icons.push_pin, size: 13, color: Palette.grey500, semanticLabel: 'Pinned'),
-          ],
-        ],
-      ),
-      // No subtitle at all when it would be empty, or ListTile keeps two lines' height.
-      subtitle: !(showPerson || processing || call.summary.isNotEmpty || call.isSample || call.isReplay)
-          ? null
-          : Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Wraps rather than cutting the time when the status needs room.
-                  if (showPerson || processing)
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        if (showPerson)
-                          Text.rich(
-                            TextSpan(
-                              children: [
-                                WidgetSpan(
-                                  alignment: PlaceholderAlignment.middle,
-                                  child: Padding(
-                                    padding: const EdgeInsets.only(right: 4),
-                                    child: Icon(dirIcon, size: 13, color: Palette.grey500, semanticLabel: dirLabel),
-                                  ),
-                                ),
-                                TextSpan(text: when),
-                              ],
-                            ),
-                            style: mono,
-                          ),
-                        if (processing) IngestLabel(state: call.ingestState),
-                      ],
-                    ),
-                  if (call.summary.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      call.summary.length > 1 ? call.summary[1] : call.summary.first,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: t.bodySmall,
-                    ),
-                  ],
-                  if (call.isSample || call.isReplay) ...[
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      children: [if (call.isReplay) const Tag.replay(), if (call.isSample) const Tag.sample()],
-                    ),
-                  ],
-                ],
+    final length = call.inProgress
+        ? 'On a call now'
+        : missed
+        ? 'Missed'
+        : formatDuration(call.durationS);
+    final risky = isRisky(call.trustLevel) || call.scamSignsUnchecked;
+    // The line that says the most: the summary's first real point.
+    final said = call.summary.isEmpty ? null : call.summary[call.summary.length > 1 ? 1 : 0];
+    final marks = [if (call.isReplay) const Tag.replay(), if (call.isSample) const Tag.sample()];
+    // Loud for a warning, quiet words for everything else.
+    final Widget? trust = missed
+        ? null
+        : call.scamSignsUnchecked
+        ? const Tag('Scam signs', icon: Icons.warning_amber_rounded, color: Palette.red500)
+        : risky
+        ? TrustBadge.of(call.trustState, compact: true)
+        : QuietTrust(call.trustState);
+    final meta = Wrap(
+      spacing: 10,
+      runSpacing: Space.xs,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (showPerson) ...[
+              Icon(dirIcon, size: 14, color: missed ? Palette.paper : Palette.grey500, semanticLabel: dirLabel),
+              const SizedBox(width: Space.xs),
+            ],
+            Flexible(
+              child: Text(
+                length,
+                style: missed || call.inProgress ? t.bodySmall?.copyWith(color: Palette.paper) : mono,
               ),
             ),
-      trailing: missed
-          ? (showPerson ? CallButton(person: p, e164: call.e164) : null)
-          : call.scamSignsUnchecked
-          ? const Tag('Scam signs', icon: Icons.warning_amber_rounded, color: Palette.red500)
-          : TrustBadge.of(call.trustState, compact: true),
+          ],
+        ),
+        ?trust,
+        if (processing) IngestLabel(state: call.ingestState),
+        ...marks,
+      ],
+    );
+    final pin = call.pinned
+        ? const Icon(Icons.push_pin, size: 13, color: Palette.grey500, semanticLabel: 'Pinned')
+        : null;
+    return EntryRow(
+      key: ValueKey('call-${call.id}'),
+      onTap: () => context.push(Routes.call(call.id)),
+      leading: showPerson
+          ? PersonAvatar(person: p)
+          : Icon(dirIcon, size: 18, color: Palette.grey500, semanticLabel: dirLabel),
+      title: showPerson ? p.label : formatWhen(call.startedAt),
+      titleMark: pin,
+      time: showPerson ? formatClock(call.startedAt) : null,
+      line: said == null ? null : TextSpan(text: said),
+      meta: meta,
+      action: missed && showPerson ? CallButton(person: p, e164: call.e164) : null,
+    );
+  }
+}
+
+/// The trust words of a call that needs no warning, as plain quiet text with
+/// their icon ("Looks real", "Not checked").
+class QuietTrust extends StatelessWidget {
+  const QuietTrust(this.state, {super.key});
+  final TrustState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = TrustColors.of(context).forLevel(state.level);
+    return Semantics(
+      label: 'Trust level: ${state.level.label}',
+      excludeSemantics: true,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(trustIcon(state.level), size: 14, color: color),
+          const SizedBox(width: Space.xs),
+          Flexible(
+            child: Text(
+              state.level.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: color),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -432,7 +486,10 @@ class CallerBriefCard extends StatelessWidget {
           Eyebrow(
             'Caller brief',
             trailing: call.isSample || call.isReplay
-                ? Wrap(spacing: 6, children: [if (call.isReplay) const Tag.replay(), if (call.isSample) const Tag.sample()])
+                ? Wrap(
+                    spacing: 6,
+                    children: [if (call.isReplay) const Tag.replay(), if (call.isSample) const Tag.sample()],
+                  )
                 : null,
           ),
           const SizedBox(height: 8),

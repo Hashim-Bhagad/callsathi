@@ -142,8 +142,7 @@ void main() {
         },
       );
       await _openSettings(tester);
-      await tester.tap(find.text('Private people'));
-      await tester.pumpAndSettle();
+      await _tapText(tester, 'Private people');
       expect(find.text('Allow Contacts to pick them'), findsOneWidget);
       expect(tester.widget<TextButton>(find.byKey(const Key('privateSave'))).onPressed, isNull);
       expect(prefs.getStringList(ProfileKeys.privateKeys), ['mum', 'mehta']);
@@ -294,8 +293,7 @@ void main() {
     testWidgets('denied: Allow Contacts instead of "no contacts", then the list', (tester) async {
       await _pump(tester, prefs: {'onboarded': true});
       await _openSettings(tester);
-      await tester.tap(find.text('Emergency contact'));
-      await tester.pumpAndSettle();
+      await _tapText(tester, 'Emergency contact');
       expect(find.text('Allow Contacts to pick one'), findsOneWidget);
       expect(find.text('No Saved contacts with a number yet'), findsNothing);
       await tester.tap(find.byKey(const Key('emergencyAllowContacts')));
@@ -306,8 +304,7 @@ void main() {
     testWidgets('allowed in system Settings: reloads on resume', (tester) async {
       final (_, api) = await _pump(tester, prefs: {'onboarded': true});
       await _openSettings(tester);
-      await tester.tap(find.text('Emergency contact'));
-      await tester.pumpAndSettle();
+      await _tapText(tester, 'Emergency contact');
       api.statuses[PermissionItem.contacts] = PermissionStatusView.granted;
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -362,7 +359,11 @@ void main() {
     testWidgets('Settings opens About you and saves it', (tester) async {
       final (prefs, _) = await _pump(tester, prefs: {'onboarded': true, ProfileKeys.name: 'Asad'});
       await _openSettings(tester);
-      await tester.tap(find.byKey(const Key('aboutYouTile')));
+      final aboutYou = find.byKey(const Key('aboutYouTile'));
+      await dragUntilFound(tester, aboutYou, find.byType(Scrollable).first);
+      await tester.ensureVisible(aboutYou);
+      await tester.pumpAndSettle();
+      await tester.tap(aboutYou);
       await tester.pumpAndSettle();
       await tester.enterText(find.widgetWithText(TextField, 'Your business'), 'Tiles shop');
       await _tapFilled(tester, 'Save');
@@ -441,7 +442,9 @@ void main() {
     real.db.execute("INSERT INTO private_number(hmac) VALUES ('abc')");
     await _pump(tester, prefs: {'onboarded': true}, db: real);
     await _openSettings(tester);
-    expect(find.text('Only Unsaved people you marked Private. Their calls never enter Memory.'), findsOneWidget);
+    final line = find.text('Only Unsaved people you marked Private. Their calls never enter Memory.');
+    await dragUntilFound(tester, line, find.byType(Scrollable).first);
+    expect(line, findsOneWidget);
   });
 
   test('after-call H11: Sample Calls are stamped with the version the Guard pipeline writes', () {

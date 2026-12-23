@@ -1,8 +1,9 @@
 import 'package:callsathi/data/ask_backend.dart';
 import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/data/sample_data.dart' show SampleKeys;
+import 'package:callsathi/features/promises/promise_tile.dart' show PromiseTile;
 import 'package:callsathi/router/router.dart';
-import 'package:callsathi/features/promises/promise_tile.dart' show CitationChip;
+import 'package:callsathi/features/memory/ask_source_quote.dart' show AskSourceRow;
 import 'package:callsathi/ui/common.dart' show PrimaryAction, SectionCard;
 import 'package:callsathi/ui/overlay/overlay_widgets.dart';
 import 'package:callsathi/ui/trust.dart' show TrustPanel;
@@ -106,7 +107,7 @@ void main() {
 
     final cement = find.text('Send the remaining cement');
     expect(cement, findsOneWidget);
-    final row = find.ancestor(of: cement, matching: find.byType(Row)).first;
+    final row = find.ancestor(of: cement, matching: find.byType(PromiseTile));
     await tester.tap(find.descendant(of: row, matching: find.widgetWithText(OutlinedButton, 'Keep')));
     await tester.pumpAndSettle();
 
@@ -141,7 +142,7 @@ void main() {
     await _open(tester, c, id);
 
     expect(find.text(scamAfterCallWarning), findsOneWidget);
-    expect(find.text('SCAM SIGNS IN WHAT WAS SAID'), findsOneWidget);
+    expect(find.text('Scam signs in what was said'), findsOneWidget);
     expect(find.text('Asked for your OTP, PIN or password'), findsOneWidget);
     final turn = db.select('SELECT text_original FROM turn WHERE call_id = ? AND idx = 1', [id]).single;
     expect(find.text('"${turn['text_original']}"'), findsOneWidget);
@@ -171,6 +172,9 @@ void main() {
       [id],
     );
     await _open(tester, c, id);
+    // The minute by minute record is folded under the verdict.
+    await tester.tap(find.text('What happened, minute by minute'));
+    await tester.pumpAndSettle();
     final row = find.text("SMS to your Emergency contact didn't send");
     await dragUntilFound(tester, row, find.byType(Scrollable).first);
     expect(row, findsOneWidget);
@@ -201,6 +205,9 @@ void main() {
     for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
       tester.binding.handleAppLifecycleStateChanged(s);
     }
+    await tester.pumpAndSettle();
+    // The name leads the page: back to the top to read it.
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, 3000));
     await tester.pumpAndSettle();
     expect(find.text('Vikram designer'), findsWidgets);
     final person = c.read(memoryRepoProvider).memory.db.select(
@@ -254,8 +261,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('The one with Raju on'), findsOneWidget);
     expect(find.textContaining('Raju said:', findRichText: true), findsOneWidget);
-    // The picked call is cited as a chip; the options stay on the old turn only.
-    expect(find.byType(CitationChip), findsOneWidget);
+    // The picked call is cited as a source row; the options stay on the old turn only.
+    expect(find.byType(AskSourceRow), findsOneWidget);
     expect(play, findsNWidgets(2));
   });
 
@@ -361,9 +368,11 @@ void main() {
       )));
       expect(find.text(TrustBanner.callBack.text), findsOneWidget);
       expect(find.text(TrustBanner.turnOnSpeaker.text), findsOneWidget);
-      // The Live check cannot hear them yet: it waits, and says why.
-      expect(tester.widget<PrimaryAction>(find.widgetWithText(PrimaryAction, 'Live check')).onPressed, isNull);
-      expect(find.text('Turn on the speaker first, so CallSathi hears them say it back.'), findsOneWidget);
+      // The Live check cannot hear them yet: no button to tap mid call, and
+      // the panel's "Turn on the speaker" line says why, once.
+      expect(find.widgetWithText(PrimaryAction, 'Live check'), findsNothing);
+      expect(find.widgetWithText(OutlinedButton, 'Live check'), findsNothing);
+      expect(find.byKey(const Key('liveCheckWaits')), findsNothing);
     });
 
     testWidgets('with call audio off it says so and points to Settings, never "Turn on the speaker"', (tester) async {
@@ -380,9 +389,10 @@ void main() {
       expect(find.text('Not checked: call audio is off'), findsOneWidget);
       expect(find.text('To check voices, turn on "Use call audio" in CallSathi Settings.'), findsOneWidget);
       expect(find.text(TrustBanner.turnOnSpeaker.text), findsNothing);
-      // Even with the speaker on there is nothing to hear.
-      expect(tester.widget<PrimaryAction>(find.widgetWithText(PrimaryAction, 'Live check')).onPressed, isNull);
-      expect(find.text('Needs call audio, so it cannot run on this call.'), findsOneWidget);
+      // Even with the speaker on there is nothing to hear: no Live check on
+      // this call at all, and the Settings line above says what to change.
+      expect(find.widgetWithText(PrimaryAction, 'Live check'), findsNothing);
+      expect(find.widgetWithText(OutlinedButton, 'Live check'), findsNothing);
       expect(find.text('VOICE METER'), findsNothing);
 
       await tester.pumpWidget(themed(const Center(child: OverlayPill(view: LiveCallView(trust: quiet), haptics: false))));

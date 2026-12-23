@@ -71,6 +71,19 @@ String formatWhen(int ms, {DateTime? now}) {
   return '${_dayMonth.format(d)} $clock';
 }
 
+/// The heading a day of calls goes under: "Today", "Yesterday", "Sat 12 Dec".
+String formatDayHeading(int ms, {DateTime? now}) {
+  final n = now ?? appNow();
+  final d = DateTime.fromMillisecondsSinceEpoch(ms);
+  final diff = DateTime(n.year, n.month, n.day).difference(DateTime(d.year, d.month, d.day)).inDays;
+  return switch (diff) {
+    0 => 'Today',
+    1 => 'Yesterday',
+    _ when d.year != n.year => DateFormat('EEE d MMM yyyy').format(d),
+    _ => _weekday.format(d),
+  };
+}
+
 /// A due day as people say it: "today", "tomorrow", "yesterday", else
 /// "Fri 18 Dec". Lower case: it follows "Due" or "Was due".
 String formatDueDay(int ms, {DateTime? now}) {

@@ -63,7 +63,7 @@ Future<void> _open(WidgetTester tester, ProviderContainer c, int id) async {
 
 Future<void> _toTranscript(WidgetTester tester) async {
   final scroll = find.byType(Scrollable).first;
-  await tester.scrollUntilVisible(find.text('Transcript'.toUpperCase()), 200, scrollable: scroll);
+  await tester.scrollUntilVisible(find.text('Transcript'), 200, scrollable: scroll);
   await tester.pumpAndSettle();
 }
 

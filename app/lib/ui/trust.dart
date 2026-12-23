@@ -247,23 +247,33 @@ class TrustVerdict extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    words,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: t.headlineSmall?.copyWith(color: neutral ? Palette.paper : c, fontSize: 22, height: 1.15),
+                  // The count moves under the words before the words are cut.
+                  SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: Space.sm,
+                      runSpacing: Space.xxs,
+                      children: [
+                        Text(
+                          words,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: t.headlineSmall?.copyWith(color: neutral ? Palette.paper : c, fontSize: 22, height: 1.15),
+                        ),
+                        if (reasons > 0)
+                          Text(
+                            '$reasons ${reasons == 1 ? 'reason' : 'reasons'}',
+                            style: CsType.of(context).label.copyWith(letterSpacing: 0.2),
+                          ),
+                      ],
+                    ),
                   ),
                   if (note != null) ...[const SizedBox(height: Space.xxs), Text(note, style: t.bodySmall)],
                 ],
               ),
             ),
-            if (reasons > 0) ...[
-              const SizedBox(width: Space.sm),
-              Text(
-                '$reasons ${reasons == 1 ? 'reason' : 'reasons'}',
-                style: CsType.of(context).label.copyWith(letterSpacing: 0.2),
-              ),
-            ],
           ],
         ),
       ),
