@@ -18,6 +18,7 @@ extension _AskLoop on _Turn {
   /// The model's final text ('' when it has none).
   Future<String> _generate(List<Map<String, dynamic>> messages) async {
     final maxRounds = a.budget.maxToolRounds;
+    final definitions = heard ? AskTools.readOnlyDefinitions : AskTools.definitions;
     final cancel = genkit.CancellationController();
     var rounds = 0;
     var calls = const <ToolCall>[];
@@ -61,14 +62,37 @@ extension _AskLoop on _Turn {
       fn: (_, _) => guarded(() async {
         checkOpen();
         final allowTools = rounds < maxRounds;
-        final res = await a.llm.chat(
-          model: a.model,
-          messages: messages,
-          tools: allowTools ? AskTools.definitions : null,
-          temperature: a.temperature,
-          timeout: timeLeft(),
-        );
+        Future<ChatResult> ask() => a.llm.chat(
+              model: a.model,
+              // The last request has no tools. A model that is not told so
+              // may ask for one more, and some services answer that with an
+              // error instead of a reply.
+              messages: allowTools ? messages : [...messages, {'role': 'user', 'content': answerNow}],
+              tools: allowTools ? definitions : null,
+              temperature: a.temperature,
+              timeout: timeLeft(),
+            );
+        var res = await ask();
         checkOpen();
+        // "What must I not eat any more?" sounds like general advice, yet a
+        // doctor said it on a call. The model may not turn such a question
+        // down before it has looked. If it still does not look, or this
+        // second request fails, the mark stands.
+        if (!heard && rounds == 0 && res.toolCalls.isEmpty && declineIn(res.content ?? '') == OffScope.general) {
+          messages.addAll([res.message, {'role': 'user', 'content': searchFirst}]);
+          ChatResult? second;
+          try {
+            second = await ask();
+          } on Object {
+            // Stop and the deadline are checked next.
+          }
+          checkOpen();
+          if (second != null && second.toolCalls.isNotEmpty) {
+            res = second;
+          } else {
+            messages.length -= 2;
+          }
+        }
         // History rule: the assistant message exactly as returned.
         messages.add(res.message);
         if (res.toolCalls.isEmpty) {
@@ -81,11 +105,12 @@ extension _AskLoop on _Turn {
         }
         rounds++;
         calls = res.toolCalls;
+        ctx.newRound();
         return reply([
           for (final (i, call) in calls.indexed)
             genkit.ToolRequestPart(
               toolRequest: genkit.ToolRequest(
-                name: AskTools.names.contains(call.name) ? call.name : _rejectAction,
+                name: definitions.any((d) => (d['function'] as Map)['name'] == call.name) ? call.name : _rejectAction,
                 ref: '$rounds-$i',
                 // The position, not the arguments: they can be broken JSON,
                 // and they hold the User's words.
@@ -121,7 +146,7 @@ extension _AskLoop on _Turn {
       model: model,
       prompt: a.traceText ? question : 'ask',
       tools: [
-        for (final {'function': Map<String, dynamic> f} in AskTools.definitions)
+        for (final {'function': Map<String, dynamic> f} in definitions)
           tool(f['name'] as String, f['description'] as String),
         tool(_rejectAction, 'Answers a call to a tool that does not exist'),
       ],

@@ -5,6 +5,9 @@
 /// 3. No surviving citation means no answer.
 /// 4. Every number must appear in a cited Passage's text or entities (or its
 ///    Promise, or its Call date); otherwise it is tagged unverified.
+/// 5. A long sentence that shares nothing with the source it cites, and a run
+///    of uncited sentences, are left out ([AnswerGuard._backed]): one valid
+///    citation does not carry an essay.
 /// Chips carry the Person, date and offset, and quotes come from
 /// `text_original` only.
 library;
@@ -118,9 +121,13 @@ class GuardedAnswer {
     required this.unverifiedNumbers,
     required this.droppedCitationIds,
     this.goneCitationIds = const [],
+    this.unsupported = 0,
   });
 
   final bool hasCitation;
+
+  /// Sentences left out because nothing they cite backs them.
+  final int unsupported;
   final List<AnswerPart> parts;
 
   /// Unique, in first-cited order.
@@ -220,7 +227,10 @@ class AnswerGuard {
     while (true) {
       final start = raw.indexOf(open, pos);
       final end = start < 0 ? -1 : raw.indexOf(close, start + open.length);
-      if (end < 0) return (b..write(raw.substring(pos))).toString();
+      if (end < 0) {
+        // Never closed: cut off while thinking. The rest is not an answer.
+        return (b..write(raw.substring(pos, start < 0 ? null : start))).toString();
+      }
       b.write(raw.substring(pos, start));
       pos = end + close.length;
     }
@@ -260,6 +270,8 @@ class AnswerGuard {
       ].join(' ');
       dropped.addAll(gone);
     }
+    final backed = _backed(cleaned, passages, noteRows.map((id, e) => MapEntry(id, e.text)));
+    cleaned = backed.text;
     final segments = <Object>[]; // String or (kind, id)
     var last = 0;
     final citedPassages = <int>[];
@@ -385,8 +397,66 @@ class AnswerGuard {
       unverifiedNumbers: unverified,
       droppedCitationIds: dropped,
       goneCitationIds: gone.toList(),
+      unsupported: backed.left,
     );
   }
+
+  /// Uncited sentences an answer may add ("He did not say when."), in letters.
+  static const _uncitedRoom = 240;
+
+  /// A cited sentence this long must share a word or a number with its source.
+  static const _longClaim = 12;
+
+  /// [marked] without the sentences its own citations do not back. The text is
+  /// returned as it was when nothing is left out.
+  ({String text, int left}) _backed(String marked, Map<int, PassageHit> passages, Map<int, String> notes) {
+    final sentences = askAnswerSentences(marked);
+    final keep = <String>[];
+    final evidence = <String, Set<String>?>{};
+    var room = _uncitedRoom;
+    for (final s in sentences) {
+      final refs = citedKeys(s).toSet();
+      final claim = s.replaceAll(citationPattern, ' ');
+      if (refs.isEmpty) {
+        room -= claim.trim().length;
+        if (room >= 0) keep.add(s);
+        continue;
+      }
+      final words = _stems(claim);
+      final live = [for (final r in refs) evidence.putIfAbsent(r, () => _evidenceStems(r, passages, notes))].nonNulls;
+      // No live source: the citation is dropped later, and says so. No English
+      // of the source: words cannot be compared.
+      if (live.isEmpty || words.length < _longClaim || live.any((e) => e.isEmpty || e.any(words.contains))) keep.add(s);
+    }
+    final left = sentences.length - keep.length;
+    return (text: left == 0 ? marked : keep.map((s) => s.trim()).join(' '), left: left);
+  }
+
+  /// The first letters of each word and each number, so "quoted" meets
+  /// "quote".
+  static Set<String> _stems(String text) => {
+        for (final w in _words(text)) w.length > 5 ? w.substring(0, 5) : w,
+        for (final n in numbersIn(text)) '$n',
+      };
+
+  /// Null: not a source of this answer. Empty: cannot be compared.
+  Set<String>? _evidenceStems(String key, Map<int, PassageHit> passages, Map<int, String> notes) {
+    final id = int.parse(key.substring(2));
+    if (key.startsWith('n:')) return notes[id] == null ? null : _stems(notes[id]!);
+    final h = passages[id];
+    if (h == null) return null;
+    if (h.rewriteEn == null && !_mostlyLatin(h.textOriginal)) return const {};
+    return _stems([
+      h.textOriginal,
+      h.rewriteEn ?? '',
+      h.personName,
+      for (final e in h.entities) e.rawText,
+      shortDate(h.callStartedAt),
+      for (final r in db.db.select('SELECT what FROM promise WHERE passage_id = ?', [id])) r['what'],
+    ].join(' '));
+  }
+
+  static bool _mostlyLatin(String s) => RegExp('[A-Za-z]').allMatches(s).length * 2 > s.length;
 
   /// Start of the turn in Passage [passageId] that best says [claim], so the
   /// chip opens the call at that line, not at the Passage start. Shared

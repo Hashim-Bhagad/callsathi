@@ -26,6 +26,7 @@ import 'conversation.dart';
 import 'drafts.dart';
 import 'guardrails.dart';
 import 'prompt.dart';
+import 'scope.dart';
 import 'tools.dart';
 
 part 'genkit_loop.dart';
@@ -58,6 +59,10 @@ enum AskOutcome {
 
   /// No network: keyword results, labelled "Offline results".
   offline,
+
+  /// Not something Ask is for ([AskAnswer.declined]): one sentence that says
+  /// what it can do instead, and nothing else.
+  declined,
 }
 
 class AskAnswer {
@@ -74,6 +79,14 @@ class AskAnswer {
     this.steps = const [],
     this.evidencePeople = const [],
   });
+
+  AskAnswer.declined(OffScope why, {List<int> evidencePeople = const []})
+      : this(
+          outcome: AskOutcome.declined,
+          text: why.line,
+          parts: [TextPart(why.line)],
+          evidencePeople: evidencePeople,
+        );
 
   final AskOutcome outcome;
 
@@ -181,13 +194,17 @@ class AskAgent {
   /// Runs one turn. With [conversation], earlier exchanges of the session go
   /// to the model so a follow-up is understood, and this turn is recorded in
   /// it. A follow-up without [personId] stays on the session's Person.
-  AskRun run(String question, {int? personId, AskConversation? conversation}) {
+  ///
+  /// [heard]: the words are the Other party's, from a live call. The User
+  /// asked for help with them, but they are not the User's instructions, and
+  /// nothing can be drafted from them.
+  AskRun run(String question, {int? personId, AskConversation? conversation, bool heard = false}) {
     final steps = StreamController<AgentStep>();
     final answers = StreamController<AskAnswer>();
     final done = Completer<AskAnswer>();
     final followUp = conversation?.isFollowUpAt(clock.nowMs()) ?? false;
     final person = personId ?? (followUp ? conversation!.personId : null);
-    final turn = _Turn(this, question, person, steps, answers, done, conversation: conversation, followUp: followUp);
+    final turn = _Turn(this, question, person, steps, answers, done, conversation: conversation, followUp: followUp, heard: heard);
     unawaited(turn.run());
     return AskRun._(steps.stream, answers.stream, done.future, () => turn._liveHits(turn.ctx.hits), turn.cancel);
   }
@@ -199,8 +216,14 @@ class _Stopped implements Exception {}
 
 class _Turn {
   _Turn(this.a, this.question, this.personId, this.steps, this.answers, this.done,
-      {this.conversation, this.followUp = false})
-      : ctx = TurnContext(question: question, personId: personId),
+      {this.conversation, this.followUp = false, this.heard = false})
+      : ctx = TurnContext(
+          question: question,
+          personId: personId,
+          heard: heard,
+          mayDraft: !heard && wantsDraft(question, [for (final e in conversation?.exchanges ?? const <AskExchange>[]) e.question]),
+          earlier: [if (followUp) for (final e in conversation!.exchanges) '${e.question} ${e.answerForModel}'],
+        ),
         _epoch = _eraseEpoch(a) {
     if (followUp) {
       final carried = conversation!.carriedIds(a.clock.nowMs());
@@ -236,6 +259,9 @@ class _Turn {
 
   /// The session has earlier exchanges that go to the model.
   final bool followUp;
+
+  /// The question was said by the Other party on a live call.
+  final bool heard;
 
   final AskAgent a;
   final String question;
@@ -285,7 +311,10 @@ class _Turn {
     final timer = Timer(a.budget.fallbackAfter, _showFallback);
     AskAnswer result;
     try {
-      if (a.connectivity != null && !a.connectivity!.isOnline) {
+      if (offScope(question, heard: heard) case final why?) {
+        emit(AgentStepKind.answer, 'Not a question about your calls');
+        result = AskAnswer.declined(why);
+      } else if (a.connectivity != null && !a.connectivity!.isOnline) {
         emit(AgentStepKind.error, 'Offline: searching by keyword');
         result = await _sourcesAnswer(AskOutcome.offline, AskAnswer.offlineText, offline: true);
       } else {
@@ -344,14 +373,23 @@ class _Turn {
     final messages = <Map<String, dynamic>>[
       {
         'role': 'system',
-        'content': askSystemPrompt(nowMs: a.clock.nowMs(), personContext: _personContext(), followUp: prior.isNotEmpty),
+        'content': askSystemPrompt(nowMs: a.clock.nowMs(), personContext: _personContext(), followUp: prior.isNotEmpty, heard: heard),
       },
       ...prior,
-      {'role': 'user', 'content': question},
+      {'role': 'user', 'content': heard ? heardOnCall(question) : question},
     ];
     final content = await _generate(messages);
 
-    final g = a.guard.check(content, ctx);
+    final g = a.guard.check(withoutDecline(content), ctx);
+    // The model says it is not for Ask, or answered with code. A cited
+    // sentence in front does not make code an answer about a call.
+    if ((g.hasCitation ? null : declineIn(content)) ?? (hasCode(g.text) ? OffScope.code : null) case final why?) {
+      emit(AgentStepKind.answer, 'Not a question about your calls');
+      return AskAnswer.declined(why, evidencePeople: _people());
+    }
+    if (g.unsupported > 0) {
+      emit(AgentStepKind.answer, 'Left out ${g.unsupported} ${g.unsupported == 1 ? 'sentence' : 'sentences'} your calls do not back');
+    }
     if (g.droppedCitationIds.isNotEmpty) {
       emit(AgentStepKind.answer, 'Dropped ${g.droppedCitationIds.length} unknown citations',
           detail: {'dropped': g.droppedCitationIds});

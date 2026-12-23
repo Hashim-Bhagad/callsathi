@@ -14,6 +14,7 @@ export 'src/agent/ask_service.dart';
 export 'src/agent/conversation.dart';
 export 'src/agent/drafts.dart';
 export 'src/agent/guardrails.dart';
+export 'src/agent/scope.dart' show OffScope, hasCode, offScope;
 export 'src/agent/tools.dart';
 export 'src/agent/voice.dart';
 export 'src/retrieval/blob_scan_index.dart';

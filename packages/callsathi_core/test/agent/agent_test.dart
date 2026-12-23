@@ -6,7 +6,7 @@ import 'dart:typed_data';
 import 'package:callsathi_core/ask.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart';
-import 'package:callsathi_core/src/agent/prompt.dart' show askSystemPrompt;
+import 'package:callsathi_core/src/agent/prompt.dart' show answerNow, askSystemPrompt;
 import 'package:callsathi_core/testing.dart';
 import 'package:test/test.dart';
 
@@ -297,6 +297,68 @@ void main() {
       expect(r2, hasLength(r1.length + 2));
     });
 
+    test('filters that leave nothing are dropped, and the model is told', () async {
+      Future<Map<String, dynamic>> found(Map<String, Object?> args) async {
+        h.llm
+          ..enqueueToolCalls([
+            {'name': 'search_calls', 'args': {'query': 'tiles quote', ...args}}
+          ])
+          ..enqueueText('ok');
+        await h.service.ask('When will the tiles come?').answer;
+        return jsonDecode(h.toolMessages(h.llm.requests.length - 1).last['content'] as String) as Map<String, dynamic>;
+      }
+
+      // The day the tiles come, not the day of a call.
+      final late = await found({'date_from': '2026-12-31'});
+      expect(late['results'], isNotEmpty);
+      expect(late['filters'], contains('without them'));
+      expect((await found({}))['filters'], isNull);
+      // Another Person's calls are never offered in place of these.
+      final nobody = await found({'role': 'astronaut', 'date_from': '2026-12-31'});
+      expect(nobody['results'], isEmpty);
+      expect(nobody['next'], contains('search_notes'));
+    });
+
+    test('an amount that was changed on a later call comes with the newer one', () async {
+      final s = AskSeed(h.mdb, embeddings: h.emb, index: h.index);
+      final caterer = s.person(name: 'Lakshmi', role: 'caterer');
+      int quote(int day, String said, String english, [List<SeedEntity> amounts = const []]) => s.passage(
+            callId: s.call(personId: caterer, startedAt: AskSeed.at(11, day)),
+            idx: 0,
+            textOriginal: said,
+            rewriteEn: english,
+            entities: amounts,
+          );
+      final first = quote(1, 'Plate 350', 'The wedding food is 350 a plate', const [SeedEntity('amount', '350', valueNum: 350)]);
+      final last = quote(9, 'Final 320', 'She comes down to 320', const [SeedEntity('amount', '320', valueNum: 320)]);
+      quote(12, 'Theek hai', 'She says it is fine');
+
+      Future<Map<String, dynamic>> found(Map<String, Object?> more) async {
+        h.llm
+          ..enqueueToolCalls([
+            {'name': 'search_calls', 'args': {'query': 'wedding food plate', 'person_id': caterer, 'k': 1, ...more}}
+          ])
+          ..enqueueText('It is 320 a plate [[p:$last]].');
+        final a = await h.service.ask('What will the wedding food be?').answer;
+        final out = jsonDecode(h.toolMessages(h.llm.requests.length - 1).last['content'] as String) as Map<String, dynamic>;
+        return {...out, 'answer': a};
+      }
+
+      Map<int, Object?> later(Map<String, dynamic> out) => {
+            for (final p in (out['results'] as List).cast<Map<String, dynamic>>())
+              p['passage_id'] as int: (p['said_later'] as Map?)?['passage_id'],
+          };
+      final now = await found({});
+      expect(later(now), {first: last});
+      expect((now['answer'] as AskAnswer).outcome, AskOutcome.answered, reason: 'the newer one can be cited');
+      expect((now['answer'] as AskAnswer).unverifiedNumbers, isEmpty);
+      // Asked about that time: what came later is not the answer.
+      expect(later(await found({'date_to': '2026-11-05'})), {first: null});
+      // Both found: the old one still says that it was changed.
+      expect(later(await found({'k': 8, 'query': 'plate 350 comes down 320'})), containsPair(first, last));
+      expect(later(await found({'k': 8, 'query': 'plate 350 comes down 320'})), containsPair(last, null));
+    });
+
     test('tool results are data: they never change the tools offered', () async {
       final d = h.demo;
       // A transcript that tries to inject instructions.
@@ -381,6 +443,7 @@ void main() {
       final a = await h.service.ask('tiles?').answer;
       expect(a.outcome, AskOutcome.answered);
       expect(h.llm.requests.last.tools, isNull);
+      expect(h.llm.requests.last.messages.last, {'role': 'user', 'content': answerNow});
     });
 
     test('defaults: 4 rounds, source cards at 6 s, stop at 15 s', () {
