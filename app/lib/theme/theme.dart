@@ -192,6 +192,10 @@ ThemeData buildCallSathiTheme() {
     hoverColor: Colors.white.withValues(alpha: 0.04),
     focusColor: Palette.amber500.withValues(alpha: 0.16),
     materialTapTargetSize: MaterialTapTargetSize.padded,
+    // Android's own back gesture shows the page underneath while it is held.
+    pageTransitionsTheme: const PageTransitionsTheme(
+      builders: {TargetPlatform.android: PredictiveBackPageTransitionsBuilder()},
+    ),
     extensions: [TrustColors.signal, CsType.signal],
     appBarTheme: AppBarTheme(
       backgroundColor: Palette.ink0,
@@ -200,7 +204,9 @@ ThemeData buildCallSathiTheme() {
       elevation: 0,
       scrolledUnderElevation: 0,
       centerTitle: false,
-      titleTextStyle: textTheme.titleLarge,
+      // The title sits by the back arrow, not a column away from it.
+      titleSpacing: Space.lg,
+      titleTextStyle: textTheme.headlineSmall,
     ),
     cardTheme: CardThemeData(
       color: Palette.ink1,
@@ -231,9 +237,12 @@ ThemeData buildCallSathiTheme() {
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
+        // Filled, not only outlined: a secondary action reads as something
+        // to press, on the page and inside a card.
+        backgroundColor: Palette.ink2,
         foregroundColor: Palette.paper,
         disabledForegroundColor: Palette.grey500,
-        side: const BorderSide(color: Palette.glassEdge),
+        side: const BorderSide(color: Palette.hairline),
         minimumSize: const Size(64, Shape.minTouch),
         padding: const EdgeInsets.symmetric(horizontal: Space.lg),
         shape: rounded,
