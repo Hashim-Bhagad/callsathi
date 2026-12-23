@@ -9,6 +9,9 @@ import 'package:test/test.dart';
 /// checked exactly. Candidate ids are honoured like the real adapters.
 class ScriptedIndex implements VectorIndex {
   List<int> passageOrder = [];
+
+  /// After so many hits the rest is about something else.
+  int? near;
   @override
   String get name => 'scripted';
   @override
@@ -20,7 +23,7 @@ class ScriptedIndex implements VectorIndex {
     if (kind != VectorKind.passage) return const [];
     final c = candidateIds?.toSet();
     final ids = passageOrder.where((id) => c == null || c.contains(id)).take(k).toList();
-    return [for (var i = 0; i < ids.length; i++) VectorHit(ids[i], 1 - i / 100)];
+    return [for (var i = 0; i < ids.length; i++) VectorHit(ids[i], (near != null && i >= near! ? 0.7 : 1) - i / 100)];
   }
 
   @override
@@ -126,6 +129,59 @@ void _runSearchTests({required bool fts5}) {
       expect(last.hits.first.passageId, isNot(demo.pTileOld));
       final dates = [for (final h in last.hits) h.callStartedAt];
       expect(dates, [...dates]..sort((a, b) => b.compareTo(a)));
+    });
+  });
+
+  group('on a phone with many calls', () {
+    late int older, newer;
+    late List<int> loose;
+
+    /// Two calls about the generator, and 40 newer ones that share a word.
+    setUp(() {
+      final seed = AskSeed(mdb);
+      int say(String who, int day, String words) {
+        final p = seed.person(name: who, role: 'shop', phones: ['+9197${'$day${who.length}'.padLeft(8, '0')}'], embed: false);
+        final call = seed.call(personId: p, startedAt: AskSeed.at(1, 9) + day * Duration.millisecondsPerDay);
+        return seed.passage(callId: call, idx: 0, textOriginal: words, rewriteEn: words, keywords: const [], embed: false);
+      }
+
+      older = say('Volt', 1, 'The generator rental is 4,000 a day.');
+      newer = say('Volts', 2, 'The generator rental is 3,500 a day now.');
+      loose = [for (var i = 0; i < 40; i++) say('Shop ${'x' * i}', 3 + i, 'The rental number $i is on the board.')];
+    });
+
+    test('"last time" is the newest that fits, not the newest of all', () async {
+      final s = searchWith(ScriptedIndex()
+        ..passageOrder = [older, newer, ...loose]
+        ..near = 2);
+      for (final raw in ['What was the generator rental last time?', 'पिछली बार generator rental कितना था?']) {
+        final hits = (await s.search(SearchRequest(query: 'generator rental', rawQuery: raw))).hits;
+        expect([for (final h in hits.take(2)) h.passageId], [newer, older], reason: raw);
+      }
+      net.online = false;
+      final offline = await s.search(const SearchRequest(query: 'latest generator rental'));
+      expect(offline.offline, isTrue);
+      expect([for (final h in offline.hits.take(2)) h.passageId], [newer, older]);
+      net.online = true;
+      final other = (await s.search(const SearchRequest(query: 'generator rental'))).hits;
+      expect(other.first.passageId, older, reason: 'by score');
+    });
+
+    test('the best by meaning is returned, however many share a word', () async {
+      final plumber = demo.pPlumber;
+      final s = searchWith(ScriptedIndex()..passageOrder = [plumber, ...loose]);
+      final res = await s.search(const SearchRequest(query: 'rental board'));
+      expect(res.hits, hasLength(8));
+      expect([for (final h in res.hits) h.passageId], contains(plumber));
+      expect([for (final h in res.hits) h.score], [for (final h in res.hits) h.score]..sort((a, b) => b.compareTo(a)));
+    });
+
+    test('words that are in every call do not count, unless there are no others', () async {
+      final s = searchWith(ScriptedIndex());
+      final hits = (await s.search(const SearchRequest(query: 'how much is one generator'))).hits;
+      expect({for (final h in hits) h.passageId}, {older, newer});
+      expect(ftsTokens('जनरेटर का किराया कितना है'), ['जनरेटर', 'किराया']);
+      expect(ftsTokens('much'), ['much']);
     });
   });
 
