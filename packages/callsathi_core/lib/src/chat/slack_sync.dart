@@ -269,6 +269,7 @@ class SlackSync {
             kind: f.kind,
             owedBy: f.owedBy,
             isPlan: f.isPlan,
+            summary: f.summary,
             what: f.what,
             quote: f.quote,
             confidence: f.confidence,

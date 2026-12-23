@@ -8,6 +8,7 @@ import '../../data/providers.dart';
 import '../../slack/slack_service.dart' show slackQuestionsProvider;
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
+import '../../ui/pixel/pixel_field.dart';
 import '../../ui/format.dart';
 import '../../ui/trust.dart';
 import '../../whatsapp/whatsapp_service.dart' show whatsAppQuestionsProvider;
@@ -117,7 +118,7 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
       labelled: sample,
       child: Scaffold(
         appBar: AppBar(title: ScreenTitle('Promises', sample: sample)),
-        body: ListView(
+        body: PixelField(child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 100),
           children: [
             // The counts live on the switch itself: one place to read them, one place to tap.
@@ -189,7 +190,6 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
               )
             else if (list.isEmpty && check.isEmpty)
               EmptyState(
-                sonar: true,
                 icon: Icons.handshake_outlined,
                 title: _side == _Side.youOwe ? 'You owe nothing right now' : 'Nobody owes you anything right now',
                 body: 'Promises from your calls and messages show up here, next due first.',
@@ -244,7 +244,7 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
               Text('Tap a date to open the call where it was promised.', style: t.bodySmall),
             ],
           ],
-        ),
+        )),
       ),
     );
   }

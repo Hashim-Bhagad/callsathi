@@ -37,6 +37,7 @@ const List<Migration> migrations = [
   _v10,
   _v11,
   _v12,
+  _v13,
 ];
 
 int get latestSchemaVersion => migrations.length;
@@ -618,5 +619,24 @@ UPDATE chat_message SET state = 'new', urgent = 1 WHERE state = 'read' AND text 
 DELETE FROM chat_fact WHERE status = 'open'
   AND id NOT IN (SELECT fact_id FROM fact_match) AND id NOT IN (SELECT fact_id FROM chat_follow) AND id NOT IN (SELECT root_id FROM chat_follow)
   AND EXISTS (SELECT 1 FROM chat_message cm WHERE cm.source_id = chat_fact.source_id AND cm.external_id = chat_fact.message_id AND cm.state = 'new')
+''',
+];
+
+/// v13: one sentence from the AI beside each Promise from a message. The
+/// messages still kept are read once more to get theirs, and because a short
+/// one ("Sorry, Saturday now") was often missed. As in v12, what another
+/// message or a call is tied to stays.
+const Migration _v13 = [
+  'ALTER TABLE chat_fact ADD COLUMN summary TEXT',
+  '''
+UPDATE chat_message SET state = 'new', urgent = 1 WHERE state = 'read' AND text IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM chat_fact f WHERE f.source_id = chat_message.source_id AND f.message_id = chat_message.external_id AND (f.status <> 'open'
+  OR f.id IN (SELECT fact_id FROM fact_match) OR f.id IN (SELECT fact_id FROM chat_follow) OR f.id IN (SELECT root_id FROM chat_follow))
+)''',
+  '''
+DELETE FROM chat_fact WHERE EXISTS (
+  SELECT 1 FROM chat_message cm WHERE cm.source_id = chat_fact.source_id AND cm.external_id = chat_fact.message_id AND cm.state = 'new'
+) AND status = 'open'
+  AND id NOT IN (SELECT fact_id FROM fact_match) AND id NOT IN (SELECT fact_id FROM chat_follow) AND id NOT IN (SELECT root_id FROM chat_follow)
 ''',
 ];

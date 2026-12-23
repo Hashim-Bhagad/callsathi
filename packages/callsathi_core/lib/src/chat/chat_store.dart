@@ -104,6 +104,8 @@ class ChatFactRow {
       dueAt = r['due_at'] as int?,
       duePhrase = r['due_phrase'] as String?,
       quote = r['quote'] as String,
+      summary = r['summary'] as String?,
+      message = r['full_text'] as String? ?? r['quote'] as String,
       permalink = r['permalink'] as String?,
       sentAt = r['sent_at'] as int,
       byUser = r['by_user'] == 1,
@@ -127,6 +129,12 @@ class ChatFactRow {
   final int? dueAt;
   final String? duePhrase;
   final String quote;
+
+  /// One sentence from the AI about what the message says.
+  final String? summary;
+
+  /// The whole message while it is kept, then only [quote].
+  final String message;
   final String? permalink;
   final int sentAt;
   final bool byUser;
@@ -254,7 +262,7 @@ class PromiseVersion {
 
 /// Where a Promise's terms come from now.
 class PromiseOrigin {
-  const PromiseOrigin({required this.app, required this.atMs, required this.changed, required this.versions});
+  const PromiseOrigin({required this.app, required this.atMs, required this.changed, required this.versions, this.factId});
 
   /// Null for a call.
   final ChatApp? app;
@@ -263,6 +271,9 @@ class PromiseOrigin {
   /// Its terms are not the first ones any more.
   final bool changed;
   final int versions;
+
+  /// The message they come from; null for a call.
+  final int? factId;
 }
 
 class NewChatFact {
@@ -285,8 +296,10 @@ class NewChatFact {
     this.about,
     this.aboutKey,
     this.isPlan = false,
+    this.summary,
   });
   final bool isPlan;
+  final String? summary;
   final int chatPersonId;
   final String messageId;
   final String? threadId;
@@ -559,7 +572,8 @@ class ChatStore {
   // ------------------------------------------------------------- facts
 
   static const _fact =
-      'SELECT f.*, EXISTS (SELECT 1 FROM chat_plan pl WHERE pl.fact_id = f.id) AS is_plan, cp.person_id, COALESCE(p.display_name, cp.display_name) AS person_name, '
+      'SELECT f.*, EXISTS (SELECT 1 FROM chat_plan pl WHERE pl.fact_id = f.id) AS is_plan, '
+      '(SELECT cm.text FROM chat_message cm WHERE cm.source_id = f.source_id AND cm.external_id = f.message_id) AS full_text, cp.person_id, COALESCE(p.display_name, cp.display_name) AS person_name, '
       's.kind AS source_kind, s.name AS source_name, s.type AS source_type FROM chat_fact f JOIN chat_person cp ON cp.id = f.chat_person_id '
       'JOIN chat_source s ON s.id = f.source_id LEFT JOIN person p ON p.id = cp.person_id';
 
@@ -594,8 +608,10 @@ class ChatStore {
       ChatFactRow.fromRow(r),
   ];
 
+  /// What was found in one Person's messages, newest first. A message about
+  /// an earlier one is in that one's history.
   List<ChatFactRow> forPerson(int personId) => [
-    for (final r in m.db.select('$_fact WHERE cp.person_id = ? ORDER BY f.sent_at DESC LIMIT 50', [personId]))
+    for (final r in m.db.select('$_fact WHERE cp.person_id = ? AND NOT EXISTS (SELECT 1 FROM chat_follow cf WHERE cf.fact_id = f.id) ORDER BY f.sent_at DESC LIMIT 50', [personId]))
       ChatFactRow.fromRow(r),
   ];
 
@@ -635,17 +651,17 @@ class ChatStore {
       if (m.db.select('SELECT 1 FROM chat_person WHERE id = ?', [f.chatPersonId]).isEmpty) continue;
       m.db.execute(
         'INSERT OR IGNORE INTO chat_fact(source_id, chat_person_id, message_id, thread_id, sent_at, by_user, kind, owed_by, what, amount_paise, '
-        'due_at, due_phrase, quote, permalink, confidence, linked_upto, extraction_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'due_at, due_phrase, quote, permalink, confidence, linked_upto, extraction_key, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           sourceId, f.chatPersonId, f.messageId, f.threadId, f.sentAtMs, f.byUser ? 1 : 0, f.kind, f.owedBy.wire, f.what, f.amountPaise, //
-          f.dueAt, f.duePhrase, f.quote, f.permalink, f.confidence, comparedUpto, f.key,
+          f.dueAt, f.duePhrase, f.quote, f.permalink, f.confidence, comparedUpto, f.key, f.summary,
         ],
       );
       if (m.db.updatedRows == 0) continue;
       final id = m.db.lastInsertRowId;
       if (f.isPlan) m.db.execute('INSERT INTO chat_plan(fact_id) VALUES (?)', [id]);
       if (fact(id)?.personId case final p?) touched.add(p);
-      final about = f.about ?? (f.aboutKey == null ? null : _dealOfKey(f.aboutKey!));
+      final about = f.about ?? (f.aboutKey == null ? null : _dealOfKey(f.aboutKey!)) ?? (f.isPlan ? _samePlan(id) : null);
       if (about != null) _link(id, about, touched);
       _keepLooseTerms(sourceId);
     }
@@ -660,6 +676,19 @@ class ChatStore {
     "UPDATE chat_fact AS f SET kind = 'promise' WHERE f.source_id = ? AND f.kind = 'change' AND f.status = 'open' AND $_ownDeal",
     [sourceId],
   );
+
+  /// The Plan with the same person at the same time as the Plan [factId]:
+  /// nobody has two, so it was only said again.
+  DealRef? _samePlan(int factId) {
+    final f = fact(factId)!;
+    String words(String? s) => normaliseName(s ?? '');
+    for (final p in openPlans()) {
+      if (p.id != factId && p.chatPersonId == f.chatPersonId && p.sentAt <= f.sentAt && p.dueAt == f.dueAt && words(p.duePhrase) == words(f.duePhrase)) {
+        return DealRef.chat(p.id);
+      }
+    }
+    return null;
+  }
 
   /// The Promise an earlier message in the same read made or was about.
   DealRef? _dealOfKey(String key) {
@@ -1061,7 +1090,7 @@ class ChatStore {
     final all = history(deal);
     if (all.isEmpty) return null;
     final used = all.where((v) => v.effect == VersionEffect.first || v.effect == VersionEffect.changed).last;
-    return PromiseOrigin(app: used.app, atMs: used.atMs, changed: used.effect == VersionEffect.changed, versions: all.length);
+    return PromiseOrigin(app: used.app, atMs: used.atMs, changed: used.effect == VersionEffect.changed, versions: all.length, factId: used.factId);
   }
 
   /// [origin] of every open call Promise a message, or a later call, touched.

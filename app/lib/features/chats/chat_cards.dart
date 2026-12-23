@@ -18,6 +18,7 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
+import '../../ui/pixel/pixel_bubble.dart';
 import '../../whatsapp/whatsapp_service.dart' show whatsAppProvider;
 import '../promises/promise_tile.dart' show CitationChip, dueLabel;
 import 'promise_history.dart';
@@ -308,106 +309,200 @@ String _planTime(ChatFactRow f) {
   return '${day[0].toUpperCase()}${day.substring(1)}${phrase.isEmpty ? '' : ' · "$phrase"'}';
 }
 
-/// A Promise or new terms found in a message.
+/// A Promise, a Plan or new terms found in a message: what it is and who sent
+/// it, the terms, the AI's sentence, then the message itself, word for word.
+/// Once a later message changed it, that message is the one shown.
 class ChatFactTile extends ConsumerWidget {
   const ChatFactTile({super.key, required this.fact, this.showPerson = true});
   final ChatFactRow fact;
+
+  /// False on the Person's own page, where no tab says which side owes it.
   final bool showPerson;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final f = fact;
     final t = Theme.of(context).textTheme;
-    final mono = CsType.of(context).mono.copyWith(fontSize: 12);
+    final mono = CsType.of(context).mono;
     final open = f.status == 'open';
     final origin = f.kind == 'promise' ? ref.watch(promiseOriginProvider(DealRef.chat(f.id))) : null;
+    final said = origin?.factId == null || origin!.factId == f.id ? f : ref.watch(chatFactProvider(origin.factId!)) ?? f;
     final overdue = open && !f.isPlan && f.dueAt != null && f.dueAt! < appNow().millisecondsSinceEpoch;
     // Who said it matters: nobody owes a thing only because the other side
-    // wrote so.
-    final who = switch ((f.owedBy == OwedBy.user, f.byUser)) {
-      // Terms for a Promise that has its own row.
-      _ when f.kind != 'promise' => f.byUser ? 'You say' : '${f.personName} says',
-      _ when f.isPlan => showPerson ? 'With ${f.personName}' : 'Plan for you both',
+    // wrote so. The sender and the tab already say the rest.
+    final side = switch ((f.owedBy == OwedBy.user, f.byUser)) {
+      _ when f.kind != 'promise' => null,
+      _ when f.isPlan => showPerson ? null : 'Plan for you both',
       (true, true) => showPerson ? 'You promised ${f.personName}' : 'You promised',
-      (true, false) => '${f.personName} says you owe this',
-      (false, false) => 'Promised by ${f.personName}',
-      (false, true) => 'You say ${f.personName} owes you this',
+      (true, false) => 'They say you owe this',
+      (false, false) => showPerson ? null : 'They promised you',
+      (false, true) => 'You say ${showPerson ? f.personName : 'they'} owes you this'.replaceFirst('they owes', 'they owe'),
     };
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Row(
+      padding: const EdgeInsets.only(top: Space.md, bottom: Space.sm),
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Icon(sourceIcon(f.app), size: 16, color: Palette.grey500, semanticLabel: 'From ${f.app.label}'),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  f.what,
-                  style: t.titleSmall?.copyWith(
-                    decoration: open ? null : TextDecoration.lineThrough,
-                    color: open ? Palette.paper : Palette.grey500,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 4,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(who, style: t.bodySmall),
-                    if (f.amountPaise != null) Text(formatPaise(f.amountPaise!), style: mono),
-                    if (f.dueAt != null)
-                      Text(f.isPlan ? _planTime(f) : dueLabel(f.dueAt!, f.duePhrase, overdue: overdue), style: mono.copyWith(color: overdue ? Palette.paper : Palette.grey500)),
+                    Text(
+                      f.what,
+                      style: t.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        decoration: open ? null : TextDecoration.lineThrough,
+                        color: open ? Palette.paper : Palette.grey500,
+                      ),
+                    ),
+                    if (side != null || f.amountPaise != null || f.dueAt != null) ...[
+                      const SizedBox(height: Space.xs),
+                      Wrap(
+                        spacing: Space.md,
+                        runSpacing: Space.xs,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (f.amountPaise != null) Text(formatPaise(f.amountPaise!), style: mono),
+                          if (f.dueAt != null) Text(f.isPlan ? _planTime(f) : dueLabel(f.dueAt!, null, overdue: overdue), style: mono),
+                          if (side != null) Text(side, style: t.bodySmall),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  f.messageDeleted ? 'Message deleted' : '"${f.quote}"',
-                  style: t.bodySmall,
-                  maxLines: 4,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 4),
-                Wrap(
-                  spacing: 8,
+              ),
+              const SizedBox(width: Space.md),
+              ConstrainedBox(constraints: const BoxConstraints(maxWidth: 128), child: _Sender(said)),
+            ],
+          ),
+          if (said.summary != null && !said.messageDeleted) ...[
+            const SizedBox(height: Space.md),
+            Text(said.summary!, style: t.bodyMedium),
+          ],
+          const SizedBox(height: Space.sm),
+          _ExactMessage(said),
+          const SizedBox(height: Space.xs),
+          Row(
+            children: [
+              Expanded(
+                child: Wrap(
+                  spacing: Space.sm,
                   children: [
-                    ChatChip(fact: f),
+                    ChatChip(fact: said, label: 'Open ${said.app.label}'),
                     // Another message said more about it.
                     if (origin != null && origin.versions > 1)
                       HistoryChip(
                         deal: DealRef.chat(f.id),
                         what: f.what,
                         personName: f.personName,
-                        icon: sourceIcon(origin.app),
-                        label: origin.changed ? 'Changed · ${formatDayMonth(origin.atMs)}' : '${origin.versions} messages',
+                        label: origin.changed ? 'Changed' : '${origin.versions} messages',
                       ),
                   ],
                 ),
-              ],
-            ),
+              ),
+              if (f.kind == 'promise')
+                CommitBurst(
+                  child: IconButton(
+                  tooltip: open ? 'Mark done' : 'Done. Tap to open it again',
+                  icon: Icon(open ? Icons.radio_button_unchecked : Icons.check_circle, color: Palette.grey500),
+                  onPressed: () {
+                    final actions = ref.read(chatActionsProvider);
+                    actions.setStatus(f.id, open ? 'done' : 'open');
+                    if (open) {
+                      _snack(
+                        context,
+                        'Marked done.',
+                        action: SnackBarAction(label: 'Undo', onPressed: () => actions.setStatus(f.id, 'open')),
+                      );
+                    }
+                  },
+                  ),
+                ),
+            ],
           ),
-          if (f.kind == 'promise')
-            IconButton(
-              tooltip: open ? 'Mark done' : 'Done. Tap to open it again',
-              icon: Icon(open ? Icons.check_circle_outline : Icons.check_circle, color: open ? null : Palette.grey500),
-              onPressed: () {
-                final actions = ref.read(chatActionsProvider);
-                actions.setStatus(f.id, open ? 'done' : 'open');
-                if (open) {
-                  _snack(
-                    context,
-                    'Marked done.',
-                    action: SnackBarAction(label: 'Undo', onPressed: () => actions.setStatus(f.id, 'open')),
-                  );
-                }
-              },
-            ),
         ],
+      ),
+    );
+  }
+}
+
+/// Who sent the message, on which app and when, at the end of the heading.
+class _Sender extends StatelessWidget {
+  const _Sender(this.fact);
+  final ChatFactRow fact;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final name = fact.byUser ? 'You' : fact.personName;
+    return Semantics(
+      label: 'Sent by $name on ${fact.app.label}, ${formatDayMonth(fact.sentAt)}',
+      excludeSemantics: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Text(name, style: t.bodyMedium, maxLines: 1, overflow: TextOverflow.ellipsis),
+          const SizedBox(height: Space.xs),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(sourceIcon(fact.app), size: 14, color: Palette.grey500),
+              const SizedBox(width: Space.xs),
+              Flexible(child: Text(formatDayMonth(fact.sentAt), style: t.bodySmall, maxLines: 1, overflow: TextOverflow.ellipsis)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The message word for word. A long one opens with a tap.
+class _ExactMessage extends StatefulWidget {
+  const _ExactMessage(this.fact);
+  final ChatFactRow fact;
+
+  @override
+  State<_ExactMessage> createState() => _ExactMessageState();
+}
+
+class _ExactMessageState extends State<_ExactMessage> {
+  static const _long = 280;
+  bool _all = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final f = widget.fact;
+    final t = Theme.of(context).textTheme;
+    final cut = f.message.length > _long && !_all;
+    return Material(
+      color: Palette.ink3,
+      shape: const PixelBubbleBorder(),
+      clipBehavior: Clip.hardEdge,
+      child: InkWell(
+        onTap: cut ? () => setState(() => _all = true) : null,
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(Space.md, 10 + PixelBubbleBorder.tail, Space.md, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                f.messageDeleted ? 'Message deleted' : '"${f.message}"',
+                style: t.bodyMedium?.copyWith(color: f.messageDeleted ? Palette.grey500 : null),
+                maxLines: cut ? 5 : null,
+                overflow: cut ? TextOverflow.ellipsis : null,
+              ),
+              if (cut) ...[
+                const SizedBox(height: Space.xs),
+                Text('Show the whole message', style: t.labelMedium?.copyWith(color: Palette.amber500)),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -422,7 +517,7 @@ class ChatFactsCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Card(
     child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: Space.lg, vertical: Space.xs),
       child: Column(
         children: [
           for (final (i, f) in facts.indexed) ...[

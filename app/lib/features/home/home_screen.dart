@@ -21,6 +21,7 @@ import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
+import '../../ui/pixel/pixel_field.dart';
 import '../calls/calls_screen.dart' show CallerBriefCard, SampleLine, overlayMissingProvider;
 import '../memory/notes_screen.dart' show userNotesProvider;
 import '../shell.dart';
@@ -93,7 +94,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           title: const CallSathiLogo(size: 24, withWordmark: true),
           actions: const [SettingsAction(), SizedBox(width: 4)],
         ),
-        body: RefreshIndicator(
+        body: PixelField(child: RefreshIndicator(
           color: Palette.amber500,
           backgroundColor: Palette.ink2,
           onRefresh: () async => ref.read(memoryActionsProvider).refresh(),
@@ -132,7 +133,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               const _Lists(),
             ],
           ),
-        ),
+        )),
       ),
     );
   }

@@ -285,7 +285,7 @@ void main() {
       expect(find.text('Owed to you (1)'), findsOneWidget, reason: 'the one from the call');
       expect(find.text('You owe nothing right now'), findsNothing);
       expect(find.text('Pay the agreed rate'), findsOneWidget);
-      expect(find.text('Amit Shah says you owe this'), findsOneWidget);
+      expect(find.text('They say you owe this'), findsOneWidget);
       expectNoFakeWord(tester);
     });
 
@@ -297,7 +297,7 @@ void main() {
       r.llm.enqueueJson({
         'facts': [
           {
-            'm': 0, 'kind': 'promise', 'owed_by': 'both', 'with': 'P1', 'what': 'Meet about the website', 'quote': text, //
+            'm': 0, 'kind': 'promise', 'owed_by': 'both', 'with': 'P1', 'what': 'Meet about the website', 'summary': 'You both meet on Friday.', 'quote': 'meet on Friday', //
             'amount_text': null, 'amount_paise': null, 'due_phrase': 'on Friday', 'due_date': '2026-12-18', //
             'confidence': 0.9, 'about': null, 'about_m': null, 'about_confidence': 0,
           },
@@ -311,7 +311,9 @@ void main() {
       expect(find.text('Owed to you (1)'), findsOneWidget, reason: 'the one from the call');
       expect(find.text('Plans\u20021'), findsOneWidget);
       expect(find.text('Meet about the website'), findsOneWidget);
-      expect(find.text('With Amit Shah'), findsOneWidget);
+      expect(find.text('Amit Shah'), findsWidgets, reason: 'who sent it');
+      expect(find.text('You both meet on Friday.'), findsOneWidget);
+      expect(find.text('"$text"'), findsOneWidget);
       expect(find.textContaining('Due'), findsNothing);
       expectNoFakeWord(tester);
     });

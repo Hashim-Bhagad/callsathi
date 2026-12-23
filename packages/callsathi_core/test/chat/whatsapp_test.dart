@@ -254,6 +254,42 @@ void main() {
       expect(r.chats.newTerms(), isEmpty);
     });
 
+    test('one Plan said twice is one, and a later message is in its history', () async {
+      final a = r.amit();
+      const one = 'ok we will do the review at 7', two = 'let us begin the review at 7';
+      r.take('Amit Shah', [(one, ten), (two, ten + 60000)]);
+      r.facts([
+        {...r.fact(0, one, due: 'at 7', date: '2026-12-16', owedBy: 'both'), 'kind': 'promise', 'what': 'Hold the meeting'},
+        {...r.fact(1, two, due: 'at 7', date: '2026-12-16', owedBy: 'both'), 'kind': 'promise', 'what': 'Start the meeting'},
+      ]);
+      r.overview([]);
+      await r.sync.run();
+      expect(r.chats.openPlans().single.what, 'Hold the meeting');
+      expect(r.chats.forPerson(a.person), hasLength(1));
+    });
+
+    test('the summary is kept only when it adds nothing, and the whole message stays', () async {
+      final a = r.amit();
+      r.m.db.execute("UPDATE promise SET status = 'done' WHERE id = ?", [a.promise]);
+      const texts = ['I will send the logo by Friday, all 3 sizes', 'send me the photos by Friday', 'I will send the bill by Friday'];
+      r.take('Amit Shah', [for (final (i, t) in texts.indexed) (t, ten + i * 60000)]);
+      Map<String, dynamic> f(int m, String what, String summary, {String by = 'other'}) => {
+        ...r.fact(m, 'by Friday', kind: 'promise', owedBy: by, due: 'by Friday', date: '2026-12-18'), 'what': what, 'summary': summary,
+      };
+      r.facts([
+        f(0, 'Send the logo', 'They will send you the logo by Friday.'),
+        // Only their word, told as a fact; and a number nobody wrote.
+        f(1, 'Send the photos', 'You will send them the photos by Friday.', by: 'user'),
+        f(2, 'Send the bill', 'They will send a bill of 900 by Friday.'),
+      ]);
+      r.overview([]);
+      await r.sync.run();
+      final of = {for (final p in r.chats.openPromises()) p.what: p};
+      expect(of['Send the logo']!.summary, 'They will send you the logo by Friday.');
+      expect(of['Send the logo']!.message, texts[0]);
+      expect([of['Send the photos']!.summary, of['Send the bill']!.summary], [null, null]);
+    });
+
     test('a Plan moves with the latest word, and goes once its day is over', () async {
       final a = r.amit();
       const meet = 'let us meet at 7', later = 'I will come at 8', friday = 'Friday ko milte hain';

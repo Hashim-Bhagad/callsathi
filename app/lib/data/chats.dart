@@ -36,6 +36,7 @@ final promiseOriginsProvider = Provider<Map<int, PromiseOrigin>>(
   (ref) => ref.watch(usingSampleProvider) ? const {} : ref.watch(chatStoreProvider).origins(),
 );
 
+final chatFactProvider = Provider.family<ChatFactRow?, int>((ref, id) => ref.watch(chatStoreProvider).fact(id));
 final promiseOriginProvider = Provider.family<PromiseOrigin?, DealRef>((ref, deal) => ref.watch(chatStoreProvider).origin(deal));
 final promiseHistoryProvider = Provider.family<List<PromiseVersion>, DealRef>(
   (ref, deal) => ref.watch(chatStoreProvider).history(deal),

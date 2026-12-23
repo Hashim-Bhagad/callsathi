@@ -4,7 +4,8 @@
 /// brand ramp: pale gold where the thumb is, then amber, then a deep orange
 /// ember as they fade. A tap on empty space sends out a sonar ping: two
 /// stepped rings of cells that spread from the finger like a voice leaving
-/// a speaker. Screens with content never carry it.
+/// a speaker. Home, Promises and a Person's page carry it too, in the black
+/// around their cards: only a touch wakes it.
 ///
 /// It paints under its child, runs only while something is lit, and stays
 /// off under the motion gate ([PixelMotion.still]). Pointers are only

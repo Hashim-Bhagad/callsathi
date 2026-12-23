@@ -66,7 +66,11 @@ class ExtractedFact {
     this.about,
     this.aboutLine,
     this.isPlan = false,
+    this.summary,
   });
+
+  /// One sentence about it, for the User.
+  final String? summary;
 
   /// The two do it together: nobody owes it.
   final bool isPlan;
@@ -119,6 +123,7 @@ Map<String, dynamic> _factsSchema(List<String> people) => _obj({
       },
       'with': {'type': 'string', 'enum': people},
       'what': {'type': 'string'},
+      'summary': {'type': 'string'},
       'quote': {'type': 'string'},
       'amount_text': _orNull('string'),
       'amount_paise': _orNull('integer'),
@@ -153,6 +158,14 @@ String _day(int ms) => formatPromptDate(ms);
 const _aboutMessageRule =
     'about_m: when the promise it repeats or changes was made in an earlier message of this same list, that message index; then about '
     'is null. Otherwise null.';
+
+/// "Sorry, Saturday now" says nothing about what: without this the AI ties
+/// it to any earlier Promise.
+const _shortRule =
+    'A short message that gives only a new day, time or amount ("Sorry, Saturday now", "make it 8", "5.2 lakh then") is a "change" to '
+    'what was being talked about right before it. Look first at the message just before it in this list: when that one made or changed a '
+    'promise or a plan, it is about that one, not about an older promise. Only when the messages before it hold none, look at '
+    'earlier_promises. Its what is the title of the thing it changes.';
 
 Map<String, Object?> _promiseJson(LinkablePromise p, String who, [StandIns? standIns]) => {
   'id': p.deal.aiId,
@@ -195,20 +208,26 @@ class ChatExtractor {
                 '(named, mentioned, or answering each other). Skip what other people promise to each other.',
       'Find in the messages marked "new": kind "promise", an explicit commitment by one side to the other to do, pay, send or '
           'finish something; or kind "change", new terms (an amount or a date) for something in earlier_promises or in an earlier '
-          'message here. A plan the two will do together at a stated day or time ("let us meet at 7", "we will test it at 5") is '
-          'also a promise, owed by "both". No wishes, questions, '
-          'offers still being discussed, jokes, or things already done. Earlier messages without "new" are only context.',
+          'message here. A plan the two will do together at a stated day or time ("let us meet at 7", "ok we will do the review at 7", "we will test it at 5") is '
+          'always a promise, owed by "both". Asking the other side for something by a stated day ("send me the photos by Friday") is a '
+          'promise owed by the one who is asked. Skip a price nobody is said to pay ("the rate was 4 lakh"), '
+          'unless it changes an earlier promise. No wishes, questions, offers still being discussed ("maybe", "can we"), '
+          'jokes, or things already done. Earlier messages without "new" are only context.',
       'm: the message index. with: the other person. owed_by: who has to do it: "user", "other", or "both" for a plan the '
           'two do together. what: a title in plain '
           'English, 2 to 7 words, that starts with a verb and says what will be done, so it makes sense without the message: "Deliver '
           'the website", "Pay the agreed rate", "Meet about the app". Never only a noun such as "rate" or "meeting time". Leave out '
-          'the amount, the date and the other person. quote: the words of that message that say it, copied exactly.',
+          'the amount, the date, the time and the other person. summary: one short plain English sentence to the User, who is "you"; '
+          'the other person is "they". It says who does what, and when: "They will send you the logo by Friday.", "They moved the logo '
+          'from Friday to Saturday.", "They ask you to send the photos by Friday.", "They say you owe them 40,000 for the banner.", "You both meet at 7.". Copy amounts and times as '
+          'written, add nothing, and never say that anyone agreed. What the User has to do only because the other person wrote so always starts with "They ask" or "They say". quote: the words of that message that say it, copied exactly.',
       'amount_text: the rupee amount exactly as written in that message, for example "5.2L". amount_paise: the same amount in '
           'paise (5.2L is 52000000). due_phrase: the words for the date, copied exactly. due_date: that date as yyyy-mm-dd, worked out '
           'from the day the message was sent. Use null for anything the message itself does not say.',
-      'confidence: from 0 to 1, below 0.6 when it is not clearly a commitment.',
+      'confidence: from 0 to 1, below 0.6 when it is not clearly a commitment, or a change to one.',
       if (batch.promises.isEmpty) 'about: null.' else _aboutRule,
       _aboutMessageRule,
+      _shortRule,
       'about_confidence: from 0 to 1, how sure you are of about or about_m; 0 when both are null.',
       if (standIns != null) 'Words like [Person 1] or [Phone 1] stand for real details. Copy them exactly as they are.',
       'Most messages hold nothing: then answer {"facts": []}.',
@@ -249,9 +268,10 @@ class ChatExtractor {
     final i = f['m'];
     if (standIns == null || hidden == null || i is! int || i < 0 || i >= hidden.length) return f;
     String? copied(Object? s) => s is String ? hidden[i].originalOf(s) : null;
-    final what = f['what'];
+    final what = f['what'], summary = f['summary'];
     return {
       ...f,
+      'summary': summary is String ? standIns.restore(summary) : summary,
       'what': what is String ? standIns.restore(what) : what,
       'quote': copied(f['quote']),
       'amount_text': copied(f['amount_text']),
@@ -301,7 +321,20 @@ class ChatExtractor {
       ),
       aboutLine: _aboutLine(f, i, batch),
       isPlan: plan,
+      summary: _summary(f['summary'], batch, i, theirWord: owed == 'user' && line.authorId != null),
     );
+  }
+
+  /// Dropped when it has a number no message has, or claims a yes nobody
+  /// wrote: the message itself is always shown under it.
+  static String? _summary(Object? s, ChatBatch batch, int i, {required bool theirWord}) {
+    if (s is! String || s.trim().isEmpty || s.length > 240) return null;
+    // What the User owes by the other side's word alone is never stated as a fact.
+    if (theirWord && !s.trimLeft().toLowerCase().startsWith('they ')) return null;
+    final said = [for (final l in batch.lines.take(i + 1)) l.text.toLowerCase(), for (final p in batch.promises) p.what.toLowerCase()].join('\n');
+    final numbers = RegExp(r'\d+').allMatches(s).map((m) => m[0]!);
+    if (numbers.any((n) => !said.contains(n)) || (s.toLowerCase().contains('agree') && !said.contains('agree'))) return null;
+    return s.trim();
   }
 
   static String _title(String s) {

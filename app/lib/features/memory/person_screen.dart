@@ -14,6 +14,7 @@ import '../../data/chats.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
+import '../../ui/pixel/pixel_field.dart';
 import '../../ui/format.dart';
 import '../calendar/calendar_flow.dart' show suggestTimeFor;
 import '../calls/calls_screen.dart';
@@ -472,13 +473,13 @@ class _TitleOnScrollState extends State<_TitleOnScroll> {
         ),
         actions: widget.actions,
       ),
-      body: NotificationListener<ScrollUpdateNotification>(
+      body: PixelField(child: NotificationListener<ScrollUpdateNotification>(
         onNotification: (n) {
           if (n.depth == 0) _under.value = n.metrics.pixels > 36;
           return false;
         },
         child: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 40), children: widget.children),
-      ),
+      )),
     );
   }
 }
