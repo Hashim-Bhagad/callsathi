@@ -183,16 +183,17 @@ void main() {
     });
     tearDown(() => h.close());
 
-    test('numberless OFFHOOK followed by a Private identity never opens the mic', () async {
+    test('numberless OFFHOOK followed by a Private identity: the mic opens only for the voice check, nothing kept',
+        () async {
       h.gate.addNumbers([number]);
       h.off();
       await h.flush();
-      expect(h.mic.streams, isEmpty);
+      expect(h.mic.streams, isEmpty, reason: 'never before the caller is known');
       h.ring();
       await h.flush();
       h.idle();
       await h.flush();
-      expect(h.mic.streams, isEmpty);
+      expect(h.mic.streams, hasLength(1), reason: 'a Private call still gets the on-phone voice check');
       expect(h.files.opened, isEmpty);
       expect(h.sockets, isEmpty);
       expect(h.overlay.shows, isEmpty);
