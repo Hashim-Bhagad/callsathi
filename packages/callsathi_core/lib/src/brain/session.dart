@@ -31,12 +31,24 @@ class Attempt {
 }
 
 class LiveSession {
-  LiveSession(this.store,this.ref,this.brief,this.contact);
+  LiveSession(this.store,this.ref,this.brief,this.contact,{this.voiceOnly=false});
   final BrainStore store;
   final LiveRef ref;
   final CallerBrief brief;
   final SavedContactInfo? contact;
-  bool get unsaved=>contact==null && !brief.isSavedContact;
+
+  /// A Private person's call: only the voice check runs, on the phone. No
+  /// Call row, recording, transcript, Memory read or write, OTP shield or
+  /// alert text, and [ref] names no Call ([voiceOnlyCall]). The overlay
+  /// appears only for a warning or a live check.
+  final bool voiceOnly;
+
+  /// The Call a [voiceOnly] session's ref names: none. Every store method
+  /// refuses it, as it owns no row.
+  static const voiceOnlyCall=(id:-1,rev:-1);
+
+  /// A [voiceOnly] call is judged like a Saved contact's: by the voice alone.
+  bool get unsaved=>!voiceOnly && contact==null && !brief.isSavedContact;
   PartyKind get party=>unsaved ? PartyKind.unsavedPerson : PartyKind.savedContact;
   TrustSession? trust;
   VoiceGuardRunner? runner;

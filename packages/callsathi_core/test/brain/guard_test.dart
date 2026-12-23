@@ -20,19 +20,19 @@ void main() {
     expect(h.files.paths,isEmpty);
     expect(h.vectors.upserts,isEmpty);
   }
-  void silent() {
-    expect(h.states,isEmpty);
-    expect(h.mic.starts,isEmpty);
+
+  // A Private person's call: the voice check may run on the phone, but
+  // nothing is kept, streamed, shielded or texted.
+  void keepsNothing() {
     expect(h.files.opened,isEmpty);
     expect(h.sockets,isEmpty);
-    expect(h.overlay.shows,isEmpty);
     expect(h.overlay.shields,0);
-    expect(h.voice.loads,0);
     expect(h.sms.sent,isEmpty);
+    expect(h.ended,isEmpty);
     absent();
   }
 
-  test('01 Private screening, duplicate ring, OFFHOOK and log are all gated',() async {
+  test('01 Private screening, duplicate ring, OFFHOOK and log: voice check only, nothing kept',() async {
     h.store.gate.addNumbers([first]);
     h.logEntry(h.now);
     h.ring(number:'9812345678');
@@ -42,7 +42,9 @@ void main() {
     h.otp('a');
     h.hang();
     await h.brain.reconcileCallLog();
-    silent();
+    expect(h.states,isNotEmpty,reason:'a voice-only session started');
+    expect(h.overlay.shows,isEmpty,reason:'no warning, so nothing on screen');
+    keepsNothing();
   });
   test('02 numberless OFFHOOK never records while waiting for Private identity',() async {
     h.store.gate.addNumbers([first]);
@@ -53,7 +55,47 @@ void main() {
     h.pcm();
     h.hang();
     await flush();
-    silent();
+    expect(h.voice.windows,isEmpty);
+    expect(h.overlay.shows,isEmpty);
+    keepsNothing();
+  });
+  test('02b a Private call with an AI voice warns on screen, and keeps nothing',() async {
+    h.store.gate.addNumbers([first]);
+    await h.active();
+    await h.audio(5);
+    expect(h.levels,[c,g]);
+    expect(h.overlay.shows,isEmpty,reason:'Looks real stays out of sight');
+    // Neither the tap nor "every call" may stream a Private person's words.
+    h.brain.onCommand(CheckWhatTheyAreSaying(h.brain.token!));
+    h.voice.defaultLogit=3;
+    await h.audio(2);
+    expect(h.levels,[c,g,y]);
+    expect(h.overlay.shows,hasLength(1));
+    expect(h.brain.quickAnswerQuery(h.brain.token!),isNull);
+    expect(h.brain.liveCallFor(h.brain.token!),isNull);
+    h.otp('high',financial:false);
+    await flush();
+    h.hang();
+    await h.advance(60000);
+    h.otp('after');
+    await h.brain.reconcileCallLog();
+    expect(h.mic.starts,hasLength(1),reason:'the voice check listens');
+    expect(h.mic.stops,hasLength(1));
+    keepsNothing();
+  });
+  test('02c a Private Saved contact found by lookup gets the voice check only',() async {
+    h.contacts.contacts.add(saved);
+    h.db.db.execute('INSERT INTO private_contact(lookup_key) VALUES (?)',[saved.lookupKey]);
+    await h.active();
+    expect(h.brain.phase,BrainPhase.active);
+    h.voice.defaultLogit=3;
+    await h.audio(7);
+    expect(h.levels.last,y);
+    expect(h.views.last.otherPartyName,'Raju');
+    expect(h.views.last.brief?.personId,isNull,reason:'no Memory read');
+    h.hang();
+    await flush();
+    keepsNothing();
   });
   test('03 Mark Private invalidates capture, inference and confirmation',() async {
     final start=h.now;
