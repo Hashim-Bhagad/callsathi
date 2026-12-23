@@ -141,13 +141,18 @@ class PersonAvatar extends StatelessWidget {
               children: [
                 face,
                 Positioned(
-                  right: -5,
-                  bottom: -5,
+                  right: -4,
+                  bottom: -4,
                   child: DecoratedBox(
-                    decoration: const BoxDecoration(color: Palette.ink1, shape: BoxShape.circle),
+                    // The ring in the card's colour cuts it out of the picture.
+                    decoration: BoxDecoration(
+                      color: Palette.ink4,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Palette.ink1, width: 2),
+                    ),
                     child: Padding(
-                      padding: const EdgeInsets.all(2),
-                      child: Icon(badge, size: size * 0.4, color: badgeColor ?? Palette.grey500),
+                      padding: const EdgeInsets.all(5),
+                      child: Icon(badge, size: size * 0.28, color: badgeColor ?? Palette.paper),
                     ),
                   ),
                 ),
@@ -188,7 +193,14 @@ class _PatternPainter extends CustomPainter {
 
 /// One choice in an [ActionRow].
 class ActionItem {
-  const ActionItem({this.key, required this.icon, required this.label, required this.onTap, this.tooltip, this.primary = false});
+  const ActionItem({
+    this.key,
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.tooltip,
+    this.primary = false,
+  });
   final Key? key;
   final IconData icon;
   final String label;
@@ -253,7 +265,11 @@ class ActionRow extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: Space.sm, vertical: Space.sm),
                   child: large
                       ? Row(mainAxisAlignment: MainAxisAlignment.center, children: content)
-                      : Column(mainAxisAlignment: MainAxisAlignment.center, mainAxisSize: MainAxisSize.min, children: content),
+                      : Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          mainAxisSize: MainAxisSize.min,
+                          children: content,
+                        ),
                 ),
               ),
             ),
@@ -295,12 +311,136 @@ class ValueRow extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(child: Text(label, style: t.bodyMedium?.copyWith(color: Palette.grey500))),
+            Expanded(
+              child: Text(label, style: t.bodyMedium?.copyWith(color: Palette.grey500)),
+            ),
             const SizedBox(width: Space.lg),
             Flexible(
               flex: 2,
               child: Text(value, textAlign: TextAlign.end, style: mono ? CsType.of(context).mono : t.bodyMedium),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One row about a Person or a Call: the avatar, the name with a quiet time
+/// at the end of its line, then up to two short lines. The same shape on
+/// Home, Calls and People, so the eye learns it once.
+class EntryRow extends StatelessWidget {
+  const EntryRow({
+    super.key,
+    required this.leading,
+    required this.title,
+    this.time,
+    this.titleMark,
+    this.line,
+    this.lineMaxLines = 1,
+    this.meta,
+    this.action,
+    this.onTap,
+    this.spoken,
+    this.padding = const EdgeInsets.fromLTRB(Space.lg, Space.md, Space.lg, Space.md),
+  });
+
+  /// Usually a [PersonAvatar].
+  final Widget leading;
+  final String title;
+
+  /// "13:40" or "15 Dec", at the end of the name's line.
+  final String? time;
+
+  /// A tag or small icon right after the name.
+  final Widget? titleMark;
+
+  /// Why it matters, or what was said.
+  final InlineSpan? line;
+  final int lineMaxLines;
+
+  /// The quiet facts line (direction, length, trust words).
+  final Widget? meta;
+
+  /// One button at the end (Call).
+  final Widget? action;
+  final VoidCallback? onTap;
+
+  /// The row in one spoken sentence, read instead of the words on it. The
+  /// button at the end is always read by itself.
+  final String? spoken;
+  final EdgeInsets padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        // The button brings its own space on the right.
+        padding: action == null ? padding : padding.copyWith(right: Space.xs),
+        child: Row(
+          children: [
+            Expanded(
+              child: Semantics(
+                label: spoken,
+                button: spoken == null ? null : true,
+                excludeSemantics: spoken != null,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(padding: const EdgeInsets.only(top: 2), child: leading),
+                    const SizedBox(width: Space.md),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.baseline,
+                            textBaseline: TextBaseline.alphabetic,
+                            children: [
+                              Expanded(
+                                child: Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: t.titleMedium?.copyWith(fontSize: 15),
+                                      ),
+                                    ),
+                                    if (titleMark != null) ...[const SizedBox(width: Space.sm), titleMark!],
+                                  ],
+                                ),
+                              ),
+                              if (time != null) ...[
+                                const SizedBox(width: Space.sm),
+                                Text(
+                                  time!,
+                                  style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
+                                ),
+                              ],
+                            ],
+                          ),
+                          if (line != null) ...[
+                            const SizedBox(height: Space.xxs),
+                            Text.rich(
+                              line!,
+                              maxLines: lineMaxLines,
+                              overflow: TextOverflow.ellipsis,
+                              style: t.bodyMedium?.copyWith(fontSize: 13.5, height: 1.4, color: Palette.grey500),
+                            ),
+                          ],
+                          if (meta != null) ...[const SizedBox(height: Space.xs), meta!],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            ?action,
           ],
         ),
       ),

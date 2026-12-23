@@ -238,10 +238,7 @@ class PromiseTile extends ConsumerWidget {
       ..showSnackBar(
         SnackBar(
           content: const Text('Marked done.'),
-          action: SnackBarAction(
-            label: 'Undo',
-            onPressed: () => actions.run((r) => r.setPromiseStatus(id, 'open')),
-          ),
+          action: SnackBarAction(label: 'Undo', onPressed: () => actions.run((r) => r.setPromiseStatus(id, 'open'))),
         ),
       );
   }
@@ -289,158 +286,164 @@ class PromiseTile extends ConsumerWidget {
     final moved = link != null && p.isOpen && p.dueAt != null && p.dueAt != link.sourceDueAt;
     final closed = link != null && !p.isOpen && !link.kept;
     // One owed to the User can go on the calendar too, as a follow-up.
-    final addOwed = !p.isSample && p.owedBy == OwedBy.other && p.isOpen && p.dueAt != null && link == null && !unsettled;
+    final addOwed =
+        !p.isSample && p.owedBy == OwedBy.other && p.isOpen && p.dueAt != null && link == null && !unsettled;
+
+    final dueSoon = p.isOpen && p.dueAt != null && formatDueDay(p.dueAt!) == 'today';
+    final Widget tick = unsettled
+        // Its actions sit under the text: nothing to tick off yet.
+        ? const SizedBox(width: Space.lg)
+        : p.isOpen
+        ? CommitBurst(
+            child: PressScale(
+              child: IconButton(
+                key: ValueKey('done-${p.id}'),
+                tooltip: 'Mark done',
+                icon: const Icon(Icons.radio_button_unchecked, color: Palette.grey500),
+                onPressed: () => _markDone(context, ref),
+              ),
+            ),
+          )
+        : cancelled
+        ? const Padding(
+            padding: EdgeInsets.all(12),
+            child: Icon(Icons.cancel_outlined, size: 20, color: Palette.grey500, semanticLabel: 'Cancelled'),
+          )
+        : PressScale(
+            child: IconButton(
+              // A done Promise can be opened again after the Undo is gone.
+              key: ValueKey('reopen-${p.id}'),
+              tooltip: 'Done. Tap to open it again',
+              icon: const Icon(Icons.check_circle, size: 20, color: Palette.grey500),
+              onPressed: () => _reopen(context, ref),
+            ),
+          );
+    // One line of small actions: hear it, then put it somewhere.
+    final actions = [
+      if (showCitation && p.tStartMs != null)
+        // The row already names the Person, so the chip keeps the room for
+        // when: "14 Dec · 00:27" still fits with large text.
+        CitationChip(
+          label: '${formatDayMonth(p.callStartedAt)} · ${formatOffset(p.tStartMs!)}',
+          tooltip: 'Open the call with ${p.personName} at ${formatOffset(p.tStartMs!)}',
+          callId: p.callId,
+          tStartMs: p.tStartMs!,
+        ),
+      if (unsettled) ...[
+        CommitBurst(
+          child: PressScale(
+            child: OutlinedButton(
+              key: ValueKey('keep-${p.id}'),
+              // As tall as the chip beside it; the touch area stays 48.
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(0, 36),
+                tapTargetSize: MaterialTapTargetSize.padded,
+              ),
+              onPressed: () => _keep(context, ref),
+              child: const Text('Keep'),
+            ),
+          ),
+        ),
+        PressScale(
+          child: TextButton(
+            key: ValueKey('notAgreed-${p.id}'),
+            // The quieter of the two: amber is for "act here".
+            style: TextButton.styleFrom(foregroundColor: Palette.grey500),
+            onPressed: () => _notAgreed(context, ref),
+            child: const Text('Not agreed'),
+          ),
+        ),
+      ] else if (draftTask || addOwed)
+        CommitBurst(
+          child: ActionChip(
+            key: ValueKey(p.dueAt != null ? 'addToCalendar-${p.id}' : 'addToTasks-${p.id}'),
+            avatar: Icon(p.dueAt != null ? Icons.event_outlined : Icons.playlist_add, size: 16, color: Palette.grey500),
+            label: Text(
+              p.dueAt != null ? 'Add to calendar' : 'Add to Tasks',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            onPressed: () => p.dueAt != null ? _addToCalendar(context, ref) : _addToTasks(context, ref),
+          ),
+        ),
+    ];
 
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Row(
+      padding: const EdgeInsets.fromLTRB(Space.lg, Space.sm, Space.xs, Space.xs),
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: ExcludeSemantics(
-              child: Icon(
-                p.owedBy == OwedBy.user ? Icons.arrow_outward : Icons.south_west,
-                size: 16,
-                color: Palette.grey500,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: ExcludeSemantics(
+                  child: Icon(
+                    p.owedBy == OwedBy.user ? Icons.arrow_outward : Icons.south_west,
+                    size: 16,
+                    color: Palette.grey500,
+                  ),
+                ),
               ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  p.what,
-                  style: t.titleSmall?.copyWith(
-                    decoration: done || cancelled ? TextDecoration.lineThrough : null,
-                    color: done || cancelled ? Palette.grey500 : Palette.paper,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(who, style: t.bodySmall),
-                    if (p.amountPaise != null) Text(formatPaise(p.amountPaise!), style: mono),
-                    if (p.dueAt != null)
-                      Text(
-                        dueLabel(p.dueAt!, p.duePhrase, overdue: overdue),
-                        style: mono.copyWith(color: overdue ? Palette.paper : Palette.grey500),
-                      )
-                    else if (p.duePhrase != null)
-                      Text('"${p.duePhrase}"', style: t.bodySmall),
-                    if (markPossible && p.isPossible) const Tag('Possible'),
-                    // Speakers were unsure on this call: who owes it may be swapped.
-                    // A Possible one already says it needs checking.
-                    if (p.isOpen && p.needsCheck && !p.isPossible) const Tag('Check who owes'),
-                    if (p.isSample) const Tag.sample(),
-                    if (link != null && p.isOpen && !moved) const Tag('On calendar', icon: Icons.event_available),
-                  ],
-                ),
-                // A Slack message says the same, or the User took its terms.
-                if (ref.watch(slackConfirmedProvider)[p.id] case final fact?) ...[
-                  const SizedBox(height: 6),
-                  SlackChip(fact: fact, label: 'Also on Slack · ${formatDayMonth(fact.sentAt)}'),
-                ],
-                if (moved || closed) _CalendarChangeRow(promiseId: p.id, moved: moved, status: p.status),
-                if (showCitation && p.tStartMs != null) ...[
-                  const SizedBox(height: 6),
-                  // The row already names the Person, so the chip keeps the room
-                  // for when: "14 Dec · 00:27" still fits with large text.
-                  CitationChip(
-                    label: '${formatDayMonth(p.callStartedAt)} · ${formatOffset(p.tStartMs!)}',
-                    tooltip: 'Open the call with ${p.personName} at ${formatOffset(p.tStartMs!)}',
-                    callId: p.callId,
-                    tStartMs: p.tStartMs!,
-                  ),
-                ],
-                if (unsettled || draftTask || addOwed) ...[
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
+              const SizedBox(width: 10),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: Space.xs),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if (unsettled) ...[
-                        CommitBurst(
-                          child: PressScale(
-                            child: OutlinedButton(
-                              key: ValueKey('keep-${p.id}'),
-                              onPressed: () => _keep(context, ref),
-                              child: const Text('Keep'),
-                            ),
-                          ),
+                      Text(
+                        p.what,
+                        style: t.titleMedium?.copyWith(
+                          fontSize: 15,
+                          decoration: done || cancelled ? TextDecoration.lineThrough : null,
+                          color: done || cancelled ? Palette.grey500 : Palette.paper,
                         ),
-                        PressScale(
-                          child: TextButton(
-                            key: ValueKey('notAgreed-${p.id}'),
-                            // The quieter of the two: amber is for "act here".
-                            style: TextButton.styleFrom(foregroundColor: Palette.grey500),
-                            onPressed: () => _notAgreed(context, ref),
-                            child: const Text('Not agreed'),
-                          ),
-                        ),
-                      ] else if (p.dueAt != null)
-                        CommitBurst(
-                          child: PressScale(
-                            child: OutlinedButton.icon(
-                              key: ValueKey('addToCalendar-${p.id}'),
-                              onPressed: () => _addToCalendar(context, ref),
-                              icon: const Icon(Icons.event_outlined, size: 18),
-                              label: const Text('Add to calendar'),
-                            ),
-                          ),
-                        )
-                      else
-                        CommitBurst(
-                          child: PressScale(
-                            child: OutlinedButton.icon(
-                              key: ValueKey('addToTasks-${p.id}'),
-                              onPressed: () => _addToTasks(context, ref),
-                              icon: const Icon(Icons.playlist_add, size: 18),
-                              label: const Text('Add to Tasks'),
-                            ),
-                          ),
-                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: Space.xs,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(who, style: t.bodySmall),
+                          if (p.amountPaise != null) Text(formatPaise(p.amountPaise!), style: mono),
+                          if (p.dueAt != null)
+                            Text(
+                              dueLabel(p.dueAt!, p.duePhrase, overdue: overdue),
+                              style: t.bodySmall?.copyWith(color: overdue || dueSoon ? Palette.paper : Palette.grey500),
+                            )
+                          else if (p.duePhrase != null)
+                            Text('"${p.duePhrase}"', style: t.bodySmall),
+                          if (markPossible && p.isPossible) const Tag('Possible'),
+                          // Speakers were unsure on this call: who owes it may be swapped.
+                          // A Possible one already says it needs checking.
+                          if (p.isOpen && p.needsCheck && !p.isPossible) const Tag('Check who owes'),
+                          if (p.isSample) const Tag.sample(),
+                          if (link != null && p.isOpen && !moved) const Tag('On calendar', icon: Icons.event_available),
+                        ],
+                      ),
+                      // A Slack message says the same, or the User took its terms.
+                      if (ref.watch(slackConfirmedProvider)[p.id] case final fact?) ...[
+                        const SizedBox(height: 6),
+                        SlackChip(fact: fact, label: 'Also on Slack · ${formatDayMonth(fact.sentAt)}'),
+                      ],
+                      if (moved || closed) _CalendarChangeRow(promiseId: p.id, moved: moved, status: p.status),
                     ],
                   ),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          if (unsettled)
-            // Its actions sit under the text: nothing to tick off yet.
-            const SizedBox.shrink()
-          else if (p.isOpen)
-            CommitBurst(
-              child: PressScale(
-                child: IconButton(
-                  key: ValueKey('done-${p.id}'),
-                  tooltip: 'Mark done',
-                  icon: const Icon(Icons.check_circle_outline),
-                  onPressed: () => _markDone(context, ref),
                 ),
               ),
-            )
-          else if (cancelled)
-            const Padding(
-              padding: EdgeInsets.all(12),
-              child: Icon(Icons.cancel_outlined, size: 20, color: Palette.grey500, semanticLabel: 'Cancelled'),
+              tick,
+            ],
+          ),
+          if (actions.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(left: 26),
+              child: Wrap(spacing: Space.sm, crossAxisAlignment: WrapCrossAlignment.center, children: actions),
             )
           else
-            PressScale(
-              child: IconButton(
-                // A done Promise can be opened again after the Undo is gone.
-                key: ValueKey('reopen-${p.id}'),
-                tooltip: 'Done. Tap to open it again',
-                icon: const Icon(Icons.check_circle, size: 20, color: Palette.grey500),
-                onPressed: () => _reopen(context, ref),
-              ),
-            ),
+            const SizedBox(height: Space.sm),
         ],
       ),
     );
@@ -466,9 +469,13 @@ class _CalendarChangeRow extends ConsumerWidget {
     } else if (!apply) {
       change.kind == CalendarChangeKind.moved ? sync.dismissMove(change) : sync.keep(source);
     } else if (change.kind == CalendarChangeKind.moved) {
-      said = await sync.applyMove(change) ? 'Calendar event moved.' : "Couldn't change the event. Allow Calendar in Settings.";
+      said = await sync.applyMove(change)
+          ? 'Calendar event moved.'
+          : "Couldn't change the event. Allow Calendar in Settings.";
     } else {
-      said = await sync.remove(source) ? 'Removed from your calendar.' : "Couldn't remove it. Allow Calendar in Settings.";
+      said = await sync.remove(source)
+          ? 'Removed from your calendar.'
+          : "Couldn't remove it. Allow Calendar in Settings.";
     }
     ref.read(memoryActionsProvider).refresh();
     if (said != null) messenger?.showSnackBar(SnackBar(content: Text(said)));

@@ -43,89 +43,98 @@ class PersonScreen extends ConsumerWidget {
     final sample = ref.watch(usingSampleProvider);
     final t = Theme.of(context).textTheme;
     final mono = CsType.of(context).mono;
-    return _TitleOnScroll(
-      title: p.label,
-      actions: [
-        IconButton(
-          tooltip: 'Edit name or role',
-          icon: const Icon(Icons.edit_outlined),
-          onPressed: () => _edit(context, ref, p),
-        ),
-        PopupMenuButton<String>(
-          tooltip: 'More',
-          onSelected: (v) => v == 'private' ? _markPrivate(context, ref, p) : _delete(context, ref, p),
-          itemBuilder: (_) => const [
-            PopupMenuItem(value: 'private', child: Text('Mark as Private')),
-            PopupMenuItem(value: 'delete', child: Text('Delete this Person')),
-          ],
-        ),
-      ],
-      children: [
-        Text(p.label, style: t.headlineSmall),
-        const SizedBox(height: 6),
-        // With no name the title already is the number; don't repeat it.
-        for (final n in p.numbers)
-          if (formatPhone(n) != p.name) Text(formatPhone(n), style: mono),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            Tag(p.isSaved ? 'Saved contact' : 'Unsaved person'),
-            if (p.nameSource == 'user') const Tag('Edited by you'),
-            if (p.isSample) const Tag.sample(),
-          ],
-        ),
-        const SizedBox(height: 14),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            if (p.numbers.isNotEmpty)
-              OutlinedButton.icon(
-                onPressed: () => ref.read(platformApiProvider).dial(p.numbers.first),
-                icon: const Icon(Icons.call_outlined, size: 18),
-                label: const Text('Call'),
-              ),
-            // Opens Ask bound to this Person (FINAL_PLAN 5.x "Ask about this
-            // Person"), on top of this page: Back returns to them.
-            OutlinedButton.icon(
-              key: const Key('askAboutPerson'),
-              onPressed: () => context.push(Routes.askAbout(p.id)),
-              icon: const Icon(Icons.forum_outlined, size: 18),
-              // "Ask about +91 98111 22233" only repeats the title.
-              label: Text(p.name == p.displayName ? 'Ask about ${p.name}' : 'Ask about this number'),
-            ),
-            // Free times from the phone's calendar, ready to send. Not on
-            // the sample.
-            if (!p.isSample)
-              OutlinedButton.icon(
-                key: const Key('suggestTime'),
-                onPressed: () => suggestTimeFor(context, ref, e164: p.numbers.firstOrNull),
-                icon: const Icon(Icons.event_available_outlined, size: 18),
-                label: const Text('Suggest a time'),
-              ),
-          ],
-        ),
-        // Only the lines the header and the call list do not already say.
-        if (p.brief case final b?
-            when b.lastCallLine != null ||
-                b.youOwe.isNotEmpty ||
-                b.owedToYou.isNotEmpty ||
-                b.lastAmountLine != null) ...[
-          const SizedBox(height: 16),
-          SectionCard(child: BriefBody(brief: p.brief!, showTitle: false)),
+    return SampleScope(
+      labelled: p.isSample && sample,
+      child: _TitleOnScroll(
+        title: p.label,
+        actions: [
+          IconButton(
+            tooltip: 'Edit name or role',
+            icon: const Icon(Icons.edit_outlined),
+            onPressed: () => _edit(context, ref, p),
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'More',
+            onSelected: (v) => v == 'private' ? _markPrivate(context, ref, p) : _delete(context, ref, p),
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'private', child: Text('Mark as Private')),
+              PopupMenuItem(value: 'delete', child: Text('Delete this Person')),
+            ],
+          ),
         ],
-        if (!sample)
-          for (final x in ref.watch(slackMismatchesProvider))
-            if (x.fact.personId == personId) ...[const SizedBox(height: 16), MismatchCard(mismatch: x)],
-        const SizedBox(height: 16),
-        if (d.promises.isNotEmpty) ...[
-          const Eyebrow('Promises'),
-          const SizedBox(height: 6),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        children: [
+          Row(
+            children: [
+              PersonAvatar(person: p, size: 64),
+              const SizedBox(width: Space.lg),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Semantics(header: true, child: Text(p.label, style: t.headlineSmall)),
+                    const SizedBox(height: Space.xxs),
+                    // With no name the title already is the number; don't repeat it.
+                    for (final n in p.numbers)
+                      if (formatPhone(n) != p.name) Text(formatPhone(n), style: mono.copyWith(color: Palette.grey500)),
+                    Text(
+                      [
+                        p.isSaved ? 'Saved contact' : 'Unsaved person',
+                        if (p.nameSource == 'user') 'Edited by you',
+                      ].join(' · '),
+                      style: t.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: Space.lg),
+          ActionRow(
+            items: [
+              if (p.numbers.isNotEmpty)
+                ActionItem(
+                  key: const Key('personCall'),
+                  icon: Icons.call_outlined,
+                  label: 'Call',
+                  primary: true,
+                  onTap: () => ref.read(platformApiProvider).dial(p.numbers.first),
+                ),
+              // Opens Ask bound to this Person (FINAL_PLAN 5.x "Ask about this
+              // Person"), on top of this page: Back returns to them.
+              ActionItem(
+                key: const Key('askAboutPerson'),
+                icon: Icons.forum_outlined,
+                label: 'Ask',
+                // "Ask about +91 98111 22233" only repeats the title.
+                tooltip: p.name == p.displayName ? 'Ask about ${p.name}' : 'Ask about this number',
+                onTap: () => context.push(Routes.askAbout(p.id)),
+              ),
+              // Free times from the phone's calendar, ready to send. Not on
+              // the sample.
+              if (!p.isSample)
+                ActionItem(
+                  key: const Key('suggestTime'),
+                  icon: Icons.event_available_outlined,
+                  label: 'Suggest a time',
+                  onTap: () => suggestTimeFor(context, ref, e164: p.numbers.firstOrNull),
+                ),
+            ],
+          ),
+          // Only the lines the header and the call list do not already say.
+          if (p.brief case final b?
+              when b.lastCallLine != null ||
+                  b.youOwe.isNotEmpty ||
+                  b.owedToYou.isNotEmpty ||
+                  b.lastAmountLine != null) ...[
+            const SizedBox(height: 16),
+            SectionCard(child: BriefBody(brief: p.brief!, showTitle: false)),
+          ],
+          if (!sample)
+            for (final x in ref.watch(slackMismatchesProvider))
+              if (x.fact.personId == personId) ...[const SizedBox(height: 16), MismatchCard(mismatch: x)],
+          if (d.promises.isNotEmpty) ...[
+            SectionTitle('Promises', count: d.promises.length),
+            Card(
               child: Column(
                 children: [
                   // Firm ones first; a Possible one says so on its row.
@@ -136,51 +145,46 @@ class PersonScreen extends ConsumerWidget {
                 ],
               ),
             ),
-          ),
-          if (ref.watch(wordRecordProvider(personId)) case final record?) ...[
-            const SizedBox(height: 10),
-            _WordRecordLine(record: record),
-          ],
-          const SizedBox(height: 16),
-        ],
-        if (slack.isNotEmpty) ...[
-          Eyebrow('Slack (${slack.length})'),
-          const SizedBox(height: 6),
-          SlackFactsCard(facts: slack, showPerson: false),
-          const SizedBox(height: 16),
-        ],
-        Eyebrow('Calls (${d.calls.length})'),
-        const SizedBox(height: 6),
-        Card(
-          child: Column(
-            children: [
-              for (final (i, c) in d.calls.indexed) ...[
-                if (i > 0) const Divider(),
-                CallTile(call: c, showPerson: false),
-              ],
+            if (ref.watch(wordRecordProvider(personId)) case final record?) ...[
+              const SizedBox(height: 10),
+              _WordRecordLine(record: record),
             ],
+          ],
+          if (slack.isNotEmpty) ...[
+            SectionTitle('Slack', count: slack.length),
+            SlackFactsCard(facts: slack, showPerson: false),
+          ],
+          SectionTitle('Calls', count: d.calls.length),
+          Card(
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                for (final (i, c) in d.calls.indexed) ...[
+                  if (i > 0) const Divider(),
+                  CallTile(call: c, showPerson: false),
+                ],
+              ],
+            ),
           ),
-        ),
-        if (d.notes.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          const Eyebrow('Notes'),
-          const SizedBox(height: 6),
-          for (final n in d.notes)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: SectionCard(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (p.isSample) ...[const Tag.sample(), const SizedBox(height: 6)],
-                    if (n.title != null) Text(n.title!, style: t.titleSmall),
-                    Text(n.body, style: t.bodyMedium),
-                  ],
+          if (d.notes.isNotEmpty) ...[
+            const SectionTitle('Notes'),
+            for (final n in d.notes)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: SectionCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (p.isSample) ...[const Tag.sample(), const SizedBox(height: 6)],
+                      if (n.title != null) Text(n.title!, style: t.titleSmall),
+                      Text(n.body, style: t.bodyMedium),
+                    ],
+                  ),
                 ),
               ),
-            ),
+          ],
         ],
-      ],
+      ),
     );
   }
 
@@ -242,12 +246,12 @@ class PersonScreen extends ConsumerWidget {
     final newName = name.text.trim();
     final newRole = role.text.trim();
     actions.run(
-          (r) => r.editPerson(
-            p.id,
-            name: newName.isEmpty || newName == (p.displayName ?? '') ? null : newName,
-            role: newRole == (p.role ?? '') ? null : newRole,
-          ),
-        );
+      (r) => r.editPerson(
+        p.id,
+        name: newName.isEmpty || newName == (p.displayName ?? '') ? null : newName,
+        role: newRole == (p.role ?? '') ? null : newRole,
+      ),
+    );
   }
 
   Future<bool> _confirmErase(
@@ -453,7 +457,11 @@ class _TitleOnScrollState extends State<_TitleOnScroll> {
           // is read once, from the page header.
           builder: (_, under, child) => ExcludeSemantics(
             excluding: !under,
-            child: AnimatedOpacity(opacity: under ? 1 : 0, duration: still ? Duration.zero : Motion.quick, child: child),
+            child: AnimatedOpacity(
+              opacity: under ? 1 : 0,
+              duration: still ? Duration.zero : Motion.quick,
+              child: child,
+            ),
           ),
           child: Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis),
         ),

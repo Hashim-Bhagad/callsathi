@@ -205,7 +205,8 @@ ThemeData buildCallSathiTheme() {
       scrolledUnderElevation: 0,
       centerTitle: false,
       // The title sits by the back arrow, not a column away from it.
-      titleSpacing: Space.lg,
+      // Tab screens, with no arrow, set their own page padding.
+      titleSpacing: 0,
       titleTextStyle: textTheme.headlineSmall,
     ),
     cardTheme: CardThemeData(
@@ -395,6 +396,7 @@ ThemeData buildCallSathiTheme() {
       backgroundColor: const WidgetStatePropertyAll(Palette.ink2),
       surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
       elevation: const WidgetStatePropertyAll(0),
+      constraints: const BoxConstraints(minHeight: Shape.minTouch, maxWidth: 800),
       side: const WidgetStatePropertyAll(BorderSide(color: Palette.line)),
       shape: WidgetStatePropertyAll(rounded),
       hintStyle: WidgetStatePropertyAll(textTheme.bodyMedium?.copyWith(color: Palette.grey500)),

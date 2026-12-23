@@ -5,7 +5,8 @@
 library;
 
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
-import 'package:callsathi_core/memory.dart' show CallbackItem, CallbackKind, CallbackRepository, CallbackRow, callbacksToday;
+import 'package:callsathi_core/memory.dart'
+    show CallbackItem, CallbackKind, CallbackRepository, CallbackRow, callbacksToday;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -80,20 +81,24 @@ class ToDoScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final items = ref.watch(toDoProvider);
-    return Scaffold(
-      appBar: AppBar(title: const Text('To do')),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
-        children: [
-          if (items.isEmpty)
-            const EmptyState(
-              icon: Icons.task_alt,
-              title: 'Nothing to do right now',
-              body: 'Missed calls, Promises due today, new inquiries and call back times you set show up here.',
-            )
-          else
-            ToDoCard(items: items),
-        ],
+    final sample = ref.watch(usingSampleProvider);
+    return SampleScope(
+      labelled: sample,
+      child: Scaffold(
+        appBar: AppBar(title: ScreenTitle('To do', sample: sample)),
+        body: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
+          children: [
+            if (items.isEmpty)
+              const EmptyState(
+                icon: Icons.task_alt,
+                title: 'Nothing to do right now',
+                body: 'Missed calls, Promises due today, new inquiries and call back times you set show up here.',
+              )
+            else
+              ToDoCard(items: items),
+          ],
+        ),
       ),
     );
   }
@@ -114,7 +119,6 @@ class TodayRowTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final t = Theme.of(context).textTheme;
     final trust = TrustColors.of(context).forLevel(row.trustLevel);
     final title = ref.watch(memoryRepoProvider).person(row.personId)?.label ?? row.label;
     final more = row.items.length - 1;
@@ -125,85 +129,62 @@ class TodayRowTile extends ConsumerWidget {
       it.reason,
       if (row.overdue) 'Overdue',
     ].join('. ');
-    return Semantics(
-      container: true,
-      button: true,
-      label: spoken,
-      child: InkWell(
-        key: Key('today-${row.personId}'),
-        onTap: () => showOutcomeSheet(context, row),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 72),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(Space.sm, Space.sm, 0, Space.sm),
-            child: Row(
+    final person = ref.watch(memoryRepoProvider).person(row.personId);
+    final icon = row.risky ? lastCallIcon(row.trustLevel, soft: row.softVoice) : _icon(it.kind);
+    final color = row.risky ? trust : (row.overdue ? Palette.amber500 : Palette.paper);
+    return EntryRow(
+      key: Key('today-${row.personId}'),
+      spoken: spoken,
+      onTap: () => showOutcomeSheet(context, row),
+      leading: person == null
+          ? Icon(icon, size: 20, color: color)
+          : PersonAvatar(person: person, badge: icon, badgeColor: color),
+      title: title,
+      titleMark: row.overdue || it.isReplay
+          ? Wrap(
+              spacing: Space.xs,
               children: [
-                Expanded(
-                  child: ExcludeSemantics(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Icon(
-                            row.risky ? lastCallIcon(row.trustLevel, soft: row.softVoice) : _icon(it.kind),
-                            size: 18,
-                            color: row.risky ? trust : (row.overdue ? Palette.amber500 : Palette.grey500),
-                          ),
-                        ),
-                        const SizedBox(width: Space.md),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Flexible(
-                                    child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.titleSmall),
-                                  ),
-                                  if (row.overdue) ...[
-                                    const SizedBox(width: Space.sm),
-                                    const Tag('Overdue', color: Palette.amber500),
-                                  ],
-                                  if (it.isReplay) ...[const SizedBox(width: Space.sm), const Tag.replay()],
-                                ],
-                              ),
-                              const SizedBox(height: Space.xxs),
-                              if (row.risky)
-                                Text(
-                                  lastCallWords(row.trustLevel, soft: row.softVoice),
-                                  style: t.bodySmall?.copyWith(color: trust, fontWeight: FontWeight.w500),
-                                ),
-                              Text(it.reason, maxLines: 3, overflow: TextOverflow.ellipsis, style: t.bodySmall),
-                              if (more > 0)
-                                Text('+$more more', style: t.bodySmall?.copyWith(color: Palette.grey500)),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                if (it.kind == CallbackKind.callback && it.dueAt != null)
-                  IconButton(
-                    key: Key('todayCalendar-${row.personId}'),
-                    tooltip: 'Add call back to calendar',
-                    icon: const Icon(Icons.event_outlined, color: Palette.grey500),
-                    onPressed: () => addCallbackToCalendar(context, ref, personId: row.personId, atMs: it.dueAt!),
-                  ),
-                if (row.canDial)
-                  IconButton(
-                    key: Key('todayCall-${row.personId}'),
-                    tooltip: 'Call $title',
-                    icon: const Icon(Icons.call_outlined, color: Palette.amber500),
-                    onPressed: () => ref.read(platformApiProvider).dial(row.e164),
-                  )
-                else
-                  const SizedBox(width: Space.lg),
+                if (row.overdue) const Tag('Overdue', color: Palette.amber500),
+                if (it.isReplay) const Tag.replay(),
               ],
+            )
+          : null,
+      line: TextSpan(
+        children: [
+          if (row.risky)
+            TextSpan(
+              text: '${lastCallWords(row.trustLevel, soft: row.softVoice)} ',
+              style: TextStyle(color: trust, fontWeight: FontWeight.w500),
             ),
-          ),
-        ),
+          TextSpan(text: it.reason),
+          if (more > 0)
+            TextSpan(
+              text: ' +$more more',
+              style: const TextStyle(color: Palette.paper),
+            ),
+        ],
+      ),
+      lineMaxLines: 3,
+      action: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (it.kind == CallbackKind.callback && it.dueAt != null)
+            IconButton(
+              key: Key('todayCalendar-${row.personId}'),
+              tooltip: 'Add call back to calendar',
+              icon: const Icon(Icons.event_outlined, color: Palette.grey500),
+              onPressed: () => addCallbackToCalendar(context, ref, personId: row.personId, atMs: it.dueAt!),
+            ),
+          if (row.canDial)
+            IconButton(
+              key: Key('todayCall-${row.personId}'),
+              tooltip: 'Call $title',
+              icon: const Icon(Icons.call_outlined, color: Palette.amber500),
+              onPressed: () => ref.read(platformApiProvider).dial(row.e164),
+            )
+          else
+            const SizedBox(width: Space.md),
+        ],
       ),
     );
   }
@@ -252,18 +233,28 @@ class _OutcomeSheet extends ConsumerWidget {
         _snack(
           host,
           'Promise marked done',
-          action: SnackBarAction(label: 'Undo', onPressed: () => actions.run((r) => r.setPromiseStatus(promiseId, 'open'))),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () => actions.run((r) => r.setPromiseStatus(promiseId, 'open')),
+          ),
         );
       }
     }
 
     Future<void> callBackAt(int? dueAt) async {
       if (dueAt == null) return;
-      finish('Call back ${_when(dueAt)}', (r) => callbacksOf(r).reschedule(row.personId, callId: anchor, dueAtMs: dueAt, talked: true));
+      finish(
+        'Call back ${_when(dueAt)}',
+        (r) => callbacksOf(r).reschedule(row.personId, callId: anchor, dueAtMs: dueAt, talked: true),
+      );
     }
 
     Future<int?> pickLaterToday() async {
-      final time = await showTimePicker(context: context, initialTime: _suggestedTime(), helpText: 'Call back today at');
+      final time = await showTimePicker(
+        context: context,
+        initialTime: _suggestedTime(),
+        helpText: 'Call back today at',
+      );
       return time == null ? null : _todayAt(time);
     }
 
@@ -277,7 +268,11 @@ class _OutcomeSheet extends ConsumerWidget {
         helpText: 'Call back on',
       );
       if (day == null || !context.mounted) return null;
-      final time = await showTimePicker(context: context, initialTime: const TimeOfDay(hour: 10, minute: 0), helpText: 'At');
+      final time = await showTimePicker(
+        context: context,
+        initialTime: const TimeOfDay(hour: 10, minute: 0),
+        helpText: 'At',
+      );
       if (time == null) return null;
       return DateTime(day.year, day.month, day.day, time.hour, time.minute).millisecondsSinceEpoch;
     }
@@ -291,7 +286,9 @@ class _OutcomeSheet extends ConsumerWidget {
           children: [
             Row(
               children: [
-                Expanded(child: Text(title, style: t.titleLarge, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                Expanded(
+                  child: Text(title, style: t.titleLarge, maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
                 if (row.canDial)
                   OutlinedButton.icon(
                     key: const Key('todaySheetCall'),
@@ -301,18 +298,14 @@ class _OutcomeSheet extends ConsumerWidget {
                   ),
               ],
             ),
-            if (row.e164.isNotEmpty) Text(formatPhone(row.e164), style: CsType.of(context).mono.copyWith(color: Palette.grey500)),
+            if (row.e164.isNotEmpty)
+              Text(formatPhone(row.e164), style: CsType.of(context).mono.copyWith(color: Palette.grey500)),
             const SizedBox(height: Space.lg),
-            const Eyebrow('Why today'),
-            const SizedBox(height: Space.xs),
+            const SectionTitle('Why today', top: 0, bottom: Space.xs),
             for (final it in row.items)
-              _ReasonLine(
-                item: it,
-                onDone: it.promiseId == null ? null : () => markDone(it.promiseId!, it.dueAt),
-              ),
+              _ReasonLine(item: it, onDone: it.promiseId == null ? null : () => markDone(it.promiseId!, it.dueAt)),
             const SizedBox(height: Space.lg),
-            const Eyebrow('After the call'),
-            const SizedBox(height: Space.sm),
+            const SectionTitle('After the call', top: 0),
             Text('Call back', style: t.titleSmall),
             const SizedBox(height: Space.xs),
             Wrap(
@@ -342,7 +335,8 @@ class _OutcomeSheet extends ConsumerWidget {
                 Expanded(
                   child: FilledButton(
                     key: const Key('outcomeDone'),
-                    onPressed: () => finish('Done. Off your To do list.', (r) => callbacksOf(r).done(row.personId, callId: anchor)),
+                    onPressed: () =>
+                        finish('Done. Off your To do list.', (r) => callbacksOf(r).done(row.personId, callId: anchor)),
                     child: const Text('Done'),
                   ),
                 ),
@@ -351,8 +345,10 @@ class _OutcomeSheet extends ConsumerWidget {
                   Expanded(
                     child: OutlinedButton(
                       key: const Key('outcomeNotLead'),
-                      onPressed: () =>
-                          finish('Marked Not a lead. Off your To do list.', (r) => callbacksOf(r).notALead(row.personId, callId: anchor)),
+                      onPressed: () => finish(
+                        'Marked Not a lead. Off your To do list.',
+                        (r) => callbacksOf(r).notALead(row.personId, callId: anchor),
+                      ),
                       child: const Text('Not a lead'),
                     ),
                   ),

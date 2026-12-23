@@ -29,7 +29,7 @@ void main() {
     expect(find.byType(PeopleScreen), findsOneWidget);
     await tester.tap(find.text('Ramesh, tile supplier'));
     await tester.pumpAndSettle();
-    expect(find.text('SAVED CONTACT'), findsOneWidget);
+    expect(find.text('Saved contact'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('Ramesh gives 5% off on 50 boxes or more.'), 200, scrollable: find.byType(Scrollable).first);
     await tester.tap(find.byTooltip('More'));
     await tester.pumpAndSettle();

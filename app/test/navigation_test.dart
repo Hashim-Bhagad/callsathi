@@ -123,7 +123,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(PersonScreen), findsOneWidget);
 
-    final ask = find.textContaining('Ask about');
+    final ask = find.byKey(const Key('askAboutPerson'));
     await dragUntilFound(tester, ask, find.descendant(of: find.byType(PersonScreen), matching: find.byType(Scrollable)).first);
     await tester.ensureVisible(ask.first);
     await tester.pumpAndSettle();

@@ -71,11 +71,11 @@ void main() {
     await tester.pumpAndSettle();
     final softRow = find.byKey(Key('today-$soft'));
     await dragUntilFound(tester, softRow, find.byType(Scrollable).first);
-    expect(find.descendant(of: softRow, matching: find.text(_softWords)), findsOneWidget);
+    expect(find.descendant(of: softRow, matching: find.textContaining(_softWords, findRichText: true)), findsOneWidget);
     expect(find.descendant(of: softRow, matching: find.textContaining('Be careful')), findsNothing);
     final strongRow = find.byKey(Key('today-$strong'));
     await dragUntilFound(tester, strongRow, find.byType(Scrollable).first);
-    expect(find.descendant(of: strongRow, matching: find.text('Be careful on the last call')), findsOneWidget);
+    expect(find.descendant(of: strongRow, matching: find.textContaining('Be careful on the last call', findRichText: true)), findsOneWidget);
     expectNoFakeWord(tester);
   });
 }
