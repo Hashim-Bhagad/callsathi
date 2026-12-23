@@ -407,6 +407,19 @@ const Map<String, int> _weekdays = {
   'शुक्रवार': DateTime.friday, 'शनिवार': DateTime.saturday, 'रविवार': DateTime.sunday, 'इतवार': DateTime.sunday,
 };
 
+const _dayWords = {
+  'today', 'tomorrow', 'tonight', 'aaj', 'kal', 'parso', 'parson', 'parsoon', 'week', 'month', 'hafte', 'hafta', 'mahine', 'mahina', //
+  'tarikh', 'tareekh', 'tarik', 'date', 'day', 'days', 'din', 'baje', 'subah', 'shaam', 'sham', 'raat', 'dopahar', 'morning', 'evening', //
+  'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december', //
+  'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec', //
+  'आज', 'कल', 'परसों', 'हफ्ते', 'महीने', 'तारीख', 'दिन', 'बजे', 'सुबह', 'शाम', 'रात', //
+};
+
+/// Whether this one word can be part of an amount ("lakh", "paanch") or of a
+/// date ("kal", "Friday", "June").
+bool isAmountWord(String word) => _isAmountWord(word.toLowerCase());
+bool isDayWord(String word) => _dayWords.contains(word.toLowerCase()) || _weekdays.containsKey(word.toLowerCase());
+
 /// Resolves a due phrase ("kal tak", "Friday", "5 tarikh", "agle hafte",
 /// "3 din mein") against the call's IST date. Returns the IST calendar date,
 /// or null when the phrase is not recognised. Phrases are read as future

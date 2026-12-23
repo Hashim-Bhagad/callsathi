@@ -12,6 +12,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import '../chat/chat_store.dart';
+import '../chat/settle.dart';
 import '../dto/dtos.dart';
 import '../dto/enums.dart';
 import '../ingest/chunker.dart';
@@ -333,7 +334,7 @@ const _sampleSlackAccount = 'sample';
 /// Debug "Add sample Slack comparison": when no test Slack workspace is at
 /// hand, a local message from the demo Ramesh says ₹6,000 for the advance
 /// the call put at ₹5,000, on the same date. It goes through the same
-/// match and compare as a read Slack message, so "Doesn't match" shows both
+/// match and compare as a read Slack message, so the New terms card shows both
 /// amounts. Needs the demo workday. Returns false when its advance Promise
 /// is not there; pressing it again changes nothing.
 bool seedSampleSlackComparison(MemoryStore s) {
@@ -384,7 +385,7 @@ bool seedSampleSlackComparison(MemoryStore s) {
         quote: 'Suresh bhai, advance 6000 bhejna parso tak',
         confidence: 0.9,
         key: 'sample-slack:advance',
-        promiseId: p['id'] as int,
+        about: DealRef.call(p['id'] as int),
       ),
     ],
     rereadIds: const {},

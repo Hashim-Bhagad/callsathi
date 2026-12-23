@@ -1,0 +1,550 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:callsathi_core/ask.dart';
+import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/chat.dart';
+import 'package:callsathi_core/memory.dart';
+import 'package:callsathi_core/src/chat/settle.dart' show resettleAfterCall;
+import 'package:callsathi_core/testing.dart';
+import 'package:test/test.dart';
+
+import '../memory/memory_builders.dart';
+
+const lakh = 100000 * 100;
+
+SavedContactInfo contact(String name, String number, {String? key}) =>
+    SavedContactInfo(lookupKey: key ?? 'lk:$name', displayName: name, numbersE164: [number]);
+
+/// Made-up people. Amit agreed on a call on Tue 15 Dec to deliver by Thu 17 Dec
+/// for 4.5 lakh.
+class Rig {
+  Rig({bool on = true}) {
+    if (on) store.setOn(true);
+  }
+  final mem = Mem();
+  final llm = FakeLlmClient();
+  final clock = FakeClock(istMs(2026, 12, 16, 12));
+  MemoryDatabase get m => mem.m;
+  late final gate = PrivateGate.withKey(m, Uint8List(32));
+  late final store = WhatsAppStore(m, gate: gate, clock: clock);
+  late final chats = ChatStore(m, gate: gate, clock: clock);
+  late final overviews = OverviewStore(m, clock: clock);
+  List<SavedContactInfo> contacts = [contact('Amit Shah', '+919800000000'), contact('Priya', '+919811111111')];
+  late final sync = WhatsAppSync(
+    store: store,
+    chats: chats,
+    extractor: ChatExtractor(llm),
+    overviews: OverviewBuilder(m, llm, clock: clock),
+    contacts: () async => contacts,
+    clock: clock,
+  );
+
+  ({int person, int promise}) amit({String owedBy = 'other', String number = '+919800000000', String name = 'Amit Shah'}) {
+    final p = mem.person(name: name);
+    m.db.execute('INSERT INTO person_phone(e164, person_id) VALUES (?, ?)', [number, p]);
+    final c = mem.call(p, istMs(2026, 12, 15, 18), e164: number);
+    m.db.execute("UPDATE call SET ended_at = started_at + 60000, duration_s = 60, summary_en = ? WHERE id = ?", [
+      jsonEncode(['Amit Shah, website', 'Delivery by Thursday for 4.5 lakh', 'Amit delivers']),
+      c,
+    ]);
+    final pr = mem.promise(
+      c,
+      p,
+      owedBy: owedBy,
+      what: 'Deliver the website',
+      amountPaise: 45 * lakh ~/ 10,
+      dueAt: endOfIstDayMs(DateTime.utc(2026, 12, 17)),
+    );
+    return (person: p, promise: pr);
+  }
+
+  int take(String title, List<(String, int)> lines, {String? id, bool group = false, bool me = false}) => store.take(
+    WhatsAppNotice(title: title, chatId: id, isGroup: group, lines: [for (final (t, at) in lines) WhatsAppLine(text: t, sentAtMs: at, byUser: me)]),
+    contacts,
+  );
+
+  Map<String, dynamic> fact(int m, String quote, {String kind = 'change', String owedBy = 'other', String? amount, int? paise, String? due, String? date, int? about}) => {
+    'm': m, 'kind': kind, 'owed_by': owedBy, 'with': 'P1', 'what': 'Deliver the website', 'quote': quote, //
+    'amount_text': amount, 'amount_paise': paise, 'due_phrase': due, 'due_date': date, //
+    'confidence': 0.9, 'about': about, 'about_m': null, 'about_confidence': about == null ? 0 : 0.95,
+  };
+
+  void facts(List<Map<String, dynamic>> f) => llm.enqueueJson({'facts': f});
+  void overview(List<(String, String, String)> lines) => llm.enqueueJson({
+    'lines': [for (final (kind, text, source) in lines) {'kind': kind, 'text': text, 'source': source}],
+  });
+  void noFacts() => llm.responder = (q) => ChatResult(message: const {}, toolCalls: const [], content: jsonEncode({'facts': [], 'lines': [], 'links': []}));
+  String get sent => llm.requests.map((q) => jsonEncode(q.messages)).join('\n');
+  int count(String t) => m.db.select('SELECT count(*) AS n FROM $t').first['n'] as int;
+  String terms(int id) {
+    final p = m.db.select('SELECT * FROM promise WHERE id = ?', [id]).first;
+    return '${formatRupees(p['amount_paise']! as int)} by ${formatDay(p['due_at']! as int)}';
+  }
+}
+
+void main() {
+  late Rig r;
+  setUp(() => r = Rig());
+  final ten = istMs(2026, 12, 16, 10);
+
+  group('taking messages in', () {
+    test('a notification repeats the older messages; each is kept once', () {
+      expect(r.take('Priya', [('hello', ten), ('kal aaungi', ten + 60000)]), 2);
+      expect(r.take('Priya (3 messages)', [('hello', ten), ('kal aaungi', ten + 60000), ('5 baje', ten + 120000)]), 1);
+      expect(r.count('chat_message'), 3);
+      expect(r.count('chat_source'), 1);
+    });
+
+    test('two messages in one second are two', () {
+      expect(r.take('Priya', [('a1', ten), ('a2', ten)]), 2);
+      expect(r.take('Priya', [('a2', ten)]), 0, reason: 'the first one was cleared');
+      expect(r.count('chat_message'), 2);
+    });
+
+    test('groups, WhatsApp itself and senders nothing is known about leave nothing', () {
+      r.take('Family', [('hi all', ten)], group: true);
+      r.take('Family', [('hi all', ten)], id: '12036300@g.us');
+      r.take('WhatsApp', [('Checking for new messages', ten)]);
+      r.take('~Stranger', [('buy now', ten)]);
+      r.take('Priya', [('Missed voice call', ten)]);
+      expect((r.count('chat_message'), r.count('chat_source')), (0, 0));
+    });
+
+    test('nothing is kept while it is turned off', () {
+      final off = Rig(on: false);
+      expect(off.take('Priya', [('hello', ten)]), 0);
+      expect(off.count('chat_source'), 0);
+    });
+
+    test('photos and voice notes are marked; a caption is text', () {
+      r.take('Priya', [('📷 Photo', ten), ('📷 the red tiles, 40 boxes', ten + 1000), ('🎤 Voice message (0:12)', ten + 2000)]);
+      expect(
+        r.m.db.select('SELECT media, text, state FROM chat_message ORDER BY id').map((x) => (x['media'], x['text'], x['state'])),
+        [('photo', '', 'small_talk'), ('photo', 'the red tiles, 40 boxes', 'new'), ('voice', '', 'small_talk')],
+      );
+    });
+
+    test('small talk and urgency', () {
+      for (final s in ['ok', 'Good morning 🌞', '👍', 'haan ji theek hai', 'Thank you so much', 'ठीक है जी']) {
+        expect(isSmallTalk(s), isTrue, reason: s);
+      }
+      for (final s in ['ok kal', 'yes 5 lakh', 'website kab milegi', 'ok Friday']) {
+        expect(isSmallTalk(s), isFalse, reason: s);
+      }
+      expect(isUrgent('website kab milegi'), isFalse);
+      expect(isUrgent('will do it'), isFalse);
+      expect(isUrgent('paanch lakh dunga'), isTrue);
+      expect(isUrgent('Monday ko'), isTrue);
+    });
+  });
+
+  group('who is who', () {
+    test('a Private person leaves no trace, by number, by name and later', () async {
+      r.take('Priya', [('secret one', ten)]);
+      expect(r.count('chat_message'), 1);
+      r.gate.addContact(r.contacts[1]);
+      r.noFacts();
+      await r.sync.run();
+      expect((r.count('chat_message'), r.count('chat_person'), r.count('chat_source')), (0, 0, 0));
+      expect(r.take('Priya', [('secret two', ten)]), 0);
+      expect(r.take('Unknown', [('secret three', ten)], id: '919811111111@s.whatsapp.net'), 0);
+      expect(r.count('chat_source'), 0);
+      expect(r.llm.requests, isEmpty);
+    });
+
+    test('messages wait until the first call, and are never sent before it', () async {
+      r.noFacts();
+      r.take('Priya', [('5 lakh kal dungi', ten)]);
+      await r.sync.run();
+      expect((r.llm.requests.length, r.store.waitingCount), (0, 1));
+      // A missed call is not a call yet.
+      final p = r.mem.person(name: 'Priya');
+      r.m.db.execute("INSERT INTO person_phone(e164, person_id) VALUES ('+919811111111', ?)", [p]);
+      r.mem.call(p, ten, direction: 'missed');
+      await r.sync.run();
+      expect(r.llm.requests, isEmpty);
+      r.m.db.execute('UPDATE call SET duration_s = 0 WHERE id = ?', [r.mem.call(p, ten + 1000)]);
+      await r.sync.run();
+      expect(r.llm.requests, isEmpty, reason: 'nobody answered');
+      r.m.db.execute('UPDATE call SET duration_s = 40 WHERE id = ?', [r.mem.call(p, ten + 2000)]);
+      await r.sync.run();
+      expect(r.sent, contains('5 lakh kal dungi'));
+      expect(r.store.waitingCount, 0);
+    });
+
+    test('messages go after 30 days, a Promise and its words stay', () async {
+      final a = r.amit();
+      r.take('Amit Shah', [('Friday now', ten)]);
+      r.take('Priya', [('hello ji website', ten)]);
+      r.facts([r.fact(0, 'Friday now', due: 'Friday', date: '2026-12-18', about: a.promise)]);
+      r.overview([]);
+      await r.sync.run();
+      r.clock.advance(const Duration(days: 29));
+      expect(r.store.sweep(), 0);
+      r.clock.advance(const Duration(days: 2));
+      expect(r.store.sweep(), 2);
+      expect(r.m.db.select('SELECT display_name FROM chat_person').map((x) => x['display_name']), ['Amit Shah']);
+      expect(r.chats.history(DealRef.call(a.promise)).last.quote, 'Friday now');
+    });
+
+    test('two contacts with exactly the same name: asked once, and the messages wait', () async {
+      r.contacts = [contact('Amit Shah', '+919800000000', key: 'a'), contact('Amit Shah', '+919822222222', key: 'b')];
+      final a = r.amit();
+      r.noFacts();
+      r.take('Amit Shah', [('5 lakh kal', ten)], id: 'x1');
+      await r.sync.run();
+      expect(r.llm.requests, isEmpty);
+      final q = r.store.questions(r.contacts).single;
+      expect((q.name, q.messages, q.candidates.single.id), ('Amit Shah', 1, a.person));
+      r.store.answer(q.chatPersonId, a.person);
+      expect(r.store.questions(r.contacts), isEmpty);
+      await r.sync.run();
+      expect(r.sent, contains('5 lakh kal'));
+    });
+
+    test('"someone else" drops the messages and the later ones', () {
+      r.contacts = [contact('Amit Shah', '+919800000000', key: 'a'), contact('Amit Shah', '+919822222222', key: 'b')];
+      r.amit();
+      r.take('Amit Shah', [('one thing', ten)], id: 'x1');
+      r.store.answer(r.store.questions(r.contacts).single.chatPersonId, null);
+      expect(r.take('Amit Shah', [('two things', ten + 1000)], id: 'x1'), 0);
+      expect(r.count('chat_message'), 0);
+      expect(r.store.questions(r.contacts), isEmpty);
+    });
+
+    test('one contact saved twice is one person', () {
+      r.contacts = [contact('Amit Shah', '+919800000000', key: 'a'), contact('Amit Shah', '+919800000000', key: 'b')];
+      r.amit();
+      r.take('Amit Shah', [('5 lakh', ten)]);
+      expect(r.store.chatsToRead(), hasLength(1));
+    });
+
+    test('deleting the Person, or making them Private, takes the messages too', () async {
+      for (final private in [true, false]) {
+        final x = Rig();
+        final a = x.amit();
+        x.take('Amit Shah', [('5 lakh kal', ten)]);
+        final life = PersonLifecycle(store: MemoryStore(x.m, gate: x.gate), files: const IoAudioFiles(), vectors: RecordingVectorIndex());
+        await (private ? life.markPrivate(a.person) : life.deletePerson(a.person));
+        for (final t in ['chat_message', 'chat_person', 'chat_source']) {
+          expect(x.count(t), 0, reason: t);
+        }
+        expect(x.take('Amit Shah', [('again', ten)]), private ? 0 : 1);
+      }
+    });
+  });
+
+  group('Promises', () {
+    test('the demo: the date moves at once, the money waits in their words', () async {
+      final a = r.amit();
+      const text = 'Friday now, and it will be 5.2 lakh';
+      r.take('Amit Shah', [(text, ten)]);
+      r.facts([r.fact(0, text, amount: '5.2 lakh', paise: 52 * lakh ~/ 10, due: 'Friday', date: '2026-12-18', about: a.promise)]);
+      r.overview([]);
+      final res = await r.sync.run();
+      expect((res.status, res.messages, res.facts), (WhatsAppCheck.done, 1, 1));
+      expect(r.terms(a.promise), '₹4,50,000 by 18 Dec');
+      final n = r.chats.newTerms().single;
+      expect((n.fact.app, n.fact.quote, n.difference.amount, n.difference.due), (ChatApp.whatsapp, text, true, false));
+      final o = r.chats.origins()[a.promise]!;
+      expect((o.app, o.changed), (ChatApp.whatsapp, true));
+      expect(briefForNumber(r.m, '9800000000').owedToYou.first, 'They say on WhatsApp, 16 Dec: ₹5,20,000. It was ₹4,50,000');
+      r.chats.accept(n.factId);
+      expect(r.terms(a.promise), '₹5,20,000 by 18 Dec');
+    });
+
+    test('the online AI never sees a name, number or address; the quote has the real words', () async {
+      final a = r.amit();
+      const text = 'Amit Shah here, Priya 9811111111 will collect at Station Road Friday, 5.2 lakh';
+      r.take('Amit Shah', [(text, ten)]);
+      r.llm.enqueueJson({
+        'facts': [
+          {
+            ...r.fact(0, '[Person 2] [Phone 1] will collect at [Address 1] Friday', due: 'Friday', date: '2026-12-18', about: a.promise),
+            'what': 'Give the website to [Person 2]',
+          },
+        ],
+      });
+      r.overview([('status', '[Person 1] delivers on Friday', 'M1')]);
+      await r.sync.run();
+      expect(r.llm.requests, hasLength(2));
+      for (final secret in ['Amit', 'Shah', 'Priya', '9811111111', 'Station']) {
+        expect(r.sent, isNot(contains(secret)), reason: secret);
+      }
+      expect(r.sent, contains('5.2 lakh'));
+      expect(r.sent, contains('Friday'));
+      final v = r.chats.history(DealRef.call(a.promise)).last;
+      expect(v.quote, 'Priya 9811111111 will collect at Station Road Friday');
+      expect(r.overviews.lines(a.person).single.text, 'Amit Shah delivers on Friday');
+    });
+
+    test('an edited message replaces what it said', () async {
+      final a = r.amit();
+      r.take('Amit Shah', [('Friday now', ten)]);
+      r.facts([r.fact(0, 'Friday now', due: 'Friday', date: '2026-12-18', about: a.promise)]);
+      r.overview([]);
+      await r.sync.run();
+      expect(r.terms(a.promise), '₹4,50,000 by 18 Dec');
+      r.clock.advance(const Duration(minutes: 5));
+      expect(r.take('Amit Shah', [('Saturday now', ten)]), 1);
+      r.facts([r.fact(0, 'Saturday now', due: 'Saturday', date: '2026-12-19', about: a.promise)]);
+      await r.sync.run();
+      expect(r.count('chat_message'), 1);
+      expect(r.count('chat_fact'), 1);
+      expect(r.terms(a.promise), '₹4,50,000 by 19 Dec');
+      expect(r.chats.history(DealRef.call(a.promise)).map((v) => v.quote), [null, 'Saturday now']);
+    });
+
+    test('a deleted message loses its words; the Promise says so', () async {
+      final a = r.amit();
+      r.take('Amit Shah', [('Friday now', ten)]);
+      r.facts([r.fact(0, 'Friday now', due: 'Friday', date: '2026-12-18', about: a.promise)]);
+      r.overview([('change', 'They say Friday now', 'M1')]);
+      await r.sync.run();
+      expect(r.overviews.lines(a.person), hasLength(1));
+      r.take('Amit Shah', [('🚫 This message was deleted', ten)]);
+      expect(r.terms(a.promise), '₹4,50,000 by 18 Dec');
+      expect(r.chats.history(DealRef.call(a.promise)).last.messageDeleted, isTrue);
+      expect(r.overviews.lines(a.person), isEmpty);
+      for (final t in ['chat_message', 'chat_fact', 'overview_line']) {
+        expect(jsonEncode([for (final x in r.m.db.select('SELECT * FROM $t')) x.values]), isNot(contains('Friday now')), reason: t);
+      }
+      expect(r.take('Amit Shah', [('🚫 This message was deleted', ten)]), 0);
+    });
+
+    test('a reply sent from the notification is the User agreeing', () async {
+      final a = r.amit();
+      r.take('Amit Shah', [('5.2 lakh lagega', ten)]);
+      r.facts([r.fact(0, '5.2 lakh lagega', amount: '5.2 lakh', paise: 52 * lakh ~/ 10, about: a.promise)]);
+      r.overview([]);
+      await r.sync.run();
+      expect(r.terms(a.promise), '₹4,50,000 by 17 Dec');
+      r.take('Amit Shah', [('ok 5.2 lakh final', ten + 60000)], me: true);
+      r.facts([r.fact(1, 'ok 5.2 lakh final', amount: '5.2 lakh', paise: 52 * lakh ~/ 10, about: a.promise)]);
+      await r.sync.run();
+      expect(r.terms(a.promise), '₹5,20,000 by 17 Dec');
+      expect(r.chats.newTerms(), isEmpty);
+    });
+
+    test('"Delete everything" takes back what messages changed, and keeps what the User settled', () async {
+      final a = r.amit();
+      r.take('Amit Shah', [('Friday now', ten)]);
+      r.facts([r.fact(0, 'Friday now', due: 'Friday', date: '2026-12-18', about: a.promise)]);
+      r.overview([('change', 'They say Friday now', 'M1'), ('who', '[Person 1] makes the website', 'C1')]);
+      await r.sync.run();
+      r.store.deleteAll();
+      for (final t in ['chat_message', 'chat_person', 'chat_source', 'chat_fact']) {
+        expect(r.count(t), 0, reason: t);
+      }
+      expect(r.terms(a.promise), '₹4,50,000 by 17 Dec');
+      expect(r.overviews.lines(a.person).map((l) => l.kind), [OverviewKind.who]);
+    });
+
+    test('the call read again keeps what a later message changed', () async {
+      final a = r.amit();
+      r.take('Amit Shah', [('Friday now', ten)]);
+      r.facts([r.fact(0, 'Friday now', due: 'Friday', date: '2026-12-18', about: a.promise)]);
+      r.overview([]);
+      await r.sync.run();
+      // What the ingest commit does with a better reading of the call.
+      r.m.db.execute('UPDATE promise SET amount_paise = ?, due_at = ? WHERE id = ?', [4 * lakh, endOfIstDayMs(DateTime.utc(2026, 12, 17)), a.promise]);
+      resettleAfterCall(r.m, a.promise);
+      expect(r.terms(a.promise), '₹4,00,000 by 18 Dec');
+      expect(r.chats.history(DealRef.call(a.promise)).map((v) => formatDay(v.dueAt!)), ['17 Dec', '18 Dec']);
+    });
+  });
+
+  group('when messages are read', () {
+    test('an amount or a date at once; the rest in groups of 15 minutes, or when the page opens', () async {
+      final a = r.amit();
+      r.noFacts();
+      await r.sync.run(); // Starts the 15 minutes.
+      r.llm.requests.clear();
+      r.take('Amit Shah', [('website ka kaam chal raha hai', ten)]);
+      r.clock.advance(const Duration(minutes: 1));
+      expect((await r.sync.run()).messages, 0);
+      r.take('Amit Shah', [('website ka kaam chal raha hai', ten), ('kal milte hain', ten + 1000)]);
+      expect((await r.sync.run()).messages, 2);
+      r.take('Amit Shah', [('photo bhej do design ka', ten + 2000)]);
+      expect((await r.sync.run()).messages, 0);
+      expect((await r.sync.run(personId: a.person)).messages, 1);
+      r.take('Amit Shah', [('logo bhi chahiye', ten + 3000)]);
+      r.clock.advance(const Duration(minutes: 15));
+      expect((await r.sync.run()).messages, 1);
+      r.llm.requests.clear();
+      r.take('Amit Shah', [('ok', ten + 4000), ('👍', ten + 5000)]);
+      r.clock.advance(const Duration(minutes: 15));
+      await r.sync.run();
+      expect(r.llm.requests, isEmpty, reason: 'small talk costs nothing');
+    });
+
+    test('a failed AI request skips nothing', () async {
+      r.amit();
+      r.take('Amit Shah', [('kal 5 lakh', ten)]);
+      r.llm.enqueueError(ApiError(500, 'x', retryable: true));
+      expect((await r.sync.run()).status, WhatsAppCheck.failed);
+      r.noFacts();
+      expect((await r.sync.run()).messages, 1);
+      expect((await r.sync.run()).messages, 0);
+    });
+  });
+
+  group('Overview', () {
+    Future<void> build(List<(String, String, String)> lines, {String text = 'Friday now, 5.2 lakh'}) async {
+      r.take('Amit Shah', [(text, ten)]);
+      r.facts([]);
+      r.overview(lines);
+      await r.sync.run();
+    }
+
+    test('short lines in order, each with its source', () async {
+      final a = r.amit();
+      await build([
+        ('change', 'They say 5.2 lakh now', 'M1'),
+        ('who', '[Person 1] makes your website', 'C1'),
+        ('status', 'Delivery is due 17 Dec for ₹4,50,000', 'P1'),
+      ]);
+      final l = r.overviews.lines(a.person);
+      expect(l.map((x) => (x.kind, x.text)), [
+        (OverviewKind.who, 'Amit Shah makes your website'),
+        (OverviewKind.status, 'Delivery is due 17 Dec for ₹4,50,000'),
+        (OverviewKind.change, 'They say 5.2 lakh now'),
+      ]);
+      expect((l[0].callId != null, l[0].app), (true, null));
+      expect((l[2].app, l[2].sourceQuote), (ChatApp.whatsapp, 'Friday now, 5.2 lakh'));
+    });
+
+    test('made-up numbers, unknown sources, private subjects and "you agreed" are dropped', () async {
+      final a = r.amit();
+      await build([
+        ('status', 'They owe 7 lakh', 'C1'),
+        ('who', 'A friend', 'C9'),
+        ('topics', 'His wife is in hospital', 'C1'),
+        ('change', 'You agreed to 5.2 lakh', 'M1'),
+        ('who', '[Person 7] is the boss', 'C1'),
+        ('topics', 'You talk about the website', 'C1'),
+      ]);
+      expect(r.overviews.lines(a.person).map((l) => l.text), ['You talk about the website']);
+    });
+
+    test("the User's own words stay, and a removed line never comes back", () async {
+      final a = r.amit();
+      await build([('who', 'Web designer', 'C1'), ('topics', 'You talk about the website', 'C1')]);
+      final l = r.overviews.lines(a.person);
+      r.overviews.edit(l[0].id, 'Old school friend');
+      r.overviews.remove(l[1].id);
+      r.clock.advance(const Duration(minutes: 20));
+      r.take('Amit Shah', [('logo bhi bana dunga', ten + 1000)]);
+      r.facts([]);
+      r.overview([('who', 'Old school friend', 'C1'), ('topics', 'You talk about the website.', 'C1'), ('change', 'They will make the logo too', 'M2')]);
+      await r.sync.run();
+      expect(r.overviews.lines(a.person).map((x) => x.text), ['Old school friend', 'They will make the logo too']);
+    });
+
+    test('is built from saved call summaries alone, once', () async {
+      final a = r.amit();
+      r.overview([('who', 'Web designer', 'C1')]);
+      final b = OverviewBuilder(r.m, r.llm, clock: r.clock);
+      final names = StandIns(names: hiddenNames(r.m, r.contacts));
+      expect(await b.build(a.person, names), isTrue);
+      expect(await b.build(a.person, names), isFalse, reason: 'nothing new costs nothing');
+      expect(r.sent, isNot(contains('Amit')));
+    });
+  });
+
+  group('beside the calls', () {
+    /// Amit moves the date and names another price in one message.
+    Future<({int person, int promise})> moved() async {
+      final a = r.amit();
+      const text = 'Friday now, and it will be 5.2 lakh. Priya 9811111111 will collect';
+      r.take('Amit Shah', [(text, ten)]);
+      r.facts([r.fact(0, 'Friday now, and it will be 5.2 lakh', amount: '5.2 lakh', paise: 52 * lakh ~/ 10, due: 'Friday', date: '2026-12-18', about: a.promise)]);
+      r.overview([('status', 'Delivery moved to 18 Dec', 'M1')]);
+      final res = await r.sync.run();
+      expect((res.changed, res.newTerms), (1, 1), reason: 'the alert counts both');
+      return a;
+    }
+
+    /// The User agrees on 4.9 lakh on a call two hours later.
+    int agreed(int person) {
+      final c = r.mem.call(person, ten + 7200000);
+      r.m.db.execute('UPDATE call SET ended_at = started_at + 60000, duration_s = 60 WHERE id = ?', [c]);
+      r.mem.promise(c, person, owedBy: 'other', what: 'Deliver the website', amountPaise: 49 * lakh ~/ 10, dueAt: endOfIstDayMs(DateTime.utc(2026, 12, 18)));
+      return c;
+    }
+
+    test('the ring card says where things stand and what moved, without the AI', () async {
+      await moved();
+      final asked = r.llm.requests.length;
+      final b = briefForNumber(r.m, '9800000000');
+      expect(b.lastCallLine, 'Delivery moved to 18 Dec');
+      expect([...b.owedToYou, ...b.youOwe].join(' | '), contains('WhatsApp, 16 Dec'));
+      expect(r.llm.requests.length, asked);
+    });
+
+    test('a moved Promise is news for a day, and a second check has none', () async {
+      final a = await moved();
+      expect(r.chats.movedSince(ten - 1).map((x) => (x.deal, x.what)), [(DealRef.call(a.promise), 'Deliver the website')]);
+      expect(r.chats.movedSince(ten + 1), isEmpty);
+      final again = await r.sync.run();
+      expect((again.changed, again.newTerms), (0, 0));
+    });
+
+    test('what a later call changed from WhatsApp', () async {
+      final a = await moved();
+      final c = agreed(a.person);
+      r.llm.enqueueJson({'links': [{'fact': 0, 'about': a.promise, 'about_confidence': 0.95}]});
+      r.noFacts();
+      await r.sync.run();
+      final x = callChanges(r.chats, c, day: formatDay).single;
+      expect((x.app, x.before, x.after), (ChatApp.whatsapp, '₹5,20,000', '₹4,90,000'));
+    });
+
+    test('Ask reads and cites a message, and hides who and which number it names', () async {
+      await moved();
+      final llm = FakeLlmClient();
+      final index = BlobScanIndex(r.m);
+      final ask = AskService(
+        db: r.m,
+        index: index,
+        embeddings: FakeEmbeddingApi(),
+        llm: llm,
+        connectivity: FakeConnectivity(),
+        clock: r.clock,
+        contacts: () async => r.contacts,
+      );
+      final key = ChatSearch(r.m).find(query: 'website').single.key;
+      llm
+        ..enqueueToolCalls([
+          {'name': 'search_messages', 'args': {'query': 'website price'}},
+        ])
+        ..enqueueText('Amit now says 5.2 lakh, and [Person 1] will collect [[$key]].');
+      final a = await ask.ask('what did Amit say about the price?').answer;
+      expect(a.outcome, AskOutcome.answered);
+      final cited = a.citations.single;
+      expect((cited.kind, cited.message!.label), (CitationKind.message, 'Amit Shah · WhatsApp · 16 Dec'));
+      expect(a.text, contains('Priya will collect'));
+      final sent = llm.requests.map((q) => jsonEncode(q.messages)).join();
+      expect(sent, contains('5.2 lakh'));
+      for (final secret in ['Priya', '9811111111']) {
+        expect(sent, isNot(contains(secret)), reason: secret);
+      }
+
+      // Kept in Ask history until WhatsApp is deleted.
+      final history = AskHistory(r.m);
+      history.add(AskTurnRecord(conversationId: 'c', question: 'q', createdAt: r.clock.nowMs(), answer: askTurnAnswerOf(a)));
+      expect(history.resolve(history.conversation('c').single).messages.single.key, key);
+      r.store.deleteAll();
+      expect(history.conversation('c'), isEmpty);
+    });
+
+    test('with no messages, Ask works as before', () async {
+      r.amit();
+      final llm = FakeLlmClient()..enqueueText('I could not find that.');
+      final ask = AskService(db: r.m, index: BlobScanIndex(r.m), embeddings: FakeEmbeddingApi(), llm: llm, clock: r.clock, contacts: () async => r.contacts);
+      await ask.ask('what did Amit say about the price?').answer;
+      expect(jsonEncode(llm.requests.first.tools), isNot(contains('search_messages')));
+    });
+  });
+}

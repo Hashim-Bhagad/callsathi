@@ -9,6 +9,7 @@ import 'chat_store.dart';
 import 'compare.dart';
 import 'slack_api.dart';
 import 'slack_session.dart';
+import 'stand_ins.dart';
 
 enum SlackCheck {
   done,
@@ -28,15 +29,16 @@ enum SlackCheck {
 }
 
 class SlackSyncResult {
-  const SlackSyncResult(this.status, {this.messages = 0, this.facts = 0, this.mismatches = 0});
+  const SlackSyncResult(this.status, {this.messages = 0, this.facts = 0, this.changed = 0, this.newTerms = 0});
   final SlackCheck status;
 
   /// New messages sent to the AI.
   final int messages;
   final int facts;
 
-  /// "Doesn't match" cards that were not there before.
-  final int mismatches;
+  /// Promises the other side moved, and New terms, that were not there before.
+  final int changed;
+  final int newTerms;
 }
 
 class SlackSync {
@@ -81,14 +83,19 @@ class SlackSync {
     if (account.signedOut) return const SlackSyncResult(SlackCheck.signedOut);
     final lease = _lease.take(_leaseTime);
     if (lease == null) return const SlackSyncResult(SlackCheck.busy);
-    final before = {for (final x in store.mismatches()) x.matchId};
+    final before = store.news();
     var messages = 0, facts = 0;
-    SlackSyncResult result(SlackCheck s) => SlackSyncResult(
-      s,
-      messages: messages,
-      facts: facts,
-      mismatches: store.mismatches().where((x) => !before.contains(x.matchId)).length,
-    );
+    SlackSyncResult result(SlackCheck s) {
+      final now = store.news();
+      return SlackSyncResult(
+        s,
+        messages: messages,
+        facts: facts,
+        changed: now.changed.difference(before.changed).length,
+        newTerms: now.newTerms.difference(before.newTerms).length,
+      );
+    }
+
     try {
       _users.clear();
       _private = {for (final n in await _privateNames?.call() ?? const <String>{}) normaliseName(n)}..remove('');
@@ -105,7 +112,7 @@ class SlackSync {
         }
       }
       _lease.renew(lease, _leaseTime);
-      await _linkLate();
+      await linkLate(store, extractor);
       store.markChecked();
       return result(SlackCheck.done);
     } on SlackError catch (e) {
@@ -226,6 +233,7 @@ class SlackSync {
 
     final comparedUpto = store.newestPromiseId;
     final editedOf = {for (final t in talks) for (final m in t) m.ts: m.editedTs};
+    String keyOf(String ts, int n) => 'slack:${a.teamId}:${s.externalId}:$ts${editedOf[ts] == null ? '' : ':${editedOf[ts]}'}:$n';
     final found = <NewChatFact>[];
     var sent = 0;
     for (final batch in _batches(lines)) {
@@ -242,7 +250,7 @@ class SlackSync {
         ChatBatch(
           lines: batch,
           people: inBatch,
-          promises: store.linkablePromises(inBatch.values.map((p) => p.personId).nonNulls),
+          promises: store.linkablePromises(personIds: inBatch.values.map((p) => p.personId).nonNulls, chatPersonIds: inBatch.keys),
           isDm: s.type == SlackChannelType.dm,
         ),
       );
@@ -267,8 +275,9 @@ class SlackSync {
             dueAt: f.dueAt,
             duePhrase: f.duePhrase,
             permalink: a.url == null ? null : slackPermalink(a.url!, s.externalId, ts, threadTs: f.line.threadId),
-            promiseId: f.promiseId,
-            key: 'slack:${a.teamId}:${s.externalId}:$ts${edited == null ? '' : ':$edited'}:$n',
+            about: f.about,
+            aboutKey: f.aboutLine == null ? null : keyOf(f.aboutLine!.id, 0),
+            key: keyOf(ts, n),
           ),
         );
       }
@@ -330,18 +339,26 @@ class SlackSync {
   static ChatLine _context(ChatLine l) => ChatLine(
     id: l.id, sentAtMs: l.sentAtMs, text: l.text, authorId: l.authorId, isNew: false, threadId: l.threadId, //
   );
+}
 
-  /// A call Promise can reach Memory after the message about it was read, and
-  /// the User can say later who someone is: compare those now.
-  Future<void> _linkLate() async {
-    final upto = store.newestPromiseId;
-    final byPerson = <int, List<ChatFactRow>>{};
-    for (final f in store.factsToLink()) {
-      (byPerson[f.personId!] ??= []).add(f);
-    }
-    for (final e in byPerson.entries) {
-      final links = await extractor.link(e.value, store.linkablePromises([e.key]));
-      store.commitLinks(links, comparedUpto: upto);
-    }
+/// A call Promise can reach Memory after the message about it was read, and
+/// the User can say later who someone is: those are compared now. Then the
+/// other way round: a later call that says a chat Promise again.
+Future<void> linkLate(ChatStore store, ChatExtractor extractor, {StandIns? standIns}) async {
+  final upto = store.newestPromiseId;
+  final byPerson = <int, List<ChatFactRow>>{};
+  for (final f in store.factsToLink()) {
+    (byPerson[f.personId!] ??= []).add(f);
+  }
+  for (final e in byPerson.entries) {
+    final promises = [for (final p in store.linkablePromises(personIds: [e.key])) if (p.deal.promiseId != null) p];
+    store.commitLinks(await extractor.link(e.value, promises, standIns: standIns), comparedUpto: upto);
+  }
+  final later = <int, List<LaterCallPromise>>{};
+  for (final l in store.laterCallPromises()) {
+    (later[l.promise.personId!] ??= []).add(l);
+  }
+  for (final l in later.values) {
+    store.commitLaterCalls(await extractor.again(l, standIns: standIns));
   }
 }

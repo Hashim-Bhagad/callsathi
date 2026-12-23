@@ -2,15 +2,17 @@ import 'package:callsathi_core/callsathi_core.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/chats.dart';
 import '../../data/models.dart';
 import '../../data/providers.dart';
-import '../../slack/slack_service.dart';
+import '../../slack/slack_service.dart' show slackQuestionsProvider;
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/trust.dart';
+import '../../whatsapp/whatsapp_service.dart' show whatsAppQuestionsProvider;
 import '../calendar/calendar_import_screen.dart' show CalendarPromisesStrip;
-import '../slack/slack_cards.dart';
+import '../chats/chat_cards.dart';
 import 'promise_tile.dart';
 import '../../data/clock.dart';
 
@@ -94,8 +96,7 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
     final list = _side == _Side.youOwe ? youOwe : owed;
     final clashes = findClashes(all);
     final owedBy = _side == _Side.youOwe ? OwedBy.user : OwedBy.other;
-    final mismatches = ref.watch(slackMismatchesProvider);
-    final slack = ref.watch(slackPromisesProvider).where((f) => f.owedBy == owedBy).toList();
+    final chat = ref.watch(chatPromisesProvider).where((f) => f.owedBy == owedBy).toList();
     final now = appNow().millisecondsSinceEpoch;
     final overdue = list.where((p) => p.dueAt != null && p.dueAt! < now).length;
     final next = list
@@ -157,14 +158,18 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
                 style: t.bodyMedium?.copyWith(color: overdue > 0 ? Palette.paper : Palette.grey500),
               ),
             ],
-            // On both sides: what a call and Slack disagree on comes first.
-            for (final x in mismatches) ...[
+            // On both sides: new terms that wait for the User come first.
+            for (final x in ref.watch(newTermsProvider)) ...[
               const SizedBox(height: 12),
-              MismatchCard(key: ValueKey('mismatch-${x.matchId}'), mismatch: x),
+              NewTermsCard(key: ValueKey('terms-${x.factId}'), terms: x),
             ],
             for (final q in ref.watch(slackQuestionsProvider)) ...[
               const SizedBox(height: 12),
-              SamePersonCard(key: ValueKey('same-${q.person.id}'), question: q),
+              SlackPersonQuestion(key: ValueKey('same-${q.person.id}'), question: q),
+            ],
+            for (final q in ref.watch(whatsAppQuestionsProvider).value ?? const []) ...[
+              const SizedBox(height: 12),
+              WhatsAppPersonQuestion(key: ValueKey('same-${q.chatPersonId}'), question: q),
             ],
             const SizedBox(height: 8),
             if (list.isEmpty && check.isEmpty)
@@ -212,9 +217,9 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
             ],
             // Apart from the counts above, which the home-screen widget shares:
             // those are promises made on calls.
-            if (slack.isNotEmpty) ...[
-              SectionTitle('From Slack', count: slack.length),
-              SlackFactsCard(key: const Key('fromSlack'), facts: slack),
+            if (chat.isNotEmpty) ...[
+              SectionTitle('From messages', count: chat.length),
+              ChatFactsCard(key: const Key('fromMessages'), facts: chat),
             ],
             if (cited) ...[
               const SizedBox(height: 10),

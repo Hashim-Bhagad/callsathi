@@ -15,6 +15,7 @@ import '../../platform/build_variant.dart';
 import '../../platform/platform_api.dart';
 import '../../router/router.dart';
 import '../../slack/slack_service.dart' show slackAccountProvider, slackSourcesProvider;
+import '../../whatsapp/whatsapp_service.dart' show whatsAppAccessProvider, whatsAppOnProvider;
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
@@ -352,12 +353,28 @@ class SettingsScreen extends ConsumerWidget {
             ),
           ]),
           section('Chats', [
+            // The download APK cannot read notifications.
+            if (!download)
+              ListTile(
+                key: const Key('whatsAppTile'),
+                leading: const Icon(Icons.chat_outlined),
+                title: const Text('WhatsApp'),
+                subtitle: Text(
+                  !ref.watch(whatsAppOnProvider)
+                      ? 'Off. Adds what people write to what they say on calls.'
+                      : ref.watch(whatsAppAccessProvider).value == false
+                      ? 'One step left: allow notification access.'
+                      : 'On',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => context.push(Routes.whatsApp),
+              ),
             ListTile(
               key: const Key('slackTile'),
               leading: const Icon(Icons.tag),
               title: const Text('Slack'),
               subtitle: Text(switch (ref.watch(slackAccountProvider)) {
-                null => 'Not connected. Shows when Slack and a call disagree.',
+                null => 'Not connected. Adds promises people write there.',
                 final a when a.signedOut => 'Signed out by Slack. Connect again.',
                 final a => '${a.teamName} · ${ref.watch(slackSourcesProvider).length} picked',
               }),

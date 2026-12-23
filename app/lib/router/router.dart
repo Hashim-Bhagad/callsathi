@@ -25,6 +25,7 @@ import '../features/settings/settings_screen.dart';
 import '../features/settings/voice_models_screen.dart';
 import '../features/shell.dart';
 import '../features/slack/slack_screen.dart';
+import '../features/whatsapp/whatsapp_screen.dart';
 import '../research/research_action.dart' show researchRoute;
 import '../research/handoff.dart' show ResearchLinkScreen;
 import '../ui/common.dart';
@@ -79,6 +80,7 @@ abstract final class Routes {
   static const settings = '/settings';
   static const onPhoneAi = '/settings/on-phone-ai';
   static const slack = '/settings/slack';
+  static const whatsApp = '/settings/whatsapp';
 
   static const voiceModels = '/settings/on-phone-ai/voice-models';
 
@@ -228,6 +230,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (_, _) => const SettingsScreen(),
         routes: [
           GoRoute(path: 'slack', builder: (_, _) => const SlackScreen()),
+          GoRoute(path: 'whatsapp', builder: (_, _) => const WhatsAppScreen()),
           GoRoute(
             path: 'on-phone-ai',
             builder: (_, _) => const OnPhoneAiScreen(),

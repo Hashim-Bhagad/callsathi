@@ -509,13 +509,16 @@ class CallerBriefCard extends StatelessWidget {
 
 /// Title, subtitle, last call, Promises both ways, last amount.
 class BriefBody extends StatelessWidget {
-  const BriefBody({super.key, required this.brief, this.e164, this.showTitle = true});
+  const BriefBody({super.key, required this.brief, this.e164, this.showTitle = true, this.showLast = true});
   final CallerBrief brief;
   final String? e164;
 
   /// Off on a Person page, whose header names them and whose call list
   /// already says how often and when ("2 calls, last on 14 Dec").
   final bool showTitle;
+
+  /// Off where the Overview beside it already says that line.
+  final bool showLast;
 
   @override
   Widget build(BuildContext context) {
@@ -546,7 +549,7 @@ class BriefBody extends StatelessWidget {
         if (showTitle) Text(brief.title, style: t.titleMedium),
         if (showTitle && brief.kind == BriefKind.newNumber && e164 != null) Text(formatPhone(e164!), style: mono),
         if (showTitle && brief.subtitle != null) Text(brief.subtitle!, style: t.bodySmall),
-        if (brief.lastCallLine != null) line(Icons.history, brief.lastCallLine!),
+        if (showLast && brief.lastCallLine != null) line(Icons.history, brief.lastCallLine!),
         for (final s in brief.youOwe) line(Icons.arrow_outward, 'You owe: $s'),
         for (final s in brief.owedToYou) line(Icons.south_west, 'Owed to you: $s'),
         if (brief.lastAmountLine != null) line(Icons.currency_rupee, 'Last amount: ${brief.lastAmountLine!}'),

@@ -35,6 +35,7 @@ const List<Migration> migrations = [
   _v8,
   _v9,
   _v10,
+  _v11,
 ];
 
 int get latestSchemaVersion => migrations.length;
@@ -513,4 +514,88 @@ CREATE TABLE topic_edit(
   updated_at  INTEGER NOT NULL,
   PRIMARY KEY(call_id, passage_idx)
 )''',
+];
+
+/// v11: WhatsApp messages kept for 30 days, what a Promise said first when a
+/// message or a later call changed it, and Overviews.
+///
+/// The current terms stay in `promise` and `chat_fact`, so everything that
+/// reads a Promise sees the latest word. `chat/settle.dart` works them out
+/// again from `promise_start` and the messages, so taking a message away
+/// also takes away what it changed.
+const Migration _v11 = [
+  '''
+CREATE TABLE chat_message(
+  id             INTEGER PRIMARY KEY,
+  source_id      INTEGER NOT NULL REFERENCES chat_source(id) ON DELETE CASCADE,
+  chat_person_id INTEGER NOT NULL REFERENCES chat_person(id) ON DELETE CASCADE,
+  external_id    TEXT NOT NULL,
+  sent_at        INTEGER NOT NULL,
+  by_user        INTEGER NOT NULL DEFAULT 0,
+  text           TEXT,                   -- NULL once its writer deleted it
+  media          TEXT,                   -- 'voice', 'photo', ...: something that is not text came with it
+  state          TEXT NOT NULL DEFAULT 'new' CHECK(state IN ('new','read','small_talk')),
+  urgent         INTEGER NOT NULL DEFAULT 0, -- has an amount or a date
+  edited_at      INTEGER,
+  deleted_at     INTEGER,
+  UNIQUE(source_id, external_id)
+)''',
+  'CREATE INDEX chat_message_person ON chat_message(chat_person_id, sent_at)',
+  "CREATE INDEX chat_message_new ON chat_message(source_id) WHERE state = 'new'",
+  '''
+CREATE TABLE promise_start(
+  id             INTEGER PRIMARY KEY,
+  promise_id     INTEGER UNIQUE REFERENCES promise(id) ON DELETE CASCADE,
+  fact_id        INTEGER UNIQUE REFERENCES chat_fact(id) ON DELETE CASCADE,
+  what           TEXT NOT NULL,
+  amount_paise   INTEGER,
+  due_at         INTEGER,
+  due_phrase     TEXT,
+  user_confirmed INTEGER NOT NULL DEFAULT 0,
+  CHECK((promise_id IS NULL) <> (fact_id IS NULL))
+)''',
+  // A later message about a Promise that was made in a chat. `fact_match`
+  // is the same for a Promise made on a call.
+  '''
+CREATE TABLE chat_follow(
+  fact_id    INTEGER PRIMARY KEY REFERENCES chat_fact(id) ON DELETE CASCADE,
+  root_id    INTEGER NOT NULL REFERENCES chat_fact(id) ON DELETE CASCADE,
+  state      TEXT NOT NULL CHECK(state IN ('agrees','differs','use_call','use_chat','superseded')),
+  decided_at INTEGER
+)''',
+  'CREATE INDEX chat_follow_root ON chat_follow(root_id)',
+  // A later call that said an earlier call Promise again: the later one
+  // stands. A row without an old Promise only means "already compared".
+  '''
+CREATE TABLE promise_follow(
+  promise_id     INTEGER PRIMARY KEY REFERENCES promise(id) ON DELETE CASCADE,
+  old_promise_id INTEGER UNIQUE REFERENCES promise(id) ON DELETE CASCADE
+)''',
+  '''
+CREATE TRIGGER promise_follow_gone AFTER DELETE ON promise_follow WHEN old.old_promise_id IS NOT NULL
+BEGIN
+  UPDATE promise SET status = 'open' WHERE id = old.old_promise_id AND status = 'cancelled';
+END''',
+  '''
+CREATE TABLE person_overview(
+  person_id INTEGER PRIMARY KEY REFERENCES person(id) ON DELETE CASCADE,
+  built_at  INTEGER NOT NULL,
+  seen      TEXT NOT NULL                -- the newest call and message it was built from
+)''',
+  '''
+CREATE TABLE overview_line(
+  id           INTEGER PRIMARY KEY,
+  person_id    INTEGER NOT NULL REFERENCES person(id) ON DELETE CASCADE,
+  idx          INTEGER NOT NULL,
+  kind         TEXT NOT NULL CHECK(kind IN ('who','topics','status','change')),
+  text         TEXT NOT NULL,
+  by_user      INTEGER NOT NULL DEFAULT 0, -- the User wrote it: never replaced
+  removed      INTEGER NOT NULL DEFAULT 0, -- the User took it out: never comes back
+  call_id      INTEGER REFERENCES call(id) ON DELETE CASCADE,
+  chat_kind    TEXT CHECK(chat_kind IS NULL OR chat_kind IN ('slack','whatsapp')),
+  message_id   INTEGER,                  -- chat_message; the quote stays when the message goes after 30 days
+  source_at    INTEGER,
+  source_quote TEXT
+)''',
+  'CREATE INDEX overview_line_person ON overview_line(person_id, idx)',
 ];

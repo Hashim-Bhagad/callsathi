@@ -1,0 +1,186 @@
+/// One read of the new WhatsApp messages: details hidden on the phone, then
+/// Promises and New terms found by the online AI, then the Overviews.
+library;
+
+import '../ports/ports.dart';
+import 'chat_extract.dart';
+import 'chat_store.dart';
+import 'overview.dart';
+import 'slack_session.dart' show MemoryLease;
+import 'slack_sync.dart' show linkLate;
+import 'stand_ins.dart';
+import 'whatsapp.dart';
+
+enum WhatsAppCheck {
+  done,
+
+  /// WhatsApp is turned off in Settings.
+  off,
+
+  /// Another engine is reading.
+  busy,
+
+  /// The AI could not be reached; nothing was skipped.
+  failed,
+}
+
+class WhatsAppSyncResult {
+  const WhatsAppSyncResult(this.status, {this.messages = 0, this.facts = 0, this.overviews = 0, this.changed = 0, this.newTerms = 0});
+  final WhatsAppCheck status;
+
+  /// New messages sent to the AI.
+  final int messages;
+  final int facts;
+  final int overviews;
+
+  /// Promises the other side moved, and New terms, that were not there before.
+  final int changed;
+  final int newTerms;
+}
+
+class WhatsAppSync {
+  WhatsAppSync({
+    required this.store,
+    required this.chats,
+    required this.extractor,
+    required this.overviews,
+    required this.contacts,
+    this.clock = const SystemClock(),
+    this.log = const NullLog(),
+    this.batchSize = 40,
+  }) : _lease = MemoryLease(store.m, 'whatsapp_sync', clock: clock);
+
+  final WhatsAppStore store;
+  final ChatStore chats;
+  final ChatExtractor extractor;
+  final OverviewBuilder overviews;
+
+  /// Every Saved contact: for the Private check, linking, and the names to
+  /// hide.
+  final Future<List<SavedContactInfo>> Function() contacts;
+  final Clock clock;
+  final Log log;
+  final int batchSize;
+  final MemoryLease _lease;
+
+  /// Messages without an amount or a date wait for the next group.
+  static const groupEvery = Duration(minutes: 15);
+  static const _lastGroupKey = 'chat:whatsapp_grouped_at';
+  static const _tag = 'CallSathiChat';
+  static const _leaseTime = Duration(minutes: 5);
+
+  /// Reads chats with an amount or a date in them. Every [groupEvery] it
+  /// reads all of them, and with [personId] that Person's (their page opened).
+  Future<WhatsAppSyncResult> run({int? personId}) async {
+    if (!store.isOn) return const WhatsAppSyncResult(WhatsAppCheck.off);
+    final lease = _lease.take(_leaseTime);
+    if (lease == null) return const WhatsAppSyncResult(WhatsAppCheck.busy);
+    var messages = 0, facts = 0, built = 0;
+    final before = chats.news();
+    WhatsAppSyncResult result(WhatsAppCheck s) {
+      final now = chats.news();
+      return WhatsAppSyncResult(
+        s,
+        messages: messages,
+        facts: facts,
+        overviews: built,
+        changed: now.changed.difference(before.changed).length,
+        newTerms: now.newTerms.difference(before.newTerms).length,
+      );
+    }
+
+    try {
+      final saved = await contacts();
+      store.refreshPeople(saved);
+      final last = int.tryParse(store.m.getMeta(_lastGroupKey) ?? '') ?? 0;
+      final now = clock.nowMs();
+      final group = personId == null && (now - last >= groupEvery.inMilliseconds || last > now);
+      final standIns = StandIns(names: hiddenNames(store.m, saved));
+      for (final c in store.chatsToRead(personId: personId)) {
+        if (!group && personId == null && !c.urgent) continue;
+        _lease.renew(lease, _leaseTime);
+        final r = await _read(c, standIns);
+        messages += r.messages;
+        facts += r.facts;
+      }
+      _lease.renew(lease, _leaseTime);
+      await linkLate(chats, extractor, standIns: standIns);
+      if (group || personId != null) {
+        for (final id in personId != null ? [personId] : overviews.stalePeople()) {
+          _lease.renew(lease, _leaseTime);
+          if (await overviews.build(id, standIns)) built++;
+        }
+      }
+      if (group) store.m.setMeta(_lastGroupKey, '$now');
+      return result(WhatsAppCheck.done);
+    } on ApiTimeout {
+      log.log(_tag, LogLevel.warn, 'AI timeout');
+      return result(WhatsAppCheck.failed);
+    } on ApiError catch (e) {
+      log.log(_tag, LogLevel.warn, 'AI error ${e.status}');
+      return result(WhatsAppCheck.failed);
+    } finally {
+      _lease.release(lease);
+    }
+  }
+
+  Future<({int messages, int facts})> _read(WhatsAppChat c, StandIns standIns) async {
+    var sent = 0, found = 0;
+    final all = store.messages(c.sourceId);
+    final fresh = [for (final (i, m) in all.indexed) if (m.isNew) i];
+    for (var i = 0; i < fresh.length; i += batchSize) {
+      final part = fresh.sublist(i, i + batchSize > fresh.length ? fresh.length : i + batchSize);
+      final from = part.first < 4 ? 0 : part.first - 4;
+      final news = part.toSet();
+      final batch = [for (var j = from; j <= part.last; j++) all[j]];
+      final read = [for (final j in part) all[j]];
+      final upto = chats.newestPromiseId;
+      String keyOf(WhatsAppMessage m, int n) => 'whatsapp:${c.sourceId}:${m.externalId}${m.edited == null ? '' : ':${m.edited}'}:$n';
+      final byId = {for (final m in batch) m.externalId: m};
+      final facts = await extractor.facts(
+        ChatBatch(
+          lines: [
+            for (final (k, m) in batch.indexed)
+              ChatLine(id: m.externalId, sentAtMs: m.sentAtMs, text: m.text, authorId: m.byUser ? null : c.chatPersonId, isNew: news.contains(from + k)),
+          ],
+          people: {c.chatPersonId: (name: c.name, personId: c.personId)},
+          promises: chats.linkablePromises(personIds: [c.personId], chatPersonIds: [c.chatPersonId]),
+          isDm: true,
+        ),
+        standIns: standIns,
+      );
+      final counts = <String, int>{};
+      chats.commitRead(
+        c.sourceId,
+        facts: [
+          for (final f in facts)
+            NewChatFact(
+              chatPersonId: f.chatPersonId,
+              messageId: f.line.id,
+              // An edit changes the terms when it is made.
+              sentAtMs: byId[f.line.id]!.edited ?? f.line.sentAtMs,
+              byUser: f.line.authorId == null,
+              kind: f.kind,
+              owedBy: f.owedBy,
+              what: f.what,
+              quote: f.quote,
+              confidence: f.confidence,
+              amountPaise: f.amountPaise,
+              dueAt: f.dueAt,
+              duePhrase: f.duePhrase,
+              about: f.about,
+              aboutKey: f.aboutLine == null ? null : keyOf(byId[f.aboutLine!.id]!, 0),
+              key: keyOf(byId[f.line.id]!, counts.update(f.line.id, (n) => n + 1, ifAbsent: () => 0)),
+            ),
+        ],
+        rereadIds: {for (final m in read) if (m.edited != null) m.externalId},
+        readTo: null,
+        comparedUpto: upto,
+      );
+      store.markRead(read);
+      sent += read.length;
+      found += facts.length;
+    }
+    return (messages: sent, facts: found);
+  }
+}

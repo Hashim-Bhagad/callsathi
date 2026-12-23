@@ -1,18 +1,19 @@
-/// Chats in Memory: the picked channels, who is who, what was found in the
-/// messages, and how it lines up with call Promises.
+/// Chats in Memory: the picked Slack channels, who is who, what was found in
+/// Slack and WhatsApp messages, and the Promises those messages are about.
 library;
 
 import 'package:sqlite3/sqlite3.dart' show Row;
 
 import '../dto/enums.dart';
+import '../memory/ask_history.dart' show AskHistory;
 import '../memory/database.dart';
 import '../memory/people.dart';
 import '../memory/private_gate.dart';
 import '../memory/tasks.dart';
 import '../memory/tx.dart';
-import '../memory/values.dart';
 import '../ports/ports.dart';
 import 'compare.dart';
+import 'settle.dart';
 import 'slack_api.dart';
 
 /// The connected workspace (meta row; the tokens are in the Keystore store).
@@ -109,6 +110,7 @@ class ChatFactRow {
       chatPersonId = r['chat_person_id'] as int,
       personName = r['person_name'] as String,
       personId = r['person_id'] as int?,
+      app = ChatApp.fromWire(r['source_kind'] as String),
       sourceName = r['source_name'] as String,
       sourceType = SlackChannelType.fromWire(r['source_type'] as String);
   final int id;
@@ -130,38 +132,133 @@ class ChatFactRow {
   /// The Person's name in Memory, else their name in the chat.
   final String personName;
   final int? personId;
+  final ChatApp app;
   final String sourceName;
   final SlackChannelType sourceType;
+
+  /// Its writer deleted the message, so its words are gone.
+  bool get messageDeleted => quote.isEmpty;
 }
 
-/// "Doesn't match": a call Promise and a later chat message about it.
-class ChatMismatch {
-  const ChatMismatch({
-    required this.matchId,
+/// Where a chat message came from.
+enum ChatApp {
+  slack('Slack'),
+  whatsapp('WhatsApp');
+
+  const ChatApp(this.label);
+  final String label;
+  static ChatApp fromWire(String s) => values.byName(s);
+}
+
+/// An open Promise a message moved by itself, with its terms now.
+typedef MovedPromise = ({ChatFactRow fact, DealRef deal, String what, int? amountPaise, int? dueAt});
+
+/// New terms (GLOSSARY): a message that wants another amount, or an earlier
+/// date for something the User owes. It waits for the User.
+class NewTerms {
+  const NewTerms({
     required this.fact,
-    required this.promiseId,
-    required this.callId,
-    required this.callStartedAt,
+    required this.deal,
     required this.what,
-    required this.callAmountPaise,
-    required this.callDueAt,
-    required this.callQuote,
-    required this.callQuoteAtMs,
+    required this.amountPaise,
+    required this.dueAt,
+    required this.saidAt,
+    required this.callId,
+    required this.quote,
+    required this.quoteAtMs,
     required this.difference,
   });
-  final int matchId;
-  final ChatFactRow fact;
-  final int promiseId;
-  final int callId;
-  final int callStartedAt;
-  final String what;
-  final int? callAmountPaise;
-  final int? callDueAt;
 
-  /// The words on the call, as said; null when the turn is gone.
-  final String? callQuote;
-  final int? callQuoteAtMs;
+  /// The message, with the terms it states.
+  final ChatFactRow fact;
+  int get factId => fact.id;
+
+  /// The Promise it is about, and its terms now.
+  final DealRef deal;
+  final String what;
+  final int? amountPaise;
+  final int? dueAt;
+
+  /// When the Promise was made: the call's start, or the message's time.
+  final int saidAt;
+
+  /// Null for a Promise made in a chat.
+  final int? callId;
+
+  /// The words that made it, as said; null when they are gone.
+  final String? quote;
+  final int? quoteAtMs;
+
+  /// The details that wait.
   final FactDifference difference;
+}
+
+/// What a version did to the Promise.
+enum VersionEffect {
+  /// The Promise was made here.
+  first,
+
+  /// Its terms changed here.
+  changed,
+
+  /// The same terms again.
+  same,
+
+  /// New terms, not used.
+  offered,
+}
+
+/// One version of a Promise: what a call or a message said about it, when.
+class PromiseVersion {
+  const PromiseVersion({
+    required this.effect,
+    required this.atMs,
+    required this.amountPaise,
+    required this.dueAt,
+    required this.quote,
+    this.app,
+    this.byUser = false,
+    this.callId,
+    this.quoteAtMs,
+    this.factId,
+    this.permalink,
+    this.waits = false,
+  });
+  final VersionEffect effect;
+  final int atMs;
+
+  /// The terms it states itself; null where it says nothing.
+  final int? amountPaise;
+  final int? dueAt;
+
+  /// The exact words. Null when a call's words are gone, and when the writer
+  /// deleted the message ([messageDeleted]).
+  final String? quote;
+
+  /// Null for a call.
+  final ChatApp? app;
+  final bool byUser;
+  final int? callId;
+  final int? quoteAtMs;
+  final int? factId;
+  final String? permalink;
+
+  /// Offered, and the User has not settled it.
+  final bool waits;
+  bool get messageDeleted => app != null && quote == null;
+}
+
+/// Where a Promise's terms come from now.
+class PromiseOrigin {
+  const PromiseOrigin({required this.app, required this.atMs, required this.changed, required this.versions});
+
+  /// Null for a call.
+  final ChatApp? app;
+  final int atMs;
+
+  /// Its terms are not the first ones any more.
+  final bool changed;
+  final int versions;
 }
 
 class NewChatFact {
@@ -181,7 +278,8 @@ class NewChatFact {
     this.dueAt,
     this.duePhrase,
     this.permalink,
-    this.promiseId,
+    this.about,
+    this.aboutKey,
   });
   final int chatPersonId;
   final String messageId;
@@ -199,29 +297,45 @@ class NewChatFact {
   final double confidence;
   final String key;
 
-  /// The call Promise it is about, as the AI read it.
-  final int? promiseId;
+  /// The Promise it is about, as the AI read it.
+  final DealRef? about;
+
+  /// Or the [key] of an earlier message in the same read that made it.
+  final String? aboutKey;
 }
 
-/// An open call Promise a chat message may be about.
+/// An open Promise a message, or a later call, may be about.
 class LinkablePromise {
   const LinkablePromise({
-    required this.id,
-    required this.personId,
+    required this.deal,
     required this.owedBy,
     required this.what,
     required this.saidAtMs,
+    this.personId,
+    this.chatPersonId,
     this.amountPaise,
     this.dueAt,
   });
-  final int id;
-  final int personId;
+  final DealRef deal;
+
+  /// Of a call Promise, and of a chat Promise whose writer is linked.
+  final int? personId;
+
+  /// Of a chat Promise.
+  final int? chatPersonId;
   final OwedBy owedBy;
   final String what;
   final int saidAtMs;
   final int? amountPaise;
   final int? dueAt;
+
+  bool isWith({required int? chatPerson, required int? person}) =>
+      (chatPersonId != null && chatPersonId == chatPerson) || (personId != null && personId == person);
 }
+
+/// A Promise from a call made after messages about what may be the same
+/// thing, and the earlier Promises it may repeat.
+typedef LaterCallPromise = ({LinkablePromise promise, List<LinkablePromise> earlier});
 
 class ChatStore {
   ChatStore(this.m, {this.gate, this.clock = const SystemClock()});
@@ -258,18 +372,40 @@ class ChatStore {
     if (a != null) m.setMetaJson(_accountKey, f(a).toJson());
   });
 
-  /// "Disconnect and delete": every chat row goes. Choices already made on
-  /// call Promises ("Use Slack") stay, they are the User's.
+  /// "Disconnect and delete": every chat row goes. New terms the User
+  /// accepted on a call Promise stay, they are the User's.
   void disconnect() => inTx(m, () {
     _clear();
     m.db.execute('DELETE FROM meta WHERE key = ?', [_accountKey]);
   });
 
-  void _clear() {
+  void _clear() => clearChats(ChatApp.slack);
+
+  /// Everything from one app goes. What the User settled on a Promise stays;
+  /// what a message changed by itself goes back.
+  void clearChats(ChatApp app) => inTx(m, () {
+    AskHistory(m).forgetChats();
     final people = _linkedPeople();
-    m.db.execute('DELETE FROM chat_source WHERE kind = ?', [_kind]);
-    m.db.execute('DELETE FROM chat_person WHERE kind = ?', [_kind]);
+    _removing('f.source_id IN (SELECT id FROM chat_source WHERE kind = ?)', [app.name], () {
+      m.db.execute('DELETE FROM chat_source WHERE kind = ?', [app.name]);
+      m.db.execute('DELETE FROM chat_person WHERE kind = ?', [app.name]);
+    });
+    // Overview lines that rest on those messages go too. The rest is built again.
+    m.db.execute('DELETE FROM person_overview WHERE person_id IN (SELECT person_id FROM overview_line WHERE chat_kind = ? AND by_user = 0)', [app.name]);
+    m.db.execute('DELETE FROM overview_line WHERE chat_kind = ? AND by_user = 0', [app.name]);
     people.forEach(_refresher.refresh);
+  });
+
+  /// Runs [delete], which takes away the facts that match [where] (on
+  /// `chat_fact f`), and settles the Promises they were about.
+  void _removing(String where, List<Object?> args, void Function() delete) {
+    final deals = dealsOf(m, where, args);
+    final chosen = dealsOf(m, "($where) AND EXISTS (SELECT 1 FROM fact_match k WHERE k.fact_id = f.id AND k.state = 'use_chat' AND k.decided_at IS NOT NULL)", args);
+    delete();
+    for (final d in deals) {
+      if (chosen.contains(d)) m.db.execute('DELETE FROM promise_start WHERE promise_id = ?', [d.promiseId]);
+      settleDeal(m, d);
+    }
   }
 
   Set<int> _linkedPeople([int? sourceId]) => {
@@ -301,9 +437,10 @@ class ChatStore {
   /// Unticking a channel deletes what came from it.
   void removeSource(String channelId) => inTx(m, () {
     final rows = m.db.select('SELECT id FROM chat_source WHERE kind = ? AND external_id = ?', [_kind, channelId]);
+    if (rows.isNotEmpty) AskHistory(m).forgetChats();
     for (final r in rows) {
       final people = _linkedPeople(r['id'] as int);
-      m.db.execute('DELETE FROM chat_source WHERE id = ?', [r['id']]);
+      _removing('f.source_id = ?', [r['id']], () => m.db.execute('DELETE FROM chat_source WHERE id = ?', [r['id']]));
       people.forEach(_refresher.refresh);
     }
     _pruneGroupless();
@@ -318,7 +455,8 @@ class ChatStore {
 
   /// Chat people nobody asked about and nothing refers to.
   void _pruneGroupless() => m.db.execute(
-    "DELETE FROM chat_person WHERE state = 'open' AND id NOT IN (SELECT chat_person_id FROM chat_fact)",
+    "DELETE FROM chat_person WHERE kind = ? AND state = 'open' AND id NOT IN (SELECT chat_person_id FROM chat_fact)",
+    [_kind],
   );
 
   // ------------------------------------------------------------- people
@@ -361,7 +499,7 @@ class ChatStore {
       [_kind, a.teamId, userId],
     );
     for (final r in rows) {
-      m.db.execute('DELETE FROM chat_person WHERE id = ?', [r['id']]);
+      _removing('f.chat_person_id = ?', [r['id']], () => m.db.execute('DELETE FROM chat_person WHERE id = ?', [r['id']]));
       if (r['person_id'] case final int id) _refresher.refresh(id);
     }
   });
@@ -371,7 +509,8 @@ class ChatStore {
   List<ChatPersonQuestion> questions() {
     final open = [
       for (final r in m.db.select(
-        "SELECT * FROM chat_person cp WHERE state = 'open' AND EXISTS (SELECT 1 FROM chat_fact f WHERE f.chat_person_id = cp.id) ORDER BY display_name",
+        "SELECT * FROM chat_person cp WHERE kind = ? AND state = 'open' AND EXISTS (SELECT 1 FROM chat_fact f WHERE f.chat_person_id = cp.id) ORDER BY display_name",
+        [_kind],
       ))
         ChatPersonRow.fromRow(r),
     ];
@@ -398,7 +537,9 @@ class ChatStore {
       [personId, clock.nowMs(), chatPersonId],
     );
     // Compared again, now with the right Person's Promises.
-    m.db.execute('DELETE FROM fact_match WHERE fact_id IN (SELECT id FROM chat_fact WHERE chat_person_id = ?)', [chatPersonId]);
+    _removing('f.chat_person_id = ?', [chatPersonId], () {
+      m.db.execute('DELETE FROM fact_match WHERE fact_id IN (SELECT id FROM chat_fact WHERE chat_person_id = ?)', [chatPersonId]);
+    });
     m.db.execute('UPDATE chat_fact SET linked_upto = 0 WHERE chat_person_id = ?', [chatPersonId]);
     for (final id in {before.first['person_id'] as int?, personId}.nonNulls) {
       _refresher.refresh(id);
@@ -409,7 +550,7 @@ class ChatStore {
 
   static const _fact =
       'SELECT f.*, cp.person_id, COALESCE(p.display_name, cp.display_name) AS person_name, '
-      's.name AS source_name, s.type AS source_type FROM chat_fact f JOIN chat_person cp ON cp.id = f.chat_person_id '
+      's.kind AS source_kind, s.name AS source_name, s.type AS source_type FROM chat_fact f JOIN chat_person cp ON cp.id = f.chat_person_id '
       'JOIN chat_source s ON s.id = f.source_id LEFT JOIN person p ON p.id = cp.person_id';
 
   ChatFactRow? fact(int id) {
@@ -417,11 +558,16 @@ class ChatStore {
     return rows.isEmpty ? null : ChatFactRow.fromRow(rows.first);
   }
 
-  /// Chat Promises that are about no call Promise.
-  List<ChatFactRow> openPromises() => [
+  static const _ownDeal =
+      'NOT EXISTS (SELECT 1 FROM fact_match fm WHERE fm.fact_id = f.id) AND NOT EXISTS (SELECT 1 FROM chat_follow cf WHERE cf.fact_id = f.id)';
+
+  /// Promises made in a chat, with their terms now. A message about an
+  /// earlier Promise is not one of its own.
+  List<ChatFactRow> openPromises({int? personId}) => [
     for (final r in m.db.select(
-      "$_fact WHERE f.kind = 'promise' AND f.status = 'open' AND NOT EXISTS (SELECT 1 FROM fact_match fm WHERE fm.fact_id = f.id) "
+      "$_fact WHERE f.kind = 'promise' AND f.status = 'open' AND $_ownDeal AND (?1 IS NULL OR cp.person_id = ?1) "
       'ORDER BY f.due_at IS NULL, f.due_at, f.sent_at DESC',
+      [personId],
     ))
       ChatFactRow.fromRow(r),
   ];
@@ -430,15 +576,6 @@ class ChatStore {
     for (final r in m.db.select('$_fact WHERE cp.person_id = ? ORDER BY f.sent_at DESC LIMIT 50', [personId]))
       ChatFactRow.fromRow(r),
   ];
-
-  /// Call Promises a chat message repeats with the same terms, or whose
-  /// terms the User took from the chat: Promise id to message link.
-  Map<int, ChatFactRow> confirmedByChat() => {
-    for (final r in m.db.select(
-      "SELECT fm.promise_id, q.* FROM fact_match fm JOIN ($_fact) q ON q.id = fm.fact_id WHERE fm.state IN ('agrees','use_chat') ORDER BY q.sent_at",
-    ))
-      r['promise_id'] as int: ChatFactRow.fromRow(r),
-  };
 
   void setStatus(int factId, String status) => inTx(m, () {
     m.db.execute('UPDATE chat_fact SET status = ? WHERE id = ?', [status, factId]);
@@ -468,14 +605,7 @@ class ChatStore {
     if (!hasSource(sourceId)) return; // Unticked while it was read.
     final touched = <int>{};
     for (final id in rereadIds) {
-      for (final r in m.db.select(
-        'SELECT f.id, cp.person_id FROM chat_fact f JOIN chat_person cp ON cp.id = f.chat_person_id LEFT JOIN fact_match fm ON fm.fact_id = f.id '
-        "WHERE f.source_id = ? AND f.message_id = ? AND (fm.id IS NULL OR fm.state NOT IN ('use_call','use_chat'))",
-        [sourceId, id],
-      )) {
-        m.db.execute('DELETE FROM chat_fact WHERE id = ?', [r['id']]);
-        if (r['person_id'] case final int p) touched.add(p);
-      }
+      _forgetFacts(sourceId, id, touched);
     }
     for (final f in facts) {
       // Deleted or made Private while the AI read it.
@@ -491,35 +621,94 @@ class ChatStore {
       if (m.db.updatedRows == 0) continue;
       final id = m.db.lastInsertRowId;
       if (fact(id)?.personId case final p?) touched.add(p);
-      if (f.promiseId case final promiseId?) _link(id, promiseId, touched);
+      final about = f.about ?? (f.aboutKey == null ? null : _dealOfKey(f.aboutKey!));
+      if (about != null) _link(id, about, touched);
     }
     markRead(sourceId, readTo);
     touched.forEach(_refresher.refresh);
   });
 
+  /// The Promise an earlier message in the same read made or was about.
+  DealRef? _dealOfKey(String key) {
+    final rows = m.db.select(
+      'SELECT f.id, fm.promise_id, cf.root_id FROM chat_fact f LEFT JOIN fact_match fm ON fm.fact_id = f.id '
+      'LEFT JOIN chat_follow cf ON cf.fact_id = f.id WHERE f.extraction_key = ?',
+      [key],
+    );
+    if (rows.isEmpty) return null;
+    final r = rows.first;
+    if (r['promise_id'] case final int id) return DealRef.call(id);
+    return DealRef.chat(r['root_id'] as int? ?? r['id'] as int);
+  }
+
+  /// The writer deleted this message: its words go, its Promise stays and
+  /// says so.
+  void eraseWords(int sourceId, String messageId) =>
+      m.db.execute("UPDATE chat_fact SET quote = '' WHERE source_id = ? AND message_id = ?", [sourceId, messageId]);
+
+  /// What this message said is taken back, except where the User decided.
+  void forgetMessage(int sourceId, String messageId) => inTx(m, () {
+    final touched = <int>{};
+    _forgetFacts(sourceId, messageId, touched);
+    touched.forEach(_refresher.refresh);
+  });
+
+  void _forgetFacts(int sourceId, String messageId, Set<int> touched) {
+    for (final r in m.db.select(
+      'SELECT f.id, cp.person_id FROM chat_fact f JOIN chat_person cp ON cp.id = f.chat_person_id LEFT JOIN fact_match fm ON fm.fact_id = f.id '
+      'LEFT JOIN chat_follow cf ON cf.fact_id = f.id '
+      'WHERE f.source_id = ? AND f.message_id = ? AND fm.decided_at IS NULL AND cf.decided_at IS NULL',
+      [sourceId, messageId],
+    )) {
+      _removing('f.id = ?', [r['id']], () => m.db.execute('DELETE FROM chat_fact WHERE id = ?', [r['id']]));
+      if (r['person_id'] case final int p) touched.add(p);
+    }
+  }
+
   // ------------------------------------------------------------- matching
 
-  /// Open call Promises of the People linked to these chat people, newest
+  static const _callPromise =
+      'SELECT pr.id, pr.person_id, pr.owed_by, pr.what, pr.amount_paise, pr.due_at, c.started_at FROM promise pr JOIN call c ON c.id = pr.call_id';
+
+  static LinkablePromise _fromCall(Row r) => LinkablePromise(
+    deal: DealRef.call(r['id'] as int),
+    personId: r['person_id'] as int,
+    owedBy: OwedBy.fromWire(r['owed_by'] as String),
+    what: r['what'] as String,
+    amountPaise: r['amount_paise'] as int?,
+    dueAt: r['due_at'] as int?,
+    saidAtMs: r['started_at'] as int,
+  );
+
+  static LinkablePromise _fromChat(ChatFactRow f) => LinkablePromise(
+    deal: DealRef.chat(f.id),
+    personId: f.personId,
+    chatPersonId: f.chatPersonId,
+    owedBy: f.owedBy,
+    what: f.what,
+    amountPaise: f.amountPaise,
+    dueAt: f.dueAt,
+    saidAtMs: f.sentAt,
+  );
+
+  /// Open Promises, from calls and chats, with these chat people. Newest
   /// first. "Possible" ones are left out: too unsure to compare.
-  List<LinkablePromise> linkablePromises(Iterable<int> personIds) {
-    final ids = personIds.toSet();
-    if (ids.isEmpty) return const [];
+  List<LinkablePromise> linkablePromises({Iterable<int> personIds = const [], Iterable<int> chatPersonIds = const []}) {
+    final ids = personIds.toSet().join(','), chats = chatPersonIds.toSet().join(',');
     return [
-      for (final r in m.db.select(
-        'SELECT pr.id, pr.person_id, pr.owed_by, pr.what, pr.amount_paise, pr.due_at, c.started_at FROM promise pr JOIN call c ON c.id = pr.call_id '
-        "WHERE pr.person_id IN (${ids.join(',')}) AND pr.status = 'open' AND (pr.user_confirmed = 1 OR pr.confidence >= ?) "
-        'ORDER BY c.started_at DESC, pr.id LIMIT 40',
-        [firmPromiseConfidence],
-      ))
-        LinkablePromise(
-          id: r['id'] as int,
-          personId: r['person_id'] as int,
-          owedBy: OwedBy.fromWire(r['owed_by'] as String),
-          what: r['what'] as String,
-          amountPaise: r['amount_paise'] as int?,
-          dueAt: r['due_at'] as int?,
-          saidAtMs: r['started_at'] as int,
-        ),
+      if (ids.isNotEmpty)
+        for (final r in m.db.select(
+          "$_callPromise WHERE pr.person_id IN ($ids) AND pr.status = 'open' AND (pr.user_confirmed = 1 OR pr.confidence >= ?) "
+          'ORDER BY c.started_at DESC, pr.id LIMIT 40',
+          [firmPromiseConfidence],
+        ))
+          _fromCall(r),
+      if (ids.isNotEmpty || chats.isNotEmpty)
+        for (final r in m.db.select(
+          "$_fact WHERE f.kind = 'promise' AND f.status = 'open' AND $_ownDeal "
+          'AND (cp.person_id IN (${ids.isEmpty ? 'NULL' : ids}) OR cp.id IN (${chats.isEmpty ? 'NULL' : chats})) ORDER BY f.sent_at DESC LIMIT 20',
+        ))
+          _fromChat(ChatFactRow.fromRow(r)),
     ];
   }
 
@@ -529,7 +718,7 @@ class ChatStore {
   /// call's text arrived late, or the User just said who this is).
   List<ChatFactRow> factsToLink({int limit = 30}) => [
     for (final r in m.db.select(
-      "$_fact WHERE f.status = 'open' AND cp.person_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM fact_match fm WHERE fm.fact_id = f.id) "
+      "$_fact WHERE f.status = 'open' AND cp.person_id IS NOT NULL AND $_ownDeal "
       "AND EXISTS (SELECT 1 FROM promise pr JOIN call c ON c.id = pr.call_id WHERE pr.person_id = cp.person_id AND pr.status = 'open' "
       'AND pr.id > f.linked_upto AND c.started_at < f.sent_at AND (pr.user_confirmed = 1 OR pr.confidence >= ?)) ORDER BY f.sent_at DESC LIMIT ?',
       [firmPromiseConfidence, limit],
@@ -537,143 +726,352 @@ class ChatStore {
       ChatFactRow.fromRow(r),
   ];
 
-  /// [links] is fact id to Promise id, for every fact that was compared.
-  void commitLinks(Map<int, int?> links, {required int comparedUpto}) => inTx(m, () {
+  /// [links] is fact id to its Promise, for every fact that was compared.
+  void commitLinks(Map<int, DealRef?> links, {required int comparedUpto}) => inTx(m, () {
     final touched = <int>{};
     for (final e in links.entries) {
       m.db.execute('UPDATE chat_fact SET linked_upto = ? WHERE id = ?', [comparedUpto, e.key]);
-      if (e.value case final promiseId?) _link(e.key, promiseId, touched);
+      if (e.value case final deal?) _link(e.key, deal, touched);
     }
     touched.forEach(_refresher.refresh);
   });
 
-  /// The AI says which Promise a fact is about. Here the code checks that it
-  /// can be, then compares the terms.
-  void _link(int factId, int promiseId, Set<int> touched) {
-    final f = fact(factId);
-    final rows = m.db.select(
-      'SELECT pr.*, c.started_at FROM promise pr JOIN call c ON c.id = pr.call_id WHERE pr.id = ?',
-      [promiseId],
-    );
-    if (f == null || rows.isEmpty) return;
-    final p = rows.first;
-    // Someone else's Promise, a closed one, or a message from before the call.
-    if (p['person_id'] != f.personId || p['status'] != 'open' || (p['started_at'] as int) >= f.sentAt) return;
-    final d = compareTerms(
-      callAmountPaise: p['amount_paise'] as int?,
-      callDueAt: p['due_at'] as int?,
-      chatAmountPaise: f.amountPaise,
-      chatDueAt: f.dueAt,
-    );
-    // The newest message about a Promise is the one that counts, for each
-    // detail it states.
-    bool covers(int? newAmount, int? newDue, int? oldAmount, int? oldDue) =>
-        (oldAmount == null || newAmount != null) && (oldDue == null || newDue != null);
-    var older = false;
+  /// Promises from calls that came after messages: each may say again, or
+  /// change, a Promise made in a chat or one a message is about.
+  List<LaterCallPromise> laterCallPromises({int limit = 20}) {
+    final out = <LaterCallPromise>[];
     for (final r in m.db.select(
-      'SELECT fm.id, fm.state, f.sent_at, f.amount_paise, f.due_at FROM fact_match fm JOIN chat_fact f ON f.id = fm.fact_id WHERE fm.promise_id = ?',
-      [promiseId],
+      "$_callPromise WHERE pr.status = 'open' AND (pr.user_confirmed = 1 OR pr.confidence >= ?) "
+      'AND NOT EXISTS (SELECT 1 FROM promise_follow pf WHERE pf.promise_id = pr.id) '
+      'AND EXISTS (SELECT 1 FROM chat_fact f JOIN chat_person cp ON cp.id = f.chat_person_id WHERE cp.person_id = pr.person_id AND f.sent_at < c.started_at) '
+      'ORDER BY c.started_at, pr.id LIMIT ?',
+      [firmPromiseConfidence, limit],
     )) {
-      final amount = r['amount_paise'] as int?, due = r['due_at'] as int?;
-      if ((r['sent_at'] as int) > f.sentAt) {
-        older |= covers(amount, due, f.amountPaise, f.dueAt);
-      } else if (r['state'] == 'differs' && covers(f.amountPaise, f.dueAt, amount, due)) {
-        m.db.execute("UPDATE fact_match SET state = 'superseded' WHERE id = ?", [r['id']]);
+      final p = _fromCall(r);
+      final earlier = [
+        for (final e in linkablePromises(personIds: [p.personId!]))
+          if (e.owedBy == p.owedBy && e.saidAtMs < p.saidAtMs && (e.deal.rootId != null || _hasMessages(e.deal.promiseId!, p.saidAtMs))) e,
+      ];
+      out.add((promise: p, earlier: earlier));
+    }
+    return out;
+  }
+
+  bool _hasMessages(int promiseId, int beforeMs) => m.db.select(
+    'SELECT 1 FROM fact_match fm JOIN chat_fact f ON f.id = fm.fact_id WHERE fm.promise_id = ? AND f.sent_at < ?',
+    [promiseId, beforeMs],
+  ).isNotEmpty;
+
+  /// [again] is a later call's Promise id to the earlier one it says again,
+  /// or null. The later one stands, with the earlier one in its history.
+  void commitLaterCalls(Map<int, DealRef?> again) => inTx(m, () {
+    final touched = <int>{};
+    for (final e in again.entries) {
+      final now = m.db.select('$_callPromise WHERE pr.id = ?', [e.key]);
+      if (now.isEmpty) continue;
+      final p = _fromCall(now.first);
+      int? old;
+      if (e.value?.promiseId case final id?) {
+        final rows = m.db.select("$_callPromise WHERE pr.id = ? AND pr.status = 'open'", [id]);
+        if (rows.isNotEmpty) {
+          final o = _fromCall(rows.first);
+          if (o.personId == p.personId && o.owedBy == p.owedBy && o.saidAtMs < p.saidAtMs) old = id;
+        }
+      }
+      m.db.execute('INSERT OR IGNORE INTO promise_follow(promise_id, old_promise_id) VALUES (?, ?)', [e.key, old]);
+      if (m.db.updatedRows > 0 && old != null) {
+        m.db.execute("UPDATE promise SET status = 'cancelled' WHERE id = ?", [old]);
+        syncTaskForPromise(m.db, old);
+      }
+      if (e.value?.rootId case final root?) _link(root, DealRef.call(e.key), touched);
+      settleDeal(m, DealRef.call(e.key));
+      touched.add(p.personId!);
+    }
+    touched.forEach(_refresher.refresh);
+  });
+
+  /// The AI says which Promise a message is about. Here the code checks that
+  /// it can be, then settles the terms.
+  void _link(int factId, DealRef about, Set<int> touched) {
+    final f = fact(factId);
+    if (f == null) return;
+    var deal = about;
+    if (deal.rootId case final rootId?) {
+      final root = fact(rootId);
+      if (root == null || root.chatPersonId != f.chatPersonId || root.kind != 'promise' || root.status != 'open') return;
+      // That message may be about another Promise by now.
+      final rows = m.db.select('SELECT extraction_key FROM chat_fact WHERE id = ?', [rootId]);
+      deal = _dealOfKey(rows.first['extraction_key'] as String)!;
+    }
+    if (deal.rootId case final rootId?) {
+      final root = fact(rootId)!;
+      if (rootId == factId || root.owedBy != f.owedBy || root.sentAt > f.sentAt || (root.sentAt == f.sentAt && rootId > factId)) return;
+      if (m.db.select('SELECT 1 FROM chat_follow WHERE root_id = ?', [factId]).isNotEmpty) return;
+      m.db.execute("INSERT OR IGNORE INTO chat_follow(fact_id, root_id, state) VALUES (?, ?, 'agrees')", [factId, rootId]);
+    } else {
+      final rows = m.db.select('$_callPromise WHERE pr.id = ? AND pr.status = ?', [deal.promiseId, 'open']);
+      if (rows.isEmpty) return;
+      final p = _fromCall(rows.first);
+      if (p.personId != f.personId || p.owedBy != f.owedBy) return;
+      final before = p.saidAtMs >= f.sentAt;
+      // A message from before the call only counts when it made the Promise.
+      if (before && f.kind != 'promise') return;
+      if (!before) {
+        // It was a Promise of its own until now: back to its own words.
+        for (final s in m.db.select('SELECT * FROM promise_start WHERE fact_id = ?', [factId])) {
+          m.db.execute(
+            'UPDATE chat_fact SET what = ?, amount_paise = ?, due_at = ?, due_phrase = ? WHERE id = ?',
+            [s['what'], s['amount_paise'], s['due_at'], s['due_phrase'], factId],
+          );
+          m.db.execute('DELETE FROM promise_start WHERE id = ?', [s['id']]);
+        }
+      }
+      m.db.execute(
+        'INSERT OR IGNORE INTO fact_match(fact_id, promise_id, state) VALUES (?, ?, ?)',
+        [factId, deal.promiseId, before ? 'superseded' : 'agrees'],
+      );
+      // The messages about it that came after the call are about the call's
+      // Promise now.
+      final later = m.db.select(
+        'SELECT cf.fact_id FROM chat_follow cf JOIN chat_fact f ON f.id = cf.fact_id WHERE cf.root_id = ? AND f.sent_at > ?',
+        [factId, p.saidAtMs],
+      );
+      for (final r in later) {
+        m.db.execute('DELETE FROM chat_follow WHERE fact_id = ?', [r['fact_id']]);
+        m.db.execute("INSERT OR IGNORE INTO fact_match(fact_id, promise_id, state) VALUES (?, ?, 'agrees')", [r['fact_id'], deal.promiseId]);
+      }
+      if (before && later.isNotEmpty) settleDeal(m, DealRef.chat(factId));
+    }
+    settleDeal(m, deal);
+    if (f.personId case final id?) touched.add(id);
+  }
+
+  /// Messages from the other side that moved a Promise by themselves, and the
+  /// ones with New terms. A check compares them before and after to know what
+  /// to tell the User.
+  ({Set<int> changed, Set<int> newTerms}) news() => (
+    // Worked out again: a message can move the date and name a price that
+    // still waits, and its saved state has only one of the two.
+    changed: {
+      for (final deal in dealsOf(
+        m,
+        "f.by_user = 0 AND (EXISTS (SELECT 1 FROM fact_match x WHERE x.fact_id = f.id AND x.decided_at IS NULL AND x.state <> 'agrees') "
+        "OR EXISTS (SELECT 1 FROM chat_follow x WHERE x.fact_id = f.id AND x.decided_at IS NULL AND x.state <> 'agrees'))",
+        const [],
+      ))
+        for (final s in stepsOf(m, deal))
+          if ((s.amountApplied || s.dueApplied) && !_settledOrMine(s.factId)) s.factId,
+    },
+    newTerms: {for (final t in newTerms()) if (!t.fact.byUser) t.factId},
+  );
+
+  /// Settled by the User, or their own message: no news to them.
+  bool _settledOrMine(int factId) => m.db.select(
+    'SELECT 1 FROM chat_fact f WHERE f.id = ?1 AND (f.by_user = 1 '
+    'OR EXISTS (SELECT 1 FROM fact_match x WHERE x.fact_id = ?1 AND x.decided_at IS NOT NULL) '
+    'OR EXISTS (SELECT 1 FROM chat_follow x WHERE x.fact_id = ?1 AND x.decided_at IS NOT NULL))',
+    [factId],
+  ).isNotEmpty;
+
+  /// Open Promises the other side moved in a chat since [sinceMs], newest
+  /// first, with the message that did it.
+  List<MovedPromise> movedSince(int sinceMs) {
+    final out = <DealRef, MovedPromise>{};
+    final facts = [for (final id in news().changed) ?fact(id)]..sort((a, b) => b.sentAt.compareTo(a.sentAt));
+    for (final f in facts) {
+      if (f.sentAt < sinceMs) continue;
+      final deal = dealsOf(m, 'f.id = ?', [f.id]).firstOrNull;
+      if (deal == null || out.containsKey(deal)) continue;
+      final r = m.db.select(
+        deal.promiseId != null
+            ? "SELECT what, amount_paise, due_at FROM promise WHERE id = ? AND status = 'open'"
+            : "SELECT what, amount_paise, due_at FROM chat_fact WHERE id = ? AND status = 'open'",
+        [deal.promiseId ?? deal.rootId],
+      ).firstOrNull;
+      if (r == null) continue;
+      out[deal] = (fact: f, deal: deal, what: r['what'] as String, amountPaise: r['amount_paise'] as int?, dueAt: r['due_at'] as int?);
+    }
+    return out.values.toList();
+  }
+
+  /// The terms that wait for the User, newest first.
+  List<NewTerms> newTerms({int? personId}) {
+    final deals = {
+      for (final r in m.db.select(
+        "SELECT fm.promise_id, NULL AS root_id FROM fact_match fm JOIN promise pr ON pr.id = fm.promise_id WHERE fm.state = 'differs' AND pr.status = 'open' "
+        "UNION SELECT NULL, cf.root_id FROM chat_follow cf JOIN chat_fact f ON f.id = cf.root_id WHERE cf.state = 'differs' AND f.status = 'open'",
+      ))
+        r['promise_id'] == null ? DealRef.chat(r['root_id'] as int) : DealRef.call(r['promise_id'] as int),
+    };
+    final out = <NewTerms>[];
+    for (final deal in deals) {
+      for (final s in stepsOf(m, deal)) {
+        if (!s.waits) continue;
+        final f = fact(s.factId)!;
+        if (personId != null && f.personId != personId) continue;
+        final root = deal.rootId == null ? null : fact(deal.rootId!);
+        final c = root != null
+            ? null
+            : m.db.select(
+                'SELECT pr.*, c.started_at, t.text_original, t.t_start_ms FROM promise pr JOIN call c ON c.id = pr.call_id '
+                'LEFT JOIN turn t ON t.call_id = pr.call_id AND t.idx = pr.turn_idx WHERE pr.id = ?',
+                [deal.promiseId],
+              ).first;
+        out.add(
+          NewTerms(
+            fact: f,
+            deal: deal,
+            what: root?.what ?? c!['what'] as String,
+            amountPaise: root != null ? root.amountPaise : c!['amount_paise'] as int?,
+            dueAt: root != null ? root.dueAt : c!['due_at'] as int?,
+            saidAt: root?.sentAt ?? c!['started_at'] as int,
+            callId: c?['call_id'] as int?,
+            quote: root != null ? (root.messageDeleted ? null : root.quote) : c!['text_original'] as String?,
+            quoteAtMs: c?['t_start_ms'] as int?,
+            difference: FactDifference(amount: s.amountWaits, due: s.dueWaits),
+          ),
+        );
       }
     }
-    m.db.execute(
-      'INSERT OR IGNORE INTO fact_match(fact_id, promise_id, state) VALUES (?, ?, ?)',
-      [factId, promiseId, older && d.any ? 'superseded' : (d.any ? 'differs' : 'agrees')],
-    );
-    touched.add(p['person_id'] as int);
+    return out..sort((a, b) => b.fact.sentAt.compareTo(a.fact.sentAt));
   }
 
-  static const _mismatch =
-      'SELECT fm.id AS match_id, fm.promise_id, pr.what AS call_what, pr.amount_paise AS call_amount, pr.due_at AS call_due, '
-      'pr.person_id AS promise_person, c.id AS call_id, c.started_at, t.text_original AS call_quote, t.t_start_ms AS call_quote_at, q.* '
-      'FROM fact_match fm JOIN promise pr ON pr.id = fm.promise_id JOIN call c ON c.id = pr.call_id '
-      'LEFT JOIN turn t ON t.call_id = pr.call_id AND t.idx = pr.turn_idx JOIN ($_fact) q ON q.id = fm.fact_id '
-      "WHERE fm.state = 'differs' AND pr.status = 'open'";
+  // ------------------------------------------------------------- history
 
-  List<ChatMismatch> mismatches({int? personId}) => [
-    for (final r in m.db.select(
-      '$_mismatch AND (?1 IS NULL OR pr.person_id = ?1) ORDER BY q.sent_at DESC',
-      [personId],
-    ))
-      if (_toMismatch(r) case final x when x.difference.any) x,
-  ];
+  /// Every version of a Promise, oldest first.
+  List<PromiseVersion> history(DealRef deal) => readSnapshot(m, () => _history(deal, {}));
 
-  static ChatMismatch _toMismatch(Row r) {
-    final f = ChatFactRow.fromRow(r);
-    return ChatMismatch(
-      matchId: r['match_id'] as int,
-      fact: f,
-      promiseId: r['promise_id'] as int,
-      callId: r['call_id'] as int,
-      callStartedAt: r['started_at'] as int,
-      what: r['call_what'] as String,
-      callAmountPaise: r['call_amount'] as int?,
-      callDueAt: r['call_due'] as int?,
-      callQuote: r['call_quote'] as String?,
-      callQuoteAtMs: r['call_quote_at'] as int?,
-      difference: compareTerms(
-        callAmountPaise: r['call_amount'] as int?,
-        callDueAt: r['call_due'] as int?,
-        chatAmountPaise: f.amountPaise,
-        chatDueAt: f.dueAt,
-      ),
-    );
-  }
-
-  /// "Use call": the Promise stays as it was said on the call.
-  void useCall(int matchId) => _decide(matchId, from: 'differs', to: 'use_call');
-
-  /// "Use Slack": the Promise takes the terms the message states. What the
-  /// call said is kept for [undo].
-  void useChat(int matchId) => _decide(matchId, from: 'differs', to: 'use_chat', apply: (match, f) {
-    final p = m.db.select('SELECT * FROM promise WHERE id = ?', [match['promise_id']]).first;
-    m.db.execute(
-      'UPDATE fact_match SET call_amount_paise = ?, call_due_at = ?, call_due_phrase = ?, call_what = ?, call_confirmed = ? WHERE id = ?',
-      [p['amount_paise'], p['due_at'], p['due_phrase'], p['what'], p['user_confirmed'], matchId],
-    );
-    final d = compareTerms(
-      callAmountPaise: p['amount_paise'] as int?,
-      callDueAt: p['due_at'] as int?,
-      chatAmountPaise: f.amountPaise,
-      chatDueAt: f.dueAt,
-    );
-    // A wording that repeats the old amount ("Pay 4.5 lakh") would now be wrong.
-    final what = d.amount && RegExp(r'\d').hasMatch(p['what'] as String) ? '${f.what}, ${formatRupees(f.amountPaise!)}' : p['what'];
-    m.db.execute(
-      'UPDATE promise SET what = ?, amount_paise = COALESCE(?, amount_paise), due_at = COALESCE(?, due_at), '
-      'due_phrase = CASE WHEN ? IS NULL THEN due_phrase ELSE ? END, user_confirmed = 1 WHERE id = ?',
-      [what, f.amountPaise, f.dueAt, f.dueAt, f.duePhrase, match['promise_id']],
-    );
-  });
-
-  /// Undo of either choice.
-  void undo(int matchId) {
-    _decide(matchId, from: 'use_call', to: 'differs');
-    _decide(matchId, from: 'use_chat', to: 'differs', apply: (match, _) {
-      m.db.execute(
-        'UPDATE promise SET what = ?, amount_paise = ?, due_at = ?, due_phrase = ?, user_confirmed = ? WHERE id = ?',
-        [
-          match['call_what'], match['call_amount_paise'], match['call_due_at'], match['call_due_phrase'], //
-          match['call_confirmed'], match['promise_id'],
-        ],
+  List<PromiseVersion> _history(DealRef deal, Set<DealRef> seen) {
+    if (!seen.add(deal)) return const [];
+    final out = <PromiseVersion>[];
+    final start = m.db.select('SELECT * FROM promise_start WHERE promise_id IS ? AND fact_id IS ?', [deal.promiseId, deal.rootId]);
+    if (deal.rootId case final id?) {
+      final f = fact(id);
+      if (f == null) return const [];
+      final t = start.isEmpty ? null : start.first;
+      out.add(_version(f, VersionEffect.first, amount: t == null ? f.amountPaise : t['amount_paise'] as int?, due: t == null ? f.dueAt : t['due_at'] as int?));
+    } else {
+      final id = deal.promiseId!;
+      final rows = m.db.select(
+        'SELECT pr.*, c.started_at, t.text_original, t.t_start_ms FROM promise pr JOIN call c ON c.id = pr.call_id '
+        'LEFT JOIN turn t ON t.call_id = pr.call_id AND t.idx = pr.turn_idx WHERE pr.id = ?',
+        [id],
       );
-    });
+      if (rows.isEmpty) return const [];
+      final r = rows.first, t = start.isEmpty ? r : start.first;
+      for (final o in m.db.select('SELECT old_promise_id FROM promise_follow WHERE promise_id = ? AND old_promise_id IS NOT NULL', [id])) {
+        out.addAll(_history(DealRef.call(o['old_promise_id'] as int), seen));
+      }
+      for (final o in m.db.select(
+        'SELECT f.id FROM fact_match fm JOIN chat_fact f ON f.id = fm.fact_id WHERE fm.promise_id = ? AND f.sent_at <= ? ORDER BY f.sent_at',
+        [id, r['started_at']],
+      )) {
+        out.addAll(_history(DealRef.chat(o['id'] as int), seen));
+      }
+      final amount = t['amount_paise'] as int?, due = t['due_at'] as int?;
+      final (wasAmount, wasDue) = _termsAfter(out);
+      final same = !compareTerms(callAmountPaise: wasAmount, callDueAt: wasDue, chatAmountPaise: amount, chatDueAt: due).any;
+      out.add(
+        PromiseVersion(
+          effect: out.isEmpty ? VersionEffect.first : (same ? VersionEffect.same : VersionEffect.changed),
+          atMs: r['started_at'] as int,
+          amountPaise: amount,
+          dueAt: due,
+          quote: r['text_original'] as String?,
+          callId: r['call_id'] as int,
+          quoteAtMs: r['t_start_ms'] as int?,
+        ),
+      );
+    }
+    for (final s in stepsOf(m, deal)) {
+      final f = fact(s.factId)!;
+      final effect = s.amountApplied || s.dueApplied ? VersionEffect.changed : (s.offers ? VersionEffect.offered : VersionEffect.same);
+      out.add(_version(f, effect, amount: f.amountPaise, due: f.dueAt, waits: s.waits));
+    }
+    return out;
   }
 
-  void _decide(int matchId, {required String from, required String to, void Function(Row match, ChatFactRow f)? apply}) => inTx(m, () {
-    final rows = m.db.select('SELECT * FROM fact_match WHERE id = ? AND state = ?', [matchId, from]);
-    if (rows.isEmpty) return;
-    final f = fact(rows.first['fact_id'] as int);
-    if (f == null) return;
-    apply?.call(rows.first, f);
-    m.db.execute('UPDATE fact_match SET state = ?, decided_at = ? WHERE id = ?', [to, clock.nowMs(), matchId]);
-    final promiseId = rows.first['promise_id'] as int;
-    syncTaskForPromise(m.db, promiseId);
-    if (f.personId case final id?) _refresher.refresh(id);
+  static (int?, int?) _termsAfter(List<PromiseVersion> versions) {
+    int? amount, due;
+    for (final v in versions) {
+      if (v.effect == VersionEffect.offered) continue;
+      amount = v.amountPaise ?? amount;
+      due = v.dueAt ?? due;
+    }
+    return (amount, due);
+  }
+
+  static PromiseVersion _version(ChatFactRow f, VersionEffect effect, {required int? amount, required int? due, bool waits = false}) =>
+      PromiseVersion(
+        effect: effect,
+        atMs: f.sentAt,
+        amountPaise: amount,
+        dueAt: due,
+        quote: f.messageDeleted ? null : f.quote,
+        app: f.app,
+        byUser: f.byUser,
+        factId: f.id,
+        permalink: f.permalink,
+        waits: waits,
+      );
+
+  /// Where the terms of [deal] come from now, for its icon and "Changed".
+  PromiseOrigin? origin(DealRef deal) {
+    final all = history(deal);
+    if (all.isEmpty) return null;
+    final used = all.where((v) => v.effect == VersionEffect.first || v.effect == VersionEffect.changed).last;
+    return PromiseOrigin(app: used.app, atMs: used.atMs, changed: used.effect == VersionEffect.changed, versions: all.length);
+  }
+
+  /// [origin] of every open call Promise a message, or a later call, touched.
+  /// Any other call Promise simply comes from its call.
+  Map<int, PromiseOrigin> origins() => {
+    for (final r in m.db.select(
+      "SELECT id FROM promise WHERE status = 'open' AND (id IN (SELECT promise_id FROM fact_match) "
+      'OR id IN (SELECT promise_id FROM promise_follow WHERE old_promise_id IS NOT NULL))',
+    ))
+      r['id'] as int: ?origin(DealRef.call(r['id'] as int)),
+  };
+
+  // ------------------------------------------------------------- the User settles it
+
+  /// The Promise takes the terms this message states.
+  void accept(int factId) => _decide(factId, 'use_chat');
+
+  /// The Promise stays without them. Also takes back what a message changed
+  /// by itself.
+  void decline(int factId) => _decide(factId, 'use_call');
+
+  /// Undo of either.
+  void undo(int factId) => _decide(factId, null);
+
+  void _decide(int factId, String? choice) => inTx(m, () {
+    final deal = dealsOf(m, 'f.id = ?', [factId]).firstOrNull;
+    if (deal == null) return;
+    final t = deal.promiseId != null ? 'fact_match' : 'chat_follow';
+    final before = _chosen(deal);
+    m.db.execute(
+      'UPDATE $t SET state = ?, decided_at = ? WHERE fact_id = ?',
+      [choice ?? 'differs', choice == null ? null : clock.nowMs(), factId],
+    );
+    settleDeal(m, deal);
+    if (deal.promiseId case final id?) {
+      // Terms the User took are confirmed by them; Undo gives back what was.
+      final chosen = _chosen(deal);
+      if (chosen != before) {
+        m.db.execute(
+          'UPDATE promise SET user_confirmed = ${chosen ? '1' : 'COALESCE((SELECT user_confirmed FROM promise_start WHERE promise_id = ?1), user_confirmed)'} WHERE id = ?1',
+          [id],
+        );
+      }
+      syncTaskForPromise(m.db, id);
+    }
+    if (fact(factId)?.personId case final id?) _refresher.refresh(id);
   });
+
+  /// Whether the User took the terms of a message about this call Promise.
+  bool _chosen(DealRef deal) => m.db.select(
+    "SELECT 1 FROM fact_match WHERE promise_id = ? AND state = 'use_chat' AND decided_at IS NOT NULL",
+    [deal.promiseId],
+  ).isNotEmpty;
 }
