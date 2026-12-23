@@ -322,18 +322,19 @@ void main() {
         return {...out, 'answer': a};
       }
 
-      List<Object?> ids(Object? list) => [for (final p in (list as List? ?? const [])) (p as Map)['passage_id']];
+      Map<int, Object?> later(Map<String, dynamic> out) => {
+            for (final p in (out['results'] as List).cast<Map<String, dynamic>>())
+              p['passage_id'] as int: (p['said_later'] as Map?)?['passage_id'],
+          };
       final now = await found({});
-      expect(ids(now['results']), [first]);
-      expect(ids(now['newer_amounts']), [last]);
+      expect(later(now), {first: last});
       expect((now['answer'] as AskAnswer).outcome, AskOutcome.answered, reason: 'the newer one can be cited');
       expect((now['answer'] as AskAnswer).unverifiedNumbers, isEmpty);
       // Asked about that time: what came later is not the answer.
-      expect((await found({'date_to': '2026-11-05'})).containsKey('newer_amounts'), isFalse);
-      // Both found: nothing to add.
-      final both = await found({'k': 8, 'query': 'plate 350 comes down 320'});
-      expect(ids(both['results']), containsAll([first, last]));
-      expect(both.containsKey('newer_amounts'), isFalse);
+      expect(later(await found({'date_to': '2026-11-05'})), {first: null});
+      // Both found: the old one still says that it was changed.
+      expect(later(await found({'k': 8, 'query': 'plate 350 comes down 320'})), containsPair(first, last));
+      expect(later(await found({'k': 8, 'query': 'plate 350 comes down 320'})), containsPair(last, null));
     });
 
     test('tool results are data: they never change the tools offered', () async {
