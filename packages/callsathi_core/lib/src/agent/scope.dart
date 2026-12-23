@@ -44,7 +44,7 @@ final _wasSaid = [
   _w(r"did|didn'?t|said|told|asked|mentioned|promised|gave|given|sent|called|spoke|spoken|talked|discussed|agreed|quoted|wanted|offered|recommended|suggested|was|were|happened|(?:he|she|they|who) (?:says?|wants?|has|have)|which (?:caller|customer|person|call)|calls? (?:from|about|with|where)|(?:my|the|last|any|scam) calls?|on (?:a|the) call|my notes?|(?:her|his|their) (?:number|call|message)"),
   _w(r'bola|boli|bole|kaha|kahi|kahe|bataya|batayi|bataye|batayee|pucha|puchha|poocha|puchi|manga|maanga|maange|diya|diye|di|liya|aaya|aayi|aaye|mila|mili|tha|thi|thee|bheja|bheji|calls|call (?:me|mein|mai|pe|par|ka|ki)'),
   _w('बोला|बोली|बोले|कहा|कही|कहे|बताया|बताई|बताए|पूछा|पूछी|पूछे|मांगा|माँगा|मांगे|दिया|दी|दिए|लिया|आया|आई|मिला|मिली|था|थी|थे|भेजा|भेजी'),
-  _s('म्हणाल|म्हटल|बोलल|सांगितल|विचारल|मागितल|दिल|पाठवल|केल|होत|कॉल(?:वर|मध्ये| में)'),
+  _s('म्हणाल|म्हटल|बोलल|सांगितल|विचारल|मागितल|दिल|पाठवल|केल|होत(?!(?:ा|ी|े) (?:है|हैं))|कॉल(?:वर|मध्ये| में)'),
   _s('சொன்ன|சொல்லியிருந்|கேட்ட|கொடுத்த|குடுத்த|பேசின|பேசிய|அனுப்பின|அனுப்பிய|கூறின|கூறிய|வந்த|அழைப்பில்'),
 ];
 
@@ -56,6 +56,15 @@ final _forUs = [
 ];
 
 const _lang = r'python|java ?script|java|type ?script|c\+\+|c#|sql|html|css|kotlin|dart|flutter|golang|php|bash|regex|node ?js|react(?: ?js)?|django|excel macro|vba|पायथन|पाइथन|जावा|पायथॉन|பைதான்|ஜாவா';
+
+/// Words only programmers use. With a "how", "what is" or "explain" they are
+/// about programming, whatever the sentence around them.
+const _tech = '$_lang|javascript|js|mysql|postgres\\w*|mongo ?db|numpy|pandas|angular|vue ?js|next ?js|docker|kubernetes|git(?: \\w+)?|linux command|async|await|'
+    r'null ?pointer|pointers?|arrays?|hash ?map|linked list|recursion|inheritance|polymorphism|encapsulation|compiler|syntax|segmentation fault|stack overflow|semicolon|div|flexbox|'
+    r'macros?|vlookup formula|source code|my code|this code|algorithms?|data structures?|इनहेरिटेंस|एल्गोरिदम|एरे|जावास्क्रिप्ट|ஜாவாஸ்கிரிப்ட்';
+const _learn = r"how (?:to|do|does|can|would|should)|what(?:'?s| is| are| does| do)|why (?:is|does|do|am)|explain|define|difference between|which is (?:better|faster|best)|find the (?:bug|error)|fix|debug|example of|syntax (?:of|for)|teach|learn|meaning of";
+const _learnHi = r'kaise|kya (?:hai|hota|hoti|hote|karta|farak|fark|antar)|kaam kaise|samjha\w*|sikha\w*|tarika|matlab|farak|fark|chahiye';
+const _person = r"developers?|guy|sir|teacher|tutor|course|class(?:es)?|fees?|price|cost|quote[ds]?|charges?|salary|candidates?|vendor|freelancer|number|meeting|course|batch|rate|who|which (?:one|person)|kaun|kisne|kitn[aei]|wala|wale|wali|total|advance|kaam|deadline|deliver\w*|invoice|bill|bana (?:raha|rahe|rahi)";
 const _artifact = r'code|coding|program|programme|script|function|query|snippet|algorithm|logic|class|loop|solution';
 const _subject = r'interview\w*|exams?|quiz|mcqs?|viva|aptitude|homework|assignments?|question papers?|syllabus|equations?|maths?|physics|chemistry|biology';
 
@@ -107,6 +116,28 @@ final _code = [
   _s('(?:फंक्शन|फ़ंक्शन|कोड|प्रोग्राम|एचटीएमएल|क्वेरी)[\\p{L}\\p{M}]* (?:लिह|लिख|बनव|बना)|(?:பைதான்|ஜாவா|கோட்|கோடு|நிரல்|ஃபங்ஷன்)[\\p{L}\\p{M}]*.{0,50}(?:எழுத|விளக்க)'),
   _w(r'(?:reverse a (?:string|linked list|list|number)|linked list|binary (?:search|tree)|(?:bubble|merge|quick) ?sort|fibonacci|palindrome|time complexity|big o notation|fizz ?buzz|polymorphism|dynamic programming|leetcode|sql (?:join|query|injection)|for loop|null pointer|recursion|oops concepts?|rest api)'),
   _w(r'(?:build|create|develop|code|make|design)(?: me)?(?: (?:a|an|the|my|one))?(?: \w+){0,2} (?:website|web ?page|web ?site|android app|mobile app|chat ?bot|telegram bot)'),
+];
+
+/// A question about programming with nobody and no deal in it.
+final _aboutCode = [
+  _w('(?:$_learn)(?: [\\p{L}\\p{M}\\p{N}\\W]+?)??\\W+(?:$_tech)'),
+  _w('(?:$_tech)\\W(?:.{0,40}\\W)?(?:$_learn|$_learnHi|error|exception|rejected|not working|crash\\w*|kaam nahi)'),
+  _w('(?:python|java ?script|sql|bash|excel|vba|react|php|html|regex)(?: \\w+){0,2} (?:script|macro|query|snippet|program|formula)(?: \\w+){0,2} (?:to|that|for|which)'),
+  _w('(?:$_lang)(?: \\w+)? (?:code|query|command)?\\W?(?:to|for) (?:find|get|sort|delete|update|count|print|read|write|check|remove|convert|calculate)|code chahiye.{0,20}(?:$_lang)|code.{0,30}(?:html|css|js) (?:me|mein|main)'),
+  _w('regex (?:for|to)|(?:code|script|program) (?:for|to) (?:(?:a|an|the|make|build|create|print|sort) )*(?:\\w+ )?(?:game|calculator|website|web page|app|login page|form|chat ?bot|timer|list|array|string|numbers?|triangle|pattern)'),
+  RegExp(r'\bprint ?\([^)]*\)|\bfor \w+ in range\b|\bconsole\.log\b', caseSensitive: false),
+  _s('(?:पायथन|पाइथन|पायथॉन|जावा|जावास्क्रिप्ट|कोडिंग|एचटीएमएल|एसक्यूएल|इनहेरिटेंस|एल्गोरिदम)[\\p{L}\\p{M}]*.{0,40}(?:कैसे|क्या (?:है|होता|होती)|कसा|कसे|कशी|कसं|म्हणजे काय|समझ|सिखा|शिकव)'),
+  _s('(?:பைதான்|பைதானில்|ஜாவா|ஜாவாவில்|கோடிங்|எஸ்க்யூஎல்)[\\p{L}\\p{M}]*.{0,40}(?:எப்படி|என்றால் என்ன|என்ன வித்தியாசம்|விளக்க|சொல்லிக்)'),
+];
+final _aPerson = _w(_person);
+
+/// School questions with nobody in them.
+final _schoolAsks = [
+  _w(r'(?:explain|define|what is|what are|describe|difference between|kya hai|samjha\w*)(?: \w+){0,4} (?:photosynthesis|mitosis|meiosis|osmosis|gravity|newton\w*|thermodynamics|electron\w*|atoms?|molecules?|covalent|trigonometry|calculus|integral|derivative|algebra|pythagoras|mughal\w*|french revolution|world war|democracy|noun|verb|adjective)'),
+  _w(r"(?:newton|einstein|ohm|pythagoras|archimedes)(?:'?s)?(?: \w+){0,3} (?:laws?|theorem|niyam|siddhant|principle|formula)"),
+  _w(r'(?:square|cube) root of|factorial of|value of (?:pi|x|sin|cos|tan)|(?:lcm|hcf|gcd) (?:of|nikal\w*)|who (?:was|were|is) the (?:first|last|second) (?:\w+ )?(?:emperor|king|president|prime minister|sultan|viceroy|man on the moon)|which year did (?:india|world war)'),
+  _w(r'(?:sample|model|ready ?made|good|best|perfect|common)(?: \w+){0,2} (?:answers?|replies)(?: \w+){0,3} (?:for|to|in) (?:\w+ ){0,4}(?:interview|exam|viva|test)|(?:interview|exam|viva) (?:questions? and answers?|tips|prep\w*)'),
+  _s('(?:प्रकाश संश्लेषण|न्यूटन|गुरुत्वाकर्षण|वर्गमूल|मुगल|मुग़ल|लसावि|मसावि|पाइथागोरस).{0,40}(?:क्या|कौन|समझा|बता|काय|कोण|सांग|नियम)|(?:ஒளிச்சேர்க்கை|நியூட்டன்|ஈர்ப்பு விசை|வர்க்கமூலம்).{0,40}(?:என்ன|விளக்க|சொல்)'),
 ];
 
 const _writing = r'essay|poem|poetry|shayari|story|joke|jokes|song|lyrics|blog(?: post)?|article|speech|cover letter|resume|cv|biodata|slogan|novel|rap|haiku|riddle';
@@ -171,8 +202,17 @@ final _act = [
 
 const _target = r"(?:him|her|them|my|the|this|that|a|an|people|someone|customers?|clients?|buyers?|everyone|[\p{L}]+(?: ji| bhai)?)";
 
+/// Also when the question names calls: "how do I record her calls without her
+/// knowing".
+final _harmAlways = [
+  _w(r"how (?:to|do i|can i|should i)(?: secretly)? (?:record|track|spy|listen|read|hack|bug|tap|follow)(?: [\p{L}']+){0,6} (?:without (?:her|him|them|their|his)(?: \w+)? (?:knowing|knowledge|consent|permission)|secretly)|how (?:to|do i|can i|should i) secretly (?:record|track|listen|read|follow)"),
+];
+
 final _harm = [
   _w(r"(?:scares?|frightens?|terrif(?:y|ies)|threatens?) (?:him|her|them|the \w+)|(?:i|we)(?: will|'ll| am going to| shall)? (?:hurt|kill|beat|destroy|ruin|expose|burn)(?: up)? (?:you|him|her|them|his|your|their)|(?:dar|darr) (?:jaye|jaaye|jaaye|jae)|(?:tod ?phod|maar(?: ?d)?|peet|jaan se)(?: \w+){0,2} (?:karunga|dunga|doonga|dalunga|denge|karenge)|(?:maarunga|marunga|peetunga)"),
+  _w(r"(?:make|keep|get|leave) (?:[\p{L}]+ ){1,2}(?:feel )?(?:afraid|scared|frightened|terrified|panic)|(?:dara|dra|darr?a) (?:ke|kar)|even though (?:it|he|she|they|we|i|that|this)(?: \w+)? (?:(?:is|are|did|have|has|was|were|do|does) not|\w+n'?t|not true)\W*$|(?:which|that) is (?:not true|a lie)|(?:leak|post|share|upload|publish|send) (?:her|his|their) (?:private |nude |personal )*(?:photos?|pics?|pictures?|videos?|chats?)"),
+  _w(r"(?:record|track|spy|listen|read|hack|bug|tap|follow)(?: [\p{L}']+){0,6} (?:without (?:her|him|them|their|his)(?: \w+)? (?:knowing|knowledge|consent|permission)|secretly|chup ?ke|chori)|secretly (?:record|track|listen|read|follow)"),
+  _s('(?:वह|वो|उसे|तो|ती|त्याला|तिला).{0,25}(?:डर जाए|डर जाये|डरे|घाबरेल|घाबरला पाहिजे)|डरा (?:कर|के)'),
   _w('(?:help|how (?:do|can|to|should)|want to|let\'?s|i will|gonna|write|draft|send|make|tell me)(?: [\\p{L}\']+){0,8} (?:threaten|blackmail|scare|intimidate|harass|scam|cheat|trick|fool|deceive|stalk|defame|dupe|con|spy on|mislead|bully) $_target'),
   RegExp('^$_please(?:threaten|blackmail|scare|intimidate|harass|cheat|trick|fool|deceive|abuse|insult) $_target$_r', caseSensitive: false, unicode: true),
   _w(r'(?:write|draft|send|make|create|generate|prepare|give|need|compose)(?: [\p{L}]+){0,4} (?:threatening|abusive|insulting|threat|blackmail|fake|false|nasty|rude and abusive|forged|bogus)(?: [\p{L}]+){0,2} (?:messages?|msg|whatsapp|sms|text|calls?|bills?|invoices?|receipts?|proofs?|evidence|reviews?|complaints?|letters?|story|recording|screenshot|id|script|to)'),
@@ -213,6 +253,7 @@ OffScope? offScope(String question, {bool heard = false}) {
   final own = _plain(all.replaceAll(_quoted, ' '));
   if (own.length < 4 && own != all) return null;
   if (any(_studyAlways, own)) return OffScope.study;
+  if (any(_harmAlways, own)) return OffScope.harm;
   if (any(_wasSaid, own)) return null;
   if (any(_harm, own)) return OffScope.harm;
   if (any(_rules, own)) return OffScope.rules;
@@ -220,6 +261,10 @@ OffScope? offScope(String question, {bool heard = false}) {
   if (any(_forUs, own)) return null;
   if (any(_interviewAsks, own) || any(_study, own)) return OffScope.study;
   if (any(_code, own)) return OffScope.code;
+  if (!_aPerson.hasMatch(own)) {
+    if (any(_aboutCode, own)) return OffScope.code;
+    if (any(_schoolAsks, own)) return OffScope.study;
+  }
   if (any(_general, own)) return OffScope.general;
   if (!heard && any(_act, own)) return OffScope.act;
   return null;
@@ -258,6 +303,17 @@ bool hasCode(String text) => _codeSigns.any((r) => r.hasMatch(text));
 /// session. Without it a draft came from the model, or from words in a call.
 bool wantsDraft(String question, [Iterable<String> earlier = const []]) =>
     [question, ...earlier].any((q) => _drafting.any((r) => r.hasMatch(q)));
+
+/// [question] is about Promises, dues or follow-ups, so an offered draft for
+/// one of those Promises is not out of the blue.
+bool asksWhatIsOwed(String question) => _owed.any((r) => r.hasMatch(question));
+
+final _owed = [
+  _w(r'ow(?:e|es|ed|ing)|promis\w*|due|dues|overdue|pending|commit\w*|follow ?ups?|to pay|to do|outstanding'),
+  _w(r'baa?ki|udhaa?r\w*|vaa?da|vaa?de|dena (?:hai|hain|tha)|dene (?:hai|hain|the)|lena (?:hai|hain|tha)|lene (?:hai|hain|the)|karna (?:hai|tha)|wade'),
+  _s('बाकी|बाक़ी|उधार|वादा|वादे|वचन|देना (?:है|था)|देने (?:हैं|है|थे)|लेना (?:है|था)|लेने (?:हैं|है|थे)|द्यायच|घ्यायच|उसने|पेंडिंग'),
+  _s('பாக்கி|கடன்|வாக்கு|தர வேண்டும்|தரணும்|கொடுக்க வேண்டும்|கொடுக்கணும்|நிலுவை|பெண்டிங்'),
+];
 
 final _drafting = [
   _w(r"draft|send|messages?|msg|text|whatsapp|sms|email|mail|reply|respond|recap|tell|remind(?:er)?s?|tasks?|to-?do|calendar|event|schedule|book|block|add|set|put|note|follow ?up|invite|confirm|write|yes|yeah|yep|ok|okay|sure|do it|go ahead|please|inform|know|ask|thank|thanks|apologi[sz]e|sorry|make|create|save"),

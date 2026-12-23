@@ -32,6 +32,19 @@ void _runPitchMatcherTests({required bool fts5}) {
     expect(matcher(personId: demo.sunil).hasPitch, isFalse);
   });
 
+  test('interview questions and code get no section, whatever the Notes hold', () async {
+    mdb.db.execute("UPDATE note_section SET heading = 'Tell me about yourself', body = 'I am a bulk discount expert.' WHERE id = ?", [demo.noteSections[0]]);
+    expect(matcher().sections.map((s) => s.id), demo.noteSections.skip(1));
+    mdb.db.execute("UPDATE note_section SET heading = 'Discount', body = 'def add(a, b): return bulk + discount' WHERE id = ?", [demo.noteSections[0]]);
+    expect(matcher().sections.map((s) => s.id), demo.noteSections.skip(1));
+    mdb.db.execute("UPDATE note_section SET body = 'bulk discount yourself strengths' WHERE id = ?", [demo.noteSections[0]]);
+    final m = matcher(embeddings: emb);
+    expect(m.sections, hasLength(demo.noteSections.length));
+    expect(await m.onFinalSegment('So tell me about yourself, and what are your strengths?'), isNull);
+    expect(emb.calls, 0);
+    expect((await m.onFinalSegment('Is there a bulk discount?'))!.section.id, demo.noteSections[0]);
+  });
+
   test('two shared words highlight a section without any network call', () async {
     final m = matcher(embeddings: emb);
     final hit = await m.onFinalSegment('Can you give a bulk discount on these boxes?');

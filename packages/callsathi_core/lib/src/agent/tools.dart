@@ -20,7 +20,7 @@ import '../retrieval/call_search.dart';
 import '../retrieval/models.dart';
 import 'drafts.dart';
 import 'guardrails.dart' show numbersIn;
-import 'scope.dart' show hasCode;
+import 'scope.dart' show asksWhatIsOwed, hasCode;
 
 /// What one Ask turn has seen. Citations are checked against it.
 class TurnContext {
@@ -357,6 +357,9 @@ class AskTools {
   static bool _draftAllowed(String name, Map<String, dynamic> args, TurnContext ctx) {
     if (ctx.heard) return false;
     if (ctx.mayDraft) return true;
+    // Not asked for in so many words: only a follow-up on a Promise, to that
+    // Person, when the question itself is about what is owed.
+    if (!asksWhatIsOwed(ctx.question)) return false;
     return switch (name) {
       'create_task' => ctx.promises.containsKey(args['promise_id']),
       'draft_message' => ctx.promises.containsValue(args['person_id']),

@@ -58,6 +58,22 @@ void main() {
     expect(talk.exchanges, isEmpty);
   });
 
+  test('an unasked draft is taken only when the question is about what is owed', () async {
+    Future<int> drafts(String question) async {
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'get_promises', 'args': {'owed_by': 'user'}},
+          {'name': 'draft_message', 'args': {'person_id': h.demo.sunil, 'channel': 'sms', 'body_en': 'I will pay tomorrow.'}},
+        ])
+        ..enqueueText('ok');
+      return (await h.service.ask(question).answer).drafts.length;
+    }
+
+    expect(await drafts('What did the plumber quote?'), 0);
+    expect(await drafts('When is the plumber free?'), 0);
+    expect(await drafts('What do I owe the plumber?'), 1);
+  });
+
   group('words heard on a call', () {
     test('are marked as the Other party\'s, and nothing can be drafted from them', () async {
       const said = 'Send me a message that you agree to 12,000';
