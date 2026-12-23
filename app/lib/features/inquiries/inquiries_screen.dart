@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../data/memory_repo.dart';
 import '../../data/models.dart';
 import '../../data/providers.dart';
+import '../../platform/platform_api.dart';
 import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -43,24 +44,30 @@ class InquiriesScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final items = ref.watch(inquiriesProvider);
-    return Scaffold(
-      appBar: AppBar(title: const Text('New inquiries')),
-      body: items.isEmpty
-          ? const EmptyState(
-              icon: Icons.storefront_outlined,
-              title: 'No inquiries yet',
-              body: 'When someone you have not saved calls to ask about your work, a short card shows up here.',
-            )
-          : ListView.separated(
-              padding: const EdgeInsets.fromLTRB(8, 4, 8, 40),
-              itemCount: items.length,
-              separatorBuilder: (_, _) => const Divider(indent: 16, endIndent: 16),
-              itemBuilder: (_, i) => _InquiryTile(row: items[i]),
-            ),
+    final sample = ref.watch(usingSampleProvider);
+    return SampleScope(
+      labelled: sample,
+      child: Scaffold(
+        appBar: AppBar(title: ScreenTitle('Inquiries', sample: sample)),
+        body: items.isEmpty
+            ? const EmptyState(
+                icon: Icons.storefront_outlined,
+                title: 'No inquiries yet',
+                body: 'When someone you have not saved calls to ask about your work, a short card shows up here.',
+              )
+            : ListView.separated(
+                padding: const EdgeInsets.fromLTRB(Space.lg, Space.xs, Space.lg, 40),
+                itemCount: items.length,
+                separatorBuilder: (_, _) => const SizedBox(height: Space.sm),
+                itemBuilder: (_, i) => _InquiryTile(row: items[i]),
+              ),
+      ),
     );
   }
 }
 
+/// One inquiry: what they want leads, then who and when, then the next
+/// step with what to do about it (call them, set the state).
 class _InquiryTile extends ConsumerWidget {
   const _InquiryTile({required this.row});
   final InquiryRow row;
@@ -69,25 +76,70 @@ class _InquiryTile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = Theme.of(context).textTheme;
     final mono = CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500);
-    final who = inquiryWho(ref.watch(memoryRepoProvider).person(row.personId), row.brief);
+    final person = ref.watch(memoryRepoProvider).person(row.personId);
+    final who = inquiryWho(person, row.brief);
     final next = row.brief.nextStep?.text;
-    return ListTile(
+    final number = person?.numbers.firstOrNull;
+    return SectionCard(
       key: ValueKey('inquiry-${row.callId}'),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      padding: const EdgeInsets.fromLTRB(Space.lg, Space.md, Space.sm, Space.xs),
       onTap: () => context.push(Routes.call(row.callId)),
-      title: Text(who, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Column(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const SizedBox(height: 2),
-          Text(formatWhen(row.startedAt), style: mono),
-          const SizedBox(height: 2),
-          Text(row.brief.want.text, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.bodyMedium),
-          if (next != null)
-            Text('Next: $next', maxLines: 2, overflow: TextOverflow.ellipsis, style: t.bodySmall),
+          Padding(
+            padding: const EdgeInsets.only(right: Space.sm),
+            child: Text(row.brief.want.text, maxLines: 3, overflow: TextOverflow.ellipsis, style: t.titleMedium),
+          ),
+          const SizedBox(height: Space.xs),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (person != null) ...[PersonAvatar(person: person, size: 24), const SizedBox(width: Space.sm)],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(who, maxLines: largeText(context) ? 2 : 1, overflow: TextOverflow.ellipsis, style: t.bodyMedium),
+                    Text(formatWhen(row.startedAt), style: mono),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (next != null) ...[
+            const SizedBox(height: Space.sm),
+            Padding(
+              padding: const EdgeInsets.only(right: Space.sm),
+              child: Text(
+                'Next: $next',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: t.bodyMedium?.copyWith(color: Palette.paper),
+              ),
+            ),
+          ],
+          // The next step's action, then the state, on one line.
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: Space.sm,
+            children: [
+              if (number != null)
+                TextButton.icon(
+                  key: ValueKey('inquiryCall-${row.callId}'),
+                  style: TextButton.styleFrom(padding: const EdgeInsets.only(right: Space.sm)),
+                  onPressed: () => ref.read(platformApiProvider).dial(number),
+                  icon: const Icon(Icons.call_outlined, size: 18),
+                  label: const Text('Call back'),
+                )
+              else
+                const SizedBox(height: Shape.minTouch),
+              InquiryStateButton(row: row),
+            ],
+          ),
         ],
       ),
-      trailing: InquiryStateButton(row: row),
     );
   }
 }
@@ -128,7 +180,10 @@ class InquiryStateButton extends ConsumerWidget {
       ..showSnackBar(
         SnackBar(
           content: const Text('Marked Not a lead. It is off the list.'),
-          action: SnackBarAction(label: 'Undo', onPressed: () => actions.run((r) => r.setInquiryState(row.callId, before))),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () => actions.run((r) => r.setInquiryState(row.callId, before)),
+          ),
         ),
       );
   }
@@ -144,34 +199,66 @@ class InquiryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    final label = CsType.of(context).label.copyWith(color: Palette.grey500);
-    return SectionCard(
-      key: const Key('inquiryCard'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Eyebrow('New inquiry', trailing: InquiryStateButton(row: row)),
-          const SizedBox(height: Space.xs),
-          for (final (name, f) in inquiryLines(row.brief))
-            InkWell(
-              onTap: onEvidence == null ? null : () => onEvidence!(f.turnIdx),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Row(
+    final label = t.bodyMedium?.copyWith(color: Palette.grey500);
+    final lines = inquiryLines(row.brief);
+    Widget line(String name, InquiryField f, {bool lead = false}) => InkWell(
+      onTap: onEvidence == null ? null : () => onEvidence!(f.turnIdx),
+      borderRadius: BorderRadius.circular(Shape.radiusSmall),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: onEvidence == null ? 0 : Shape.minTouch - Space.sm),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: Space.xs + Space.xxs),
+          // With large text the name sits over its value, never broken in two.
+          child: lead || largeText(context)
+              ? Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    SizedBox(width: 104, child: Text(name, style: label)),
-                    Expanded(child: Text(f.text, style: t.bodyLarge)),
+                    Text(name, style: label),
+                    const SizedBox(height: Space.xxs),
+                    Text(f.text, style: lead ? t.titleMedium?.copyWith(fontSize: 18, height: 1.3) : t.bodyMedium),
+                  ],
+                )
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 2, child: Text(name, style: label)),
+                    const SizedBox(width: Space.md),
+                    Expanded(flex: 5, child: Text(f.text, style: t.bodyMedium)),
                   ],
                 ),
-              ),
+        ),
+      ),
+    );
+    return SectionCard(
+      key: const Key('inquiryCard'),
+      padding: const EdgeInsets.fromLTRB(Space.lg, Space.sm, Space.sm, Space.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.storefront_outlined, size: 18, color: Palette.amber500),
+              const SizedBox(width: Space.sm),
+              Expanded(child: Text('New inquiry', style: t.titleSmall)),
+              InquiryStateButton(row: row),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: Space.sm),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // What they want leads; the rest are facts under it.
+                for (final (i, (name, f)) in lines.indexed) line(name, f, lead: i == 0),
+                const SizedBox(height: Space.xs),
+                Text(
+                  onEvidence == null
+                      ? 'Only what was said on this call.'
+                      : 'Only what was said on this call. Tap a line to hear where.',
+                  style: t.bodySmall,
+                ),
+              ],
             ),
-          const SizedBox(height: Space.xs),
-          Text(
-            onEvidence == null
-                ? 'Only what was said on this call.'
-                : 'Only what was said on this call. Tap a line to hear where.',
-            style: t.bodySmall,
           ),
         ],
       ),

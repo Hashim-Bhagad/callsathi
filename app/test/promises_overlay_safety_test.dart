@@ -44,7 +44,7 @@ void main() {
       expect(_state(_repo(c), id)['task'], 'draft/local');
       // No "Confirm" anywhere: each button says what it does.
       expect(find.widgetWithText(OutlinedButton, 'Confirm'), findsNothing);
-      expect(find.descendant(of: tile, matching: find.widgetWithText(OutlinedButton, 'Add to calendar')), findsOneWidget);
+      expect(find.descendant(of: tile, matching: find.widgetWithText(ActionChip, 'Add to calendar')), findsOneWidget);
 
       await tester.tap(find.byKey(ValueKey('done-$id')));
       await tester.pumpAndSettle();

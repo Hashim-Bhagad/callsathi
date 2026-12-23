@@ -234,13 +234,13 @@ void main() {
     c.read(routerProvider).go(Routes.promises);
     await tester.pumpAndSettle();
     expect(find.text('You owe (0)'), findsOneWidget);
-    expect(find.text('From Slack (1)'), findsOneWidget);
+    expect(find.text('From Slack\u20021'), findsOneWidget);
     await r.tap(tester, find.byTooltip('Mark done'));
-    expect(find.text('From Slack (1)'), findsNothing);
+    expect(find.text('From Slack\u20021'), findsNothing);
 
     c.read(routerProvider).push(Routes.person(1));
     await tester.pumpAndSettle();
-    expect(find.text('SLACK (1)'), findsOneWidget);
+    expect(find.text('Slack\u20021'), findsOneWidget);
   });
 
   testWidgets('a name alone is asked about, then compared', (tester) async {

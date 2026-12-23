@@ -31,23 +31,25 @@ class MeetingTimesCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = Theme.of(context).textTheme;
-    return SectionCard(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Eyebrow('Times said on this call'),
-          const SizedBox(height: 4),
-          for (final (i, m) in times.indexed) ...[
-            if (i > 0) const Divider(height: 1),
-            _MeetingRow(callId: callId, time: m),
-          ],
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text('Read from the call. Check the time before you add it.', style: t.bodySmall),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SectionTitle('Times said on this call'),
+        SectionCard(
+          padding: const EdgeInsets.symmetric(horizontal: Space.lg, vertical: Space.xs),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (i, m) in times.indexed) ...[
+                if (i > 0) const Divider(height: 1),
+                _MeetingRow(callId: callId, time: m),
+              ],
+            ],
           ),
-        ],
-      ),
+        ),
+        const SizedBox(height: Space.sm),
+        Text('Read from the call. Check the time before you add it.', style: t.bodySmall),
+      ],
     );
   }
 }
@@ -100,12 +102,14 @@ class _MeetingRowState extends ConsumerState<_MeetingRow> {
       _check = sync.check(m.startMs, m.endOrDefault);
     }
     final added = sync.linkFor(_source) != null;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
+    final action = added
+        ? const Tag('On calendar', icon: Icons.event_available)
+        : OutlinedButton(
+            key: ValueKey('meetingAdd-${m.startMs}'),
+            onPressed: _add,
+            child: const Text('Add to calendar'),
+          );
+    final info = Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(slotRangeLabel(m.startMs, m.endOrDefault), style: mono),
@@ -136,19 +140,19 @@ class _MeetingRowState extends ConsumerState<_MeetingRow> {
                   },
                 ),
               ],
+            );
+    // With large text the button goes under the time, so neither is squeezed.
+    final large = largeText(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: Space.md),
+      child: large
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [info, const SizedBox(height: Space.sm), action],
+            )
+          : Row(
+              children: [Expanded(child: info), const SizedBox(width: Space.sm), action],
             ),
-          ),
-          const SizedBox(width: 8),
-          if (added)
-            const Tag('On calendar', icon: Icons.event_available)
-          else
-            OutlinedButton(
-              key: ValueKey('meetingAdd-${m.startMs}'),
-              onPressed: _add,
-              child: const Text('Add to calendar'),
-            ),
-        ],
-      ),
     );
   }
 }

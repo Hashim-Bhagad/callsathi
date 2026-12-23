@@ -60,8 +60,12 @@ void main() {
     await tester.tap(onPhoneAi);
     await tester.pumpAndSettle();
     expect(find.byType(OnPhoneAiScreen), findsOneWidget);
-    expect(find.text('aasist-l-indic-v0.1'), findsOneWidget);
     expect(find.text('Runs on the CPU.'), findsOneWidget);
+    // Ids and the cipher are folded under Technical details.
+    await tester.scrollUntilVisible(find.byKey(const Key('technicalDetails')), 200, scrollable: find.byType(Scrollable).last);
+    await tester.tap(find.text('Technical details'));
+    await tester.pumpAndSettle();
+    expect(find.text('aasist-l-indic-v0.1'), findsOneWidget);
     expect(find.text('SQLite3 Multiple Ciphers 2.7.1'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();

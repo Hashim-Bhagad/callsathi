@@ -196,6 +196,7 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
                           alignment: Alignment.centerLeft,
                           child: TextButton.icon(
                             key: const Key('compareQuotes'),
+                            style: TextButton.styleFrom(padding: const EdgeInsets.only(right: Space.sm)),
                             onPressed: () => context.push(Routes.pickQuotes()),
                             icon: const Icon(Icons.compare_arrows, size: 18),
                             label: const Text('Compare quotes from any calls'),

@@ -5,12 +5,13 @@
 library;
 
 import 'package:callsathi_core/memory.dart'
-    show QuoteColumn, QuoteComparison, QuoteField, RowVerdict, Topic, TopicBit, removeFromTopic, renameTopic, restoreToTopic;
+    show QuoteCell, QuoteColumn, QuoteComparison, QuoteField, RowVerdict, Topic, TopicBit, removeFromTopic, renameTopic, restoreToTopic;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../data/clock.dart';
+import '../../data/models.dart';
 import '../../data/providers.dart';
 import '../../data/quote_compare.dart' show quoteComparisonProvider;
 import '../../data/topics.dart';
@@ -114,50 +115,64 @@ class _TopicScreenState extends ConsumerState<TopicScreen> {
       );
     }
     final t = Theme.of(context).textTheme;
-    final mono = CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500);
     final calls = <int, List<TopicBit>>{};
     for (final b in topic.bits) {
       calls.putIfAbsent(b.callId, () => []).add(b);
     }
-    return Scaffold(
-      appBar: AppBar(
-        actions: [
-          PopupMenuButton<String>(
-            key: const Key('topicMenu'),
-            tooltip: 'More',
-            onSelected: (_) => _rename(topic),
-            itemBuilder: (_) => const [PopupMenuItem(key: Key('topicRename'), value: 'rename', child: Text('Rename'))],
+    final people = {for (final p in ref.watch(peopleProvider)) p.id: p};
+    // Who said what, newest call first, under a heading for each day.
+    final timeline = <Widget>[];
+    String? day;
+    for (final MapEntry(key: callId, value: bits) in calls.entries) {
+      final d = formatDayHeading(bits.first.startedAt);
+      if (d != day) {
+        day = d;
+        timeline.add(
+          Padding(
+            padding: EdgeInsets.only(top: timeline.isEmpty ? Space.xs : Space.xl, bottom: Space.xs),
+            child: Text(d, style: t.labelLarge?.copyWith(color: Palette.grey500)),
           ),
-          const SizedBox(width: 4),
-        ],
-      ),
-      body: ListView(
-        key: const Key('topicPage'),
-        padding: const EdgeInsets.fromLTRB(Space.lg, 0, Space.lg, 40),
-        children: [
-          Text(topic.title, style: t.headlineSmall),
-          const SizedBox(height: Space.xs),
-          Text(topicMeta(topic), style: mono),
-          if (topic.isSample || topic.byUser) ...[
-            const SizedBox(height: Space.sm),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [if (topic.byUser) const Tag('Named by you'), if (topic.isSample) const Tag.sample()],
+        );
+      }
+      timeline.add(
+        _CallGroup(
+          bits: bits,
+          person: people[bits.first.personId],
+          // A topic needs at least one call.
+          canRemove: calls.length > 1,
+          onRemove: () => _remove(topic, callId),
+        ),
+      );
+    }
+    return SampleScope(
+      labelled: topic.isSample,
+      child: Scaffold(
+        appBar: AppBar(
+          title: topic.isSample ? const Tag('Sample', key: Key('sampleTitleTag')) : null,
+          actions: [
+            PopupMenuButton<String>(
+              key: const Key('topicMenu'),
+              tooltip: 'More',
+              onSelected: (_) => _rename(topic),
+              itemBuilder: (_) => const [PopupMenuItem(key: Key('topicRename'), value: 'rename', child: Text('Rename'))],
             ),
+            const SizedBox(width: Space.xs),
           ],
-          if (topic.hasQuotes) _TopicQuotes(callIds: topic.quoteCallIds),
-          const SizedBox(height: Space.lg),
-          const Eyebrow('Who said what'),
-          const SizedBox(height: Space.xs),
-          for (final MapEntry(key: callId, value: bits) in calls.entries)
-            _CallGroup(
-              bits: bits,
-              // A topic needs at least one call.
-              canRemove: calls.length > 1,
-              onRemove: () => _remove(topic, callId),
-            ),
-        ],
+        ),
+        body: ListView(
+          key: const Key('topicPage'),
+          padding: const EdgeInsets.fromLTRB(Space.lg, 0, Space.lg, 40),
+          children: [
+            Text(topic.title, style: t.headlineSmall?.copyWith(fontSize: 24, height: 1.2)),
+            const SizedBox(height: Space.xs),
+            Text(topicMeta(topic), style: t.bodyMedium?.copyWith(color: Palette.grey500)),
+            if (topic.byUser) ...[const SizedBox(height: Space.sm), const Align(alignment: Alignment.centerLeft, child: Tag('Named by you'))],
+            // The prices lead when there are some to compare.
+            if (topic.hasQuotes) _TopicQuotes(callIds: topic.quoteCallIds, people: people),
+            const SectionTitle('Who said what'),
+            ...timeline,
+          ],
+        ),
       ),
     );
   }
@@ -165,12 +180,13 @@ class _TopicScreenState extends ConsumerState<TopicScreen> {
 
 // ------------------------------------------------------------------ quotes
 
-/// Who quoted what, at a glance: the unit price (or the total), "Lowest"
-/// only where the comparison can say so, and what is still to ask. Hidden
-/// when fewer than two quotes have a number to compare.
+/// Who quoted what, at a glance: one line per supplier with the price large,
+/// the lowest said in words where the comparison can say so, and what is
+/// still to ask. Hidden when fewer than two quotes have a number to compare.
 class _TopicQuotes extends ConsumerWidget {
-  const _TopicQuotes({required this.callIds});
+  const _TopicQuotes({required this.callIds, required this.people});
   final List<int> callIds;
+  final Map<int, PersonRow> people;
 
   static String _short(QuoteField f) => switch (f) {
     QuoteField.gst => 'GST',
@@ -193,21 +209,47 @@ class _TopicQuotes extends ConsumerWidget {
       for (final col in c.columns)
         if (col.missing.isNotEmpty) col,
     ];
+    final lowest = [
+      for (final col in c.columns)
+        if (verdict.lowest.contains(col.callId) && col[field] != null) col,
+    ];
+    final what = field == QuoteField.unitPrice ? 'unit price' : 'total';
     return Padding(
-      padding: const EdgeInsets.only(top: Space.lg),
+      padding: const EdgeInsets.only(top: Space.xl),
       child: SectionCard(
         key: const Key('topicQuotes'),
-        padding: const EdgeInsets.fromLTRB(Space.lg, Space.md, Space.lg, Space.sm),
+        padding: const EdgeInsets.fromLTRB(Space.lg, Space.md, Space.lg, Space.xs),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Eyebrow(field == QuoteField.unitPrice ? 'Quotes · unit price' : 'Quotes · total'),
-            const SizedBox(height: Space.xs),
-            for (final col in c.columns)
-              _QuoteLine(column: col, field: field, lowest: verdict.lowest.contains(col.callId)),
-            if (verdict.note case final note?) ...[
+            Text('Quotes, by $what', style: t.titleSmall),
+            // The answer in words first: who is lowest, or why no one is.
+            if (lowest.isNotEmpty) ...[
               const SizedBox(height: Space.xs),
-              Text(note, key: const Key('topicQuoteNote'), style: t.bodySmall),
+              Text(
+                lowest.length == 1
+                    ? '${lowest.single.supplier} is lowest, at ${lowest.single[field]!.text}.'
+                    : '${lowest.map((l) => l.supplier).join(' and ')} are lowest, at ${lowest.first[field]!.text}.',
+                key: const Key('topicLowestWords'),
+                style: t.bodyLarge,
+              ),
+            ] else if (verdict.note case final note?) ...[
+              const SizedBox(height: Space.xs),
+              Text(note, key: const Key('topicQuoteNote'), style: t.bodyMedium?.copyWith(color: Palette.grey500)),
+            ],
+            const SizedBox(height: Space.xs),
+            for (final (i, col) in c.columns.indexed) ...[
+              if (i > 0) const Divider(height: 1),
+              _QuoteLine(
+                column: col,
+                field: field,
+                person: people[col.personId],
+                lowest: verdict.lowest.contains(col.callId),
+              ),
+            ],
+            if (lowest.isNotEmpty && verdict.note != null) ...[
+              const SizedBox(height: Space.xs),
+              Text(verdict.note!, key: const Key('topicQuoteNote'), style: t.bodySmall),
             ],
             if (asks.isNotEmpty) ...[
               const SizedBox(height: Space.sm),
@@ -225,6 +267,7 @@ class _TopicQuotes extends ConsumerWidget {
               alignment: Alignment.centerLeft,
               child: TextButton.icon(
                 key: const Key('openFullComparison'),
+                style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: Space.xs)),
                 onPressed: () => context.push(Routes.compareQuotes(callIds)),
                 icon: const Icon(Icons.table_chart_outlined, size: 18),
                 label: const Text('Open full comparison'),
@@ -237,11 +280,34 @@ class _TopicQuotes extends ConsumerWidget {
   }
 }
 
-/// "Ramesh  ₹600 per box  LOWEST": taps open the line it was said on.
+/// The price said, split into the amount (large, in mono) and the rest of
+/// the words ("per kg"). The whole text stays one line of words for
+/// TalkBack and for search.
+TextSpan quoteSpan(BuildContext context, QuoteCell cell, {double size = 20}) {
+  final paise = cell.paise;
+  final amount = paise == null ? null : formatPaise(paise);
+  final mono = CsType.of(context).mono;
+  if (amount == null || !cell.text.startsWith(amount)) {
+    return TextSpan(text: cell.text, style: mono.copyWith(fontSize: size * 0.75));
+  }
+  return TextSpan(
+    children: [
+      TextSpan(text: amount, style: mono.copyWith(fontSize: size, fontWeight: FontWeight.w500, height: 1.2)),
+      TextSpan(
+        text: cell.text.substring(amount.length),
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Palette.grey500),
+      ),
+    ],
+  );
+}
+
+/// "[R] Ramesh, Mon 14 Dec   ₹600 per box  LOWEST": taps open the line it
+/// was said on.
 class _QuoteLine extends StatelessWidget {
-  const _QuoteLine({required this.column, required this.field, required this.lowest});
+  const _QuoteLine({required this.column, required this.field, required this.lowest, this.person});
   final QuoteColumn column;
   final QuoteField field;
+  final PersonRow? person;
   final bool lowest;
 
   @override
@@ -250,6 +316,7 @@ class _QuoteLine extends StatelessWidget {
     final cell = column[field];
     final src = cell?.source;
     final value = cell?.text ?? field.question;
+    final p = person;
     return Semantics(
       button: src != null,
       label: '${column.supplier}: $value${lowest ? '. Lowest' : ''}',
@@ -260,26 +327,33 @@ class _QuoteLine extends StatelessWidget {
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: Shape.minTouch),
           child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: Space.xs),
+            padding: const EdgeInsets.symmetric(vertical: Space.sm),
             child: Row(
               children: [
-                Expanded(child: Text(column.supplier, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.titleSmall)),
-                const SizedBox(width: Space.sm),
-                Flexible(
-                  child: Wrap(
-                    alignment: WrapAlignment.end,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 6,
-                    runSpacing: 4,
+                if (p != null) ...[PersonAvatar(person: p, size: 32), const SizedBox(width: Space.md)],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        value,
-                        textAlign: TextAlign.end,
-                        style: cell == null
-                            ? t.bodySmall?.copyWith(color: Palette.grey500)
-                            : CsType.of(context).mono.copyWith(fontSize: 14),
-                      ),
-                      if (lowest) const Tag('Lowest', icon: Icons.south, color: Palette.mint400),
+                      Text(column.supplier, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.titleSmall),
+                      Text(formatDayHeading(column.startedAt), style: t.bodySmall),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: Space.sm),
+                Expanded(
+                  flex: 2,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      if (cell == null)
+                        Text(value, textAlign: TextAlign.end, style: t.bodySmall)
+                      else
+                        Text.rich(quoteSpan(context, cell), textAlign: TextAlign.end),
+                      if (lowest) ...[
+                        const SizedBox(height: Space.xs),
+                        const Tag('Lowest', icon: Icons.south, color: Palette.mint400),
+                      ],
                     ],
                   ),
                 ),
@@ -294,10 +368,12 @@ class _QuoteLine extends StatelessWidget {
 
 // ------------------------------------------------------------------ lines
 
-/// One call: who and when, then each line said about the topic.
+/// One call on the timeline: the Person's face and name, the time, then
+/// each line said about the topic.
 class _CallGroup extends StatelessWidget {
-  const _CallGroup({required this.bits, required this.canRemove, required this.onRemove});
+  const _CallGroup({required this.bits, required this.canRemove, required this.onRemove, this.person});
   final List<TopicBit> bits;
+  final PersonRow? person;
   final bool canRemove;
   final VoidCallback onRemove;
 
@@ -306,49 +382,59 @@ class _CallGroup extends StatelessWidget {
     final t = Theme.of(context).textTheme;
     final mono = CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500);
     final first = bits.first;
+    final p = person;
     return Padding(
+      key: ValueKey('topicCall-${first.callId}'),
       padding: const EdgeInsets.only(top: Space.sm),
-      child: Card(
-        key: ValueKey('topicCall-${first.callId}'),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(Space.lg, Space.xs, Space.xs, 0),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(first.person, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.titleSmall),
-                        Text(formatWhen(first.startedAt), style: mono),
-                      ],
-                    ),
-                  ),
-                  if (canRemove)
-                    PopupMenuButton<String>(
-                      key: ValueKey('topicCallMenu-${first.callId}'),
-                      tooltip: 'More for this call',
-                      onSelected: (_) => onRemove(),
-                      itemBuilder: (_) => [
-                        PopupMenuItem(
-                          key: ValueKey('notPartOf-${first.callId}'),
-                          value: 'remove',
-                          child: const Text('Not part of this'),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: Space.xs),
+            child: p == null ? const SizedBox.square(dimension: 36) : PersonAvatar(person: p, size: 36),
+          ),
+          const SizedBox(width: Space.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text.rich(
+                        TextSpan(
+                          children: [
+                            TextSpan(text: first.person, style: t.titleSmall),
+                            TextSpan(text: '\u2002${formatClock(first.startedAt)}', style: mono),
+                          ],
                         ),
-                      ],
-                    )
-                  else
-                    const SizedBox(height: Shape.minTouch),
-                ],
-              ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (canRemove)
+                      PopupMenuButton<String>(
+                        key: ValueKey('topicCallMenu-${first.callId}'),
+                        tooltip: 'More for this call',
+                        icon: const Icon(Icons.more_horiz, color: Palette.grey500),
+                        onSelected: (_) => onRemove(),
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                            key: ValueKey('notPartOf-${first.callId}'),
+                            value: 'remove',
+                            child: const Text('Not part of this'),
+                          ),
+                        ],
+                      )
+                    else
+                      const SizedBox(height: Shape.minTouch),
+                  ],
+                ),
+                for (final b in bits) _Line(bit: b),
+              ],
             ),
-            for (final b in bits) _Line(bit: b),
-            const SizedBox(height: Space.xs),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -368,22 +454,27 @@ class _Line extends StatelessWidget {
       excludeSemantics: true,
       child: InkWell(
         key: ValueKey('topicLine-${bit.callId}-${bit.passageIdx}'),
+        borderRadius: BorderRadius.circular(Shape.radiusSmall),
         onTap: () => context.push(Routes.call(bit.callId, atMs: bit.atMs)),
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: Shape.minTouch),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: Space.lg, vertical: Space.sm),
+            padding: const EdgeInsets.symmetric(vertical: Space.xs + Space.xxs),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Padding(
-                  padding: EdgeInsets.only(top: 2),
-                  child: Icon(Icons.play_arrow_rounded, size: 16, color: Palette.amber500),
-                ),
-                const SizedBox(width: Space.xs),
-                Text(at, style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.amber500)),
+                Expanded(child: Text(bit.line, style: t.bodyLarge)),
                 const SizedBox(width: Space.sm),
-                Expanded(child: Text(bit.line, style: t.bodyMedium)),
+                Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.play_arrow_rounded, size: 16, color: Palette.amber500),
+                      Text(at, style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.amber500)),
+                    ],
+                  ),
+                ),
               ],
             ),
           ),

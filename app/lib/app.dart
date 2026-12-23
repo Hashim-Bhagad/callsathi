@@ -14,6 +14,8 @@ import 'research/providers.dart' show researchQueueProvider;
 import 'research/research_action.dart' show researchRoute;
 import 'router/router.dart';
 import 'theme/theme.dart';
+import 'theme/tokens.dart';
+import 'ui/kit.dart' show largeText;
 import 'ui/motion_gate.dart';
 import 'ui/pixel/launch_intro.dart';
 import 'ui/pixel/tap_burst.dart';
@@ -127,10 +129,26 @@ class _CallSathiAppState extends ConsumerState<CallSathiApp> {
           child: LaunchIntro(
             mode: ref.watch(launchIntroProvider),
             onFullShown: () => unawaited(ref.read(sharedPrefsProvider).setBool(LaunchIntro.seenKey, true)),
-            child: child ?? const SizedBox.shrink(),
+            child: _RoomForLargeText(child: child ?? const SizedBox.shrink()),
           ),
         ),
       ),
     );
   }
+}
+
+/// With clearly larger text, list rows give their side space to the words.
+class _RoomForLargeText extends StatelessWidget {
+  const _RoomForLargeText({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => largeText(context)
+      ? ListTileTheme.merge(
+          contentPadding: const EdgeInsets.symmetric(horizontal: Space.md),
+          horizontalTitleGap: Space.sm,
+          minLeadingWidth: 0,
+          child: child,
+        )
+      : child;
 }

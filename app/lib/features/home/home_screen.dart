@@ -202,7 +202,7 @@ class _Lists extends ConsumerWidget {
       ),
     ];
     // Side by side while the words fit; one under the other with large text.
-    final large = MediaQuery.textScalerOf(context).scale(14) > 14 * 1.35;
+    final large = largeText(context);
     if (large) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

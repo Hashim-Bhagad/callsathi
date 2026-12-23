@@ -154,10 +154,7 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
       );
     }
 
-    Widget heading(String text) => Padding(
-      padding: const EdgeInsets.fromLTRB(Space.xs, Space.xxl, Space.xs, Space.md),
-      child: Semantics(header: true, child: Text(text, style: t.titleMedium)),
-    );
+    Widget heading(String text) => SectionTitle(text);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Notes')),
@@ -244,8 +241,8 @@ class _PitchModeCard extends ConsumerWidget {
         title: Text(on ? 'Pitch mode is on' : 'Pitch mode is off'),
         subtitle: Text(
           on
-              ? 'The part that fits what they say shows during a call. Call audio goes to Sarvam for live text while the call lasts.'
-              : 'Turn on to see the part that fits what they say during a call. Call audio then goes to Sarvam for live text while the call lasts.',
+              ? 'During a call, the part of your Pitch Note that fits what they say shows on screen. Call audio goes to Sarvam for live text while the call lasts.'
+              : 'When on, the part of your Pitch Note that fits what they say shows during a call. Call audio then goes to Sarvam for live text while the call lasts.',
         ),
         onChanged: (v) => ref.read(profileProvider.notifier).setPitchMode(v),
       ),

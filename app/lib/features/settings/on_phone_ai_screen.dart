@@ -51,99 +51,115 @@ class OnPhoneAiScreen extends ConsumerWidget {
           ),
         ),
         data: (f) => ListView(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
+          padding: const EdgeInsets.fromLTRB(Space.lg, Space.xs, Space.lg, Space.xxxl),
           children: [
+            // What runs leads: the model by name, then how fast it is here.
             _ActiveModel(f.modelId),
-            const SizedBox(height: 12),
+            const SizedBox(height: Space.lg),
             // The bigger model's background download, while there is one to show.
-            const VoiceModelDownloadStatus(key: Key('onPhoneAiDownload'), bottomGap: 12),
-            SectionCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+            const VoiceModelDownloadStatus(key: Key('onPhoneAiDownload'), bottomGap: Space.md),
+            // One number with its small label: the speed on this phone.
+            const Eyebrow('Milliseconds per window'),
+            const SizedBox(height: Space.sm),
+            if (f.msPerWindow == null)
+              Text('Not measured yet', style: t.titleMedium)
+            else
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  const Eyebrow('Milliseconds per window'),
-                  const SizedBox(height: 8),
-                  if (f.msPerWindow == null)
-                    Text('Not measured yet', style: t.titleMedium)
-                  else
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Text('${f.msPerWindow}', style: readout),
-                        const SizedBox(width: Space.sm),
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 5),
-                          child: Text('ms', style: CsType.of(context).label),
-                        ),
-                      ],
-                    ),
-                  const SizedBox(height: 8),
-                  Text(
-                    isNpuProvider(f.executionProvider) ? 'Runs on the NPU.' : 'Runs on the CPU.',
-                    key: const Key('runsOn'),
-                    style: t.bodyMedium,
+                  Text('${f.msPerWindow}', style: readout),
+                  const SizedBox(width: Space.sm),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 5),
+                    child: Text('ms', style: CsType.of(context).label),
                   ),
-                  if (f.xlsrTooSlowMs != null) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      'XLS-R took ${f.xlsrTooSlowMs} ms a window on this phone, over the 4 s limit, '
-                      'so the faster AASIST-L model runs.',
-                      key: const Key('xlsrTooSlow'),
-                      style: t.bodySmall,
-                    ),
-                  ],
                 ],
               ),
+            const SizedBox(height: Space.sm),
+            Text(
+              isNpuProvider(f.executionProvider) ? 'Runs on the NPU.' : 'Runs on the CPU.',
+              key: const Key('runsOn'),
+              style: t.bodyLarge,
             ),
-            const SizedBox(height: 12),
+            if (f.xlsrTooSlowMs != null) ...[
+              const SizedBox(height: Space.sm),
+              Text(
+                'XLS-R took ${f.xlsrTooSlowMs} ms a window on this phone, over the 4 s limit, '
+                'so the faster AASIST-L model runs.',
+                key: const Key('xlsrTooSlow'),
+                style: t.bodySmall,
+              ),
+            ],
+            const SizedBox(height: Space.lg),
             const _CheckAgain(),
-            const SizedBox(height: 12),
+            const SectionTitle('On calls'),
             Card(
               child: Column(
                 children: [
-                  _FactTile('Model id', f.modelId),
+                  ValueRow(
+                    label: 'Last window',
+                    value: f.lastWindowMs == null ? 'No call yet' : '${f.lastWindowMs} ms',
+                    mono: f.lastWindowMs != null,
+                  ),
                   const Divider(),
-                  _FactTile('SHA-256', f.sha256 ?? 'Not reported', selectable: true),
-                  const Divider(),
-                  _FactTile('Execution provider', f.executionProvider),
-                  const Divider(),
-                  _FactTile('Last window', f.lastWindowMs == null ? 'No call yet' : '${f.lastWindowMs} ms'),
-                  const Divider(),
-                  _FactTile('Windows checked today', '${f.windowsToday}'),
-                  const Divider(),
-                  _FactTile('Vector index', f.vectorIndex ?? 'Not reported'),
-                  const Divider(),
-                  _FactTile('Memory cipher', f.cipherVersion ?? store.cipherVersion ?? 'Not encrypted'),
-                  const Divider(),
-                  _FactTile('SQLite', store.fts5 ? store.sqliteVersion : '${store.sqliteVersion} (LIKE fallback)'),
+                  ValueRow(label: 'Windows checked today', value: '${f.windowsToday}'),
                 ],
               ),
             ),
-            const SizedBox(height: 16),
+            const SectionTitle('How well it checks'),
             Text(
               'XLS-R, the trained model (fp32, on a computer): 2.97% EER and 0.996 ROC-AUC on 3,733 held-out test clips. '
               'XLS-R, the phone build (int8): 5.42% EER, and 13 of 16 team clones caught, on a paired 332-clip set.',
               key: const Key('xlsrNumbers'),
-              style: t.bodySmall,
+              style: t.bodyMedium?.copyWith(color: Palette.grey500),
             ),
             // The numbers above are XLS-R's, so say when this phone runs the smaller model.
             if (f.modelId.startsWith('aasist-l')) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: Space.sm),
               Text(
                 'This phone runs AASIST-L, the smaller built-in model: 25.3% EER on 454 English clips.',
                 key: const Key('aasistNumbers'),
-                style: t.bodySmall,
+                style: t.bodyMedium?.copyWith(color: Palette.grey500),
               ),
             ],
             if (isNpuProvider(f.executionProvider)) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: Space.sm),
               Text(
                 "The NPU build (fp16), on Qualcomm AI Hub's hosted Snapdragon SM8975: 60 ms a window. "
                 'On 27 test windows it marked all 8 AI voices at 0.8 or above and none of 17 real people at 0.5.',
                 key: const Key('npuNumbers'),
-                style: t.bodySmall,
+                style: t.bodyMedium?.copyWith(color: Palette.grey500),
               ),
             ],
+            const SizedBox(height: Space.xxl),
+            // For anyone who wants to verify: ids, checksum and cipher, folded.
+            Card(
+              child: Theme(
+                data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+                child: ExpansionTile(
+                  key: const Key('technicalDetails'),
+                  leading: const Icon(Icons.memory_outlined),
+                  title: const Text('Technical details'),
+                  subtitle: Text(
+                    'Model id, checksum, cipher',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Palette.grey500),
+                  ),
+                  childrenPadding: const EdgeInsets.only(bottom: Space.sm),
+                  expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    ValueRow(label: 'Model id', value: f.modelId),
+                    _ChecksumRow(f.sha256),
+                    ValueRow(label: 'Execution provider', value: f.executionProvider),
+                    ValueRow(label: 'Vector index', value: f.vectorIndex ?? 'Not reported', mono: f.vectorIndex != null),
+                    ValueRow(label: 'Memory cipher', value: f.cipherVersion ?? store.cipherVersion ?? 'Not encrypted'),
+                    ValueRow(
+                      label: 'SQLite',
+                      value: store.fts5 ? store.sqliteVersion : '${store.sqliteVersion} (LIKE fallback)',
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -161,28 +177,39 @@ class _ActiveModel extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final model = lookupVoiceModel(modelId)?.model;
-    return SectionCard(
-      key: const Key('activeVoiceModel'),
-      onTap: () => context.push(Routes.voiceModels),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Eyebrow('Voice check'),
-          const SizedBox(height: Space.sm),
-          Text('${voiceModelName(modelId)} is checking voices', style: t.titleMedium),
-          if (model != null) ...[
-            const SizedBox(height: Space.xs),
-            Text(model.description, style: t.bodySmall),
-          ],
-          const SizedBox(height: Space.md),
-          Row(
+    // One tap target for the whole block, as before: it opens Voice models.
+    return Semantics(
+      button: true,
+      hint: 'Opens Voice models',
+      child: InkWell(
+        key: const Key('activeVoiceModel'),
+        borderRadius: BorderRadius.circular(Shape.radius),
+        onTap: () => context.push(Routes.voiceModels),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: Space.xs),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Flexible(child: Text('See all voice models', style: t.labelMedium?.copyWith(color: Palette.amber500))),
-              const SizedBox(width: Space.xs),
-              const Icon(Icons.chevron_right, size: 18, color: Palette.amber500),
+              Text('${voiceModelName(modelId)} is checking voices', style: t.headlineSmall),
+              if (model != null) ...[
+                const SizedBox(height: Space.xs),
+                Text(model.description, style: t.bodyMedium?.copyWith(color: Palette.grey500)),
+              ],
+              ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: Shape.minTouch),
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text('See all voice models', style: t.labelLarge?.copyWith(color: Palette.amber500)),
+                    ),
+                    const SizedBox(width: Space.xs),
+                    const Icon(Icons.chevron_right, size: 18, color: Palette.amber500),
+                  ],
+                ),
+              ),
             ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -255,20 +282,27 @@ class _CheckAgainState extends ConsumerState<_CheckAgain> {
   }
 }
 
-class _FactTile extends StatelessWidget {
-  const _FactTile(this.label, this.value, {this.selectable = false});
-  final String label;
-  final String value;
-  final bool selectable;
+/// The SHA-256, long enough to wrap: on its own lines, selectable so it
+/// can be copied and compared.
+class _ChecksumRow extends StatelessWidget {
+  const _ChecksumRow(this.value);
+  final String? value;
 
   @override
   Widget build(BuildContext context) {
-    final mono = CsType.of(context).mono.copyWith(color: Palette.paper);
-    return ListTile(
-      title: Text(label.toUpperCase(), style: CsType.of(context).label),
-      subtitle: Padding(
-        padding: const EdgeInsets.only(top: 4),
-        child: selectable ? SelectableText(value, style: mono) : Text(value, style: mono),
+    final t = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: Space.lg, vertical: Space.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('SHA-256', style: t.bodyMedium?.copyWith(color: Palette.grey500)),
+          const SizedBox(height: Space.xs),
+          if (value case final v?)
+            SelectableText(v, style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.paper))
+          else
+            Text('Not reported', style: t.bodyMedium),
+        ],
       ),
     );
   }

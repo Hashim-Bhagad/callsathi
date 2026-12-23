@@ -193,6 +193,10 @@ void main() {
     await _push(tester, Routes.onPhoneAi);
     expect(find.byType(OnPhoneAiScreen), findsOneWidget);
     expect(find.text('VoiceGuard Lite is checking voices'), findsOneWidget);
+    // The raw id sits under "Technical details", folded until opened.
+    await dragUntilFound(tester, find.byKey(const Key('technicalDetails')), find.byType(Scrollable).first);
+    await tester.tap(find.text('Technical details'));
+    await tester.pumpAndSettle();
     await dragUntilFound(tester, find.text('aasist-l-indic-v0.1'), find.byType(Scrollable).first);
     expect(find.text('aasist-l-indic-v0.1'), findsOneWidget);
     await tester.drag(find.byType(Scrollable).first, const Offset(0, 3000));
@@ -221,6 +225,13 @@ void main() {
     final id = db.select('SELECT id FROM call WHERE source_key = ?', [SampleKeys.ramesh]).single['id'] as int;
     await _push(tester, Routes.call(id));
     final line = find.byKey(const Key('checkedBy'));
+    // A safe call keeps the full trust check folded; open it first.
+    final fold = find.byKey(const Key('trustFold'));
+    await dragUntilFound(tester, fold, find.byType(Scrollable).first);
+    await tester.ensureVisible(find.textContaining('Trust check'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Trust check'));
+    await tester.pumpAndSettle();
     await dragUntilFound(tester, line, find.byType(Scrollable).first);
     expect(find.textContaining('Checked by VoiceGuard Lite'), findsOneWidget);
     expect(find.textContaining('aasist-l-indic-v0.1'), findsNothing);
@@ -241,6 +252,13 @@ void main() {
     c.read(memoryActionsProvider).refresh();
     await _push(tester, Routes.call(id));
     final line = find.byKey(const Key('checkedBy'));
+    // A safe call keeps the full trust check folded; open it first.
+    final fold = find.byKey(const Key('trustFold'));
+    await dragUntilFound(tester, fold, find.byType(Scrollable).first);
+    await tester.ensureVisible(find.textContaining('Trust check'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Trust check'));
+    await tester.pumpAndSettle();
     await dragUntilFound(tester, line, find.byType(Scrollable).first);
     expect(find.textContaining('Checked by voiceguard-next-v1'), findsOneWidget);
   });

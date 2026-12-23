@@ -351,6 +351,13 @@ void main() {
     await _openCall(tester, c, id);
     final windows = repo.callDetail(id)!.events.where((e) => e.voiceScore != null).length;
     final line = find.textContaining('Voice checked in $windows parts of the call');
+    // A safe call keeps the full trust check folded; open it first.
+    final fold = find.byKey(const Key('trustFold'));
+    await dragUntilFound(tester, fold, find.byType(Scrollable).first);
+    await tester.ensureVisible(find.textContaining('Trust check'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Trust check'));
+    await tester.pumpAndSettle();
     await dragUntilFound(tester, line, find.byType(Scrollable).first);
     expect(line, findsOneWidget);
     expect(find.textContaining('Highest AI-voice reading 0.12 out of 1.'), findsOneWidget);
@@ -383,7 +390,7 @@ void main() {
 
     final scroll = find.byType(Scrollable).first;
     await dragUntilFound(tester, find.text('Send on WhatsApp'), scroll);
-    await dragUntilFound(tester, find.text('WHATSAPP RECAP'), scroll, dy: 200);
+    await dragUntilFound(tester, find.text('WhatsApp recap'), scroll, dy: 200);
     await tester.pumpAndSettle();
 
     // Each line renders as its own Text line, and the single-line caption remains.

@@ -186,7 +186,20 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
       }
     }
 
-    void passage(int callId, int personId, String personText, int idx, int from, int to, String en, String keywords) {
+    /// [item] and [paise] are what a digest finds in a Passage, each with the
+    /// Turn that says it: they put calls about the same thing in one topic.
+    void passage(
+      int callId,
+      int personId,
+      String personText,
+      int idx,
+      int from,
+      int to,
+      String en,
+      String keywords, {
+      (int, String)? item,
+      (int, String, int)? paise,
+    }) {
       final rows = x.select(
         'SELECT MIN(t_start_ms) AS a, MAX(t_end_ms) AS b, group_concat(text_original, \' \') AS t FROM turn WHERE call_id = ? AND idx BETWEEN ? AND ?',
         [callId, from, to],
@@ -202,6 +215,15 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
         'INSERT INTO passage_fts(rowid, rewrite_en, keywords_en, person_text, text_original) VALUES (?, ?, ?, ?, ?)',
         [id, en, keywords, personText, r['t']],
       );
+      if (item case (final turn, final raw)) {
+        x.execute("INSERT INTO entity(passage_id, call_id, turn_idx, kind, raw_text) VALUES (?, ?, ?, 'item', ?)", [id, callId, turn, raw]);
+      }
+      if (paise case (final turn, final raw, final value)) {
+        x.execute(
+          "INSERT INTO entity(passage_id, call_id, turn_idx, kind, raw_text, value_num, unit) VALUES (?, ?, ?, 'amount', ?, ?, 'paise')",
+          [id, callId, turn, raw, value],
+        );
+      }
     }
 
     void promise(
@@ -306,6 +328,7 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
       3,
       'Raju the courier (dakiya) says a parcel arrived from Jaipur. He will deliver it today by 12 noon.',
       'courier dakiya postman mailman parcel delivery jaipur noon',
+      item: (0, 'parcel'),
     );
     promise(c1, raju, 2, 'other', 'Bring the Jaipur parcel', due: at(0, 12), phrase: 'aaj dopahar 12 baje tak');
     voice(c1, [0.04, 0.07, 0.03, 0.11, 0.06, 0.05]);
@@ -338,6 +361,7 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
       1,
       'You asked Raju the courier to leave parcels with the shop next door when you are out.',
       'courier dakiya parcel neighbour shop leave',
+      item: (0, 'parcel'),
     );
     voice(c2, [0.05, 0.09, 0.06]);
 
@@ -386,6 +410,8 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
       2,
       'Ramesh from Shree Tiles says the 2x2 vitrified tiles have arrived. 20 boxes cost ₹12,000 in total, loading free.',
       'tile tiles quote rate price cost boxes vitrified supplier 12000',
+      item: (0, 'vitrified tiles'),
+      paise: (2, '12,000 rupaye', 1200000),
     );
     passage(
       c3,
@@ -467,6 +493,7 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
       3,
       'You will send Mehta ji the bathroom tile quote by Thursday and a fitter on Friday morning. Mehta ji will pay ₹8,000 on Saturday.',
       'quote bathroom tiles fitter fitting friday thursday payment 8000 saturday',
+      item: (0, 'bathroom tiles'),
     );
     promise(
       c4,
@@ -517,6 +544,7 @@ void seedSampleMemory(MemoryDatabase db, {DateTime? now}) {
       1,
       'You promised Sunita her tiles will be delivered on Friday.',
       'delivery tiles friday customer',
+      item: (0, 'tiles'),
     );
     promise(
       c5,

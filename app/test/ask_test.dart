@@ -124,11 +124,15 @@ void main() {
     await ask(tester, 'What did the tile guy quote?');
 
     expect(find.textContaining('Ramesh quoted ₹12,000 for 20 boxes'), findsOneWidget);
+    // Labelled Sample once, on the title; not again on the answer.
     expect(find.text('SAMPLE'), findsOneWidget);
-    expect(find.textContaining('STEPS'), findsOneWidget);
-    // Step trace is collapsible.
+    expect(find.byKey(const Key('sampleTitleTag')), findsOneWidget);
+    // Steps are folded under the answer, with no time for canned steps.
+    expect(find.text('4 steps'), findsOneWidget);
+    final steps = tester.getTopLeft(find.byKey(const Key('askSteps')));
+    expect(steps.dy, greaterThan(tester.getTopLeft(find.textContaining('Ramesh quoted ₹12,000 for 20 boxes')).dy));
     expect(find.text("Searching calls: 'tile quote', 2 found"), findsNothing);
-    await tester.tap(find.textContaining('STEPS'));
+    await tester.tap(find.text('4 steps'));
     await tester.pumpAndSettle();
     expect(find.text("Searching calls: 'tile quote', 2 found"), findsOneWidget);
 
@@ -146,7 +150,7 @@ void main() {
     await openMemory(tester);
     await ask(tester, 'When does Mehta ji pay?');
     expect(find.text('UNVERIFIED'), findsOneWidget);
-    expect(find.text('DRAFT'), findsOneWidget);
+    expect(find.text('Draft event'), findsOneWidget);
     await tester.tap(find.widgetWithText(OutlinedButton, 'Confirm'));
     await tester.pumpAndSettle();
     expect(find.text('Open your calendar with this event?'), findsOneWidget);
@@ -154,6 +158,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.widgetWithText(OutlinedButton, 'Confirm'), findsOneWidget);
     expect(find.textContaining('Starts '), findsOneWidget);
+  });
+
+  testWidgets('an example question asks itself when tapped; public rates are one labelled tap away', (tester) async {
+    await pumpApp(tester, overrides: instant);
+    await openMemory(tester);
+    // Examples sit low, close to the field the thumb is on.
+    final example = find.text('What did the tile guy quote?');
+    // The list ends just above the field, however tall the screen.
+    final gap = tester.getTopLeft(find.byKey(const Key('askField'))).dy -
+        tester.getBottomLeft(find.byKey(const Key('askResearchEmpty'))).dy;
+    expect(gap, lessThan(64));
+    expect(find.text('mailman'), findsNothing, reason: 'examples read as questions');
+    // No magnifier in the field: it is a question, not a search.
+    expect(find.descendant(of: find.byKey(const Key('askField')), matching: find.byIcon(Icons.search)), findsNothing);
+    expect(find.byTooltip('Look up a public rate online'), findsOneWidget);
+    expect(find.byKey(const Key('askResearchEmpty')), findsOneWidget);
+    await tester.tap(example);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Ramesh quoted ₹12,000 for 20 boxes'), findsOneWidget);
+    expect(find.byKey(const Key('askResearchEmpty')), findsNothing);
   });
 
   testWidgets('a short role query takes the fast path to Person cards', (tester) async {
@@ -243,7 +267,7 @@ void main() {
     expect(backend.cancelled, 1);
     expect(find.byKey(const Key('askStopped')), findsOneWidget);
     expect(find.byKey(const Key('askStop')), findsNothing);
-    expect(find.textContaining('STOPPED'), findsOneWidget);
+    expect(find.textContaining('· stopped'), findsOneWidget);
 
     // The model answers after Stop: nothing of it appears.
     backend.late.complete();

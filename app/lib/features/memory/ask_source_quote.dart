@@ -9,11 +9,13 @@
 library;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../data/ask_backend.dart';
 import '../../data/memory_repo.dart';
 import '../../data/providers.dart';
+import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 
@@ -205,6 +207,73 @@ class _SourceQuoteState extends ConsumerState<SourceQuote> {
             child: Text(_original ? 'Show English' : 'Show original'),
           ),
       ],
+    );
+  }
+}
+
+/// A source under an answer, as one tidy row: the call and the moment
+/// ("Ramesh · 14 Dec · 00:09"), or a Note section. A tap opens the call at
+/// that moment, or the Note scrolled to that section.
+class AskSourceRow extends StatelessWidget {
+  const AskSourceRow({super.key, required this.icon, required this.label, required this.hint, required this.onTap});
+
+  /// A cited call: opens it at the cited moment.
+  AskSourceRow.call(Citation c, {Key? key})
+    : this(
+        key: key,
+        icon: Icons.play_circle_outline,
+        label: c.label,
+        hint: 'Opens the call at this moment',
+        onTap: (context) => context.push(Routes.call(c.callId, atMs: c.tStartMs)),
+      );
+
+  /// A cited Note section: opens Notes scrolled to it.
+  AskSourceRow.note(NoteSource n, {Key? key})
+    : this(
+        key: key,
+        icon: Icons.sticky_note_2_outlined,
+        label: n.label,
+        hint: 'Opens the Note',
+        onTap: (context) => context.push(Routes.noteSection(n.noteSectionId)),
+      );
+
+  final IconData icon;
+  final String label;
+  final String hint;
+  final void Function(BuildContext context) onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final body = Theme.of(context).textTheme.bodyMedium;
+    return Semantics(
+      button: true,
+      hint: hint,
+      child: InkWell(
+        onTap: () => onTap(context),
+        borderRadius: BorderRadius.circular(Shape.radiusSmall),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: Shape.minTouch),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: Space.sm),
+            child: Row(
+              children: [
+                Icon(icon, size: 20, color: Palette.amber500),
+                const SizedBox(width: Space.md),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: body?.copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                  ),
+                ),
+                const SizedBox(width: Space.sm),
+                const Icon(Icons.chevron_right, size: 20, color: Palette.grey500),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

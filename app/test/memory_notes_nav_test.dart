@@ -48,17 +48,18 @@ void main() {
     expect(find.byKey(const Key('homeNotes')), findsOneWidget);
   });
 
-  testWidgets('Ask names its places in words, and Settings is the only icon in its app bar', (tester) async {
+  testWidgets('Ask keeps its places in the app bar as named icons, beside Settings', (tester) async {
     await pumpApp(tester);
     await openTab(tester, 'Ask');
-    final appBarButtons = find.descendant(of: find.byType(AppBar), matching: find.byType(IconButton));
-    expect(appBarButtons, findsOneWidget);
-    expect(find.byTooltip('Settings'), findsOneWidget);
-    expect(find.widgetWithText(OutlinedButton, 'Past questions'), findsOneWidget);
+    final appBar = find.byType(AppBar);
+    expect(find.descendant(of: appBar, matching: find.byTooltip('Settings')), findsOneWidget);
+    expect(find.descendant(of: appBar, matching: find.byTooltip('Past questions')), findsOneWidget);
     // Nothing to start over yet.
-    expect(find.text('New question'), findsNothing);
+    expect(find.byTooltip('New question'), findsNothing);
+    // No row of outlined buttons above the conversation.
+    expect(find.byType(OutlinedButton), findsNothing);
 
-    await tester.tap(find.text('Past questions'));
+    await tester.tap(find.byTooltip('Past questions'));
     await tester.pumpAndSettle();
     expect(find.byType(AskHistoryScreen), findsOneWidget);
   });
@@ -68,10 +69,11 @@ void main() {
     _containerOf(tester).read(routerProvider).go('${Routes.memory}?person=1');
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('askBoundPerson')), findsOneWidget);
-    await tester.tap(find.text('New question'));
+    expect(find.descendant(of: find.byType(AppBar), matching: find.byTooltip('New question')), findsOneWidget);
+    await tester.tap(find.byTooltip('New question'));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('askBoundPerson')), findsNothing);
-    expect(find.text('New question'), findsNothing);
+    expect(find.byTooltip('New question'), findsNothing);
   });
 
   testWidgets('older links to /memory/notes still open Notes, with a way back', (tester) async {
@@ -114,11 +116,11 @@ void main() {
     await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
     await openList(tester, 'Notes');
 
-    expect(find.text('Pitch Notes'), findsOneWidget);
+    expect(find.text('Pitch Notes', findRichText: true), findsOneWidget);
     expect(find.textContaining('2 parts'), findsOneWidget);
     expect(find.text('Rates'), findsOneWidget);
     expect(find.text('Delivery'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('Other Notes'), 300, scrollable: find.byType(Scrollable).first);
+    await tester.scrollUntilVisible(find.text('Other Notes', findRichText: true), 300, scrollable: find.byType(Scrollable).first);
     await tester.scrollUntilVisible(find.text('See it on a call'), -300, scrollable: find.byType(Scrollable).first);
 
     await tester.tap(find.text('See it on a call'));

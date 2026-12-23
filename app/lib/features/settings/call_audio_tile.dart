@@ -58,6 +58,7 @@ class _CallAudioTileState extends ConsumerState<CallAudioTile> with WidgetsBindi
     const title = 'Hear both voices without the speaker';
     return ListTile(
       key: const Key('callAudioTile'),
+      leading: const Icon(Icons.hearing_outlined),
       title: const Text(title),
       subtitle: Text(switch (state) {
         null => 'Checking',

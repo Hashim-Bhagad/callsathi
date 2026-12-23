@@ -68,12 +68,16 @@ class SettingsScreen extends ConsumerWidget {
               '${profile.terms.length} business ${profile.terms.length == 1 ? 'term' : 'terms'}',
           ].join(' · ');
 
-    Widget section(String title, List<Widget> tiles) => Padding(
-      padding: const EdgeInsets.only(bottom: 20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    // A word heading over one card of rows; every row is icon, title, one
+    // short line and its control (a switch, a chevron or a small button).
+    var first = true;
+    Widget section(String title, List<Widget> tiles) {
+      final top = first ? Space.sm : Space.xxl;
+      first = false;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(padding: const EdgeInsets.only(left: 4, bottom: 8), child: Eyebrow(title)),
+          SectionTitle(title, top: top),
           Card(
             child: Column(
               children: [
@@ -82,44 +86,20 @@ class SettingsScreen extends ConsumerWidget {
             ),
           ),
         ],
-      ),
-    );
+      );
+    }
 
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
         children: [
-          // Who the summaries are about: name, business, language, terms (SPEC story 2).
-          Padding(
-            padding: const EdgeInsets.only(bottom: 20),
-            child: Card(
-              child: ListTile(
-                key: const Key('aboutYouTile'),
-                leading: const Icon(Icons.person_outline),
-                title: const Text('About you'),
-                subtitle: Text(aboutYou),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => _sheet(
-                  context,
-                  Builder(
-                    builder: (ctx) => AboutYouEditor(
-                      onSaved: () {
-                        Navigator.pop(ctx);
-                        if (context.mounted) _saved(context, 'About you saved');
-                      },
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
           section('Call protection', [
             _ProtectionTile(running: running, recordingOptIn: profile.recordingOptIn),
             ListTile(
               leading: const Icon(Icons.checklist),
               title: const Text('Permissions'),
-              subtitle: const Text('Live status of everything CallSathi needs'),
+              subtitle: const Text('What CallSathi is allowed to use, live'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => _sheet(
                 context,
@@ -140,6 +120,54 @@ class SettingsScreen extends ConsumerWidget {
                 title: Text('OTP shield'),
                 subtitle: Text(DownloadVersionCopy.otpShield),
               ),
+          ]),
+          section('During calls', [
+            if (download)
+              const ListTile(
+                key: Key('accessibilityDownloadNote'),
+                leading: Icon(Icons.hearing_outlined),
+                title: Text('Listening during calls'),
+                subtitle: Text(DownloadVersionCopy.accessibility),
+              ),
+            const CallAudioTile(),
+            SwitchListTile(
+              key: const Key('liveCheckAllCallsSwitch'),
+              secondary: const Icon(Icons.manage_search),
+              value: profile.liveCheckAllCalls,
+              title: const Text('Check words on every call'),
+              subtitle: const Text(
+                'Scam checks on what is said, for saved contacts too. Call audio goes to Sarvam for live text while the call lasts. Off: only numbers you have not saved.',
+              ),
+              onChanged: (v) => ref.read(profileProvider.notifier).setLiveCheckAllCalls(v),
+            ),
+            SwitchListTile(
+              key: const Key('vibrateOnWarningsSwitch'),
+              secondary: const Icon(Icons.vibration),
+              value: ref.watch(vibrateOnWarningsProvider).value ?? true,
+              title: const Text('Vibrate on warnings'),
+              subtitle: const Text('Two short taps for Be careful, three long ones for Likely scam.'),
+              onChanged: (v) => ref.read(vibrateOnWarningsProvider.notifier).set(v),
+            ),
+            SwitchListTile(
+              key: const Key('speakInEarbudsSwitch'),
+              secondary: const Icon(Icons.headphones_outlined),
+              value: ref.watch(speakInEarbudsProvider).value ?? false,
+              title: const Text('Speak in my earbuds'),
+              subtitle: const Text(
+                'Short tips in your ear during a call, in a voice that runs on the phone. The same words show on screen. Spoken only when earbuds or a headset are connected, never on loudspeaker.',
+              ),
+              onChanged: (v) => ref.read(speakInEarbudsProvider.notifier).set(v),
+            ),
+            SwitchListTile(
+              key: const Key('pitchModeSwitch'),
+              secondary: const Icon(Icons.sticky_note_2_outlined),
+              value: profile.pitchMode,
+              title: const Text('Pitch mode'),
+              subtitle: const Text(
+                'Shows the part of your Pitch Notes that fits what they say. Call audio goes to Sarvam for live text while the call lasts.',
+              ),
+              onChanged: (v) => ref.read(profileProvider.notifier).setPitchMode(v),
+            ),
           ]),
           section('Privacy', [
             ListTile(
@@ -235,8 +263,10 @@ class SettingsScreen extends ConsumerWidget {
               ),
             ),
           ]),
-          section('Recordings', [
+          section('Call audio', [
             SwitchListTile(
+              key: const Key('useCallAudioSwitch'),
+              secondary: const Icon(Icons.mic_none_outlined),
               value: profile.recordingOptIn,
               title: const Text('Use call audio'),
               subtitle: const Text(
@@ -288,13 +318,46 @@ class SettingsScreen extends ConsumerWidget {
               },
             ),
           ]),
+          section('Reminders and calendar', [
+            SwitchListTile(
+              key: const Key('dailyDigestSwitch'),
+              secondary: const Icon(Icons.notifications_none),
+              value: ref.watch(dailyDigestSettingProvider).value ?? true,
+              title: const Text('Daily digest at 8 pm'),
+              subtitle: const Text('Who called, what you owe and what is due. None on quiet days.'),
+              onChanged: (v) => ref.read(dailyDigestSettingProvider.notifier).set(v),
+            ),
+            const CalendarTargetTile(),
+            const WorkHoursTile(),
+          ]),
+          // Who the summaries are about: name, business, language, terms (SPEC story 2).
+          section('You', [
+            ListTile(
+              key: const Key('aboutYouTile'),
+              leading: const Icon(Icons.person_outline),
+              title: const Text('About you'),
+              subtitle: Text(aboutYou),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _sheet(
+                context,
+                Builder(
+                  builder: (ctx) => AboutYouEditor(
+                    onSaved: () {
+                      Navigator.pop(ctx);
+                      if (context.mounted) _saved(context, 'About you saved');
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ]),
           section('Chats', [
             ListTile(
               key: const Key('slackTile'),
               leading: const Icon(Icons.tag),
               title: const Text('Slack'),
               subtitle: Text(switch (ref.watch(slackAccountProvider)) {
-                null => 'Not connected. See when Slack and a call say different things.',
+                null => 'Not connected. Shows when Slack and a call disagree.',
                 final a when a.signedOut => 'Signed out by Slack. Connect again.',
                 final a => '${a.teamName} · ${ref.watch(slackSourcesProvider).length} picked',
               }),
@@ -302,62 +365,6 @@ class SettingsScreen extends ConsumerWidget {
               onTap: () => context.push(Routes.slack),
             ),
           ]),
-          section('During calls', [
-            if (download)
-              const ListTile(
-                key: Key('accessibilityDownloadNote'),
-                leading: Icon(Icons.hearing_outlined),
-                title: Text('Listening during calls'),
-                subtitle: Text(DownloadVersionCopy.accessibility),
-              ),
-            const CallAudioTile(),
-            SwitchListTile(
-              key: const Key('liveCheckAllCallsSwitch'),
-              value: profile.liveCheckAllCalls,
-              title: const Text('Check words on every call'),
-              subtitle: const Text(
-                'Scam checks on what is said, for saved contacts too. Call audio goes to Sarvam for live text while the call lasts. Off: only numbers you have not saved.',
-              ),
-              onChanged: (v) => ref.read(profileProvider.notifier).setLiveCheckAllCalls(v),
-            ),
-            SwitchListTile(
-              key: const Key('vibrateOnWarningsSwitch'),
-              value: ref.watch(vibrateOnWarningsProvider).value ?? true,
-              title: const Text('Vibrate on warnings'),
-              subtitle: const Text(
-                'Two short taps for Be careful, three long ones for Likely scam, so you feel it with the phone at your ear.',
-              ),
-              onChanged: (v) => ref.read(vibrateOnWarningsProvider.notifier).set(v),
-            ),
-            SwitchListTile(
-              key: const Key('speakInEarbudsSwitch'),
-              value: ref.watch(speakInEarbudsProvider).value ?? false,
-              title: const Text('Speak in my earbuds'),
-              subtitle: const Text(
-                'Short tips in your ear during a call, in a voice that runs on the phone. The same words show on screen. Spoken only when earbuds or a headset are connected, never on loudspeaker.',
-              ),
-              onChanged: (v) => ref.read(speakInEarbudsProvider.notifier).set(v),
-            ),
-            SwitchListTile(
-              key: const Key('pitchModeSwitch'),
-              value: profile.pitchMode,
-              title: const Text('Pitch mode'),
-              subtitle: const Text(
-                'Shows the part of your Pitch Notes that fits what they say. Write them in Notes, on Home. Call audio goes to Sarvam for live text while the call lasts.',
-              ),
-              onChanged: (v) => ref.read(profileProvider.notifier).setPitchMode(v),
-            ),
-          ]),
-          section('Reminders', [
-            SwitchListTile(
-              key: const Key('dailyDigestSwitch'),
-              value: ref.watch(dailyDigestSettingProvider).value ?? true,
-              title: const Text('Daily digest at 8 pm'),
-              subtitle: const Text('Who called, what you owe and what is due. None on quiet days.'),
-              onChanged: (v) => ref.read(dailyDigestSettingProvider.notifier).set(v),
-            ),
-          ]),
-          section('Calendar', const [CalendarTargetTile(), WorkHoursTile()]),
           section('Storage and retention', [
             ListTile(
               leading: const Icon(Icons.auto_delete_outlined),
@@ -396,7 +403,7 @@ class SettingsScreen extends ConsumerWidget {
             ListTile(
               leading: const Icon(Icons.memory_outlined),
               title: const Text('On-phone AI'),
-              subtitle: const Text('Model, execution provider and speed'),
+              subtitle: const Text('What runs the voice check here, and how fast'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => context.push(Routes.onPhoneAi),
             ),

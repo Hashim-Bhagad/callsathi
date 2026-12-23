@@ -106,6 +106,7 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
     final t = Theme.of(context).textTheme;
 
     final sample = ref.watch(usingSampleProvider);
+    final large = largeText(context);
     return SampleScope(
       labelled: sample,
       child: Scaffold(
@@ -114,22 +115,26 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 100),
           children: [
             // The counts live on the switch itself: one place to read them, one place to tap.
-            SegmentedButton<_Side>(
-              showSelectedIcon: false,
-              segments: [
-                ButtonSegment(
-                  value: _Side.youOwe,
-                  icon: const Icon(Icons.arrow_outward, size: 16),
-                  label: Text('You owe (${youOwe.length})'),
-                ),
-                ButtonSegment(
-                  value: _Side.owedToYou,
-                  icon: const Icon(Icons.south_west, size: 16),
-                  label: Text('Owed to you (${owed.length})'),
-                ),
-              ],
-              selected: {_side},
-              onSelectionChanged: (s) => setState(() => _side = s.first),
+            // The switch has one fixed height, so its words grow only a little.
+            MediaQuery.withClampedTextScaling(
+              maxScaleFactor: 1.2,
+              child: SegmentedButton<_Side>(
+                showSelectedIcon: false,
+                segments: [
+                  ButtonSegment(
+                    value: _Side.youOwe,
+                    icon: large ? null : const Icon(Icons.arrow_outward, size: 16),
+                    label: Text('You owe (${youOwe.length})'),
+                  ),
+                  ButtonSegment(
+                    value: _Side.owedToYou,
+                    icon: large ? null : const Icon(Icons.south_west, size: 16),
+                    label: Text('Owed to you (${owed.length})'),
+                  ),
+                ],
+                selected: {_side},
+                onSelectionChanged: (s) => setState(() => _side = s.first),
+              ),
             ),
             // "Add upcoming to Google Calendar" and closed Promises' events;
             // nothing at all when there is nothing to do.

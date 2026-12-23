@@ -24,6 +24,10 @@ class SampleScope extends InheritedWidget {
   bool updateShouldNotify(SampleScope oldWidget) => oldWidget.labelled != labelled;
 }
 
+/// The User set clearly bigger text: rows that sit side by side stack, so
+/// names and numbers stay whole.
+bool largeText(BuildContext context) => MediaQuery.textScalerOf(context).scale(14) > 14 * 1.35;
+
 /// An app bar title, with the pinned "Sample" tag while the screen shows the
 /// Sample. The tag stays in view however far the list is scrolled.
 class ScreenTitle extends StatelessWidget {
@@ -41,6 +45,8 @@ class ScreenTitle extends StatelessWidget {
         Flexible(child: title),
         const SizedBox(width: Space.sm + Space.xxs),
         const Tag('Sample', key: Key('sampleTitleTag')),
+        // Clear of the screen edge when a long title fills the bar.
+        const SizedBox(width: Space.lg),
       ],
     );
   }
@@ -223,7 +229,7 @@ class ActionRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (items.isEmpty) return const SizedBox.shrink();
-    final large = MediaQuery.textScalerOf(context).scale(14) > 14 * 1.35;
+    final large = largeText(context);
     final t = Theme.of(context).textTheme;
     Widget button(ActionItem a) {
       final color = a.onTap == null
@@ -308,18 +314,20 @@ class ValueRow extends StatelessWidget {
     return MergeSemantics(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: Space.lg, vertical: Space.md),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: Text(label, style: t.bodyMedium?.copyWith(color: Palette.grey500)),
-            ),
-            const SizedBox(width: Space.lg),
-            Flexible(
-              flex: 2,
-              child: Text(value, textAlign: TextAlign.end, style: mono ? CsType.of(context).mono : t.bodyMedium),
-            ),
-          ],
+        // The value sits at the right edge, or under its label when the two
+        // do not fit on one line.
+        child: SizedBox(
+          width: double.infinity,
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: Space.lg,
+            runSpacing: Space.xxs,
+            children: [
+              Text(label, style: t.bodyMedium?.copyWith(color: Palette.grey500)),
+              Text(value, style: mono ? CsType.of(context).mono : t.bodyMedium),
+            ],
+          ),
         ),
       ),
     );
@@ -374,6 +382,10 @@ class EntryRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
+    final large = largeText(context);
+    final when = time == null
+        ? null
+        : Text(time!, style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500));
     return InkWell(
       onTap: onTap,
       child: Padding(
@@ -405,7 +417,7 @@ class EntryRow extends StatelessWidget {
                                     Flexible(
                                       child: Text(
                                         title,
-                                        maxLines: 1,
+                                        maxLines: large ? 3 : 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: t.titleMedium?.copyWith(fontSize: 15),
                                       ),
@@ -414,20 +426,15 @@ class EntryRow extends StatelessWidget {
                                   ],
                                 ),
                               ),
-                              if (time != null) ...[
-                                const SizedBox(width: Space.sm),
-                                Text(
-                                  time!,
-                                  style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
-                                ),
-                              ],
+                              if (when != null && !large) ...[const SizedBox(width: Space.sm), when],
                             ],
                           ),
+                          if (when != null && large) when,
                           if (line != null) ...[
                             const SizedBox(height: Space.xxs),
                             Text.rich(
                               line!,
-                              maxLines: lineMaxLines,
+                              maxLines: large ? lineMaxLines + 2 : lineMaxLines,
                               overflow: TextOverflow.ellipsis,
                               style: t.bodyMedium?.copyWith(fontSize: 13.5, height: 1.4, color: Palette.grey500),
                             ),

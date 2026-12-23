@@ -71,7 +71,7 @@ class PersonScreen extends ConsumerWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Semantics(header: true, child: Text(p.label, style: t.headlineSmall)),
+                    Semantics(container: true, header: true, child: Text(p.label, style: t.headlineSmall)),
                     const SizedBox(height: Space.xxs),
                     // With no name the title already is the number; don't repeat it.
                     for (final n in p.numbers)

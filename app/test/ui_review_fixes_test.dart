@@ -366,7 +366,7 @@ void main() {
       expect(screen.owed, findsOneWidget);
       expect(widget.last!.youOwe, 1);
       expect(widget.last!.owedToYou, 0);
-      expect(find.text('Check who owes (2)'), findsOneWidget);
+      expect(find.text('Check who owes\u20022', findRichText: true), findsOneWidget);
       expect(find.text('Fitter on Friday'), findsOneWidget);
       expect(find.text('Pay ₹8,000'), findsOneWidget);
       expectNoFakeWord(tester);
@@ -477,7 +477,7 @@ void main() {
       final api = FakePlatformApi();
       await pumpApp(tester, platform: api, overrides: [memoryDatabaseProvider.overrideWithValue(real)]);
       await openList(tester, 'Promises');
-      await tester.tap(find.widgetWithText(OutlinedButton, 'Add to calendar'));
+      await tester.tap(find.widgetWithText(ActionChip, 'Add to calendar'));
       await tester.pumpAndSettle();
       expect(find.textContaining('23:59'), findsNothing);
       expect(find.textContaining(RegExp(r'^Due ')), findsWidgets);

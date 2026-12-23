@@ -8,9 +8,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/providers.dart' show peopleProvider;
 import '../../data/topics.dart';
 import '../../router/router.dart';
-import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
@@ -55,7 +55,7 @@ class TopicsSliver extends ConsumerWidget {
   }
 }
 
-class TopicCard extends StatelessWidget {
+class TopicCard extends ConsumerWidget {
   const TopicCard({super.key, required this.topic});
   final Topic topic;
 
@@ -69,9 +69,9 @@ class TopicCard extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final t = Theme.of(context).textTheme;
-    final mono = CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500);
+    final people = {for (final p in ref.watch(peopleProvider)) p.id: p};
     return Semantics(
       button: true,
       child: SectionCard(
@@ -80,31 +80,49 @@ class TopicCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(topic.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.titleMedium),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: Text(topic.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.titleMedium)),
+                if (topic.hasQuotes || topic.isSample) ...[
+                  const SizedBox(width: Space.sm),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      if (topic.hasQuotes) const Tag('Quotes', icon: Icons.compare_arrows),
+                      if (topic.isSample) const Tag.sample(),
+                    ],
+                  ),
+                ],
+              ],
+            ),
             const SizedBox(height: Space.xxs),
-            Text(topicMeta(topic), style: mono),
+            Text(topicMeta(topic), style: t.bodySmall),
+            // Who said what, newest first, each with their face.
             for (final b in latestLines(topic)) ...[
-              const SizedBox(height: Space.sm),
-              Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(text: '${b.person}: ', style: t.titleSmall),
-                    TextSpan(text: b.line),
-                  ],
-                ),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: t.bodyMedium,
-              ),
-            ],
-            if (topic.hasQuotes || topic.isSample) ...[
-              const SizedBox(height: Space.sm),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
+              const SizedBox(height: Space.md),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (topic.hasQuotes) const Tag('Quotes', icon: Icons.compare_arrows),
-                  if (topic.isSample) const Tag.sample(),
+                  if (people[b.personId] case final p?)
+                    PersonAvatar(person: p, size: 24)
+                  else
+                    const SizedBox.square(dimension: 24),
+                  const SizedBox(width: Space.sm),
+                  Expanded(
+                    child: Text.rich(
+                      TextSpan(
+                        children: [
+                          TextSpan(text: '${b.person}\u2002', style: t.titleSmall),
+                          TextSpan(text: b.line),
+                        ],
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: t.bodyMedium,
+                    ),
+                  ),
                 ],
               ),
             ],

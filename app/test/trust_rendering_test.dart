@@ -138,12 +138,22 @@ void main() {
 
     await tester.pumpWidget(
       themed(
-        const OverlayCard(
-          view: LiveCallView(trust: TrustState(level: TrustLevel.checking)),
+        OverlayCard(
+          view: const LiveCallView(trust: TrustState(level: TrustLevel.checking), speakerOn: true),
+          onLiveCheck: () {},
         ),
       ),
     );
     expect(find.widgetWithText(PrimaryAction, 'Live check'), findsOneWidget);
+    // With the speaker off it waits: no button that cannot be used yet,
+    // one line that says what to do.
+    await tester.pumpWidget(
+      themed(
+        OverlayCard(view: const LiveCallView(trust: TrustState(level: TrustLevel.checking)), onLiveCheck: () {}),
+      ),
+    );
+    expect(find.widgetWithText(PrimaryAction, 'Live check'), findsNothing);
+    expect(find.text('Turn on the speaker to use a Live check.'), findsOneWidget);
   });
 
   testWidgets('OTP shield', (tester) async {
