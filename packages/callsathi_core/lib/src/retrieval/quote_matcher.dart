@@ -116,7 +116,10 @@ class QuoteMatcher {
     return (paise: null, unit: null, quotes: const []);
   }
 
-  Talk? _talk(String text, List<String> earlier) {
+  /// [text] with its amounts marked, so "65 rupaye" is not a count.
+  static Talk talkOf(String text) => _talk(text, const []) ?? Talk(cleanText(text), const []);
+
+  static Talk? _talk(String text, List<String> earlier) {
     final said = cleanText(text);
     final chips = [
       for (final c in ChipExtractor.extract(said, nowMs: 0))

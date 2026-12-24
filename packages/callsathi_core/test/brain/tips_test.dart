@@ -194,7 +194,8 @@ void main() {
     expect(tips(), isEmpty, reason: 'too soon to nag');
     await say('theek hai, baad mein baat karte hain');
     final t = tips().single;
-    expect(t.text, 'Not said yet: freight, delivery time, payment terms');
+    expect((t.source, t.text), (AssistSource.closing, 'Before you hang up'));
+    expect(t.lines, ['Said: ₹62 per kg · GST extra', 'Ask about: freight, delivery time, payment terms']);
     expect(t.spoken, 'Ask about freight, delivery time and payment terms.');
     await say('ok bye');
     expect(tips(), hasLength(1));
