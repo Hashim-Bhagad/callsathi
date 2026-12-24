@@ -15,7 +15,8 @@ const guardPortName = 'callsathi.guard';
 abstract final class OverlayMsg {
   static const type = 'type';
 
-  /// `{type: 'view', view: LiveCallView.toJson(), token, challengeId}`
+  /// `{type: 'view', view: LiveCallView.toJson(), token, challengeId,
+  /// pitchMode, helpOffer}`
   static const view = 'view';
 
   /// `{type: 'otpShield', shieldId: int}`: full screen "Do not read this
@@ -74,6 +75,10 @@ abstract final class OverlayActions {
   static const livenessResult = 'livenessResult'; // data: {passed: bool}
   static const startLiveCheck = 'startLiveCheck';
   static const checkWhatTheyAreSaying = 'checkWhatTheyAreSaying'; // ADR-0007
+
+  /// "Do this on every call with Ramesh": the User's standing yes for this
+  /// Saved contact, offered only after a tap on [checkWhatTheyAreSaying].
+  static const helpEveryCall = 'helpEveryCall'; // ADR-0007
   static const startLiveness = 'startLiveness';
   static const expanded = 'expanded'; // data: {expanded: bool}
   static const saveChip = 'saveChip'; // data: {chipId: String}
