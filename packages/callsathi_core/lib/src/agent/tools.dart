@@ -2,16 +2,22 @@
 /// the OpenAI function format.
 ///
 /// Tool results are data: they go back to the model as JSON strings, and
-/// nothing inside them can add, remove or change a tool ([definitions] is
-/// fixed). create_task, add_event and draft_message only return draft cards.
+/// nothing inside them can add, remove or change a tool
+/// ([AskTools.definitions] and [AskTools.withMessages] are fixed).
+/// create_task, add_event and draft_message only return draft cards.
 /// check_calendar only reads: busy times go to the model, event titles stay
-/// on the phone.
+/// on the phone. Chat messages go to it with names and numbers hidden.
 library;
 
 import 'dart:convert';
 
 import '../calendar/device_calendar.dart';
 import '../calendar/slots.dart' show checkSlot, clockLabel, freeRanges;
+import '../chat/chat_search.dart';
+import '../chat/chat_store.dart';
+import '../chat/overview.dart' show hiddenNames;
+import '../chat/settle.dart' show DealRef;
+import '../chat/stand_ins.dart';
 import '../memory/ask_history.dart' show evidenceOwners;
 import '../memory/database.dart';
 import '../memory/values.dart' show formatDayWithWeekday, istOffset, istWallClock;
@@ -31,6 +37,13 @@ class TurnContext {
 
   /// Note section ids that appeared in this turn's tool results.
   final Set<int> noteSectionIds = {};
+
+  /// Chat message keys (`m:ID`, `f:ID`) that appeared in this turn's tool results.
+  final Set<String> chatKeys = {};
+
+  /// Hides who messages are about before the AI reads them. Null: this turn
+  /// has no messages to search.
+  StandIns? standIns;
 
   /// Every Person a tool returned during this turn (a hit's, a contact, a
   /// Promise's, a call's, a clip's, a Note's, a draft's), so the stored turn
@@ -135,7 +148,7 @@ class ToolArgumentError implements Exception {
 }
 
 class AskTools {
-  AskTools({required this.db, required this.search, this.clock = const SystemClock(), this.calendar});
+  AskTools({required this.db, required this.search, this.clock = const SystemClock(), this.calendar, this.contacts});
 
   final MemoryDatabase db;
   final CallSearch search;
@@ -144,6 +157,24 @@ class AskTools {
   /// The phone's calendar, for check_calendar and add_event's free or busy.
   /// Null: check_calendar says the calendar cannot be read.
   final DeviceCalendar? calendar;
+
+  /// The Saved contacts: names to hide in messages. Null, or none (Contacts
+  /// not allowed): messages are not searched.
+  final Future<List<SavedContactInfo>> Function()? contacts;
+
+  late final ChatSearch _chats = ChatSearch(db);
+
+  /// For one turn. Null when there are no messages to search, or no names to
+  /// hide them with.
+  Future<StandIns?> standIns() async {
+    if (contacts == null || !_chats.hasAny) return null;
+    try {
+      final saved = await contacts!();
+      return saved.isEmpty ? null : StandIns(names: hiddenNames(db, saved));
+    } on Object {
+      return null;
+    }
+  }
 
   /// check_calendar reads at most this far.
   static const maxCalendarRange = Duration(days: 14);
@@ -236,6 +267,24 @@ class AskTools {
         required: ['start', 'end']),
   ]);
 
+  static const messagesTool = 'search_messages';
+
+  /// [definitions] and search_messages, sent when there are messages.
+  static final List<Map<String, dynamic>> withMessages = List.unmodifiable([
+    ...definitions,
+    _fn(
+        messagesTool,
+        "Read the User's chat messages (WhatsApp of the last 30 days, Slack) with one Person, or search all of them. "
+            'Returns the best matches and the newest, oldest first. Messages can be in Hindi or mixed.',
+        {
+          'query': {'type': 'string', 'description': 'Search words. Leave out to read the newest'},
+          'person_id': {'type': 'integer'},
+          'name_or_role': {'type': 'string', 'description': 'e.g. "Amit", "plumber"'},
+          'date_from': {'type': 'string', 'description': 'YYYY-MM-DD, inclusive'},
+          'date_to': {'type': 'string', 'description': 'YYYY-MM-DD, inclusive'},
+        }),
+  ]);
+
   static Map<String, dynamic> _fn(String name, String description, Map<String, dynamic> props,
           {List<String> required = const []}) =>
       {
@@ -271,6 +320,9 @@ class AskTools {
       'add_event' => 'Drafting a calendar event',
       'draft_message' => 'Drafting a message',
       'check_calendar' => 'Checking your calendar',
+      messagesTool => a['name_or_role'] != null
+          ? "Reading messages: '${_short(a['name_or_role'])}'"
+          : (a['query'] != null ? "Searching messages: '${_short(a['query'])}'" : 'Reading messages'),
       _ => 'Unknown tool',
     };
   }
@@ -290,11 +342,12 @@ class AskTools {
       final decoded = argumentsJson.trim().isEmpty ? <String, dynamic>{} : jsonDecode(argumentsJson);
       if (decoded is! Map) throw const FormatException('arguments must be a JSON object');
       args = decoded.cast<String, dynamic>();
+      if (ctx.standIns case final s?) args = _restored(args, s) as Map<String, dynamic>;
     } on FormatException catch (e) {
       return ToolOutcome.error('invalid arguments: ${e.message}', label: '${startLabel(name, null)}: invalid arguments');
     }
     final start = startLabel(name, args);
-    if (!names.contains(name)) {
+    if (!names.contains(name) && !(name == messagesTool && ctx.standIns != null)) {
       return ToolOutcome.error('unknown tool "$name"', label: 'Unknown tool');
     }
     try {
@@ -310,6 +363,7 @@ class AskTools {
         'add_event' => await _addEvent(args, ctx, start),
         'draft_message' => _draftMessage(args, ctx, start),
         'check_calendar' => await _checkCalendar(args, ctx, start),
+        messagesTool => _searchMessages(args, ctx, start),
         _ => ToolOutcome.error('unknown tool "$name"', label: 'Unknown tool'),
       };
     } on ToolArgumentError catch (e) {
@@ -318,6 +372,108 @@ class AskTools {
   }
 
   // -------------------------------------------------------------------------
+
+  /// A draft or a search the AI wrote with "[Person 1]" gets the real words.
+  static Object? _restored(Object? v, StandIns s) => switch (v) {
+        String() => s.restore(v),
+        List() => [for (final x in v) _restored(x, s)],
+        Map() => <String, dynamic>{for (final e in v.entries) '${e.key}': _restored(e.value, s)},
+        _ => v,
+      };
+
+  ToolOutcome _searchMessages(Map<String, dynamic> a, TurnContext ctx, String start) {
+    final hide = ctx.standIns!.hide;
+    var personId = _int(a, 'person_id');
+    final name = _str(a, 'name_or_role');
+    if (personId == null && name != null) {
+      final people = search.findPeople(nameOrRole: name, limit: 3);
+      if (people.isEmpty) return ToolOutcome({'messages': const [], 'note': 'nobody found with that name'}, label: '$start, nobody found', count: 0);
+      // The best match who has messages.
+      personId = people.firstWhere((p) => _chats.find(personId: p.personId, limit: 1).isNotEmpty, orElse: () => people.first).personId;
+    }
+    final found = _chats.find(
+      query: _str(a, 'query'),
+      personId: personId,
+      fromMs: _date(a, 'date_from'),
+      toMs: _date(a, 'date_to', endOfDay: true),
+    );
+    for (final h in found) {
+      ctx.chatKeys.add(h.key);
+      ctx.personIds.add(h.personId);
+    }
+    if (personId != null) ctx.personIds.add(personId);
+    return ToolOutcome(
+      {
+        'messages': [
+          for (final h in found)
+            {
+              'message_id': h.key,
+              'app': h.app.label,
+              'person': {'id': h.personId, 'name': h.personName},
+              'date': isoDate(h.sentAtMs),
+              'by': h.byUser ? 'user' : 'other',
+              'text': hide(h.text).text,
+            },
+        ],
+      },
+      label: '$start, ${found.length} found',
+      count: found.length,
+    );
+  }
+
+  /// What messages did to Promises, for get_promises: the ones they moved,
+  /// what the other side asks for, and the Promises made in a chat.
+  List<Map<String, Object?>> _withChats(List<Map<String, Object?>> calls, TurnContext ctx, {int? personId, String? owedBy, required String status, int? dueBefore}) {
+    final standIns = ctx.standIns;
+    if (standIns == null) return calls;
+    final chats = ChatStore(db, clock: clock);
+    final waiting = {for (final t in chats.newTerms(personId: personId)) t.deal: t};
+    String cite(int factId) {
+      ctx.chatKeys.add('f:$factId');
+      return 'f:$factId';
+    }
+
+    Map<String, Object?> of(DealRef deal) {
+      final h = chats.history(deal);
+      final used = h.where((v) => v.effect == VersionEffect.first || v.effect == VersionEffect.changed).lastOrNull;
+      final t = waiting[deal];
+      return {
+        if (used != null && used.effect == VersionEffect.changed && used.factId != null)
+          'changed_by': {'app': used.app!.label, 'date': isoDate(used.atMs), 'message_id': cite(used.factId!)},
+        if (t != null)
+          t.fact.byUser ? 'user_wrote' : 'they_want': {
+            if (t.difference.amount) 'amount_rupees': _rupees(t.fact.amountPaise!),
+            if (t.difference.due) 'due_date': isoDate(t.fact.dueAt!),
+            'app': t.fact.app.label,
+            'date': isoDate(t.fact.sentAt),
+            'message_id': cite(t.factId),
+          },
+      };
+    }
+
+    final own = [
+      if (status == 'open' || status == 'any')
+        for (final f in [...chats.openPromises(personId: personId), if (owedBy == null) ...chats.openPlans(personId: personId)])
+          if (f.personId != null && !f.messageDeleted && (owedBy == null || f.owedBy.wire == owedBy) && (dueBefore == null || (f.dueAt != null && f.dueAt! <= dueBefore))) f,
+    ];
+    ctx.personIds.addAll([for (final f in own) f.personId!]);
+    return [
+      for (final p in calls) {...p, ...of(DealRef.call(p['promise_id'] as int))},
+      for (final f in own.take(20))
+        {
+          'made_in': f.app.label,
+          'owed_by': f.isPlan ? 'both' : f.owedBy.wire,
+          if (!f.isPlan && f.owedBy.wire == 'user' && !f.byUser) 'only_they_say_so': true,
+          'what': standIns.hide(f.what).text,
+          if (f.amountPaise case final a?) 'amount_rupees': _rupees(a),
+          if (f.dueAt case final d?) 'due_date': isoDate(d),
+          'status': f.status,
+          'person': {'id': f.personId, 'name': f.personName},
+          'message_id': cite(f.id),
+          ...of(DealRef.chat(f.id)),
+        },
+    ];
+  }
 
   Future<ToolOutcome> _searchCalls(Map<String, dynamic> a, TurnContext ctx, String start) async {
     final query = _str(a, 'query', required: true)!;
@@ -355,10 +511,25 @@ class AskTools {
     final people = search.findPeople(personId: id, nameOrRole: name, number: number);
     ctx.personIds.addAll(people.map((p) => p.personId));
     return ToolOutcome(
-      {'people': [for (final p in people) p.toToolJson()]},
+      {'people': [for (final p in people) _hiddenBrief(p.toToolJson(), ctx)]},
       label: '$start, ${people.length} found',
       count: people.length,
     );
+  }
+
+  /// The brief can hold a line from a chat: hidden like the messages, or left
+  /// out when it cannot be.
+  Map<String, Object?> _hiddenBrief(Map<String, Object?> card, TurnContext ctx) {
+    if (card['brief'] == null || (ctx.standIns == null && !_chats.hasAny)) return card;
+    final standIns = ctx.standIns;
+    if (standIns == null) return {...card}..remove('brief');
+    Object? hide(Object? v) => switch (v) {
+          String() => standIns.hide(v).text,
+          List() => [for (final x in v) hide(x)],
+          Map() => {for (final e in v.entries) '${e.key}': hide(e.value)},
+          _ => v,
+        };
+    return {...card, 'brief': hide(jsonDecode(jsonEncode(card['brief'])))};
   }
 
   ToolOutcome _getPromises(Map<String, dynamic> a, TurnContext ctx, String start) {
@@ -419,7 +590,8 @@ class AskTools {
       if (r['passage_id'] != null) ctx.passageIds.add(r['passage_id'] as int);
       ctx.personIds.add(r['person_id'] as int);
     }
-    return ToolOutcome({'promises': list}, label: '$start, ${list.length} found', count: list.length);
+    final all = _withChats(list, ctx, personId: personId, owedBy: owedBy, status: status, dueBefore: dueBefore);
+    return ToolOutcome({'promises': all}, label: '$start, ${all.length} found', count: all.length);
   }
 
   ToolOutcome _getCall(Map<String, dynamic> a, TurnContext ctx, String start) {

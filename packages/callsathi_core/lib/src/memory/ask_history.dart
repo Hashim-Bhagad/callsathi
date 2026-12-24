@@ -33,6 +33,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 
 import '../retrieval/models.dart' show personNameColumns, personShownName;
+import '../chat/chat_search.dart';
 import 'database.dart';
 import 'tx.dart';
 
@@ -131,14 +132,19 @@ class AskTurnAnswer {
   /// or only retrieved), captured with the evidence when it arrived.
   final List<int> evidencePeople;
 
-  /// `p:ID` / `n:ID` -> [AskHistory.fingerprint] of what the id named: a
-  /// Passage's `text_original`, a Note section's [noteEvidence].
+  /// `p:ID` / `n:ID` / `m:ID` / `f:ID` -> [AskHistory.fingerprint] of what the
+  /// id named: a Passage's `text_original`, a Note section's [noteEvidence], a
+  /// chat message's `ChatMessageHit.evidence`. Chat messages are listed only
+  /// here ([chatKeys]).
   final Map<String, String> fingerprints;
 
   /// `p:ID` -> the moment the chip opens the call at.
   final Map<String, int> citeMs;
   final List<String> unverified;
   final List<AskStepRecord> steps;
+
+  /// The chat messages it cites.
+  Iterable<String> get chatKeys => fingerprints.keys.where(isChatKey);
 
   AskTurnAnswer withSteps(List<AskStepRecord> steps) => AskTurnAnswer(
         status: status,
@@ -234,6 +240,7 @@ class ResolvedAskTurn {
     required this.text,
     required this.passages,
     required this.notes,
+    this.messages = const [],
     required this.people,
     required this.unverified,
     required this.dropped,
@@ -252,6 +259,9 @@ class ResolvedAskTurn {
 
   /// Live Note sections: id -> chip label, in the stored order.
   final List<({int id, String label})> notes;
+
+  /// Live chat messages.
+  final List<ChatMessageHit> messages;
 
   /// Live People shown as cards.
   final List<int> people;
@@ -335,14 +345,14 @@ enum AskEvidence {
   erased,
 }
 
-final _marker = RegExp(r'\[\[\s*([pn])\s*:\s*(\d+)\s*\]\]');
-final _key = RegExp(r'^[pn]:\d+$');
+final _marker = RegExp(r'\[\[\s*([pnmf])\s*:\s*(\d+)\s*\]\]');
+final _key = RegExp(r'^[pnmf]:\d+$');
 
-/// The `p:ID` / `n:ID` keys [s] cites, in order.
+/// The `p:ID` / `n:ID` / `m:ID` / `f:ID` keys [s] cites, in order.
 List<String> citedKeys(String s) => [for (final mt in _marker.allMatches(s)) '${mt[1]}:${int.parse(mt[2]!)}'];
 
 /// Markers (and the spaces before them) that follow a sentence's end.
-final _trailingMarkers = RegExp(r'(?:[ \t]*\[\[\s*[pn]\s*:\s*\d+\s*\]\])+');
+final _trailingMarkers = RegExp(r'(?:[ \t]*\[\[\s*[pnmf]\s*:\s*\d+\s*\]\])+');
 
 /// Sentence ends: `.`, `!`, `?`, and the Devanagari danda and double danda.
 const _enders = '.!?\u0964\u0965';
@@ -679,7 +689,7 @@ class AskHistory {
   }
 
   static List<String> _keysOf(AskTurnAnswer a) =>
-      {for (final id in a.passageIds) 'p:$id', for (final id in a.noteSectionIds) 'n:$id'}.toList();
+      {for (final id in a.passageIds) 'p:$id', for (final id in a.noteSectionIds) 'n:$id', ...a.chatKeys}.toList();
 
   static List<Object?> _answerValues(AskTurnAnswer a) => [
         a.status.db,
@@ -810,6 +820,15 @@ class AskHistory {
         return n;
       });
 
+  /// Deletes every turn that cites a chat message, for "Delete everything
+  /// from WhatsApp". Adds one to [eraseEpoch].
+  void forgetChats() => inTx(m, () {
+        _bumpEraseEpoch();
+        m.db.execute(
+          "DELETE FROM ask_turn WHERE EXISTS (SELECT 1 FROM json_each(${_safe('fingerprints_json', type: 'object')}) j WHERE j.key GLOB '[mf]:*')",
+        );
+      });
+
   /// Deletes every turn asked of the Sample or citing Sample rows, and every
   /// damaged row. Call before the Sample rows are deleted. Adds one to
   /// [eraseEpoch].
@@ -832,8 +851,8 @@ class AskHistory {
       });
 
   /// Current fingerprints (`p:ID` / `n:ID`) of the ids that still exist.
-  Map<String, String> liveFingerprints({Iterable<int> passages = const [], Iterable<int> notes = const []}) {
-    final raw = liveText(passages: passages, notes: notes);
+  Map<String, String> liveFingerprints({Iterable<int> passages = const [], Iterable<int> notes = const [], Iterable<String> chats = const []}) {
+    final raw = {...liveText(passages: passages, notes: notes), ...liveChats(chats)};
     return {for (final e in raw.entries) e.key: fingerprint(e.value)};
   }
 
@@ -850,13 +869,17 @@ class AskHistory {
     };
   }
 
+  /// The same for chat messages (`m:ID`, `f:ID`).
+  Map<String, String> liveChats(Iterable<String> keys) =>
+      {for (final e in ChatSearch(m).byKeys(keys.toSet()).entries) e.key: e.value.evidence};
+
   /// Keys of [r] whose evidence is still in Memory with the same fingerprint.
   /// A key with no stored fingerprint never counts as live.
   Set<String> liveKeys(AskTurnRecord r) {
     final a = r.answer;
-    final now = liveFingerprints(passages: a.passageIds, notes: a.noteSectionIds);
+    final now = liveFingerprints(passages: a.passageIds, notes: a.noteSectionIds, chats: a.chatKeys);
     return {
-      for (final key in [for (final id in a.passageIds) 'p:$id', for (final id in a.noteSectionIds) 'n:$id'])
+      for (final key in _keysOf(a))
         if (now[key] != null && a.fingerprints[key] == now[key]) key,
     };
   }
@@ -895,6 +918,7 @@ class AskHistory {
       text: text,
       passages: passages,
       notes: notes,
+      messages: ChatSearch(m).byKeys(a.chatKeys.where(shown.contains)).values.toList(),
       people: people,
       unverified: [for (final u in a.unverified) if (text.contains(u)) u],
       dropped: total - live.length + (a.peopleIds.toSet().length - people.length),

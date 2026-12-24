@@ -2,6 +2,7 @@
 <resources>
     <string name="accessibility_label">CallSathi call protection</string>
     <string name="accessibility_description">CallSathi needs this so Android keeps the microphone on for it during a call. It can also show the call overlay during a call. It does not read your screen or tap anything.</string>
+    <string name="whatsapp_listener_label">CallSathi: WhatsApp messages</string>
     <string name="widget_label">CallSathi Promises</string>
     <string name="widget_description">What is due today, who owes what, and a tap to call back</string>
     <!-- Header, upper-cased on the widget. -->

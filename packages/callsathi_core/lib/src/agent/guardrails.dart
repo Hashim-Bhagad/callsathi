@@ -1,6 +1,7 @@
 /// Citation and number guardrails (FINAL_PLAN 5.4).
 ///
-/// 1. The model cites `[[p:ID]]` (Passages) or `[[n:ID]]` (Note sections).
+/// 1. The model cites `[[p:ID]]` (Passages), `[[n:ID]]` (Note sections), or
+///    `[[m:ID]]` / `[[f:ID]]` (chat messages).
 /// 2. Ids not in this turn's tool results are dropped.
 /// 3. No surviving citation means no answer.
 /// 4. Every number must appear in a cited Passage's text or entities (or its
@@ -11,7 +12,9 @@ library;
 
 export '../memory/ask_history.dart' show noteEvidence, noteLabels;
 
-import '../memory/ask_history.dart' show askAnswerSentences, citedKeys, noteEvidence;
+import '../chat/chat_search.dart';
+import '../memory/ask_history.dart' as history show citedKeys;
+import '../memory/ask_history.dart' show askAnswerSentences, noteEvidence;
 import '../memory/database.dart';
 import '../memory/tx.dart' show readSnapshot;
 import '../memory/values.dart' show parseIsoDate;
@@ -20,7 +23,7 @@ import '../retrieval/models.dart';
 import '../retrieval/models.dart' as labels show offsetLabel;
 import 'tools.dart';
 
-enum CitationKind { passage, note }
+enum CitationKind { passage, note, message }
 
 /// A citation chip: "Raju · 3 Dec · 02:14". Tapping opens Call detail and
 /// plays from [seekMs] (one second before the Passage).
@@ -37,11 +40,12 @@ class CitationChip {
     this.tStartMs,
     this.quoteOriginal,
     this.noteEvidence,
+    this.message,
   });
 
   final CitationKind kind;
 
-  /// Passage id or Note section id.
+  /// Passage id, Note section id, or the number in a message's key.
   final int id;
   final String label;
   final int? callId;
@@ -58,6 +62,34 @@ class CitationChip {
   /// heading and body, see `noteEvidence`), read with the label. Ask
   /// history fingerprints this, so an edited body is noticed.
   final String? noteEvidence;
+
+  /// A chat message chip: the message.
+  final ChatMessageHit? message;
+
+  /// The citation as the model writes it: `p:12`, `n:3`, `m:7`.
+  String get key => switch (kind) {
+    CitationKind.passage => 'p:$id',
+    CitationKind.note => 'n:$id',
+    CitationKind.message => message!.key,
+  };
+
+  /// What [key] named when it was cited.
+  String? get evidence => switch (kind) {
+    CitationKind.passage => quoteOriginal,
+    CitationKind.note => noteEvidence,
+    CitationKind.message => message!.evidence,
+  };
+
+  factory CitationChip.fromMessage(ChatMessageHit m) => CitationChip(
+    kind: CitationKind.message,
+    id: int.parse(m.key.substring(2)),
+    label: m.label,
+    personId: m.personId,
+    personName: m.personName,
+    dateLabel: shortDate(m.sentAtMs),
+    quoteOriginal: m.text,
+    message: m,
+  );
 
   int? get seekMs => tStartMs == null ? null : (tStartMs! > 1000 ? tStartMs! - 1000 : 0);
 
@@ -154,7 +186,7 @@ class GuardedAnswer {
   }
 }
 
-final citationPattern = RegExp(r'\[\[\s*([pn])\s*:\s*(\d+)\s*\]\]');
+final citationPattern = RegExp(r'\[\[\s*([pnmf])\s*:\s*(\d+)\s*\]\]');
 
 // Time of day / offset first (02:14), then money and plain numbers with
 // Indian or Western grouping, an optional decimal part and a k / lakh /
@@ -231,14 +263,16 @@ class AnswerGuard {
     final dropped = <String>[];
     // Every Passage and Note section the answer may cite, read once: the
     // gone check and the chips below use the same rows.
-    final allowedP = <int>{}, allowedN = <int>{};
+    final allowedP = <int>{}, allowedN = <int>{}, allowedM = <String>{};
     for (final m in citationPattern.allMatches(cleaned)) {
       final id = int.tryParse(m.group(2)!) ?? -1;
       if (m.group(1) == 'p' && ctx.passageIds.contains(id)) allowedP.add(id);
       if (m.group(1) == 'n' && ctx.noteSectionIds.contains(id)) allowedN.add(id);
+      if (ctx.chatKeys.contains('${m.group(1)}:$id')) allowedM.add('${m.group(1)}:$id');
     }
     final passages = {for (final h in search.loadPassages(allowedP)) h.passageId: h};
     final noteRows = noteEvidence(db, allowedN.toList());
+    final messages = ChatSearch(db).byKeys(allowedM);
     // A citation this turn may use whose row is gone (its Person deleted or
     // marked Private, its call reprocessed, while the agent ran) takes its
     // whole sentence with it: the words around the chip are that row's
@@ -249,14 +283,16 @@ class AnswerGuard {
         if (!passages.containsKey(id)) 'p:$id',
       for (final id in allowedN)
         if (!noteRows.containsKey(id)) 'n:$id',
+      for (final key in allowedM)
+        if (!messages.containsKey(key)) key,
     };
     if (gone.isNotEmpty) {
       // Kept only when every citation is one this turn found and is still
       // in Memory: a made-up citation backs nothing.
-      final live = {for (final id in passages.keys) 'p:$id', for (final id in noteRows.keys) 'n:$id'};
+      final live = {for (final id in passages.keys) 'p:$id', for (final id in noteRows.keys) 'n:$id', ...messages.keys};
       cleaned = [
         for (final s in askAnswerSentences(cleaned))
-          if (citedKeys(s) case final refs when refs.isNotEmpty && refs.every(live.contains)) s.trim(),
+          if (history.citedKeys(s) case final refs when refs.isNotEmpty && refs.every(live.contains)) s.trim(),
       ].join(' ');
       dropped.addAll(gone);
     }
@@ -269,13 +305,18 @@ class AnswerGuard {
       last = m.end;
       final kind = m.group(1)!;
       final id = int.tryParse(m.group(2)!) ?? -1;
-      final allowed = kind == 'p' ? ctx.passageIds.contains(id) : ctx.noteSectionIds.contains(id);
+      final allowed = switch (kind) {
+        'p' => ctx.passageIds.contains(id),
+        'n' => ctx.noteSectionIds.contains(id),
+        _ => ctx.chatKeys.contains('$kind:$id'),
+      };
       if (!allowed) {
         dropped.add('$kind:$id');
         continue;
       }
       segments.add((kind, id));
-      (kind == 'p' ? citedPassages : citedNotes).add(id);
+      if (kind == 'p') citedPassages.add(id);
+      if (kind == 'n') citedNotes.add(id);
     }
     segments.add(cleaned.substring(last));
 
@@ -288,7 +329,9 @@ class AnswerGuard {
       if (ref.$1 == 'p') {
         final h = passages[ref.$2];
         if (h != null) chip = CitationChip.fromPassage(h, atMs: _turnSaying(h.passageId, claim));
-      } else {
+      } else if (messages[key] case final m?) {
+        chip = CitationChip.fromMessage(m);
+      } else if (ref.$1 == 'n') {
         final e = noteRows[ref.$2];
         if (e != null) {
           chip = CitationChip(kind: CitationKind.note, id: ref.$2, label: e.label, personId: e.personId, noteEvidence: e.text);
@@ -300,7 +343,12 @@ class AnswerGuard {
 
     // Only what the kept text cites backs its numbers and times.
     final citedHits = [for (final id in {...citedPassages}) ?passages[id]];
-    final pools = _evidence(citedHits, {...citedNotes}.toList());
+    final citedKeys = {for (final s in segments) if (s is (String, int)) '${s.$1}:${s.$2}'};
+    final pools = {
+      ..._evidence(citedHits, {...citedNotes}.toList()),
+      for (final key in citedKeys)
+        if (messages[key] case final m?) key: _messagePool(m),
+    };
     final all = _NumberPool()..addAllFrom(pools.values);
     // The claim a citation backs is the text run just before it. Chips are
     // made first so their turn times also verify a time in the answer.
@@ -457,6 +505,21 @@ class AnswerGuard {
     for (final m in RegExp(r'[\p{L}]{3,}', unicode: true).allMatches(text.toLowerCase()))
       if (!_stop.contains(m.group(0))) m.group(0)!,
   };
+
+  /// The numbers a chat message supports: its own words, what was found in
+  /// it, and when it was sent.
+  _NumberPool _messagePool(ChatMessageHit m) {
+    final at = DateTime.fromMillisecondsSinceEpoch(m.sentAtMs);
+    final pool = _NumberPool()
+      ..addDate(at)
+      ..addText(m.text, at)
+      ..addText(m.found, at)
+      ..numbers.addAll(m.numbers);
+    for (final d in m.dates) {
+      pool.addDate(DateTime.fromMillisecondsSinceEpoch(d));
+    }
+    return pool;
+  }
 
   /// Numbers each cited source supports, keyed `p:ID` / `n:ID`. Amounts are
   /// in rupees (Promise and entity amounts are stored in paise); dates are

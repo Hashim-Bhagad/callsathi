@@ -10,15 +10,18 @@ import '../../data/topics.dart' show wordRecordProvider;
 import '../../guard/guard_service.dart' show GuardService;
 import '../../platform/platform_api.dart';
 import '../../router/router.dart';
-import '../../slack/slack_service.dart';
+import '../../data/chats.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
+import '../../ui/pixel/pixel_field.dart';
 import '../../ui/format.dart';
 import '../calendar/calendar_flow.dart' show suggestTimeFor;
 import '../calls/calls_screen.dart';
 import '../promises/promise_tile.dart';
-import '../slack/slack_cards.dart';
+import '../chats/chat_cards.dart';
+import '../../whatsapp/whatsapp_service.dart' show overviewProvider;
+import 'overview_card.dart';
 import 'ask_controller.dart' show askControllerProvider, askPersonProvider;
 
 class PersonScreen extends ConsumerWidget {
@@ -39,8 +42,10 @@ class PersonScreen extends ConsumerWidget {
       );
     }
     final p = d.person;
-    final slack = ref.watch(slackPersonProvider(personId));
+    final messages = ref.watch(personChatFactsProvider(personId));
     final sample = ref.watch(usingSampleProvider);
+    // The brief's first line is the Overview's: not twice on one page.
+    final inOverview = !p.isSample && ref.watch(overviewProvider(personId)).any((l) => l.text == p.brief?.lastCallLine);
     final t = Theme.of(context).textTheme;
     final mono = CsType.of(context).mono;
     return SampleScope(
@@ -120,18 +125,19 @@ class PersonScreen extends ConsumerWidget {
                 ),
             ],
           ),
+          if (!p.isSample) OverviewSection(key: ValueKey('overview-of-$personId'), personId: personId),
           // Only the lines the header and the call list do not already say.
           if (p.brief case final b?
-              when b.lastCallLine != null ||
+              when (b.lastCallLine != null && !inOverview) ||
                   b.youOwe.isNotEmpty ||
                   b.owedToYou.isNotEmpty ||
                   b.lastAmountLine != null) ...[
             const SizedBox(height: 16),
-            SectionCard(child: BriefBody(brief: p.brief!, showTitle: false)),
+            SectionCard(child: BriefBody(brief: b, showTitle: false, showLast: !inOverview)),
           ],
           if (!sample)
-            for (final x in ref.watch(slackMismatchesProvider))
-              if (x.fact.personId == personId) ...[const SizedBox(height: 16), MismatchCard(mismatch: x)],
+            for (final x in ref.watch(newTermsProvider))
+              if (x.fact.personId == personId) ...[const SizedBox(height: 16), NewTermsCard(terms: x)],
           if (d.promises.isNotEmpty) ...[
             SectionTitle('Promises', count: d.promises.length),
             Card(
@@ -150,9 +156,9 @@ class PersonScreen extends ConsumerWidget {
               _WordRecordLine(record: record),
             ],
           ],
-          if (slack.isNotEmpty) ...[
-            SectionTitle('Slack', count: slack.length),
-            SlackFactsCard(facts: slack, showPerson: false),
+          if (messages.isNotEmpty) ...[
+            SectionTitle('Messages', count: messages.length),
+            ChatFactsCard(facts: messages),
           ],
           SectionTitle('Calls', count: d.calls.length),
           Card(
@@ -468,13 +474,13 @@ class _TitleOnScrollState extends State<_TitleOnScroll> {
         ),
         actions: widget.actions,
       ),
-      body: NotificationListener<ScrollUpdateNotification>(
+      body: PixelField(child: NotificationListener<ScrollUpdateNotification>(
         onNotification: (n) {
           if (n.depth == 0) _under.value = n.metrics.pixels > 36;
           return false;
         },
         child: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 40), children: widget.children),
-      ),
+      )),
     );
   }
 }

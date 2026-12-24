@@ -9,7 +9,6 @@ import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
 import 'package:callsathi_core/chat.dart';
 import 'package:callsathi_core/memory.dart' show PrivateGate;
 import 'package:flutter/services.dart' show PlatformException;
-import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
@@ -17,13 +16,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../data/api_keys.dart';
+import '../data/chats.dart';
 import '../data/clock.dart';
 import '../data/cloud_clients.dart';
 import '../data/core_services.dart' show fireworksClientProvider;
 import '../data/providers.dart';
 import '../platform/adapters/contacts_source.dart';
-import '../platform/adapters/notifier.dart';
 import '../platform/adapters/secret_store.dart';
+import '../platform/chat_notice.dart';
 import '../platform/providers.dart';
 import '../platform/storage.dart';
 
@@ -93,7 +93,7 @@ SlackSync buildSlackSync(
 );
 
 /// The 15-minute background check, when the User turned it on. Says so only
-/// when something new does not match.
+/// when a Promise moved or someone states new terms.
 Future<void> runBackgroundSlackCheck({required Log log}) async {
   if (!(await SharedPreferencesAsync().getBool(SlackPrefs.background) ?? false) || !ApiKeys.hasFireworks) return;
   final secrets = KeystoreSecretStore();
@@ -111,8 +111,8 @@ Future<void> runBackgroundSlackCheck({required Log log}) async {
       contacts: DeviceContactsSource(log: log),
       log: log,
     ).run();
-    log.log('CallSathiChat', LogLevel.info, 'background Slack check: ${r.status.name}, ${r.messages} new messages, ${r.mismatches} new mismatches');
-    if (r.mismatches > 0) await showSlackMismatchNotice(r.mismatches);
+    log.log('CallSathiChat', LogLevel.info, 'background Slack check: ${r.status.name}, ${r.messages} new messages, ${r.newTerms} new terms');
+    await showChatNotice(ChatApp.slack, changed: r.changed, newTerms: r.newTerms);
   } finally {
     api.close();
     llm.close();
@@ -120,33 +120,7 @@ Future<void> runBackgroundSlackCheck({required Log log}) async {
   }
 }
 
-/// No names, words or amounts: those are in the app.
-Future<void> showSlackMismatchNotice(int count) async {
-  await LocalNotifications.init();
-  await LocalNotifications.plugin.show(
-    id: 4400,
-    title: "Slack doesn't match a call",
-    body: count == 1 ? '1 promise to check' : '$count promises to check',
-    notificationDetails: const NotificationDetails(
-      android: AndroidNotificationDetails(
-        'callsathi_slack',
-        'Slack checks',
-        channelDescription: 'A Slack message says something else than a call did',
-        icon: 'ic_stat_guard',
-        visibility: NotificationVisibility.secret,
-      ),
-    ),
-    payload: '/promises',
-  );
-}
-
 // ------------------------------------------------------------------ providers
-
-class _AppClock implements Clock {
-  const _AppClock();
-  @override
-  int nowMs() => appNow().millisecondsSinceEpoch;
-}
 
 final slackApiProvider = Provider<SlackApi>((ref) {
   final api = SlackApi();
@@ -176,27 +150,9 @@ final openLinkProvider = Provider<Future<bool> Function(String url)>(
 /// The AI for the Slack check; null when this build has no key.
 final slackLlmProvider = Provider<LlmClient?>((ref) => ref.watch(fireworksClientProvider));
 
-/// Always the User's own Memory, never the sample.
-final chatStoreProvider = Provider<ChatStore>((ref) {
-  ref.watch(memoryRevisionProvider);
-  return ChatStore(ref.watch(memoryDatabaseProvider), clock: const _AppClock());
-});
-
 final slackAccountProvider = Provider<SlackAccount?>((ref) => ref.watch(chatStoreProvider).account);
 final slackSourcesProvider = Provider<List<ChatSourceRow>>((ref) => ref.watch(chatStoreProvider).sources());
-final slackMismatchesProvider = Provider<List<ChatMismatch>>((ref) => ref.watch(chatStoreProvider).mismatches());
-final slackPromisesProvider = Provider<List<ChatFactRow>>((ref) => ref.watch(chatStoreProvider).openPromises());
 final slackQuestionsProvider = Provider<List<ChatPersonQuestion>>((ref) => ref.watch(chatStoreProvider).questions());
-
-/// Call Promises a Slack message confirms. Promise ids of the sample are
-/// another database's, so it is empty while the sample shows.
-final slackConfirmedProvider = Provider<Map<int, ChatFactRow>>(
-  (ref) => ref.watch(usingSampleProvider) ? const {} : ref.watch(chatStoreProvider).confirmedByChat(),
-);
-
-final slackPersonProvider = Provider.family<List<ChatFactRow>, int>(
-  (ref, personId) => ref.watch(usingSampleProvider) ? const [] : ref.watch(chatStoreProvider).forPerson(personId),
-);
 
 /// A conversation to tick, with the name people know it by.
 typedef SlackChoice = ({SlackChannel channel, String name});
@@ -257,7 +213,7 @@ class SlackController extends Notifier<SlackState> {
     api: ref.read(slackApiProvider),
     store: ref.read(slackTokenStoreProvider),
     memory: ref.read(memoryDatabaseProvider),
-    clock: const _AppClock(),
+    clock: const AppClock(),
   );
 
   ChatStore get _store => ref.read(chatStoreProvider);
@@ -338,7 +294,7 @@ class SlackController extends Notifier<SlackState> {
         tokens: ref.read(slackTokenStoreProvider),
         llm: llm,
         contacts: _contacts(),
-        clock: const _AppClock(),
+        clock: const AppClock(),
         log: log,
       ).run();
       log.log('CallSathiChat', LogLevel.info, 'Slack check: ${r.status.name}, ${r.messages} new messages, ${r.facts} found');
@@ -375,17 +331,6 @@ class SlackController extends Notifier<SlackState> {
     // Their messages can be compared with their calls now.
     if (personId != null) unawaited(check());
   }
-
-  void setFactStatus(int factId, String status) {
-    _store.setStatus(factId, status);
-    ref.read(memoryRevisionProvider.notifier).bump();
-  }
-
-  /// "Use call", "Use Slack" and their Undo. Through MemoryActions, so the
-  /// home-screen widget follows the changed Promise.
-  void useCall(int matchId) => ref.read(memoryActionsProvider).run((_) => _store.useCall(matchId));
-  void useSlack(int matchId) => ref.read(memoryActionsProvider).run((_) => _store.useChat(matchId));
-  void undo(int matchId) => ref.read(memoryActionsProvider).run((_) => _store.undo(matchId));
 
   /// Removes everything that came from Slack and ends the sign-in. False
   /// when Slack could not be told (the phone has nothing left either way).

@@ -96,8 +96,9 @@ AskConversation restoreAskConversation(AskHistory history, List<AskTurnRecord> t
     final answered = a.status == AskTurnStatus.answered;
     final p = answered ? a.passageIds.toSet() : <int>{};
     final n = answered ? a.noteSectionIds.toSet() : <int>{};
-    final now = history.liveText(passages: p, notes: n);
-    final keys = [for (final id in p) 'p:$id', for (final id in n) 'n:$id'];
+    final chats = answered ? a.chatKeys.toList() : const <String>[];
+    final now = {...history.liveText(passages: p, notes: n), ...history.liveChats(chats)};
+    final keys = [for (final id in p) 'p:$id', for (final id in n) 'n:$id', ...chats];
     // A row deleted or changed between the check and this read: leave the
     // turn out.
     if (keys.any((k) => now[k] == null || AskHistory.fingerprint(now[k]!) != a.fingerprints[k])) continue;

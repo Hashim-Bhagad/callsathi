@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:callsathi_core/calendar.dart' show MeetingTime;
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/chat.dart' show CallChange;
 import 'package:callsathi_core/memory.dart'
     show QuoteField, EnglishStatus, InquiryBrief, SkipPickResult, scamAfterCallWarning, speakerConfidenceThreshold;
 import 'package:callsathi_core/trust.dart' show ScamCategory, ScamTaxonomy;
@@ -10,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/chats.dart' show callChangesProvider;
 import '../../data/clock.dart' show appNow;
 import '../../data/core_services.dart' show ensureEnglishProvider;
 import '../../data/memory_repo.dart' show MemoryRepo;
@@ -17,6 +19,7 @@ import '../../data/models.dart';
 import '../../data/providers.dart';
 import '../../data/quote_compare.dart' show quoteComparisonProvider;
 import '../../platform/audio_vault.dart';
+import '../../platform/build_variant.dart';
 import '../../platform/platform_api.dart';
 import '../../router/router.dart';
 import '../../theme/theme.dart';
@@ -26,8 +29,10 @@ import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/pixel/verdict_stamp.dart';
 import '../../ui/trust.dart';
+import '../../whatsapp/whatsapp_service.dart' show whatsAppProvider;
 import '../calendar/calendar_flow.dart' show addCallbackToCalendar, suggestTimeFor;
 import '../calendar/meeting_times_card.dart';
+import '../chats/chat_cards.dart' show sourceIcon;
 import '../inquiries/inquiries_screen.dart' show InquiryCard;
 import '../today/today_screen.dart' show callbacksOf;
 import '../promises/promise_tile.dart';
@@ -65,6 +70,13 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
   void initState() {
     super.initState();
     if (widget.seekToMs != null) _revealFocus();
+    // What they wrote before this call is read now, so the page can say what
+    // the call changed.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || ref.read(usingSampleProvider) || ref.read(buildVariantProvider).isDownload) return;
+      final person = ref.read(callDetailProvider(widget.callId))?.call.person.id;
+      if (person != null) unawaited(ref.read(whatsAppProvider.notifier).check(personId: person));
+    });
   }
 
   @override
@@ -338,6 +350,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
                 call: c,
                 onCompare: quoted && inquiry == null ? () => context.push(Routes.pickQuotes(withCall: c.id)) : null,
               ),
+            for (final x in ref.watch(callChangesProvider(c.id))) _ChatChange(change: x),
             if (promises.isNotEmpty || possible.isNotEmpty) ...[
               SectionTitle('Promises', count: promises.isEmpty ? null : promises.length),
               SectionCard(
@@ -2359,6 +2372,44 @@ class _Recap extends ConsumerWidget {
             },
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// "On WhatsApp, 17 Dec: ₹5,20,000. On this call: ₹4,90,000."
+class _ChatChange extends StatelessWidget {
+  const _ChatChange({required this.change});
+  final CallChange change;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final x = change;
+    return Padding(
+      padding: const EdgeInsets.only(top: Space.md),
+      child: SectionCard(
+        key: const Key('chatChange'),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(sourceIcon(x.app), size: 18, color: Palette.amber500),
+            const SizedBox(width: Space.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(x.what, style: t.titleSmall),
+                  const SizedBox(height: 2),
+                  Text(
+                    'On ${x.app.label}, ${formatDayMonth(x.chatAtMs)}: ${x.before}. On this call: ${x.after}.',
+                    style: t.bodyMedium,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

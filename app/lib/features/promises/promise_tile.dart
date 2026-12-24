@@ -1,22 +1,24 @@
 import 'package:callsathi_core/calendar.dart' show CalendarChangeKind;
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/chat.dart' show DealRef;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/chats.dart';
 import '../../data/memory_repo.dart';
 import '../../data/models.dart';
 import '../../data/providers.dart';
 import '../../platform/platform_api.dart';
 import '../../router/router.dart';
-import '../../slack/slack_service.dart' show slackConfirmedProvider;
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../data/clock.dart';
 import '../calendar/calendar_flow.dart';
-import '../slack/slack_cards.dart' show SlackChip;
+import '../chats/chat_cards.dart' show sourceIcon;
+import '../chats/promise_history.dart' show HistoryChip;
 import 'on_time_sheet.dart';
 
 /// "Raju · 3 Dec · 02:14": opens the Call at that moment.
@@ -289,6 +291,7 @@ class PromiseTile extends ConsumerWidget {
     final addOwed =
         !p.isSample && p.owedBy == OwedBy.other && p.isOpen && p.dueAt != null && link == null && !unsettled;
 
+    final origin = p.isSample ? null : ref.watch(promiseOriginsProvider)[p.id];
     final dueSoon = p.isOpen && p.dueAt != null && formatDueDay(p.dueAt!) == 'today';
     final Widget tick = unsettled
         // Its actions sit under the text: nothing to tick off yet.
@@ -407,7 +410,17 @@ class PromiseTile extends ConsumerWidget {
                         runSpacing: Space.xs,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Text(who, style: t.bodySmall),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              // The chip below says it when there is more than the call.
+                              if (origin == null) ...[
+                                const Icon(Icons.call_outlined, size: 12, color: Palette.grey500, semanticLabel: 'From a call'),
+                                const SizedBox(width: 4),
+                              ],
+                              Flexible(child: Text(who, style: t.bodySmall)),
+                            ],
+                          ),
                           if (p.amountPaise != null) Text(formatPaise(p.amountPaise!), style: mono),
                           if (p.dueAt != null)
                             Text(
@@ -424,10 +437,21 @@ class PromiseTile extends ConsumerWidget {
                           if (link != null && p.isOpen && !moved) const Tag('On calendar', icon: Icons.event_available),
                         ],
                       ),
-                      // A Slack message says the same, or the User took its terms.
-                      if (ref.watch(slackConfirmedProvider)[p.id] case final fact?) ...[
+                      // A message or a later call said more about it: where its
+                      // terms come from now, and every version behind it.
+                      if (origin != null) ...[
                         const SizedBox(height: 6),
-                        SlackChip(fact: fact, label: 'Also on Slack · ${formatDayMonth(fact.sentAt)}'),
+                        HistoryChip(
+                          key: ValueKey('origin-${p.id}'),
+                          deal: DealRef.call(p.id),
+                          what: p.what,
+                          personName: p.personName,
+                          icon: sourceIcon(origin.app),
+                          label: [
+                            if (origin.changed) 'Changed',
+                            '${origin.app?.label ?? 'Call'} ${formatDayMonth(origin.atMs)}',
+                          ].join(' · '),
+                        ),
                       ],
                       if (moved || closed) _CalendarChangeRow(promiseId: p.id, moved: moved, status: p.status),
                     ],

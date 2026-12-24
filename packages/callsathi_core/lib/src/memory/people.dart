@@ -6,7 +6,8 @@ import 'dart:convert';
 
 import 'package:collection/collection.dart';
 
-import '../chat/compare.dart';
+import '../chat/chat_store.dart';
+import '../chat/settle.dart' show DealRef;
 import '../dto/enums.dart';
 import '../dto/live.dart';
 import '../ports/ports.dart';
@@ -230,16 +231,30 @@ class PersonRefresher {
       final what = lines.length > 1 ? lines[1] : (lines.isEmpty ? null : lines.first);
       if (what != null) lastCallLine = '${formatDay(last.first['started_at'] as int)}: $what';
     }
+    // The Overview knows the chats too, so its line on where things stand
+    // says more than the last call alone. Read as saved: no AI at ring time.
+    final stands = _m.db.select(
+      "SELECT text FROM overview_line WHERE person_id = ? AND removed = 0 AND kind IN ('status','change') ORDER BY kind = 'change', idx, id LIMIT 1",
+      [p.id],
+    ).firstOrNull;
+    if (stands != null) lastCallLine = stands['text'] as String;
 
     final promises = _m.db.select(
       // Firm Promises only (the widget's and Memory's rule): a high score
       // that still waits for review is not shown as a fact at ring time.
-      "SELECT owed_by, what, due_at FROM promise WHERE person_id = ? AND status = 'open' "
+      "SELECT id, owed_by, what, due_at FROM promise WHERE person_id = ? AND status = 'open' "
       'AND (user_confirmed = 1 OR (confidence >= ? AND needs_review = 0)) ORDER BY due_at IS NULL, due_at, id',
       [p.id, firmPromiseConfidence],
     );
-    String line(Map<String, Object?> r) =>
-        r['due_at'] == null ? r['what'] as String : '${r['what']}, by ${formatDay(r['due_at'] as int)}';
+    final chats = ChatStore(_m, clock: _clock);
+    // A date or amount that moved in a chat says so: the User may only
+    // remember the call.
+    String line(Map<String, Object?> r) {
+      final text = r['due_at'] == null ? r['what'] as String : '${r['what']}, by ${formatDay(r['due_at'] as int)}';
+      final from = chats.origin(DealRef.call(r['id'] as int));
+      return from == null || !from.changed || from.app == null ? text : '$text (changed on ${from.app!.label}, ${formatDay(from.atMs)})';
+    }
+
 
     String? lastAmountLine;
     final amount = _m.db.select(
@@ -253,7 +268,7 @@ class PersonRefresher {
           '${formatDay(amount.first['started_at'] as int)}';
     }
 
-    final chat = _chatLine(p.id);
+    final chat = _chatLine(chats, p.id);
     return CallerBrief(
       kind: kind,
       personId: p.id,
@@ -277,41 +292,28 @@ class PersonRefresher {
     );
   }
 
-  /// One line from their chats for the caller card: a message that does not
-  /// match the call, else the soonest Promise made in a chat.
-  (OwedBy, String)? _chatLine(int personId) {
+  /// One line from their chats for the caller card: New terms that wait for
+  /// the User, else the soonest Promise made in a chat.
+  (OwedBy, String)? _chatLine(ChatStore chats, int personId) {
     String terms(int? amount, int? due) =>
         [if (amount != null) formatRupees(amount), if (due != null) 'by ${formatDay(due)}'].join(' ');
-    for (final r in _m.db.select(
-      'SELECT s.kind, f.sent_at, f.amount_paise, f.due_at, pr.owed_by, pr.amount_paise AS call_amount, pr.due_at AS call_due '
-      'FROM fact_match fm JOIN chat_fact f ON f.id = fm.fact_id JOIN chat_source s ON s.id = f.source_id JOIN promise pr ON pr.id = fm.promise_id '
-      "WHERE pr.person_id = ? AND pr.status = 'open' AND fm.state = 'differs' ORDER BY f.sent_at DESC",
-      [personId],
-    )) {
-      final amount = r['amount_paise'] as int?, due = r['due_at'] as int?;
-      final callAmount = r['call_amount'] as int?, callDue = r['call_due'] as int?;
-      final d = compareTerms(callAmountPaise: callAmount, callDueAt: callDue, chatAmountPaise: amount, chatDueAt: due);
-      if (!d.any) continue;
+    final waiting = chats.newTerms(personId: personId).firstOrNull;
+    if (waiting != null) {
+      final f = waiting.fact, d = waiting.difference;
+      final was = terms(d.amount ? waiting.amountPaise : null, d.due ? waiting.dueAt : null);
       return (
-        OwedBy.fromWire(r['owed_by'] as String),
-        '${_chatName(r['kind'])}, ${formatDay(r['sent_at'] as int)}: ${terms(d.amount ? amount : null, d.due ? due : null)}. '
-            'The call said ${terms(d.amount ? callAmount : null, d.due ? callDue : null)}',
+        f.owedBy,
+        '${f.byUser ? 'You wrote on' : 'They say on'} ${f.app.label}, ${formatDay(f.sentAt)}: '
+            '${terms(d.amount ? f.amountPaise : null, d.due ? f.dueAt : null)}.${was.isEmpty ? '' : ' It was $was'}',
       );
     }
-    final open = _m.db.select(
-      'SELECT s.kind, f.owed_by, f.what, f.amount_paise, f.due_at FROM chat_fact f JOIN chat_person cp ON cp.id = f.chat_person_id '
-      'JOIN chat_source s ON s.id = f.source_id '
-      "WHERE cp.person_id = ? AND f.kind = 'promise' AND f.status = 'open' AND NOT EXISTS (SELECT 1 FROM fact_match fm WHERE fm.fact_id = f.id) "
-      'ORDER BY f.due_at IS NULL, f.due_at, f.sent_at DESC LIMIT 1',
-      [personId],
-    );
-    if (open.isEmpty) return null;
-    final r = open.first;
-    final t = terms(r['amount_paise'] as int?, r['due_at'] as int?);
-    return (OwedBy.fromWire(r['owed_by'] as String), '${_chatName(r['kind'])}: ${r['what']}${t.isEmpty ? '' : ', $t'}');
+    final f = chats.openPromises(personId: personId).firstOrNull;
+    if (f == null) return null;
+    final t = terms(f.amountPaise, f.dueAt);
+    // What the User owes by the other side's word alone is said as their word.
+    final theirs = f.owedBy == OwedBy.user && !f.byUser;
+    return (f.owedBy, '${f.app.label}${theirs ? ', they say' : ''}: ${f.what}${t.isEmpty ? '' : ', $t'}');
   }
-
-  static String _chatName(Object? kind) => kind == 'slack' ? 'Slack' : 'WhatsApp';
 
   static String _clean(String s) => s.trim().replaceAll(RegExp(r'\s+'), ' ');
 }

@@ -103,6 +103,7 @@ class AskAnswer {
   String? get offlineLabel => offline ? SearchResult.offlineLabel : null;
 
   static const notFoundText = "I couldn't find that in your calls";
+  static const notFoundAnywhereText = "I couldn't find that in your calls or messages";
   static const slowText = 'Still working. Here are the closest matches.';
   static const timedOutText = 'That took too long. Here are the closest matches.';
   static const offlineText = "You're offline. Here are keyword matches.";
@@ -206,6 +207,7 @@ class _Turn {
       final carried = conversation!.carriedIds(a.clock.nowMs());
       ctx.passageIds.addAll(carried.passages);
       ctx.noteSectionIds.addAll(carried.notes);
+      ctx.chatKeys.addAll(carried.chats);
       // The earlier answers' Persons are evidence of this one too.
       ctx.personIds.addAll(carried.people);
       try {
@@ -273,7 +275,7 @@ class _Turn {
     // from a call), so info gets only the shape of the step; the full label
     // stays in the on-screen trace and at debug. A tool name the model made
     // up is free text too.
-    final safeTool = tool == null || AskTools.names.contains(tool) ? tool : 'unknown';
+    final safeTool = tool == null || AskTools.names.contains(tool) || tool == AskTools.messagesTool ? tool : 'unknown';
     final count = detail?['count'] ?? detail?['found'];
     a.log.log(AgentStep.logTag, LogLevel.info,
         'step ${s.index} ${kind.name}${safeTool == null ? '' : ' $safeTool'}${count == null ? '' : ' n=$count'} ${s.elapsedMs}ms');
@@ -339,17 +341,23 @@ class _Turn {
 
   Future<AskAnswer> _loop() async {
     emit(AgentStepKind.planning, 'Reading your question');
-    final prior = followUp ? conversation!.priorMessages(a.clock.nowMs()) : const <Map<String, dynamic>>[];
+    ctx.standIns = await _orStop(a.tools.standIns());
+    final prior = [
+      // An earlier answer can hold what a message said.
+      for (final m in followUp ? conversation!.priorMessages(a.clock.nowMs()) : const <Map<String, dynamic>>[])
+        m['role'] == 'assistant' && ctx.standIns != null ? {...m, 'content': ctx.standIns!.hide(m['content'] as String).text} : m,
+    ];
     if (prior.isNotEmpty) emit(AgentStepKind.planning, 'Following up on ${prior.length ~/ 2} earlier ${prior.length == 2 ? 'question' : 'questions'}');
     final messages = <Map<String, dynamic>>[
       {
         'role': 'system',
-        'content': askSystemPrompt(nowMs: a.clock.nowMs(), personContext: _personContext(), followUp: prior.isNotEmpty),
+        'content': askSystemPrompt(nowMs: a.clock.nowMs(), personContext: _personContext(), followUp: prior.isNotEmpty, messages: ctx.standIns != null),
       },
       ...prior,
       {'role': 'user', 'content': question},
     ];
-    final content = await _generate(messages);
+    final answer = await _generate(messages);
+    final content = ctx.standIns?.restore(answer) ?? answer;
 
     final g = a.guard.check(content, ctx);
     if (g.droppedCitationIds.isNotEmpty) {
@@ -371,8 +379,8 @@ class _Turn {
       );
     }
     if (!g.hasCitation) {
-      emit(AgentStepKind.answer, 'Nothing in your calls supports an answer');
-      return _sourcesAnswer(AskOutcome.notFound, AskAnswer.notFoundText, limit: 3, offline: ctx.offline);
+      emit(AgentStepKind.answer, 'Nothing in your calls${ctx.standIns == null ? '' : ' or messages'} supports an answer');
+      return _sourcesAnswer(AskOutcome.notFound, ctx.standIns == null ? AskAnswer.notFoundText : AskAnswer.notFoundAnywhereText, limit: 3, offline: ctx.offline);
     }
     final cited = g.citations.where((c) => c.kind == CitationKind.passage).map((c) => c.id).toList();
     final sources = [

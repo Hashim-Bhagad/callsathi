@@ -4,12 +4,12 @@ library;
 
 import '../retrieval/models.dart';
 
-String askSystemPrompt({required int nowMs, String? personContext, bool followUp = false}) {
+String askSystemPrompt({required int nowMs, String? personContext, bool followUp = false, bool messages = false}) {
   final now = DateTime.fromMillisecondsSinceEpoch(nowMs);
   const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
   final today = '${isoDate(nowMs)} (${days[now.weekday - 1]})';
   return '''
-You answer the User's questions about their own phone calls in CallSathi. Today is $today.
+You answer the User's questions about their own phone calls${messages ? ' and chat messages' : ''} in CallSathi. Today is $today.
 
 Rules:
 - Answer only from tool results. Write English search terms even when the question is not in English (Hindi, Marathi, Tamil or mixed).
@@ -36,8 +36,19 @@ Worked plans:
 - "Remind me to pay Sunil" -> get_contact(name_or_role="Sunil") -> get_promises(person_id=<Sunil>, owed_by="user") -> create_task(promise_id=<id>).
 - "Am I free Friday afternoon?" -> check_calendar(start="<Friday>T12:00", end="<Friday>T17:00") -> answer from its busy and free times.
 - "Send Ramesh a recap" -> get_contact -> search_calls(person_id=<Ramesh>) -> draft_message(person_id, passage_ids, channel="whatsapp", body_en="As discussed: ...").
-${followUp ? _followUpRules : ''}${personContext == null ? '' : '\nContext: $personContext\n'}''';
+${messages ? _messageRules : ''}${followUp ? _followUpRules : ''}${personContext == null ? '' : '\nContext: $personContext\n'}''';
 }
+
+const _messageRules = '''
+
+Chat messages (WhatsApp, Slack):
+- What People wrote is in search_messages. For what someone said, where things stand with someone, or a price or date that may have changed, ask for search_messages together with get_last_calls or get_promises in the same turn. The newest word counts, from a call or a message.
+- Messages with by "other" are what the Person wrote, by "user" what the User wrote. Say "wrote on WhatsApp", not "said on the call".
+- Cite a message with its message_id exactly as given: [[m:12]] or [[f:3]].
+- get_promises gives the terms as they are now. changed_by is the message that moved them: cite it. they_want is what the Person asks for in a message and the User has not agreed to: say "Amit says ...", never that it is agreed.
+- Words like [Person 1] or [Phone 1] stand for hidden details. Copy them exactly.
+- "Where do things stand with Amit?" -> get_promises(person_id or resolve first) + get_last_calls(name_or_role="Amit") + search_messages(name_or_role="Amit") in one turn -> one to three sentences, each with its source.
+''';
 
 const _followUpRules = '''
 

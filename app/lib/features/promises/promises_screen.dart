@@ -2,15 +2,18 @@ import 'package:callsathi_core/callsathi_core.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/chats.dart';
 import '../../data/models.dart';
 import '../../data/providers.dart';
-import '../../slack/slack_service.dart';
+import '../../slack/slack_service.dart' show slackQuestionsProvider;
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
+import '../../ui/pixel/pixel_field.dart';
 import '../../ui/format.dart';
 import '../../ui/trust.dart';
+import '../../whatsapp/whatsapp_service.dart' show whatsAppQuestionsProvider;
 import '../calendar/calendar_import_screen.dart' show CalendarPromisesStrip;
-import '../slack/slack_cards.dart';
+import '../chats/chat_cards.dart';
 import 'promise_tile.dart';
 import '../../data/clock.dart';
 
@@ -85,17 +88,21 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
   @override
   Widget build(BuildContext context) {
     final all = ref.watch(openPromisesProvider);
-    // One rule for every count (see PromiseRow.isFirm): the switch, the nav
-    // badge and the home-screen widget leave out Possible Promises and those
-    // waiting for the User to check who owes them. Those are listed below.
+    // One rule for every count of call Promises (see PromiseRow.isFirm): the
+    // switch, Home and the home-screen widget leave out Possible Promises and
+    // those waiting for the User to check who owes them. Those are listed
+    // below. The switch and Home add the ones made in messages; the widget
+    // lists calls only.
     final youOwe = all.where((p) => p.owedBy == OwedBy.user && p.isFirm).toList();
     final owed = all.where((p) => p.owedBy == OwedBy.other && p.isFirm).toList();
     final check = all.where((p) => !p.isPossible && p.needsCheck).toList();
     final list = _side == _Side.youOwe ? youOwe : owed;
     final clashes = findClashes(all);
     final owedBy = _side == _Side.youOwe ? OwedBy.user : OwedBy.other;
-    final mismatches = ref.watch(slackMismatchesProvider);
-    final slack = ref.watch(slackPromisesProvider).where((f) => f.owedBy == owedBy).toList();
+    final chats = ref.watch(chatPromisesProvider);
+    final chat = chats.where((f) => f.owedBy == owedBy).toList();
+    final plans = ref.watch(chatPlansProvider);
+    final chatYouOwe = chats.where((f) => f.owedBy == OwedBy.user).length;
     final now = appNow().millisecondsSinceEpoch;
     final overdue = list.where((p) => p.dueAt != null && p.dueAt! < now).length;
     final next = list
@@ -111,7 +118,7 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
       labelled: sample,
       child: Scaffold(
         appBar: AppBar(title: ScreenTitle('Promises', sample: sample)),
-        body: ListView(
+        body: PixelField(child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 100),
           children: [
             // The counts live on the switch itself: one place to read them, one place to tap.
@@ -124,12 +131,12 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
                   ButtonSegment(
                     value: _Side.youOwe,
                     icon: large ? null : const Icon(Icons.arrow_outward, size: 16),
-                    label: Text('You owe (${youOwe.length})'),
+                    label: Text('You owe (${youOwe.length + chatYouOwe})'),
                   ),
                   ButtonSegment(
                     value: _Side.owedToYou,
                     icon: large ? null : const Icon(Icons.south_west, size: 16),
-                    label: Text('Owed to you (${owed.length})'),
+                    label: Text('Owed to you (${owed.length + chats.length - chatYouOwe})'),
                   ),
                 ],
                 selected: {_side},
@@ -157,22 +164,35 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
                 style: t.bodyMedium?.copyWith(color: overdue > 0 ? Palette.paper : Palette.grey500),
               ),
             ],
-            // On both sides: what a call and Slack disagree on comes first.
-            for (final x in mismatches) ...[
+            // On both sides: new terms that wait for the User come first.
+            for (final x in ref.watch(newTermsProvider)) ...[
               const SizedBox(height: 12),
-              MismatchCard(key: ValueKey('mismatch-${x.matchId}'), mismatch: x),
+              NewTermsCard(key: ValueKey('terms-${x.factId}'), terms: x),
             ],
             for (final q in ref.watch(slackQuestionsProvider)) ...[
               const SizedBox(height: 12),
-              SamePersonCard(key: ValueKey('same-${q.person.id}'), question: q),
+              SlackPersonQuestion(key: ValueKey('same-${q.person.id}'), question: q),
+            ],
+            for (final q in ref.watch(whatsAppQuestionsProvider).value ?? const []) ...[
+              const SizedBox(height: 12),
+              WhatsAppPersonQuestion(key: ValueKey('same-${q.chatPersonId}'), question: q),
             ],
             const SizedBox(height: 8),
-            if (list.isEmpty && check.isEmpty)
+            if (list.isEmpty && chat.isNotEmpty)
+              const SizedBox.shrink()
+            else if (list.isEmpty && check.isEmpty && plans.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text(
+                  _side == _Side.youOwe ? 'You owe nothing right now.' : 'Nobody owes you anything right now.',
+                  style: t.bodyMedium?.copyWith(color: Palette.grey500),
+                ),
+              )
+            else if (list.isEmpty && check.isEmpty)
               EmptyState(
-                sonar: true,
                 icon: Icons.handshake_outlined,
                 title: _side == _Side.youOwe ? 'You owe nothing right now' : 'Nobody owes you anything right now',
-                body: 'Promises from your calls show up here, next due first.',
+                body: 'Promises from your calls and messages show up here, next due first.',
               )
             else if (list.isEmpty)
               Padding(
@@ -210,18 +230,21 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
                 ),
               ),
             ],
-            // Apart from the counts above, which the home-screen widget shares:
-            // those are promises made on calls.
-            if (slack.isNotEmpty) ...[
-              SectionTitle('From Slack', count: slack.length),
-              SlackFactsCard(key: const Key('fromSlack'), facts: slack),
+            if (chat.isNotEmpty) ...[
+              SectionTitle('From messages', count: chat.length),
+              ChatFactsCard(key: const Key('fromMessages'), facts: chat),
+            ],
+            // On both sides, and in neither count: the two do these together.
+            if (plans.isNotEmpty) ...[
+              SectionTitle('Plans', count: plans.length),
+              ChatFactsCard(key: const Key('plans'), facts: plans),
             ],
             if (cited) ...[
               const SizedBox(height: 10),
               Text('Tap a date to open the call where it was promised.', style: t.bodySmall),
             ],
           ],
-        ),
+        )),
       ),
     );
   }

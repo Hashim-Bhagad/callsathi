@@ -1,15 +1,18 @@
 /// The To do list: one list of what the User should act on, most urgent
 /// first. The top of it is on Home, all of it on the To do page. Each Person
 /// is on it once, with every reason they are there (missed call, Promise
-/// due, New inquiry, call back time).
+/// due, New inquiry, call back time). New terms from a message have their own
+/// row: they need a decision, not a call back.
 library;
 
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
+import 'package:callsathi_core/chat.dart' show MovedPromise, NewTerms;
 import 'package:callsathi_core/memory.dart' show CallbackRow;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/chats.dart';
 import '../../data/clock.dart';
 import '../../data/memory_repo.dart' show CallFilter;
 import '../../data/models.dart';
@@ -21,6 +24,7 @@ import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/trust.dart';
 import '../calls/calls_screen.dart' show CallsShow, callsShowProvider;
+import '../chats/chat_cards.dart' show sourceIcon, termsLabel;
 import '../today/today_screen.dart' show TodayRowTile, todayCallbacksProvider;
 
 /// Why a row is on the list, most urgent first.
@@ -31,8 +35,14 @@ enum ToDoKind {
   /// A Likely scam call in the last 24 hours.
   likelyScam,
 
+  /// A message states New terms: the User settles it.
+  newTerms,
+
   /// A Person to call back or to keep a Promise to today.
   person,
+
+  /// The other side moved a Promise in a message in the last 24 hours.
+  moved,
 
   /// Calls that did not finish: open to try again.
   failed,
@@ -43,12 +53,16 @@ enum ToDoKind {
 
 /// One row. [personId] is set for rows about one Person.
 class ToDoItem {
-  const ToDoItem(this.kind, {this.personId, this.callId, this.row, this.call, this.count = 0});
+  const ToDoItem(this.kind, {this.personId, this.callId, this.row, this.call, this.chat, this.count = 0});
   final ToDoKind kind;
   final int? personId;
   final int? callId;
   final CallbackRow? row;
   final CallRow? call;
+
+  /// The message of [ToDoKind.newTerms] (what it states), or the Promise of
+  /// [ToDoKind.moved] (its terms now).
+  final MovedPromise? chat;
   final int count;
 }
 
@@ -63,8 +77,10 @@ List<ToDoItem> toDoItems({
   required int riskyWeek,
   List<CallRow> scamsToday = const [],
   List<CallbackRow> today = const [],
+  List<NewTerms> newTerms = const [],
+  List<MovedPromise> moved = const [],
 }) {
-  final seen = <int>{};
+  final seen = <int>{}, asked = <int>{};
   final scams = [
     for (final c in scamsToday)
       if (seen.add(c.person.id)) c,
@@ -72,8 +88,18 @@ List<ToDoItem> toDoItems({
   return [
     if (pickCount > 0) ToDoItem(ToDoKind.pickRecording, callId: firstPick, count: pickCount),
     for (final c in scams) ToDoItem(ToDoKind.likelyScam, personId: c.person.id, callId: c.id, call: c),
+    // One row per writer: their page has the rest.
+    for (final t in newTerms)
+      if (!seen.contains(t.fact.personId) && asked.add(t.fact.chatPersonId))
+        ToDoItem(
+          ToDoKind.newTerms,
+          personId: t.fact.personId,
+          chat: (fact: t.fact, deal: t.deal, what: t.what, amountPaise: t.fact.amountPaise, dueAt: t.fact.dueAt),
+        ),
     for (final r in today)
       if (seen.add(r.personId)) ToDoItem(ToDoKind.person, personId: r.personId, row: r),
+    for (final p in moved)
+      if (!seen.contains(p.fact.personId) && asked.add(p.fact.chatPersonId)) ToDoItem(ToDoKind.moved, personId: p.fact.personId, chat: p),
     if (failedCount > 0) ToDoItem(ToDoKind.failed, callId: firstFailed, count: failedCount),
     // A Likely scam row above already points at them.
     if (riskyWeek > 0 && scams.isEmpty) ToDoItem(ToDoKind.risky, count: riskyWeek),
@@ -87,6 +113,8 @@ final toDoProvider = Provider<List<ToDoItem>>((ref) {
   final now = appNow();
   // Counted over all of Memory, not only the page of the feed on screen.
   final f = repo.feedCounts(riskySinceMs: now.subtract(const Duration(days: 7)).millisecondsSinceEpoch);
+  // The sample has no messages of its own.
+  final sample = ref.watch(usingSampleProvider);
   final dayAgo = now.subtract(const Duration(hours: 24)).millisecondsSinceEpoch;
   return toDoItems(
     pickCount: f.byState[IngestState.needsRecordingPick] ?? 0,
@@ -99,6 +127,8 @@ final toDoProvider = Provider<List<ToDoItem>>((ref) {
         if (c.trustLevel == TrustLevel.likelyScam && !c.inProgress && c.startedAt >= dayAgo) c,
     ],
     today: ref.watch(todayCallbacksProvider),
+    newTerms: sample ? const [] : [for (final t in ref.watch(newTermsProvider)) if (!t.fact.byUser) t],
+    moved: sample ? const [] : ref.watch(movedPromisesProvider),
   );
 });
 
@@ -159,6 +189,31 @@ class _ToDoRow extends ConsumerWidget {
         );
       case ToDoKind.person:
         return TodayRowTile(row: it.row!);
+      case ToDoKind.newTerms || ToDoKind.moved:
+        final p = it.chat!;
+        final person = it.personId == null ? null : ref.watch(memoryRepoProvider).person(it.personId!);
+        final terms = termsLabel(p.amountPaise, p.dueAt);
+        final asks = it.kind == ToDoKind.newTerms;
+        final icon = sourceIcon(p.fact.app);
+        return EntryRow(
+          key: Key('toDo${asks ? 'Terms' : 'Moved'}-${p.fact.id}'),
+          leading: person == null
+              ? SizedBox(width: 40, child: Icon(icon, size: 20, color: Palette.amber500))
+              : PersonAvatar(person: person, badge: icon, badgeColor: Palette.amber500),
+          title: person?.label ?? p.fact.personName,
+          time: _when(p.fact.sentAt),
+          line: TextSpan(
+            children: [
+              TextSpan(
+                text: asks ? 'New terms on ${p.fact.app.label}' : 'Moved on ${p.fact.app.label}',
+                style: const TextStyle(color: Palette.amber500, fontWeight: FontWeight.w500),
+              ),
+              TextSpan(text: ' · ${p.what}${terms.isEmpty ? '' : ', $terms'}'),
+            ],
+          ),
+          lineMaxLines: 2,
+          onTap: () => context.push(it.personId == null ? Routes.promises : Routes.person(it.personId!)),
+        );
       case ToDoKind.failed:
         return _PlainRow(
           key: const Key('toDoFailed'),
@@ -178,6 +233,12 @@ class _ToDoRow extends ConsumerWidget {
         );
     }
   }
+}
+
+/// "16:05" today, else "17 Dec".
+String _when(int ms) {
+  final d = DateTime.fromMillisecondsSinceEpoch(ms), n = appNow();
+  return d.year == n.year && d.month == n.month && d.day == n.day ? formatClock(ms) : formatDayMonth(ms);
 }
 
 /// An icon and one line about several calls; a chevron when it opens something.

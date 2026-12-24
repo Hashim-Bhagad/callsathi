@@ -4,6 +4,7 @@ library;
 import 'dart:convert';
 
 import '../calendar/device_calendar.dart';
+import '../chat/chat_search.dart';
 import '../llm/fireworks.dart';
 import '../memory/database.dart';
 import '../memory/vector_index.dart';
@@ -19,6 +20,7 @@ import 'tools.dart';
 
 class AskService {
   /// [traceText]: see [AskAgent.traceText]. The app leaves it off.
+  /// [contacts]: see [AskTools.contacts].
   AskService({
     required this.db,
     required this.index,
@@ -32,6 +34,7 @@ class AskService {
     Duration embedTimeout = const Duration(seconds: 3),
     bool traceText = false,
     DeviceCalendar? calendar,
+    Future<List<SavedContactInfo>> Function()? contacts,
   })  : search = CallSearch(
           db: db,
           index: index,
@@ -43,7 +46,7 @@ class AskService {
         confirmer = DraftConfirmer(db, clock: clock) {
     agent = AskAgent(
       llm: llm,
-      tools: AskTools(db: db, search: search, clock: clock, calendar: calendar),
+      tools: AskTools(db: db, search: search, clock: clock, calendar: calendar, contacts: contacts),
       search: search,
       guard: AnswerGuard(db: db, search: search),
       connectivity: connectivity,
@@ -87,6 +90,7 @@ class AskService {
         for (final e in noteEvidence(db, notes.toList()).entries) 'n:${e.key}': e.value.text,
       },
       livePeople: (ids) => _live('person', ids),
+      liveChats: (keys) => {for (final e in ChatSearch(db).byKeys(keys).entries) e.key: e.value.evidence},
     );
     return agent.run(question, personId: personId, conversation: conversation);
   }

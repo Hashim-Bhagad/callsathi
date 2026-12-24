@@ -6,6 +6,7 @@ library;
 
 import 'dart:convert';
 
+import '../chat/settle.dart';
 import '../dto/enums.dart';
 import '../llm/fireworks.dart';
 import '../memory/keys.dart';
@@ -428,6 +429,8 @@ class IngestCommitter {
       [c.id],
     );
     for (final id in ids) {
+      // Later messages about it apply on top of what the call says.
+      resettleAfterCall(store.m, id);
       syncTaskForPromise(db, id);
     }
   }

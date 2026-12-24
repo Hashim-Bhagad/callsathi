@@ -15,6 +15,7 @@
 /// Passage from the database, so a deleted one is dropped, never shown.
 library;
 
+import '../chat/chat_search.dart' show isChatKey;
 import 'agent.dart';
 import 'guardrails.dart';
 
@@ -51,6 +52,9 @@ class AskExchange {
   /// Every Person the answer was built from ([AskAnswer.evidencePeople]),
   /// cited or not. The exchange is dropped when any of them is gone.
   final Set<int> evidencePeople;
+
+  /// The chat messages it cites (`m:ID`, `f:ID`).
+  Iterable<String> get chatKeys => fingerprints.keys.where(isChatKey);
 }
 
 /// What an id points to now: `p:ID` / `n:ID` -> fingerprint, for the ids
@@ -143,16 +147,17 @@ class AskConversation {
   /// therefore accepts again in a follow-up).
   /// Also the Persons those answers were about or built from ([people]),
   /// so a follow-up's result is found when one of them is erased.
-  ({Set<int> passages, Set<int> notes, Set<int> people}) carriedIds(int nowMs) {
+  ({Set<int> passages, Set<int> notes, Set<String> chats, Set<int> people}) carriedIds(int nowMs) {
     expireAt(nowMs);
-    final p = <int>{}, n = <int>{}, people = <int>{};
+    final p = <int>{}, n = <int>{}, chats = <String>{}, people = <int>{};
     for (final e in _exchanges.reversed.take(maxExchanges)) {
+      chats.addAll(e.chatKeys);
       p.addAll(e.passageIds);
       n.addAll(e.noteSectionIds);
       people.addAll(e.evidencePeople);
       if (e.personId != null) people.add(e.personId!);
     }
-    return (passages: p, notes: n, people: people);
+    return (passages: p, notes: n, chats: chats, people: people);
   }
 
   /// Drops every exchange that cites a Passage or Note section that no longer
@@ -161,7 +166,11 @@ class AskConversation {
   /// who no longer exists ([AskExchange.evidencePeople]). A Person deleted or
   /// marked Private loses their rows, so nothing they said goes back to the
   /// model in a later follow-up.
-  void prune({required LiveFingerprints live, required Set<int> Function(Set<int> ids) livePeople}) {
+  void prune({
+    required LiveFingerprints live,
+    required Set<int> Function(Set<int> ids) livePeople,
+    Map<String, String> Function(Set<String> keys)? liveChats,
+  }) {
     if (_exchanges.isEmpty) return;
     final p = <int>{}, n = <int>{}, people = <int>{};
     for (final e in _exchanges) {
@@ -171,6 +180,8 @@ class AskConversation {
       people.addAll(e.evidencePeople);
     }
     final now = p.isEmpty && n.isEmpty ? const <String, String>{} : live(passages: p, notes: n);
+    final chats = {for (final e in _exchanges) ...e.chatKeys};
+    final nowChats = chats.isEmpty ? const <String, String>{} : liveChats?.call(chats) ?? const {};
     final lpe = people.isEmpty ? const <int>{} : livePeople(people);
     bool stale(AskExchange e) {
       for (final key in [for (final id in e.passageIds) 'p:$id', for (final id in e.noteSectionIds) 'n:$id']) {
@@ -178,6 +189,7 @@ class AskConversation {
         if (current == null) return true;
         if (e.fingerprints[key] != current) return true;
       }
+      if (e.chatKeys.any((k) => nowChats[k] != e.fingerprints[k])) return true;
       if (e.personId != null && !lpe.contains(e.personId)) return true;
       return !lpe.containsAll(e.evidencePeople);
     }
@@ -226,12 +238,11 @@ class AskConversation {
         case UnverifiedNumberPart(:final text):
           buf.write('$text (unverified)');
         case CitationPart(:final chip):
-          final passage = chip.kind == CitationKind.passage;
-          (passage ? p : n).add(chip.id);
-          final key = '${passage ? 'p' : 'n'}:${chip.id}';
-          final print = passage ? chip.quoteOriginal : chip.noteEvidence;
-          if (print != null) prints[key] = print;
-          if (passage && chip.tStartMs != null) ms[key] = chip.tStartMs!;
+          final key = chip.key;
+          if (chip.kind == CitationKind.passage) p.add(chip.id);
+          if (chip.kind == CitationKind.note) n.add(chip.id);
+          if (chip.evidence case final print?) prints[key] = print;
+          if (chip.kind == CitationKind.passage && chip.tStartMs != null) ms[key] = chip.tStartMs!;
           buf.write('[[$key]]');
       }
     }

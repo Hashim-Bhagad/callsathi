@@ -11,7 +11,9 @@ import '../platform/adapters/notifier.dart';
 import '../platform/adapters/overlay_sink.dart';
 import '../platform/build_variant.dart';
 import '../platform/dev_log.dart';
+import '../platform/whatsapp_inbox.dart';
 import '../research/handoff.dart' show researchOpenLink;
+import '../whatsapp/whatsapp_service.dart' show WhatsAppWatch, runBackgroundWhatsApp;
 import 'call_detector.dart';
 import 'daily_digest_job.dart';
 import 'guard_brain.dart';
@@ -39,6 +41,7 @@ class GuardTaskHandler extends TaskHandler {
   StreamSubscription<SmsSignal>? _sms;
   Future<void>? _starting;
   Timer? _digestTimer;
+  WhatsAppWatch? _whatsApp;
   bool _destroyed = false;
 
   @override
@@ -74,6 +77,13 @@ class GuardTaskHandler extends TaskHandler {
             _log.log('Guard', LogLevel.warn, 'SMS events failed');
           },
         );
+        _whatsApp = WhatsAppWatch(
+          arrivals: const DeviceWhatsAppInbox().arrivals,
+          check: ({required read}) => runBackgroundWhatsApp(log: _log, read: read),
+          onCall: () => brain.token != null,
+          onChanged: () => FlutterForegroundTask.sendDataToMain({GuardMsg.type: GuardMsg.memoryChanged}),
+          log: _log,
+        )..start();
       }
       FlutterForegroundTask.sendDataToMain({GuardMsg.type: GuardMsg.started});
       unawaited(ProtectionReminder.clear());
@@ -186,6 +196,7 @@ class GuardTaskHandler extends TaskHandler {
       try {
         await _calls?.cancel();
         await _sms?.cancel();
+        await _whatsApp?.stop();
         await _detector.stop();
       } finally {
         await _brain?.dispose();

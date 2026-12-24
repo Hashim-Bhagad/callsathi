@@ -97,9 +97,10 @@ String spokenAnswer(AskAnswer a, {int maxChars = 420}) {
   switch (a.outcome) {
     case AskOutcome.notFound:
       final who = _names(a.sources.map((s) => s.personName));
+      final none = a.text == AskAnswer.notFoundAnywhereText ? a.text : AskAnswer.notFoundText;
       return who.isEmpty
-          ? "${AskAnswer.notFoundText}."
-          : "${AskAnswer.notFoundText}. The closest matches are calls with $who, on the screen.";
+          ? '$none.'
+          : "$none. The closest matches are calls with $who, on the screen.";
     case AskOutcome.offline:
       return "You're offline. I've put keyword matches on the screen.";
     case AskOutcome.fallback:
@@ -127,7 +128,8 @@ String spokenAnswer(AskAnswer a, {int maxChars = 420}) {
   for (final c in a.citations) {
     final who = c.personName;
     if (who == null || who.isEmpty) continue;
-    final s = c.dateLabel == null ? "$who's call" : "$who's call on ${c.dateLabel}";
+    final what = c.message == null ? 'call' : '${c.message!.app.label} message';
+    final s = c.dateLabel == null ? "$who's $what" : "$who's $what on ${c.dateLabel}";
     if (!cited.contains(s)) cited.add(s);
     if (cited.length == 2) break;
   }
