@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../data/clock.dart' show appNow;
 import '../../data/core_services.dart' show ensureEnglishProvider;
+import '../../data/live_help.dart' show liveHelpAskProvider;
 import '../../data/memory_repo.dart' show MemoryRepo;
 import '../../data/models.dart';
 import '../../data/providers.dart';
@@ -29,6 +30,7 @@ import '../../ui/trust.dart';
 import '../calendar/calendar_flow.dart' show addCallbackToCalendar, suggestTimeFor;
 import '../calendar/meeting_times_card.dart';
 import '../inquiries/inquiries_screen.dart' show InquiryCard;
+import '../live_help/live_help_ui.dart' show LiveHelpAskCard;
 import '../today/today_screen.dart' show callbacksOf;
 import '../promises/promise_tile.dart';
 import '../settings/voice_models.dart' show voiceModelName;
@@ -228,6 +230,16 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
     // Was a price said on this call? Then comparing it with other quotes is
     // one tap away, not only in the menu. Read on the phone, nothing sent.
     final quoted = !c.inProgress && c.direction != CallDirection.missed && _hasQuote(ref, c.id);
+    // Business with a Saved contact: ask once whether to help while they talk.
+    final askHelp =
+        !c.isSample &&
+        !c.isReplay &&
+        !c.inProgress &&
+        !risky &&
+        !scam &&
+        !audioOff &&
+        !ref.watch(profileProvider).liveCheckAllCalls &&
+        ref.watch(liveHelpAskProvider(c.id));
     final canCompare = c.direction != CallDirection.missed && !c.inProgress;
 
     return SampleScope(
@@ -372,6 +384,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
                 ),
               ),
             ],
+            if (askHelp) ...[const SizedBox(height: Space.xxl), LiveHelpAskCard(person: c.person)],
             if (meetings.isNotEmpty) MeetingTimesCard(callId: c.id, times: meetings),
             if (c.recapDraft != null && c.recapDraft!.trim().isNotEmpty && !scam) ...[
               const SizedBox(height: Space.xxl),

@@ -23,10 +23,11 @@ extension _Live on CallBrain {
       language:_settings.livenessLanguage,log:log,
     );
     live.trust=trust;
-    // "Check words on every call": a Saved contact's call opts in at once,
-    // the same as the User tapping "Check what they're saying".
-    if(_settings.liveCheckAllCalls && _settings.allowSavedOptIn && !live.unsaved && !live.voiceOnly && !a.replay) {
-      live.optedIn=true;
+    // The User's standing yes (this Person's, or "Check words on every
+    // call") opts a Saved contact's call in at once, the same as a tap on
+    // "Check what they're saying".
+    if(_wantsHelp(a)) {
+      live.optedIn=live.helped=true;
       trust.enableSavedStreaming();
     }
     trust.setOnline(connectivity.isOnline);
@@ -64,6 +65,40 @@ extension _Live on CallBrain {
           });
         }
       }));
+    }
+    _syncSocket(a);
+  }
+
+  /// A Saved contact's real call the User said yes to in advance (ADR-0007).
+  bool _wantsHelp(Attempt a) {
+    final live=a.live!;
+    if(!_settings.allowSavedOptIn || live.unsaved || live.voiceOnly || a.replay) return false;
+    return _settings.liveCheckAllCalls || _helpOn(live);
+  }
+
+  bool _helpOn(LiveSession live) {
+    try {
+      final call=live.store.memory.calls.byId(live.ref.call.id);
+      return call!=null && LiveHelp(live.store.m).isOn(call.personId);
+    } catch (e) {
+      // Unreadable is not a yes, and never ends the Trust check.
+      log.log('Guard',LogLevel.warn,'help on calls unavailable: ${e.runtimeType}');
+      return false;
+    }
+  }
+
+  /// The User changed a standing yes during the call. Off ends the live text
+  /// now; what was already heard still counts for the Trust check. A tap on
+  /// this call is its own yes and stays.
+  void _syncHelp(Attempt a) {
+    final live=a.live!, wants=_wantsHelp(a);
+    if(wants && !live.optedIn) {
+      live.optedIn=live.helped=true;
+      live.trust!.enableSavedStreaming();
+    } else if(!wants && live.helped) {
+      live.optedIn=live.helped=false;
+    } else {
+      return;
     }
     _syncSocket(a);
   }

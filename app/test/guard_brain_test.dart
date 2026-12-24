@@ -237,6 +237,37 @@ void main() {
       expect(h.mic.disposed, isTrue);
     });
 
+    test('a tapped Saved contact: the card may offer every call, and the yes starts the next one', () async {
+      h.contacts.contacts.add(const SavedContactInfo(lookupKey: 'ramesh', displayName: 'Ramesh', numbersE164: [number]));
+      h.ring();
+      h.off();
+      await h.flush();
+      final token = h.guard.token!;
+      expect(h.sockets, isEmpty);
+      expect(h.guard.helpOffer, isFalse, reason: 'only after a tap');
+      h.guard.onAction({'action': OverlayActions.checkWhatTheyAreSaying, 'token': token});
+      await h.flush();
+      expect(h.sockets, hasLength(1));
+      expect(h.guard.helpOffer, isTrue);
+      h.guard.onAction({'action': OverlayActions.helpEveryCall, 'token': 'previous'});
+      expect(h.guard.helpOffer, isTrue, reason: 'a stale tap stores nothing');
+      h.guard.onAction({'action': OverlayActions.helpEveryCall, 'token': token});
+      await h.flush();
+      expect(h.guard.helpOffer, isFalse);
+      h.idle();
+      await h.flush(10);
+      h.ring();
+      h.off();
+      await h.flush();
+      expect(h.sockets, hasLength(2), reason: 'no tap this time');
+      // The app turned it off during the call.
+      final person = h.db.db.select('SELECT person_id FROM call LIMIT 1').single['person_id'] as int;
+      LiveHelp(h.db).set(person, on: false);
+      await h.guard.onAppMessage({GuardMsg.type: GuardMsg.settingsChanged});
+      await h.flush();
+      expect(h.sockets.last.stopped, isTrue);
+    });
+
     test('privacy revocation stops a running mic and removes the temporary WAV', () async {
       h.ring();
       h.off();

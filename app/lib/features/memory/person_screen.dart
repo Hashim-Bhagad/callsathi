@@ -17,6 +17,7 @@ import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../calendar/calendar_flow.dart' show suggestTimeFor;
 import '../calls/calls_screen.dart';
+import '../live_help/live_help_ui.dart' show LiveHelpPersonTile;
 import '../promises/promise_tile.dart';
 import '../slack/slack_cards.dart';
 import 'ask_controller.dart' show askControllerProvider, askPersonProvider;
@@ -129,6 +130,7 @@ class PersonScreen extends ConsumerWidget {
             const SizedBox(height: 16),
             SectionCard(child: BriefBody(brief: p.brief!, showTitle: false)),
           ],
+          if (p.isSaved && !p.isSample) ...[const SizedBox(height: 16), LiveHelpPersonTile(person: p)],
           if (!sample)
             for (final x in ref.watch(slackMismatchesProvider))
               if (x.fact.personId == personId) ...[const SizedBox(height: 16), MismatchCard(mismatch: x)],

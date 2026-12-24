@@ -54,6 +54,10 @@ class OverlayWindowSink implements OverlaySink {
   /// Read synchronously when the core issues the frame, before any plugin
   /// await. Never attach a later call's token on resend or delayed delivery.
   ({String? token, int? challengeId, bool pitchMode}) Function()? scope;
+
+  /// Whether the card may offer "Do this on every call with ...", read with
+  /// [scope].
+  bool Function()? helpOffer;
   Map<String, Object?> _frame(LiveCallView view) {
     final session = scope?.call();
     return {
@@ -63,6 +67,7 @@ class OverlayWindowSink implements OverlaySink {
       'challengeId': session?.challengeId,
       // Pitch mode on: the card offers Quick answer.
       'pitchMode': session?.pitchMode ?? false,
+      'helpOffer': helpOffer?.call() ?? false,
     };
   }
 
