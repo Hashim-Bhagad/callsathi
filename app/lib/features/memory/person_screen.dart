@@ -332,7 +332,8 @@ class PersonScreen extends ConsumerWidget {
       title: 'Mark ${p.name} as Private?',
       body: sample
           ? 'This removes the Sample person. Your real Private people stay the same.'
-          : 'Their calls will be ignored from now on, and everything already in Memory about them is erased.',
+          : 'From now on their calls are not recorded or stored, only checked for an AI voice on this phone. '
+                'Everything already in Memory about them is erased.',
       action: 'Mark as Private',
     );
     if (!ok || !context.mounted) return;

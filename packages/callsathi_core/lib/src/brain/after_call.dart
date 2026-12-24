@@ -21,7 +21,8 @@ extension _AfterCall on CallBrain {
       _recoverOnIdle=false;
     }
     final live=a.live;
-    if(live!=null) {
+    // A voice-only call keeps nothing: no Call, no shield window, no file.
+    if(live!=null && !live.voiceOnly) {
       // Outgoing OFFHOOK includes dialing. In particular a long ringback
       // or silence must not promote a WAV or open an after-call OTP window.
       // A later positive call-log duration can still enqueue discovery.

@@ -63,7 +63,7 @@ All Memory lives in one encrypted SQLite file on the phone. There is no backend 
 ### Before the call
 
 11. As a User, I want CallSathi to see the incoming or outgoing number at once without ever blocking or delaying the call, so that my calls work exactly as before.
-12. As a User, I want calls with Private people to be completely ignored (no overlay, no mic, no stored row, no upload), so that their privacy is absolute.
+12. As a User, I want calls with Private people to keep nothing (no stored row, no recording, no transcript, no upload, no overlay unless the voice check warns), so that their privacy holds. Only the on-phone voice check runs, as in story 20.
 13. As a User, I want a Caller brief within 300 ms of the call event, so that I know who it is before I answer. For a known Person it shows their name, last call in one line, open Promises both ways, and the last amount with its date.
 14. As a User, when an Unsaved person I have spoken to before calls, I want "Probably: Raju, courier (2 calls, last on Dec 3)", so that I recognise numbers I never saved.
 15. As a User, when a brand-new number calls, I want to see "New number" and a standby Trust check pill, so that I know protection is ready.
@@ -74,7 +74,7 @@ All Memory lives in one encrypted SQLite file on the phone. There is no backend 
 
 18. As a User on a call with an Unsaved person, I want a banner asking me to turn on the speaker until it is on, so that CallSathi can hear the Other party. CallSathi never switches the speaker itself.
 19. As a User with the speaker off, I want the level to read "Not checked: speaker is off", so that I am never falsely reassured.
-20. As a User, I want VoiceGuard to check the Other party's voice on every call except with Private people, so that a cloned voice is caught even when it claims a Saved number.
+20. As a User, I want VoiceGuard to check the Other party's voice on every call, Private people's too, so that a cloned voice is caught even when it claims a Saved or Private number. On a Private person's call the check runs on the phone only and keeps nothing.
 21. As a User, I want the voice decision made over several windows rather than one, so that a single noisy window doesn't raise a false alarm.
 22. As a User, I want the overlay to show "Checking" until there is enough evidence, then Looks real, Be careful or Likely scam, so that I am not shown a level before it means anything.
 23. As a User, I want every Trust level to show its reasons with quotes ("Asked for your OTP: 'OTP bata dijiye'"), so that I understand why and can judge for myself.
@@ -222,7 +222,7 @@ All Memory lives in one encrypted SQLite file on the phone. There is no backend 
 - **Call detection:**
   - The call-screening service always allows the call immediately (budget 100 ms) and passes { e164, direction, ts } to the brain.
   - Phone-state events (ringing, off-hook, ended) are the second trigger, and the fallback if the role is refused.
-- **Private gate first:** HMAC-SHA256 of the number, keyed from Keystore, is checked before anything else. On a match the brain stops completely.
+- **Private gate first:** HMAC-SHA256 of the number, keyed from Keystore, is checked before anything else. On a match the brain runs a voice-only session: the on-phone voice check and an overlay only for a warning. No Call row, file, transcript, Memory read, OTP shield or Emergency SMS. A call made Private mid-call still stops completely.
 - **Caller brief:** one indexed lookup returns a precomputed brief. No model call happens at ring time.
 - **Capture:**
   - On off-hook: 16 kHz mono PCM16 from the voice-recognition audio source, never the voice-communication source.

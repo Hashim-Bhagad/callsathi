@@ -1,6 +1,8 @@
 /// Every live side effect requires a current, identified, non-Private session,
 /// and every persistent asynchronous result requires a surviving Call with
-/// the expected identity and revision.
+/// the expected identity and revision. The one exception: a Private person's
+/// call gets a voice-only session ([LiveSession.voiceOnly]) that runs the
+/// on-phone voice check and nothing else, and keeps nothing.
 library;
 
 import 'dart:async';
@@ -255,6 +257,9 @@ final class CallBrain {
   bool _allowed(Attempt a) {
     if(_disposed || a!=_current || a.live==null || a.live!.stopped) return false;
     final live=a.live!;
+    // Private from the start: only the voice check runs, and it keeps
+    // nothing. A call made Private mid-call still stops completely below.
+    if(live.voiceOnly) return true;
     if(_store.isPrivate(a.number!,live.contact) || !live.store.owns(live.ref)) {
       _suppress(a);
       return false;
@@ -270,7 +275,7 @@ final class CallBrain {
   /// words yet. The words stay in memory; the caller decides where they go.
   ({int personId,String question})? quickAnswerQuery(String token) {
     final a=_current;
-    if(a==null || a.replay || !_settings.pitchMode || a.live?.ref.token!=token || !_active(a)) return null;
+    if(a==null || a.replay || !_settings.pitchMode || a.live?.ref.token!=token || a.live!.voiceOnly || !_active(a)) return null;
     final live=a.live!;
     final recent=live.liveText.length<=2 ? live.liveText : live.liveText.sublist(live.liveText.length-2);
     var question=recent.join(' ').trim();
@@ -285,7 +290,7 @@ final class CallBrain {
   /// detail chip the User saves from the overlay goes.
   ({int callId,int personId})? liveCallFor(String token) {
     final a=_current;
-    if(a==null || a.replay || a.live?.ref.token!=token) return null;
+    if(a==null || a.replay || a.live?.ref.token!=token || a.live!.voiceOnly) return null;
     final id=a.live!.ref.call.id;
     final person=_store.memory.calls.byId(id)?.personId;
     return person==null ? null : (callId:id,personId:person);
@@ -309,7 +314,7 @@ final class CallBrain {
   /// call, or nothing found.
   AssistAnswer? localAnswerFor(String token) {
     final a=_current;
-    if(a==null || a.replay || a.live?.ref.token!=token || !_active(a)) return null;
+    if(a==null || a.replay || a.live?.ref.token!=token || a.live!.voiceOnly || !_active(a)) return null;
     final question=_assistQuestion(a.live!,requireQuestion:false);
     return question==null ? null : _assistLookup(a,question);
   }
@@ -361,13 +366,17 @@ final class CallBrain {
           return;
         }
         if(n==null || a.number!=null) return;
-        if(_store.isPrivate(n) || (!simulated && _store.erased(n,a.start))) {
+        final private=_store.isPrivate(n);
+        if(!private && !simulated && _store.erased(n,a.start)) {
           _suppress(a);
           return;
         }
         a.number=n;
         a.direction=e.direction??CallDirection.incoming;
-        if(simulated) {
+        if(private) {
+          // No contacts lookup: a voice-only session needs no name.
+          _voiceOnly(a,null);
+        } else if(simulated) {
           _identified(a,null);
         } else {
           unawaited(_lookup(a,n));
@@ -411,20 +420,38 @@ final class CallBrain {
     if(a!=_current || _phase!=BrainPhase.identifying) return;
     final n=a.number!;
     if(_store.isPrivate(n,contact)) {
-      _suppress(a);
+      _voiceOnly(a,contact);
       return;
     }
     final store=a.replay ? BrainStore(replay!.memory) : _store;
     final brief=briefForNumber(store.m,n,contact:contact);
-    final random=Random.secure();
-    final token=base64UrlEncode(List.generate(16,(_)=>random.nextInt(256))).replaceAll('=','');
+    final token=_newToken();
     final ref=store.open(token,n,a.direction,a.start,contact,a.replay);
     if(ref==null) {
       _suppress(a);
       return;
     }
     a.identityTimeout?.call();
-    a.live=LiveSession(store,ref,brief,contact);
+    _prepare(a,LiveSession(store,ref,brief,contact));
+  }
+
+  static String _newToken() {
+    final random=Random.secure();
+    return base64UrlEncode(List.generate(16,(_)=>random.nextInt(256))).replaceAll('=','');
+  }
+
+  /// A Private person's call: the voice check only, with no Call row and no
+  /// Memory read (not even their brief). See [LiveSession.voiceOnly].
+  void _voiceOnly(Attempt a,SavedContactInfo? contact) {
+    if(a!=_current || _phase!=BrainPhase.identifying) return;
+    a.identityTimeout?.call();
+    final brief=CallerBrief(kind:BriefKind.known,title:contact?.displayName??'Private',isSavedContact:true);
+    final ref=(call:LiveSession.voiceOnlyCall,token:_newToken(),replay:a.replay);
+    _prepare(a,LiveSession(_store,ref,brief,contact,voiceOnly:true));
+  }
+
+  void _prepare(Attempt a,LiveSession live) {
+    a.live=live;
     _phase=BrainPhase.prepared;
     _model.acquire();
     if(a.offHook!=null) {
@@ -497,7 +524,8 @@ final class CallBrain {
     } else if(command is SubmitManualLiveness && command.token==token &&
         command.challengeId==live.challengeId && trust.liveness?.manual==true) {
       trust.reportManualLiveness(repeated:command.repeated);
-    } else if(command is CheckWhatTheyAreSaying && command.token==token && _settings.allowSavedOptIn && !live.unsaved) {
+    } else if(command is CheckWhatTheyAreSaying && command.token==token && _settings.allowSavedOptIn && !live.unsaved &&
+        !live.voiceOnly) {
       live.optedIn=true;
       trust.enableSavedStreaming();
       _syncSocket(a);
