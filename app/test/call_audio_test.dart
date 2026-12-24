@@ -261,6 +261,18 @@ void main() {
       expect(prefs.getInt(CallAudio.sideVotesPrefKey), 1);
     });
 
+    test('the sides are known only when learned and this call agrees', () async {
+      await setUpWith(on: true);
+      expect(guard.sidesKnown, isFalse, reason: 'no call');
+      await listen();
+      sink.success(stereo([(5, 9)]));
+      await pumpEventQueue();
+      for (final (votes, known) in [(0, false), (-1, false), (-2, true), (2, false)]) {
+        await prefs.setInt(CallAudio.sideVotesPrefKey, votes);
+        expect(guard.sidesKnown, known, reason: '$votes votes, this call on the left');
+      }
+    });
+
     test('a forced side is used and logged as forced', () async {
       await setUpWith(on: true);
       await prefs.setString(CallAudio.sidePrefKey, 'right');
@@ -269,6 +281,7 @@ void main() {
       await pumpEventQueue();
       expect(samples(got.single.caller), [9]);
       expect(guard.activeLabel, 'Call audio (Shizuku), Other party on the right (set in Debug)');
+      expect(guard.sidesKnown, isTrue);
       await guard.stop();
       expect(log.lines.single, contains('Other party right (forced'));
       expect(prefs.getInt(CallAudio.sideVotesPrefKey), isNull);
