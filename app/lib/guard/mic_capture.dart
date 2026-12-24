@@ -155,6 +155,15 @@ class GuardPcmSource implements PcmSource {
 
   bool get usesCallAudio => _callAudio != null;
 
+  /// Whether the Other party's side is known on this phone, by the Debug
+  /// choice or learned over earlier calls, and this call agrees. Otherwise it
+  /// is only the side that talks more, which can be the User.
+  bool get sidesKnown => switch (_split?.chooser) {
+    null => false,
+    final c when c.mode != CallerSide.auto => true,
+    final c => LearnedSide.of(prefs.getInt(CallAudio.sideVotesPrefKey) ?? 0) == c.side,
+  };
+
   bool get callAudioOn => prefs.getBool(CallAudio.prefKey) == true;
 
   /// The User turned call audio off: a running call goes on with the mic.

@@ -18,6 +18,7 @@ import '../ingest/live_draft.dart' show LiveDraftSummarizer;
 import '../retrieval/pitch_matcher.dart';
 import '../retrieval/quote_matcher.dart';
 import 'assist.dart';
+import 'live_sides.dart';
 import 'tips.dart';
 import 'model_lifecycle.dart';
 import 'overlay_throttle.dart';
@@ -615,8 +616,11 @@ final class CallBrain {
 
   /// [caller] is the Other party's voice alone, when the phone gives it: the
   /// Trust check then judges only them. The file and live text get [pcm16le].
+  /// [sidesKnown]: this phone's sides are known for certain, not guessed from
+  /// who talks more, so a live line may be put down to one of the two.
   void onPcm(Uint8List pcm16le,{required String token,required int audioEpoch,required int capturedAtMs,
-      Uint8List? caller}) => _dispatch(()=>_pcm(pcm16le,token,audioEpoch,capturedAtMs,caller));
+      Uint8List? caller,bool sidesKnown=false}) =>
+      _dispatch(()=>_pcm(pcm16le,token,audioEpoch,capturedAtMs,caller,sidesKnown));
   /// The sound ended during the call and nothing can replace it. [declined]:
   /// the User turned call audio off, so the part heard so far goes too.
   void onCaptureLost({required String token,required int audioEpoch,bool declined=false}) =>
