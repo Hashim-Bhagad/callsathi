@@ -33,7 +33,7 @@ class LiveHelpAskCard extends ConsumerWidget {
           Semantics(header: true, child: Text('Help me on calls with ${person.label}?', style: t.titleMedium)),
           const SizedBox(height: Space.xs),
           Text(
-            "CallSathi reads the words while you talk, to catch a changed price. The call's audio goes to Sarvam for live text.",
+            "CallSathi reads the words while you talk, to catch a changed price or date. The call's audio goes to Sarvam for live text.",
             style: t.bodyMedium,
           ),
           const SizedBox(height: Space.md),
@@ -77,7 +77,7 @@ class LiveHelpPersonTile extends ConsumerWidget {
         subtitle: Text(
           all
               ? 'On for everyone: "Check words on every call" is on in Settings.'
-              : 'Catches a changed price while you talk. Call audio goes to Sarvam for live text.',
+              : 'Catches a changed price or date while you talk. Call audio goes to Sarvam for live text.',
         ),
         onChanged: all ? null : (v) => ref.read(liveHelpActionsProvider).set(person.id, on: v),
       ),
@@ -112,7 +112,7 @@ class LiveHelpList extends ConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          'For people you choose, CallSathi reads the words while you talk and shows a changed price. Their call audio goes to Sarvam for live text while the call lasts. It needs the speaker on, or "Hear both voices without the speaker".',
+          'For people you choose, CallSathi reads the words while you talk and shows a changed price or date. Their call audio goes to Sarvam for live text while the call lasts. It needs the speaker on, or "Hear both voices without the speaker".',
           style: t.bodyMedium,
         ),
         if (audioOff) ...[
