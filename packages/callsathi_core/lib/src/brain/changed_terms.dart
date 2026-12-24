@@ -551,6 +551,14 @@ class ChangedTerms {
 
   ChangedTerm? _date(String text, List<String> earlier, int nowMs) {
     if (_promises.isEmpty) return null;
+    final said = _dayClause(text, earlier, nowMs, _isName);
+    return said == null ? null : _dateFor(said.clause, said.day, said.before, [...earlier, text].join(' '), nowMs);
+  }
+
+  /// The day [text] promises for all of one thing, the clause that says it and
+  /// the clauses before it, nearest first. Null when anything is doubtful.
+  static ({String clause, DateTime day, List<String> before})? _dayClause(
+      String text, List<String> earlier, int nowMs, bool Function(Term) isName) {
     final sentences = _sentences(text);
     if (_isPartial(text)) return null;
     // The last day said is the one that stands.
@@ -560,33 +568,92 @@ class ChangedTerms {
       for (var c = clauses.length - 1; c >= 0; c--) {
         final day = _clearDay(clauses[c], nowMs);
         if (day == null) continue;
-        final before = [
-          ...clauses.take(c).toList().reversed,
-          for (var i = s - 1; i >= 0; i--) ..._clauses(sentences[i].text).reversed,
-          for (final e in earlier.reversed)
-            for (final x in _sentences(e).reversed) ..._clauses(x.text).reversed,
-        ];
-        return _dateFor(clauses[c].replaceAll(_refusedDay, ' ').trim(), day, before, [...earlier, text].join(' '), nowMs);
+        final clause = clauses[c].replaceAll(_refusedDay, ' ').trim();
+        if (!_isPlain(clause, isName)) return null;
+        return (
+          clause: clause,
+          day: day,
+          before: [
+            ...clauses.take(c).toList().reversed,
+            for (var i = s - 1; i >= 0; i--) ..._clauses(sentences[i].text).reversed,
+            for (final e in earlier.reversed)
+              for (final x in _sentences(e).reversed) ..._clauses(x.text).reversed,
+          ],
+        );
       }
     }
     return null;
   }
 
-  ChangedTerm? _dateFor(String clause, DateTime day, List<String> before, String all, int nowMs) {
+  /// Whether [clause] says the day and nothing else that matters.
+  static bool _isPlain(String clause, bool Function(Term) isName) {
     final talk = Talk(clause, const []);
     if (!talk.words.any((w) => _acts(w.text)) && !talk.words.every((w) => _bare.contains(w.text) || w.count != null || _isDay(w.text))) {
-      return null;
+      return false;
     }
-    if (_themselves.hasMatch(clause)) return null;
+    if (_themselves.hasMatch(clause)) return false;
     for (final w in talk.words) {
       final names = w.isContent || w.isPayment || w.isExtra || w.isDemand || _papers.contains(w.text) || _goods.contains(w.text) || _moneyWords.contains(w.text);
       // "2D", "1st floor": not simply how many.
-      if (RegExp(r'^\d+[a-z]+$').hasMatch(w.text) && !RegExp(r'^\d+(st|nd|rd|th|pm|am)$').hasMatch(w.text)) return null;
+      if (RegExp(r'^\d+[a-z]+$').hasMatch(w.text) && !RegExp(r'^\d+(st|nd|rd|th|pm|am)$').hasMatch(w.text)) return false;
       if (!names && w.count == null && !w.inUnit && !_notNaming.contains(w.text) && !_harmless.contains(w.text) && !_isDay(w.text) && !_work.contains(w.text) &&
-          !_rupee.contains(w.text) && !_isName(w.term)) {
-        return null;
+          !_rupee.contains(w.text) && !isName(w.term)) {
+        return false;
       }
     }
+    return true;
+  }
+
+  static _Named _namedIn(String clause, List<String> before, bool Function(Term) isName) {
+    var named = _Named(Talk(clause, const []).words, isName);
+    for (final b in before) {
+      if (!named.isEmpty) break;
+      named = _Named(Talk(b, const []).words, isName, earlier: true);
+    }
+    return named;
+  }
+
+  /// The delivery day [text] gives, and what it names: [things] empty for
+  /// goods in general. Null for a payment, or when nothing is named.
+  static ({String day, List<Term> things})? deliveryDay(String text,
+      {List<String> earlier = const [], required int nowMs, required bool Function(Term) isName}) {
+    final said = _dayClause(text, earlier, nowMs, isName);
+    if (said == null) return null;
+    final named = _namedIn(said.clause, said.before, isName);
+    return named.isEmpty || named.money ? null : (day: _dayName(said.day), things: named.things);
+  }
+
+  /// GST, freight, advance and credit as [text] says them: "GST extra".
+  static Map<ChangedKind, String> termsIn(String text) => {
+    for (final MapEntry(key: kind, value: read) in _readers.entries)
+      if (read(text) case final v?) kind: _say(kind, v),
+  };
+
+  /// How many, as [text] says it: "200 kg". Null in a question, a condition, a
+  /// refusal, a part of it, or with two of them.
+  static String? quantityIn(Talk talk, String text) {
+    final tokens = assistTokens(text);
+    if (_isPartial(text) || tokens.any((t) => _ifOrMaybe.contains(t) || _didSay.contains(t))) return null;
+    final found = <String>{};
+    for (final (i, w) in talk.words.indexed) {
+      if (w.unit == null || i == 0 || const {'day', 'month', 'hour', 'ft', 'm', 'trip', 'unit'}.contains(w.unit)) continue;
+      // "50 kg bag": the size of a bag.
+      if (i + 1 < talk.words.length && talk.words[i + 1].unit != null) continue;
+      if (talk.quantityIn([w]) case final q?) found.add(_amount(q));
+    }
+    return found.singleOrNull;
+  }
+
+  /// Said about another time or another person, or refused: not on the table.
+  static bool isAside(String clause) => assistTokens(clause).any((t) => _didSay.contains(t) || _ifOrMaybe.contains(t));
+
+  /// Trade goods known by more than one name: "sariya" and "TMT".
+  static bool sameThing(Term a, Term b) => _same(a, b);
+  static bool isTradeWord(Term t) => _goodsNames.any((g) => g.any(t.same));
+  static final _goodsNames = _names.take(_names.length - 5).toList();
+
+  ChangedTerm? _dateFor(String clause, DateTime day, List<String> before, String all, int nowMs) {
+    final talk = Talk(clause, const []);
     final p = _promiseFor(clause, before);
     if (p == null) return null;
     // "5 din mein" is when, not how much.
@@ -617,13 +684,7 @@ class ChangedTerms {
   /// The one open Promise [clause] is about, by its own words or the nearest
   /// words before it that name anything.
   _Promise? _promiseFor(String clause, List<String> before) {
-    var named = _Named(Talk(clause, const []).words, _isName);
-    if (named.isEmpty) {
-      for (final b in before) {
-        named = _Named(Talk(b, const []).words, _isName, earlier: true);
-        if (!named.isEmpty) break;
-      }
-    }
+    final named = _namedIn(clause, before, _isName);
     if (named.isEmpty) return null;
     final fits = [for (final p in _promises) if (p.fits(named)) p];
     if (fits.isEmpty) return null;

@@ -150,12 +150,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(OverlayPill), findsOneWidget);
       expect(sizes.last, (260, 72));
-      await send(tester, assistMsg(const LiveAssist(
-        token: 't1',
-        sequence: 5,
-        kind: LiveAssistKind.answer,
-        answer: AssistAnswer(source: AssistSource.quote, text: '62 per sq ft'),
-      )));
+      await send(
+        tester,
+        assistMsg(
+          const LiveAssist(
+            token: 't1',
+            sequence: 5,
+            kind: LiveAssistKind.answer,
+            answer: AssistAnswer(source: AssistSource.quote, text: '62 per sq ft'),
+          ),
+        ),
+      );
       await tester.tap(find.text('62 per sq ft'));
       await tester.pumpAndSettle();
       expect(c.frame.value.expanded, isTrue);
@@ -174,18 +179,96 @@ void main() {
 
     testWidgets('the longest caption fits its window at large text', (tester) async {
       await open(tester, scale: 2);
-      await send(tester, assistMsg(const LiveAssist(
-        token: 't1',
-        sequence: 2,
-        kind: LiveAssistKind.tip,
-        answer: AssistAnswer(
-          source: AssistSource.topic,
-          text: 'Mahesh Traders gave a lower price for the same vitrified tiles on another call last week',
-          detail: 'Four rupees per kg less. Check GST and freight before you agree.',
+      await send(
+        tester,
+        assistMsg(
+          const LiveAssist(
+            token: 't1',
+            sequence: 2,
+            kind: LiveAssistKind.tip,
+            answer: AssistAnswer(
+              source: AssistSource.topic,
+              text: 'Mahesh Traders gave a lower price for the same vitrified tiles on another call last week',
+              detail: 'Four rupees per kg less. Check GST and freight before you agree.',
+            ),
+          ),
         ),
-      )));
+      );
       expect(tester.takeException(), isNull);
       expect(tester.getRect(find.byType(OverlayCaption)).bottom, lessThanOrEqualTo(168));
+    });
+  });
+
+  group('before you hang up', () {
+    const closing = LiveAssist(
+      token: 't1',
+      sequence: 9,
+      kind: LiveAssistKind.tip,
+      answer: AssistAnswer(
+        source: AssistSource.closing,
+        text: 'Before you hang up',
+        lines: [
+          'Said: Cement ₹380 per bag (you) · 200 bags · Wednesday 14 Jan · GST included · freight extra · 30% advance · +2 more items',
+          'Changed: rate was ₹360, date was Friday 9 Jan, GST was extra, freight was included',
+          'Ask about: GST, freight, delivery time, payment terms',
+        ],
+      ),
+    );
+
+    for (final scale in [1.0, 2.0]) {
+      testWidgets('the longest card fits, small and open, at text size $scale', (tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        Future<void> show(Widget w) async {
+          await tester.pumpWidget(
+            themed(
+              MediaQuery(
+                data: MediaQueryData(size: const Size(360, 800), textScaler: TextScaler.linear(scale)),
+                child: w,
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+        }
+
+        await show(
+          Align(
+            alignment: Alignment.topCenter,
+            child: OverlayCaption(
+              view: LiveCallView(trust: const TrustState(level: TrustLevel.looksReal)),
+              assist: closing,
+            ),
+          ),
+        );
+        expect(tester.getSize(find.byType(OverlayCaption)).height, lessThanOrEqualTo(268));
+        expect(find.textContaining('Ask about:', findRichText: true), findsOneWidget);
+        await show(
+          OverlayCard(
+            view: LiveCallView(trust: const TrustState(level: TrustLevel.looksReal)),
+            haptics: false,
+            assist: closing,
+          ),
+        );
+        expect(find.text('BEFORE YOU HANG UP'), findsOneWidget);
+        for (final l in closing.answer!.lines) {
+          expect(find.text(ClosingLines.together(l), findRichText: true), findsOneWidget);
+        }
+      });
+    }
+
+    testWidgets('never under a warning', (tester) async {
+      await tester.pumpWidget(
+        themed(
+          OverlayCard(
+            view: LiveCallView(trust: const TrustState(level: TrustLevel.likelyScam)),
+            haptics: false,
+            assist: closing,
+          ),
+        ),
+      );
+      expect(find.text('BEFORE YOU HANG UP'), findsNothing);
     });
   });
 
@@ -253,7 +336,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Speak in my earbuds'), findsOneWidget);
     expect(
-      find.text('Short tips in your ear during a call, in a voice that runs on the phone. The same words show on screen. Spoken only when earbuds or a headset are connected, never on loudspeaker.'),
+      find.text(
+        'Short tips in your ear during a call, in a voice that runs on the phone. The same words show on screen. Spoken only when earbuds or a headset are connected, never on loudspeaker.',
+      ),
       findsOneWidget,
     );
     expect(tester.widget<SwitchListTile>(sw).value, isFalse);
