@@ -61,8 +61,12 @@ class TrustEvent {
 enum _HitStatus { pending, confirmed, unconfirmed, cancelled }
 
 class _Hit {
-  _Hit(this.hit, this.atMs);
+  _Hit(this.hit, this.atMs, {this.fromUser = false});
   final LexiconHit hit;
+
+  /// Heard on the User's side of the call with the Other party silent. Tier 2
+  /// is still asked, and its word wins. Without it, this counts less.
+  final bool fromUser;
 
   /// When the hit was heard: it has had its 4 s once this much has passed.
   final int atMs;
@@ -157,7 +161,7 @@ class TrustSession {
   /// The Emergency-contact SMS needs a Likely scam that rests on evidence
   /// tier 2 attributed to the Other party. A Likely scam reached only by the
   /// timeout fallback still shows on screen, but sends no SMS (the stream has
-  /// no speaker labels, so two strong segments could be the User's own words).
+  /// no sure speaker labels, so two strong segments could be the User's own words).
   final bool alertRequiresAttribution;
 
   /// The User's language for the liveness colour word.
@@ -357,7 +361,10 @@ class TrustSession {
     tick();
   }
 
-  void addTranscript(TranscriptEvent e) {
+  /// [fromUser]: only the User's side of the call had sound. The words still
+  /// go to tier 2, so one wrong label cannot hide a scam; they only stop
+  /// counting against the Other party when tier 2 does not say they did.
+  void addTranscript(TranscriptEvent e, {bool fromUser = false}) {
     if (_closed || !callActive || !e.isFinal || e.text.trim().isEmpty) return;
     final index = _segments++;
     _finals.add(e);
@@ -382,9 +389,9 @@ class TrustSession {
         _event(TrustEventKind.lexicon, h.category.code, h.toJson());
         if (h.strong) {
           if (_hits.any((x) => x.hit.category == h.category && x.hit.segmentIndex == index)) continue;
-          _hits.add(_Hit(h, clock.nowMs()));
+          _hits.add(_Hit(h, clock.nowMs(), fromUser: fromUser));
           strong = true;
-        } else {
+        } else if (!fromUser) {
           _weak.putIfAbsent(h.category, () => TrustReasons.fromHit(h));
         }
       }
@@ -401,6 +408,7 @@ class TrustSession {
       // who said it (each kind once): the change's own request may be over.
       final followUp =
           !strong &&
+          !fromUser &&
           _hits.any((h) => ScamTaxonomy.secondSignCodes.contains(h.hit.category.code)) &&
           hits.any(
             (h) =>
@@ -610,6 +618,9 @@ class TrustSession {
         } else if (c.saidByUser(h.hit)) {
           h.status = _HitStatus.cancelled;
           cancelled = true;
+        } else if (h.fromUser) {
+          // Not named by tier 2, and heard on the User's side.
+          h.status = _HitStatus.cancelled;
         } else {
           h.status = _HitStatus.unconfirmed;
         }
@@ -731,7 +742,8 @@ class TrustSession {
         )
         .toList();
     if (open.isEmpty) return;
-    final eligible = open.where((h) => ScamTaxonomy.fallbackCodes.contains(h.hit.category.code)).toList();
+    // The User's own words never make up the two.
+    final eligible = open.where((h) => !h.fromUser && ScamTaxonomy.fallbackCodes.contains(h.hit.category.code)).toList();
     final segments = eligible.map((h) => h.hit.segmentIndex).toSet();
     final status = segments.length >= 2 ? _HitStatus.confirmed : _HitStatus.unconfirmed;
     for (final h in open) {

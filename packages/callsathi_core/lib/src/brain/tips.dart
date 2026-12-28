@@ -12,8 +12,10 @@
 /// 4. **Not said yet** ([AssistSource.terms]): a rate was given, and GST,
 ///    freight, delivery or payment never came up.
 ///
-/// Live finals do not prove who spoke, so every line states a fact that is
-/// true whoever said the words. Each is given once per Call.
+/// Live finals do not always prove who spoke ([LiveSpeaker.unsure]), so every
+/// line states a fact that is true whoever said the words. When it is known,
+/// their word is for a day they promise, and the User's day for a day the User
+/// promises. Each is given once per Call.
 library;
 
 import '../memory/database.dart';
@@ -22,6 +24,7 @@ import '../memory/word_record.dart';
 import '../retrieval/quote_matcher.dart';
 import '../retrieval/quote_words.dart';
 import 'assist.dart';
+import 'live_sides.dart';
 
 Set<String> _w(String words) => {for (final w in words.split(RegExp(r'\s+'))) if (w.isNotEmpty) normaliseWord(w)};
 
@@ -112,10 +115,12 @@ class InCallTips {
   /// The tip for the latest final, or null. [slotEmpty] is false while an
   /// answer is showing: only a fact about the words just said replaces it.
   /// The caller shows it, then calls [given].
-  AssistAnswer? next(String text, {List<String> earlier = const [], required int nowMs, required bool slotEmpty}) {
+  AssistAnswer? next(String text, {List<String> earlier = const [], required int nowMs, required bool slotEmpty,
+      LiveSpeaker who = LiveSpeaker.unsure}) {
     final day = promisedDay(text, nowMs: nowMs);
     for (final find in [
-      if (day != null) ...[() => _word(day), () => _busy(day)],
+      if (day != null && who != LiveSpeaker.user) () => _word(day),
+      if (day != null && who != LiveSpeaker.them) () => _busy(day),
       () => _otherPrice(text, earlier),
       if (slotEmpty) () => _notSaid(text),
     ]) {

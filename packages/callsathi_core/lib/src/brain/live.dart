@@ -155,7 +155,7 @@ extension _Live on CallBrain {
     _present(a);
   }
 
-  void _pcm(Uint8List pcm,String key,int epoch,int at,Uint8List? caller) {
+  void _pcm(Uint8List pcm,String key,int epoch,int at,Uint8List? caller,bool sidesKnown) {
     final a=_current;
     if(a==null || token!=key || epoch!=a.epoch || pcm.isEmpty || !_active(a)) return;
     final live=a.live!;
@@ -190,6 +190,7 @@ extension _Live on CallBrain {
         live.socket!.addPcm(pcm);
         live.streamed=true;
         live.sentBytes+=pcm.length;
+        live.heard.add(pcm,caller,known:sidesKnown);
       } catch (_) {
         _disconnect(live);
         live.trust!.setOnline(false);
@@ -232,6 +233,7 @@ extension _Live on CallBrain {
       if(up && !live.connected) {
         live.offset=(_elapsed-a.offElapsed!)/1000;
         live.finals.clear();
+        live.heard.reset();
       }
       if(!up) live.pitchApplied=live.pitchSequence;
       live.connected=up;
@@ -275,14 +277,18 @@ extension _Live on CallBrain {
           }
         }
         live.finals.removeWhere((x)=>x.$2<e.endS-90);
+        final who=live.heard.who(e.startS,e.endS);
+        live.said[who]=(live.said[who]??0)+1;
         trust.addTranscript(TranscriptEvent(text:e.text,isFinal:true,startS:live.offset+e.startS,
-            endS:live.offset+e.endS,receivedAtMs:e.receivedAtMs));
-        _matchQuote(a,e);
+            endS:live.offset+e.endS,receivedAtMs:e.receivedAtMs),
+            fromUser:live.heard.onlyUser(e.startS,e.endS));
+        // The User's own counter-offer is not a changed rate.
+        if(who!=LiveSpeaker.user) _matchQuote(a,e);
         final matcher=live.pitch;
         if(_settings.pitchMode && matcher!=null && matcher.hasPitch) {
           _matchPitch(a,matcher,epoch,e.text);
         }
-        _guardAssist(()=>_assistFinal(a,epoch,e.text));
+        _guardAssist(()=>_assistFinal(a,epoch,e.text,who));
       }),onError:(Object _)=>status(false)));
       unawaited(socket.start(languageCode:_settings.languageCode,keyterms:_settings.keyterms)
           .catchError((Object _)=>status(false)));
@@ -370,14 +376,14 @@ extension _Live on CallBrain {
   /// A final segment for the Quick answer slot and research suggestions.
   /// Never a lookup here: it runs [CallBrain.assistDebounceMs] later, once
   /// the turn has settled, inside the reducer.
-  void _assistFinal(Attempt a,int epoch,String text) {
+  void _assistFinal(Attempt a,int epoch,String text,LiveSpeaker who) {
     final live=a.live!, said=text.trim();
     if(said.isEmpty) return;
     final now=_elapsed;
     live.assistFinals.removeWhere((f)=>now-f.atMs>CallBrain.assistWindowMs);
     // The same words again (a repeated final) change nothing.
     if(live.assistFinals.lastOrNull?.text==said) return;
-    live.assistFinals.add((atMs:now,text:said));
+    live.assistFinals.add((atMs:now,text:said,who:who));
     _tipsFor(a)?.hear(said);
     while(live.assistFinals.length>2) {
       live.assistFinals.removeAt(0);
@@ -422,7 +428,7 @@ extension _Live on CallBrain {
     // about the words themselves. Nothing local: stay quiet, a tap still asks.
     final tip=(question==null ? null : _askOthers(a,question)) ??
         live.tips?.next(finals.last.text,earlier:[for(final f in finals.take(finals.length-1)) f.text],
-            nowMs:_wall.nowMs(),slotEmpty:_slotFree(live));
+            nowMs:_wall.nowMs(),slotEmpty:_slotFree(live),who:finals.last.who);
     if(tip==null || live.assistShown==tip.key) return;
     live.tips?.given(tip);
     _showAssist(a,tip.key,LiveAssistKind.tip,answer:tip);
@@ -619,6 +625,9 @@ extension _Live on CallBrain {
     if(live==null || live.stopped) return;
     live.stopped=true;
     live.speakerInterval(_elapsed,false);
+    if(live.said.isNotEmpty) {
+      log.log('Guard',LogLevel.info,'live lines: ${[for(final w in LiveSpeaker.values) '${w.name} ${live.said[w]??0}'].join(', ')}');
+    }
     if(live.capturing) {
       _mic=_mic.then((_)=>_safe(()=>capture.stop(token:live.ref.token, audioEpoch:a.epoch)));
     }

@@ -7,6 +7,7 @@ import '../ingest/live_transcript.dart';
 import '../retrieval/pitch_matcher.dart';
 import '../retrieval/quote_matcher.dart';
 import 'assist.dart';
+import 'live_sides.dart';
 import 'tips.dart';
 import 'ports.dart';
 import 'store.dart';
@@ -61,6 +62,11 @@ class LiveSession {
   int bytes=0;
   /// Who spoke when in [sink]'s file, while the two voices come apart.
   final sides=CallSides();
+
+  /// Who spoke when on the open live text connection, and how many lines got
+  /// each answer (for the log).
+  final heard=LiveSides();
+  final said=<LiveSpeaker,int>{};
   int? nextPcm;
   int? speakerSince;
   int speakerMs=0;
@@ -102,7 +108,7 @@ class LiveSession {
   int liveLineChars = 0;
   /// In-call assist: the last two finals and when they arrived (monotonic
   /// ms), kept apart from [liveText]. Memory only; cleared on disconnect.
-  final assistFinals = <({int atMs, String text})>[];
+  final assistFinals = <({int atMs, String text, LiveSpeaker who})>[];
 
   /// Bumped by every final and every clear: a debounced lookup or an expiry
   /// for an older one does nothing.

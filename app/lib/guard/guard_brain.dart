@@ -300,7 +300,14 @@ class GuardBrain implements CaptureControl {
         (frame) {
           final at = stamp();
           if (!current() || _capture != id || !_settings.recordingAllowed) return;
-          _brain.onPcm(frame.mix, caller: frame.caller, token: token, audioEpoch: audioEpoch, capturedAtMs: at);
+          _brain.onPcm(
+            frame.mix,
+            caller: frame.caller,
+            sidesKnown: source is GuardPcmSource && source.sidesKnown,
+            token: token,
+            audioEpoch: audioEpoch,
+            capturedAtMs: at,
+          );
         },
         onError: (Object e) {
           log.log('Guard', LogLevel.warn, 'Microphone stream failed');
