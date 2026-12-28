@@ -14,18 +14,23 @@
 /// 4. **Not said yet** ([AssistSource.terms]): a rate was given, and GST,
 ///    freight, delivery or payment never came up.
 ///
+/// When the call is wrapping up and a price was said, one card comes before
+/// all of these ([AssistSource.closing], [CallTerms]).
+///
 /// Live finals do not always prove who spoke ([LiveSpeaker.unsure]), so every
 /// line states a fact that is true whoever said the words. When it is known,
 /// their word is for a day they promise, and the User's day for a day the User
 /// promises. Each is given once per Call.
 library;
 
+import '../dto/live.dart' show LastQuote;
 import '../memory/database.dart';
 import '../memory/values.dart';
 import '../memory/word_record.dart';
 import '../retrieval/quote_matcher.dart';
 import '../retrieval/quote_words.dart';
 import 'assist.dart';
+import 'call_terms.dart';
 import 'changed_terms.dart';
 import 'live_sides.dart';
 
@@ -100,6 +105,11 @@ class InCallTips {
   int? _finalsSinceRate;
   QuoteMatcher? _others;
   ChangedTerms? _changes;
+  late final _said = CallTerms(_m, personId: personId);
+
+  /// What the closing card said when it was shown.
+  String? _closedWith;
+  String? _closingState;
 
   /// How much earlier talk can name what a day or a term is for.
   static const topicMs = 30000;
@@ -115,9 +125,13 @@ class InCallTips {
     _changes = null;
   }
 
+  /// The verified last rate for the price in the next [hear].
+  void rateWas(LastQuote quote) => _said.rateWas(quote);
+
   /// Every final segment, in order, before [next]. [atMs] is any steady clock.
-  void hear(String text, {LiveSpeaker who = LiveSpeaker.unsure, int atMs = 0}) {
+  void hear(String text, {LiveSpeaker who = LiveSpeaker.unsure, int atMs = 0, int? nowMs}) {
     _recent.removeWhere((r) => atMs - r.atMs > topicMs);
+    if (_said.hear(text, earlier: [for (final r in _recent) r.text], who: who, atMs: atMs, nowMs: nowMs)) _heard.add('delivery time');
     _recent.add((text: text, who: who, atMs: atMs));
     _unread++;
     final said = cleanText(text).toLowerCase();
@@ -135,7 +149,12 @@ class InCallTips {
   /// The caller shows it, then calls [given].
   AssistAnswer? next(String text, {List<String> earlier = const [], required int nowMs, required bool slotEmpty,
       LiveSpeaker who = LiveSpeaker.unsure}) {
+    final unread = _recent.sublist((_recent.length - _unread).clamp(0, _recent.length));
     final changed = _changed(nowMs);
+    if (unread.any((r) => _said.closes(r.text, r.atMs))) {
+      final card = _closingCard();
+      if (card != null) return card;
+    }
     if (changed != null) return changed;
     final day = promisedDay(text, nowMs: nowMs);
     for (final find in [
@@ -150,7 +169,35 @@ class InCallTips {
     return null;
   }
 
-  void given(AssistAnswer tip) => _given.add(_keyOf(tip));
+  void given(AssistAnswer tip) {
+    _given.add(_keyOf(tip));
+    if (tip.source == AssistSource.closing) {
+      _closedWith = _closingState;
+      // The card asked about them.
+      _given.add(AssistSource.terms.name);
+    }
+  }
+
+  List<String> get _missing => [
+    for (final (name, _) in _terms)
+      if (!_heard.contains(name)) name,
+  ];
+
+  /// Once, and again only when something it says has changed since.
+  AssistAnswer? _closingCard() {
+    final card = _said.card(_missing);
+    if (card == null || card.state == _closedWith) return null;
+    _closingState = card.state;
+    return AssistAnswer(
+      source: AssistSource.closing,
+      text: 'Before you hang up',
+      lines: card.lines,
+      spoken: card.missing.isEmpty ? null : 'Ask about ${_list(card.missing)}.',
+    );
+  }
+
+  static String _list(List<String> names) =>
+      names.length == 1 ? names.single : '${names.take(names.length - 1).join(', ')} and ${names.last}';
 
   /// Their word and the missing terms once per Call; a day or a price once
   /// for each different one.
@@ -170,6 +217,7 @@ class InCallTips {
       final c = (_changes ??= ChangedTerms(_m, personId: personId, callId: callId))
           .check(line.text, earlier: [for (final r in _recent.take(i)) r.text], nowMs: nowMs);
       if (c == null) continue;
+      _said.changed(c);
       final later = c.daysLater == null ? '' : ' ${WordRecord.days(c.daysLater!)} later.';
       final tip = AssistAnswer(
         source: AssistSource.changed,
@@ -265,19 +313,16 @@ class InCallTips {
   AssistAnswer? _notSaid(String text) {
     final since = _finalsSinceRate;
     if (since == null) return null;
-    final closing = _closing.hasMatch(cleanText(text).toLowerCase());
+    // With a price, the closing card asks instead.
+    final closing = !_said.priced && _closing.hasMatch(cleanText(text).toLowerCase());
     if (!closing && since < termsAfterFinals) return null;
-    final missing = [
-      for (final (name, _) in _terms)
-        if (!_heard.contains(name)) name,
-    ];
+    final missing = _missing;
     if (missing.isEmpty) return null;
-    final list = missing.length == 1 ? missing.single : '${missing.take(missing.length - 1).join(', ')} and ${missing.last}';
     return AssistAnswer(
       source: AssistSource.terms,
       text: 'Not said yet: ${missing.join(', ')}',
       detail: 'Ask before you hang up.',
-      spoken: 'Ask about $list.',
+      spoken: 'Ask about ${_list(missing)}.',
     );
   }
 }

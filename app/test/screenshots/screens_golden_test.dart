@@ -340,11 +340,44 @@ void main() {
       await _shoot('overlay_caption_changed');
       await tester.pumpWidget(
         _overlayStage(
-          OverlayCard(view: view, now: () => DateTime(2026, 1, 7, 12), haptics: false, assist: assist, onAssistSource: (_) {}),
+          OverlayCard(
+            view: view,
+            now: () => DateTime(2026, 1, 7, 12),
+            haptics: false,
+            assist: assist,
+            onAssistSource: (_) {},
+          ),
         ),
       );
       await tester.pumpAndSettle();
       await _shoot('overlay_card_changed');
+    });
+
+    testWidgets('before you hang up, small and open', (tester) async {
+      _usePhone(tester);
+      final view = LiveCallView(trust: _levels['looks_real']!, streaming: true, speakerOn: true);
+      const assist = LiveAssist(
+        token: 't1',
+        sequence: 1,
+        kind: LiveAssistKind.tip,
+        answer: AssistAnswer(
+          source: AssistSource.closing,
+          text: 'Before you hang up',
+          lines: [
+            'Said: ₹65 per kg · 200 kg · Monday 12 Jan',
+            'Changed: rate was ₹60, date was Friday 9 Jan',
+            'Ask about: GST, freight',
+          ],
+        ),
+      );
+      await tester.pumpWidget(_overlayStage(OverlayCaption(view: view, assist: assist, onDismiss: () {})));
+      await tester.pumpAndSettle();
+      await _shoot('overlay_caption_closing');
+      await tester.pumpWidget(
+        _overlayStage(OverlayCard(view: view, now: () => DateTime(2026, 1, 7, 12), haptics: false, assist: assist)),
+      );
+      await tester.pumpAndSettle();
+      await _shoot('overlay_card_closing');
     });
 
     for (final MapEntry(key: name, value: trust) in _levels.entries) {

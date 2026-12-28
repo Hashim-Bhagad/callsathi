@@ -323,6 +323,7 @@ extension _Live on CallBrain {
       var quote=check.quote;
       final change=quote==null ? null : quoteChange(quote,e.text,earlier:earlier);
       if(change==QuoteChangeKind.otherGrade) quote=null;
+      if(change==QuoteChangeKind.changed) _tipsFor(a)?.rateWas(quote!);
       // A price for something else takes the old comparison down.
       if(quote==live.lastQuote) return;
       live.lastQuote=quote;
@@ -384,7 +385,7 @@ extension _Live on CallBrain {
     // The same words again (a repeated final) change nothing.
     if(live.assistFinals.lastOrNull?.text==said) return;
     live.assistFinals.add((atMs:now,text:said,who:who));
-    _tipsFor(a)?.hear(said,who:who,atMs:now);
+    _tipsFor(a)?.hear(said,who:who,atMs:now,nowMs:_wall.nowMs());
     while(live.assistFinals.length>2) {
       live.assistFinals.removeAt(0);
     }

@@ -341,7 +341,8 @@ class OverlayCaption extends StatelessWidget {
                 button: true,
                 liveRegion: true,
                 label:
-                    '${answer.text}. ${answer.detail == null ? '' : '${answer.detail}. '}$source. '
+                    '${answer.text}. ${answer.detail == null ? '' : '${answer.detail}. '}'
+                    '${[for (final l in answer.lines) '$l. '].join()}$source. '
                     'Trust check: ${trustWords(view.trust)}. Tap to open.',
                 excludeSemantics: true,
                 child: GestureDetector(
@@ -370,13 +371,21 @@ class OverlayCaption extends StatelessWidget {
                                 overflow: TextOverflow.ellipsis,
                                 style: t.bodyMedium?.copyWith(color: Palette.paper),
                               ),
-                            const SizedBox(height: Space.xxs),
-                            Text(
-                              source,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
-                            ),
+                            if (answer.lines.isNotEmpty)
+                              ClosingLines(
+                                answer.lines,
+                                style: t.bodyMedium?.copyWith(color: Palette.paper),
+                                maxLines: 2,
+                              )
+                            else ...[
+                              const SizedBox(height: Space.xxs),
+                              Text(
+                                source,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -396,6 +405,46 @@ class OverlayCaption extends StatelessWidget {
       ),
     );
   }
+}
+
+/// What was said on this call, what changed and what to ask about: one short
+/// paragraph each, its first words quieter than the facts.
+class ClosingLines extends StatelessWidget {
+  const ClosingLines(this.lines, {super.key, this.style, this.maxLines});
+  final List<String> lines;
+  final TextStyle? style;
+
+  /// For each paragraph. Null: as many as it needs.
+  final int? maxLines;
+
+  /// "9 Jan" and "₹65" stay on one line with what they belong to.
+  static String together(String s) =>
+      s.replaceAllMapped(RegExp(r'(\d) (?=[A-Za-z])|(?<=was) (?=[₹\d])'), (m) => '${m[1] ?? ''}\u00a0');
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      for (final line in lines)
+        Padding(
+          padding: const EdgeInsets.only(top: Space.xs),
+          child: Text.rich(
+            TextSpan(
+              children: [
+                TextSpan(
+                  text: line.substring(0, line.indexOf(':') + 1),
+                  style: const TextStyle(color: Palette.grey500),
+                ),
+                TextSpan(text: together(line.substring(line.indexOf(':') + 1))),
+              ],
+            ),
+            maxLines: maxLines,
+            overflow: maxLines == null ? null : TextOverflow.ellipsis,
+            style: style,
+          ),
+        ),
+    ],
+  );
 }
 
 /// Expanded: the Caller brief or the level, then the safe next step, the
@@ -1598,6 +1647,8 @@ class AssistInset extends StatelessWidget {
         ? 'LOOK THIS UP?'
         : answer?.source == AssistSource.changed
         ? 'CHANGED SINCE LAST TIME'
+        : answer?.source == AssistSource.closing
+        ? 'BEFORE YOU HANG UP'
         : tip
         ? 'GOOD TO KNOW'
         : assist.possible
@@ -1622,7 +1673,8 @@ class AssistInset extends StatelessWidget {
           children: [
             ExcludeSemantics(child: Text(heading, style: label)),
             const SizedBox(height: Space.xs),
-            if (answer != null) ...[
+            if (answer != null && answer.lines.isNotEmpty) ClosingLines(answer.lines, style: body),
+            if (answer != null && answer.lines.isEmpty) ...[
               Text(answer.text, maxLines: 2, overflow: TextOverflow.ellipsis, style: body),
               if (answer.detail != null) ...[
                 const SizedBox(height: Space.xxs),
