@@ -3,6 +3,8 @@
 ///
 /// One tip at a time, the most useful first:
 ///
+/// 0. **Not what they said last time** ([AssistSource.changed]): a later date,
+///    or other terms, than this Person gave before ([ChangedTerms]).
 /// 1. **Their word** ([AssistSource.word]): a day is promised, and this
 ///    Person's earlier dates were kept or slipped ([WordRecord]).
 /// 2. **Your day** ([AssistSource.busy]): the User already promised something
@@ -24,6 +26,7 @@ import '../memory/word_record.dart';
 import '../retrieval/quote_matcher.dart';
 import '../retrieval/quote_words.dart';
 import 'assist.dart';
+import 'changed_terms.dart';
 import 'live_sides.dart';
 
 Set<String> _w(String words) => {for (final w in words.split(RegExp(r'\s+'))) if (w.isNotEmpty) normaliseWord(w)};
@@ -31,9 +34,9 @@ Set<String> _w(String words) => {for (final w in words.split(RegExp(r'\s+'))) if
 /// Something will be done.
 final _willDo = _w(
   'bhejunga bhejungi bhejenge bhejega bhejwa bhijwa dunga dungi denge dega dedunga dedenge karunga karungi karenge karega '
-  'jayega jayegi jaega jaegi jaayega aayega aayegi ayega pahunchega pahunch pahuncha milega milegi '
+  'jayega jayegi jayenge jayengi aayengi milengi jaega jaegi jaayega jaayenge aayega aayegi aayenge ayega pahunchega pahunchenge pahunch pahuncha milega milegi milenge payega payegi payenge paunga niklega niklegi '
   'pakka deliver delivered dispatch ready taiyar tayyar complete finish send pay will '
-  'भेजूंगा भेजूंगी भेजेंगे भेजेगा दूंगा दूंगी देंगे देगा करूंगा करूंगी करेंगे करेगा जाएगा जाएगी जायेगा आएगा आएगी '
+  'भेजूंगा भेजूंगी भेजेंगे भेजेगा दूंगा दूंगी देंगे देगा करूंगा करूंगी करेंगे करेगा जाएगा जाएगी जाएंगे जायेगा आएगा आएगी आएंगे '
   'पहुंच पहुंचेगा मिलेगा मिलेगी पक्का तैयार डिलीवर',
 );
 
@@ -96,12 +99,27 @@ class InCallTips {
   final _heard = <String>{};
   int? _finalsSinceRate;
   QuoteMatcher? _others;
+  ChangedTerms? _changes;
+
+  /// How much earlier talk can name what a day or a term is for.
+  static const topicMs = 30000;
+
+  /// The last [topicMs] of finals, and whether [next] has looked at them:
+  /// "Monday tak bhej dunga" and "theek hai" can come before one [next].
+  final _recent = <({String text, LiveSpeaker who, int atMs})>[];
+  var _unread = 0;
 
   /// Memory changed (a new commit, or a Person erased): read it again.
-  void refresh() => _others = null;
+  void refresh() {
+    _others = null;
+    _changes = null;
+  }
 
-  /// Every final segment, in order, before [next].
-  void hear(String text) {
+  /// Every final segment, in order, before [next]. [atMs] is any steady clock.
+  void hear(String text, {LiveSpeaker who = LiveSpeaker.unsure, int atMs = 0}) {
+    _recent.removeWhere((r) => atMs - r.atMs > topicMs);
+    _recent.add((text: text, who: who, atMs: atMs));
+    _unread++;
     final said = cleanText(text).toLowerCase();
     for (final (name, words) in _terms) {
       if (RegExp(words).hasMatch(said)) _heard.add(name);
@@ -117,6 +135,8 @@ class InCallTips {
   /// The caller shows it, then calls [given].
   AssistAnswer? next(String text, {List<String> earlier = const [], required int nowMs, required bool slotEmpty,
       LiveSpeaker who = LiveSpeaker.unsure}) {
+    final changed = _changed(nowMs);
+    if (changed != null) return changed;
     final day = promisedDay(text, nowMs: nowMs);
     for (final find in [
       if (day != null && who != LiveSpeaker.user) () => _word(day),
@@ -138,6 +158,35 @@ class InCallTips {
     AssistSource.word || AssistSource.terms => a.source.name,
     _ => a.key,
   };
+
+  /// The newest unread line of theirs that changes something. The User's own
+  /// words never do.
+  AssistAnswer? _changed(int nowMs) {
+    final from = _recent.length - _unread;
+    _unread = 0;
+    for (var i = _recent.length - 1; i >= 0 && i >= from; i--) {
+      final line = _recent[i];
+      if (line.who == LiveSpeaker.user) continue;
+      final c = (_changes ??= ChangedTerms(_m, personId: personId, callId: callId))
+          .check(line.text, earlier: [for (final r in _recent.take(i)) r.text], nowMs: nowMs);
+      if (c == null) continue;
+      final later = c.daysLater == null ? '' : ' ${WordRecord.days(c.daysLater!)} later.';
+      final tip = AssistAnswer(
+        source: AssistSource.changed,
+        text: 'Last time: ${c.last}',
+        detail: 'Now: ${c.now}.$later',
+        sourceAtMs: c.calledAtMs,
+        callId: c.callId,
+        atMs: c.atMs,
+        heading: c.about,
+        promiseId: c.promiseId,
+        // In the ear only when it is certain that they said it.
+        spoken: line.who == LiveSpeaker.them ? spokenLine('Last time they said ${c.last}. Now ${c.now}.') : null,
+      );
+      if (!_given.contains(_keyOf(tip))) return tip;
+    }
+    return null;
+  }
 
   AssistAnswer? _word(DateTime day) {
     final r = wordRecordFor(_m, personId);

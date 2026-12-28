@@ -8,6 +8,7 @@ export 'src/brain/assist.dart'
     show AssistAnswer, AssistLookup, AssistSource, LiveAssist, LiveAssistKind, QuoteChangeKind, ResearchDraft,
         ResearchField, ResearchInitiator, ResearchKind, ResearchSuggestion, detectResearch, gradesConflict, gradesIn, isAssistQuestion,
         liveUnit, quoteChange, safeResearchField;
+export 'src/brain/changed_terms.dart' show ChangedKind, ChangedTerm, ChangedTerms;
 export 'src/brain/session.dart' show BrainPhase;
 export 'src/brain/live_sides.dart' show LiveSides, LiveSpeaker;
 export 'src/brain/tips.dart' show InCallTips, promisedDay;

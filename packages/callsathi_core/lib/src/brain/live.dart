@@ -384,7 +384,7 @@ extension _Live on CallBrain {
     // The same words again (a repeated final) change nothing.
     if(live.assistFinals.lastOrNull?.text==said) return;
     live.assistFinals.add((atMs:now,text:said,who:who));
-    _tipsFor(a)?.hear(said);
+    _tipsFor(a)?.hear(said,who:who,atMs:now);
     while(live.assistFinals.length>2) {
       live.assistFinals.removeAt(0);
     }

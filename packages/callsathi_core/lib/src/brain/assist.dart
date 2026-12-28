@@ -254,6 +254,9 @@ enum AssistSource {
 
   /// Quote terms nobody has said yet on this call.
   terms,
+
+  /// A date or a term that differs from what this Person said before.
+  changed,
 }
 
 /// One local answer and where it came from.
@@ -287,7 +290,8 @@ class AssistAnswer {
   final int? callId;
   final int? atMs;
 
-  /// The Pitch Note and its section heading.
+  /// The Pitch Note and its section heading; for [AssistSource.changed], the
+  /// Promise in its own words.
   final int? noteId;
   final String? heading;
   final int? passageId;
@@ -305,6 +309,7 @@ class AssistAnswer {
     AssistSource.topic => 'Another call${_day(sourceAtMs)}',
     AssistSource.busy => 'Your Promises',
     AssistSource.terms => 'This call',
+    AssistSource.changed => 'Their call${_day(sourceAtMs)}${heading == null || heading!.isEmpty ? '' : ' · $heading'}',
   };
 
   static const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -327,7 +332,8 @@ class AssistAnswer {
   );
 
   /// The same evidence: a repeat need not be shown again.
-  String get key => '${source.name}:${promiseId ?? passageId ?? noteId ?? callId}:$text';
+  String get key => '${source.name}:${promiseId ?? passageId ?? noteId ?? callId}:$text'
+      '${source == AssistSource.changed ? ':$detail' : ''}';
 
   Map<String, Object?> toJson() => {
     'source': source.name,

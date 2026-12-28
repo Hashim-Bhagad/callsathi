@@ -13,7 +13,7 @@ import 'dart:async';
 import 'package:flutter/services.dart' show HapticFeedback, KeyUpEvent, LogicalKeyboardKey;
 
 import 'package:callsathi_core/brain.dart'
-    show AssistAnswer, LiveAssist, LiveAssistKind, ResearchField, ResearchSuggestion;
+    show AssistAnswer, AssistSource, LiveAssist, LiveAssistKind, ResearchField, ResearchSuggestion;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/trust.dart' show ScamTaxonomy;
 import 'package:material_ui/material_ui.dart';
@@ -1596,6 +1596,8 @@ class AssistInset extends StatelessWidget {
     final research = assist.kind == LiveAssistKind.research ? assist.research : null;
     final heading = research != null
         ? 'LOOK THIS UP?'
+        : answer?.source == AssistSource.changed
+        ? 'CHANGED SINCE LAST TIME'
         : tip
         ? 'GOOD TO KNOW'
         : assist.possible

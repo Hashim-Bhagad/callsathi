@@ -318,6 +318,35 @@ void main() {
       await _shoot('overlay_caption');
     });
 
+    testWidgets('a changed date, small and open', (tester) async {
+      _usePhone(tester);
+      final view = LiveCallView(trust: _levels['looks_real']!, streaming: true, speakerOn: true);
+      final assist = LiveAssist(
+        token: 't1',
+        sequence: 1,
+        kind: LiveAssistKind.tip,
+        answer: AssistAnswer(
+          source: AssistSource.changed,
+          text: 'Last time: Friday 9 Jan',
+          detail: 'Now: Monday 12 Jan. 3 days later.',
+          heading: 'Deliver 20 boxes of tiles',
+          sourceAtMs: DateTime(2026, 1, 2, 12).millisecondsSinceEpoch,
+          callId: 9,
+          atMs: 100,
+        ),
+      );
+      await tester.pumpWidget(_overlayStage(OverlayCaption(view: view, assist: assist, onDismiss: () {})));
+      await tester.pumpAndSettle();
+      await _shoot('overlay_caption_changed');
+      await tester.pumpWidget(
+        _overlayStage(
+          OverlayCard(view: view, now: () => DateTime(2026, 1, 7, 12), haptics: false, assist: assist, onAssistSource: (_) {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _shoot('overlay_card_changed');
+    });
+
     for (final MapEntry(key: name, value: trust) in _levels.entries) {
       testWidgets('pill at $name', (tester) async {
         _usePhone(tester);
