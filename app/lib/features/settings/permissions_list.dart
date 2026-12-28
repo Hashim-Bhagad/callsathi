@@ -231,7 +231,7 @@ class _PermissionsListState extends ConsumerState<PermissionsList> with WidgetsB
             (p != PermissionItem.accessibility && _statuses[p] == PermissionStatusView.permanentlyDenied));
     final smsBlocked = blocked(PermissionItem.sms) || blocked(PermissionItem.smsSend);
     final a11yBlocked = blocked(PermissionItem.accessibility);
-    final guide = _RestrictedSettingsGuide(
+    final guide = RestrictedSettingsGuide(
       highlight: smsBlocked || a11yBlocked,
       onOpen: () => ref.read(platformApiProvider).openRestrictedSettingsGuide(),
     );
@@ -432,10 +432,18 @@ class _PermissionTile extends StatelessWidget {
 /// Sideloaded APKs on Android 13+ must allow restricted settings before
 /// Accessibility and SMS can be turned on. Open and highlighted when a row
 /// is blocked; folded away otherwise.
-class _RestrictedSettingsGuide extends StatelessWidget {
-  const _RestrictedSettingsGuide({required this.highlight, required this.onOpen});
+class RestrictedSettingsGuide extends StatelessWidget {
+  const RestrictedSettingsGuide({
+    super.key,
+    this.highlight = false,
+    required this.onOpen,
+    this.when = 'Only if a row says Restricted or Android shows no box',
+  });
   final bool highlight;
   final VoidCallback onOpen;
+
+  /// Under the title while it is folded away.
+  final String when;
 
   @override
   Widget build(BuildContext context) {
@@ -479,7 +487,7 @@ class _RestrictedSettingsGuide extends StatelessWidget {
           shape: const Border(),
           collapsedShape: const Border(),
           title: Text('Allow restricted settings', style: t.titleSmall),
-          subtitle: Text('Only if a row says Restricted or Android shows no box', style: t.bodySmall),
+          subtitle: Text(when, style: t.bodySmall),
           childrenPadding: const EdgeInsets.fromLTRB(Space.lg, 0, Space.lg, Space.lg),
           expandedCrossAxisAlignment: CrossAxisAlignment.start,
           children: [body],

@@ -169,7 +169,7 @@ void main() {
     });
   });
 
-  group('a message that does not match the call', () {
+  group('a message about a call Promise', () {
     late ({int person, int promise}) amit;
     setUp(() async {
       amit = r.amit();
@@ -183,48 +183,66 @@ void main() {
       return r.sync.run();
     }
 
-    test('gives one card with both quotes and a link to the message', () async {
+    String terms() {
+      final p = r.promise(amit.promise);
+      return '${formatRupees(p['amount_paise']! as int)} by ${formatDay(p['due_at']! as int)}';
+    }
+
+    test('moves their own date at once; the amount waits as New terms with both quotes', () async {
       final res = await change();
-      expect((res.status, res.messages, res.facts, res.mismatches), (SlackCheck.done, 1, 1, 1));
-      final x = r.store.mismatches().single;
-      expect((x.callAmountPaise, x.fact.amountPaise), (45 * lakh ~/ 10, 52 * lakh ~/ 10));
-      expect((x.difference.amount, x.difference.due), (true, true));
-      expect(x.callQuote, 'saadhe chaar lakh de dunga kal tak');
+      expect((res.status, res.messages, res.facts, res.newTerms), (SlackCheck.done, 1, 1, 1));
+      expect(terms(), '₹4,50,000 by 18 Dec');
+      final x = r.store.newTerms().single;
+      expect((x.amountPaise, x.fact.amountPaise), (45 * lakh ~/ 10, 52 * lakh ~/ 10));
+      expect((x.difference.amount, x.difference.due), (true, false), reason: 'the date is not a question any more');
+      expect(x.quote, 'saadhe chaar lakh de dunga kal tak');
       expect(x.fact.quote, 'Final is 5.2L, will pay tomorrow');
       expect(x.fact.permalink, 'https://demo.slack.com/archives/DAMIT/p${msToSlackTs(istMs(2026, 12, 17, 10)).replaceAll('.', '')}');
       expect(x.fact.personName, 'Amit Shah');
       expect(r.store.openPromises(), isEmpty, reason: 'it is about the call Promise, not a second one');
     });
 
-    test('is on the caller card, and gone from it after "Use call"', () async {
+    test('has a history with every version, and an icon for the latest one', () async {
       await change();
-      List<String> card() => briefForNumber(r.m, '9800000000').owedToYou;
-      expect(card().first, 'Slack, 17 Dec: ₹5,20,000 by 18 Dec. The call said ₹4,50,000 by 17 Dec');
-      r.store.useCall(r.store.mismatches().single.matchId);
-      expect(r.store.mismatches(), isEmpty);
-      expect(card().join(), isNot(contains('Slack')));
+      final h = r.store.history(DealRef.call(amit.promise));
+      expect(h.map((v) => (v.app, v.effect, v.waits)), [(null, VersionEffect.first, false), (ChatApp.slack, VersionEffect.changed, true)]);
+      expect((h.first.amountPaise, formatDay(h.first.dueAt!), h.first.quote), (45 * lakh ~/ 10, '17 Dec', 'saadhe chaar lakh de dunga kal tak'));
+      expect((h.last.amountPaise, formatDay(h.last.dueAt!), h.last.quote), (52 * lakh ~/ 10, '18 Dec', 'Final is 5.2L, will pay tomorrow'));
+      final o = r.store.origins()[amit.promise]!;
+      expect((o.app, o.changed, o.versions), (ChatApp.slack, true, 2));
     });
 
-    test('"Use Slack" changes the Promise, and Undo puts every word back', () async {
+    test('is on the caller card, and gone from it after "Keep"', () async {
+      await change();
+      List<String> card() => briefForNumber(r.m, '9800000000').owedToYou;
+      expect(card().first, 'They say on Slack, 17 Dec: ₹5,20,000. It was ₹4,50,000');
+      r.store.decline(r.store.newTerms().single.factId);
+      expect(r.store.newTerms(), isEmpty);
+      expect(card().join(), isNot(contains('Slack')));
+      expect(terms(), '₹4,50,000 by 17 Dec');
+    });
+
+    test('accepting changes the Promise, and Undo puts every word back', () async {
       await change();
       final before = r.promise(amit.promise);
-      final id = r.store.mismatches().single.matchId;
-      r.store.useChat(id);
+      final id = r.store.newTerms().single.factId;
+      r.store.accept(id);
       final now = r.promise(amit.promise);
       expect((now['amount_paise'], now['user_confirmed']), (52 * lakh ~/ 10, 1));
       expect(formatDay(now['due_at']! as int), '18 Dec');
       expect(now['what'], 'Pay for the website, ₹5,20,000', reason: '"Pay 4.5 lakh" would be wrong now');
-      expect(r.store.confirmedByChat().keys, [amit.promise]);
+      expect(r.store.origins().keys, [amit.promise]);
       r.store.undo(id);
       expect(r.promise(amit.promise), before);
-      expect(r.store.mismatches(), hasLength(1));
+      expect(r.store.newTerms(), hasLength(1));
     });
 
-    test('the same terms only mark the call Promise', () async {
+    test('the same terms only add a version', () async {
       r.slack.post('DAMIT', 'UAMIT', '4.5L by today, yes', istMs(2026, 12, 17, 10));
       r.answer([r.fact(0, amount: '4.5L', paise: 45 * lakh ~/ 10, due: 'today', date: '2026-12-17', about: amit.promise)]);
-      expect((await r.sync.run()).mismatches, 0);
-      expect(r.store.confirmedByChat().keys, [amit.promise]);
+      expect((await r.sync.run()).newTerms, 0);
+      final o = r.store.origins()[amit.promise]!;
+      expect((o.app, o.changed, o.versions), (null, false, 2));
     });
 
     test('the newest message wins, for the details it states', () async {
@@ -233,20 +251,109 @@ void main() {
       r.slack.post('DAMIT', 'UAMIT', 'ok 5L then', r.clock.nowMs() - 1000);
       r.answer([r.fact(1, amount: '5L', paise: 5 * lakh, about: amit.promise)]);
       await r.sync.run();
-      expect(r.store.mismatches().map((x) => x.fact.amountPaise), [5 * lakh, 52 * lakh ~/ 10], reason: 'the older one still has the date');
+      expect(r.store.newTerms().map((x) => x.fact.amountPaise), [5 * lakh]);
+      expect(terms(), '₹4,50,000 by 18 Dec');
       r.clock.advance(const Duration(hours: 1));
       r.slack.post('DAMIT', 'UAMIT', '5L on Monday', r.clock.nowMs() - 1000);
       r.answer([r.fact(2, amount: '5L', paise: 5 * lakh, due: 'Monday', date: '2026-12-21', about: amit.promise)]);
       await r.sync.run();
-      expect(r.store.mismatches().single.fact.quote, '5L on Monday');
+      expect(r.store.newTerms().single.fact.quote, '5L on Monday');
+      expect(terms(), '₹4,50,000 by 21 Dec');
     });
 
-    test('a message from before the call is never compared', () async {
-      r.slack.post('DAMIT', 'UAMIT', 'Final is 5.2L', istMs(2026, 12, 15, 9));
-      r.answer([r.fact(0, kind: 'promise', amount: '5.2L', paise: 52 * lakh ~/ 10, about: amit.promise)]);
+    test('the User writing yes to New terms settles them', () async {
+      await change();
+      r.clock.advance(const Duration(hours: 1));
+      r.slack.post('DAMIT', 'UME', 'ok 5.2L done', r.clock.nowMs() - 1000);
+      r.answer([r.fact(1, amount: '5.2L', paise: 52 * lakh ~/ 10, about: amit.promise)]);
       await r.sync.run();
-      expect(r.asked()['call_promises'], isNotEmpty);
-      expect(r.store.mismatches(), isEmpty);
+      expect(r.store.newTerms(), isEmpty);
+      expect(terms(), '₹5,20,000 by 18 Dec');
+    });
+
+    test('a price only the User wrote is not agreed', () async {
+      r.slack.post('DAMIT', 'UME', 'make it 5.2L please', istMs(2026, 12, 17, 10));
+      r.answer([r.fact(0, amount: '5.2L', paise: 52 * lakh ~/ 10, about: amit.promise)]);
+      await r.sync.run();
+      expect(r.store.newTerms().single.fact.byUser, isTrue);
+      expect(terms(), '₹4,50,000 by 17 Dec');
+    });
+
+    test('a later call changes a Promise made in a chat, money too', () async {
+      r.slack.post('DAMIT', 'UAMIT', 'Will pay 5.2L', istMs(2026, 12, 15, 9));
+      r.answer([r.fact(0, kind: 'promise', quote: 'Will pay 5.2L', amount: '5.2L', paise: 52 * lakh ~/ 10, about: amit.promise)]);
+      r.llm.responder = (q) {
+        final asked = jsonDecode(q.messages.last['content'] as String) as Map;
+        final chat = (asked['earlier_promises'] as List).single as Map;
+        expect(chat['id'], isNegative, reason: 'a chat Promise');
+        return ChatResult(message: const {}, toolCalls: const [], content: jsonEncode({'links': [{'fact': 0, 'about': chat['id'], 'about_confidence': 0.9}]}));
+      };
+      await r.sync.run();
+      expect(r.store.newTerms(), isEmpty);
+      expect(r.store.openPromises(), isEmpty, reason: 'one Promise, not two');
+      expect(terms(), '₹4,50,000 by 17 Dec');
+      final h = r.store.history(DealRef.call(amit.promise));
+      expect(h.map((v) => (v.app, v.effect, v.amountPaise)), [
+        (ChatApp.slack, VersionEffect.first, 52 * lakh ~/ 10),
+        (null, VersionEffect.changed, 45 * lakh ~/ 10),
+      ]);
+      await r.sync.run();
+      expect(r.llm.requests, hasLength(2), reason: 'compared once');
+    });
+
+    test('a later call that agrees the New terms settles them', () async {
+      await change();
+      final call = r.mem.call(amit.person, istMs(2026, 12, 17, 11));
+      final again = r.mem.promise(call, amit.person, owedBy: 'other', what: 'Pay for the website', amountPaise: 52 * lakh ~/ 10);
+      r.llm.enqueueJson({'links': [{'fact': 0, 'about': amit.promise, 'about_confidence': 0.9}]});
+      await r.sync.run();
+      expect(r.store.newTerms(), isEmpty);
+      expect((r.promise(amit.promise)['status'], r.promise(again)['status']), ('cancelled', 'open'));
+      expect(formatDay(r.promise(again)['due_at']! as int), '18 Dec', reason: 'the call named no date, so the agreed one stays');
+      expect(r.store.history(DealRef.call(again)).map((v) => v.app), [null, ChatApp.slack, null]);
+      // The call is read again and that Promise is not in it: the first one is back.
+      r.m.db.execute('DELETE FROM promise WHERE id = ?', [again]);
+      expect(r.promise(amit.promise)['status'], 'open');
+    });
+
+    test('a Promise made in a chat is changed by later messages, in one read or two', () async {
+      r.m.db.execute('DELETE FROM promise');
+      r.slack.post('DAMIT', 'UAMIT', 'I will send the logo tomorrow', istMs(2026, 12, 17, 9));
+      r.slack.post('DAMIT', 'UAMIT', 'sorry, Saturday', istMs(2026, 12, 17, 10));
+      r.answer([
+        r.fact(0, kind: 'promise', due: 'tomorrow', date: '2026-12-18'),
+        {...r.fact(1, due: 'Saturday', date: '2026-12-19'), 'about_m': 0, 'about_confidence': 0.9},
+      ]);
+      await r.sync.run();
+      var p = r.store.openPromises().single;
+      expect(formatDay(p.dueAt!), '19 Dec');
+      r.clock.advance(const Duration(hours: 1));
+      r.slack.post('DAMIT', 'UAMIT', 'Monday, and 20k for it', r.clock.nowMs() - 1000);
+      r.answer([r.fact(2, amount: '20k', paise: 2000000, due: 'Monday', date: '2026-12-21', about: -p.id)]);
+      await r.sync.run();
+      p = r.store.openPromises().single;
+      expect((formatDay(p.dueAt!), p.amountPaise), ('21 Dec', null));
+      expect(r.store.newTerms().single.fact.amountPaise, 2000000);
+      expect(r.store.history(DealRef.chat(p.id)).map((v) => formatDay(v.dueAt!)), ['18 Dec', '19 Dec', '21 Dec']);
+      r.slack.delete('DAMIT', r.slack.messages['DAMIT']!.last['ts']! as String);
+      await r.sync.run();
+      expect(formatDay(r.store.openPromises().single.dueAt!), '19 Dec', reason: 'taking the message away takes its change away');
+    });
+
+    test('less time for something the User owes waits; more time does not', () async {
+      r.m.db.execute("UPDATE promise SET owed_by = 'user'");
+      r.slack.post('DAMIT', 'UAMIT', 'need it today itself', istMs(2026, 12, 17, 9));
+      r.m.db.execute('UPDATE promise SET due_at = ?', [endOfIstDayMs(DateTime.utc(2026, 12, 19))]);
+      r.answer([r.fact(0, owedBy: 'user', due: 'today', date: '2026-12-17', about: amit.promise)]);
+      await r.sync.run();
+      expect(r.store.newTerms().single.difference.due, isTrue);
+      expect(terms(), '₹4,50,000 by 19 Dec');
+      r.clock.advance(const Duration(hours: 1));
+      r.slack.post('DAMIT', 'UAMIT', 'ok take till Monday', r.clock.nowMs() - 1000);
+      r.answer([r.fact(1, owedBy: 'user', due: 'Monday', date: '2026-12-21', about: amit.promise)]);
+      await r.sync.run();
+      expect(r.store.newTerms(), isEmpty);
+      expect(terms(), '₹4,50,000 by 21 Dec');
     });
 
     test('an unsure answer, an invented amount and another side are dropped', () async {
@@ -258,7 +365,7 @@ void main() {
         r.fact(9, amount: '5.2L', paise: 52 * lakh ~/ 10, about: amit.promise),
       ]);
       await r.sync.run();
-      expect(r.store.mismatches(), isEmpty, reason: 'the User owing is not the Promise of Amit owing');
+      expect(r.store.newTerms(), isEmpty, reason: 'the User owing is not the Promise of Amit owing');
     });
 
     test('only new messages are read again, and an edit replaces what it said', () async {
@@ -271,7 +378,7 @@ void main() {
       r.answer([r.fact(0, amount: '4.5L', paise: 45 * lakh ~/ 10, about: amit.promise)]);
       await r.sync.run();
       expect(r.count('chat_fact'), 1);
-      expect(r.store.mismatches(), isEmpty);
+      expect(r.store.newTerms(), isEmpty);
     });
 
     test('a message deleted in Slack is forgotten', () async {
@@ -287,7 +394,7 @@ void main() {
       r.llm.enqueueError(ApiError(412, 'no credit', retryable: false));
       expect((await r.sync.run()).status, SlackCheck.failed);
       r.answer([r.fact(0, amount: '5.2L', paise: 52 * lakh ~/ 10, about: amit.promise)]);
-      expect((await r.sync.run()).mismatches, 1);
+      expect((await r.sync.run()).newTerms, 1);
     });
 
     test('a call that reaches Memory after the message is compared later', () async {
@@ -300,7 +407,7 @@ void main() {
       // SQLite can give a new row the id of a deleted one.
       r.m.db.execute('UPDATE promise SET id = 50 WHERE id = ?', [late]);
       r.llm.enqueueJson({'links': [{'fact': 0, 'about': 50, 'about_confidence': 0.9}]});
-      expect((await r.sync.run()).mismatches, 1);
+      expect((await r.sync.run()).newTerms, 1);
       await r.sync.run();
       expect(r.llm.requests, hasLength(2), reason: 'compared once');
     });
@@ -319,7 +426,7 @@ void main() {
       }
       expect(r.store.account, isNull);
       expect(briefForNumber(r.m, '9800000000').owedToYou.join(), isNot(contains('Slack')));
-      expect(r.promise(amit.promise)['amount_paise'], 45 * lakh ~/ 10);
+      expect(terms(), '₹4,50,000 by 17 Dec', reason: 'what a message changed by itself goes back');
     });
   });
 
@@ -332,12 +439,12 @@ void main() {
       r.slack.post('DAMIT', 'UAMIT', 'Final is 5.2L', istMs(2026, 12, 17, 10));
       r.answer([r.fact(0, amount: '5.2L', paise: 52 * lakh ~/ 10)]);
       await r.sync.run();
-      expect(r.asked().containsKey('call_promises'), isFalse, reason: 'not known to be him yet');
+      expect(r.asked().containsKey('earlier_promises'), isFalse, reason: 'not known to be him yet');
       final q = r.store.questions().single;
       expect((q.person.name, q.candidates.single.name), ('Amit Shah', 'Amit'));
       r.store.answerPerson(q.person.id, amit.person);
       r.llm.enqueueJson({'links': [{'fact': 0, 'about': amit.promise, 'about_confidence': 0.9}]});
-      expect((await r.sync.run()).mismatches, 1);
+      expect((await r.sync.run()).newTerms, 1);
       expect(r.store.questions(), isEmpty);
     });
 

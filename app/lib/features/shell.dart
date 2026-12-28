@@ -9,10 +9,12 @@ import '../guard/daily_digest_job.dart' show appOpenNotificationsProvider;
 import 'calls/calls_screen.dart' show overlayMissingProvider;
 import 'home/to_do.dart' show toDoProvider;
 import 'memory/ask_controller.dart' show askControllerProvider, askPersonProvider;
+import '../platform/build_variant.dart';
 import '../platform/platform_api.dart';
 import '../router/router.dart';
 import '../slack/slack_service.dart' show slackProvider;
 import '../theme/tokens.dart';
+import '../whatsapp/whatsapp_service.dart' show whatsAppProvider;
 import 'settings/permissions_list.dart';
 import 'settings/settings_screen.dart' show protectionRunningProvider;
 
@@ -37,7 +39,7 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
       _ensureProtection().whenComplete(_sweepRetention);
       _resyncPrivate().whenComplete(() {
         _notificationsOnOpen();
-        _slackOnOpen();
+        _chatsOnOpen();
       });
     });
   }
@@ -60,17 +62,23 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
       _ensureProtection().whenComplete(_sweepRetention);
       _resyncPrivate().whenComplete(() {
         _notificationsOnOpen();
-        _slackOnOpen();
+        _chatsOnOpen();
       });
     }
   }
 
-  /// New Slack messages, when Slack is connected. After the Private resync,
-  /// so a contact made Private meanwhile is not read.
-  Future<void> _slackOnOpen() async {
+  /// New Slack and WhatsApp messages, when they are on. After the Private
+  /// resync, so a contact made Private meanwhile is not read.
+  Future<void> _chatsOnOpen() async {
     if (!mounted) return;
     try {
       await ref.read(slackProvider.notifier).checkOnOpen();
+    } on Object {
+      // The next app open tries again.
+    }
+    if (!mounted || ref.read(buildVariantProvider).isDownload) return;
+    try {
+      await ref.read(whatsAppProvider.notifier).checkOnOpen();
     } on Object {
       // The next app open tries again.
     }

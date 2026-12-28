@@ -1,14 +1,14 @@
 // Debug → Demo tools: set up a mentor demo on a test phone. Every tool is
 // labelled on screen and touches no real call, contact or message.
+import 'package:callsathi/data/chats.dart' show newTermsProvider;
 import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/data/quote_compare.dart' show quoteComparisonProvider;
 import 'package:callsathi/data/sample_data.dart' show SampleKeys, SupplierExampleKeys;
+import 'package:callsathi/features/chats/chat_cards.dart';
 import 'package:callsathi/features/debug/demo_data.dart';
 import 'package:callsathi/features/debug/demo_tools.dart';
-import 'package:callsathi/features/slack/slack_cards.dart';
 import 'package:callsathi/platform/platform_api.dart';
 import 'package:callsathi/platform/providers.dart' show widgetRefresherProvider;
-import 'package:callsathi/slack/slack_service.dart' show slackMismatchesProvider;
 import 'package:callsathi/theme/theme.dart';
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
 import 'package:callsathi_core/memory.dart' show QuoteField;
@@ -151,13 +151,13 @@ void main() {
       expect(await c.read(demoDataProvider).addSlackSample(), isFalse);
       await c.read(demoDataProvider).loadWorkday();
       expect(await c.read(demoDataProvider).addSlackSample(), isTrue);
-      final x = c.read(slackMismatchesProvider).single;
-      expect((x.callAmountPaise, x.fact.amountPaise), (500000, 600000));
+      final x = c.read(newTermsProvider).single;
+      expect((x.amountPaise, x.fact.amountPaise), (500000, 600000));
       expect(x.fact.sourceName, sampleSlackSourceName);
       expect(await c.read(demoDataProvider).removeWorkday(), 2);
       expect(db.db.select('SELECT 1 FROM call'), isEmpty);
       expect(db.db.select('SELECT 1 FROM chat_source'), isEmpty);
-      expect(c.read(slackMismatchesProvider), isEmpty);
+      expect(c.read(newTermsProvider), isEmpty);
       await pumpEventQueue();
       expect(widget.last?.youOwe, 0);
     });
@@ -206,7 +206,7 @@ void main() {
       expect(c.read(demoDataProvider).removePendingInquiry(), isFalse);
     });
 
-    testWidgets('the mismatch card says Sample Slack comparison', (tester) async {
+    testWidgets('the New terms card says Sample Slack comparison', (tester) async {
       await tester.runAsync(() async {
         await c.read(demoDataProvider).loadWorkday();
         await c.read(demoDataProvider).addSlackSample();
@@ -215,11 +215,11 @@ void main() {
       await tester.pumpWidget(
         UncontrolledProviderScope(
           container: c,
-          child: themed(MismatchCard(mismatch: c.read(slackMismatchesProvider).single)),
+          child: themed(NewTermsCard(terms: c.read(newTermsProvider).single)),
         ),
       );
       expect(find.byKey(const Key('sampleSlackTag')), findsOneWidget);
-      expect(find.text('Ask Ramesh'), findsOneWidget);
+      expect(find.text('Message'), findsOneWidget);
       expectNoFakeWord(tester);
     });
   });

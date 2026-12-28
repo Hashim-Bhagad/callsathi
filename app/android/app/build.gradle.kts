@@ -9,6 +9,11 @@ plugins {
 // CALLSATHI_EMULATOR=1 keeps x86_64 for an emulator test build (see packaging below).
 val emulatorBuild = System.getenv("CALLSATHI_EMULATOR") == "1"
 
+// CALLSATHI_TEST_APP=1 makes "CallSathi Test", its own app with its own empty
+// Memory. It installs next to the real CallSathi, which is signed with another
+// key and holds the User's calls.
+val testApp = System.getenv("CALLSATHI_TEST_APP") == "1"
+
 // The download APK: `flutter build apk --dart-define=CALLSATHI_DOWNLOAD_BUILD=true`.
 // One switch for both sides: Dart reads it with bool.fromEnvironment
 // (lib/platform/build_variant.dart) and Gradle reads it here from the
@@ -80,7 +85,8 @@ android {
     buildFeatures { aidl = true }
 
     defaultConfig {
-        applicationId = "com.callsathi.app"
+        applicationId = if (testApp) "com.callsathi.app.test" else "com.callsathi.app"
+        manifestPlaceholders["appLabel"] = if (testApp) "CallSathi Test" else "CallSathi"
         // 29: RoleManager (ROLE_CALL_SCREENING) and Call.Details.getCallDirection().
         minSdk = 29
         // Pinned at 36, not Flutter's default: on Android 17, apps that target

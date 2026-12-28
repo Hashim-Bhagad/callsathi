@@ -80,6 +80,7 @@ final askServiceProvider = FutureProvider<AskService>((ref) async {
   // check_calendar and add_event's Free or Busy read the phone's calendar
   // only when the User has allowed it; Ask never asks for the permission.
   final calendar = ref.watch(platformApiProvider).calendar;
+  final contacts = tryReadPort(ref, contactsSourceProvider);
   return AskService(
     db: db,
     index: index,
@@ -88,6 +89,8 @@ final askServiceProvider = FutureProvider<AskService>((ref) async {
     connectivity: connectivity,
     log: log,
     calendar: calendar,
+    // Their names are hidden in the messages Ask reads.
+    contacts: () async => await contacts?.all() ?? const [],
   );
 });
 

@@ -5,6 +5,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import '../chat/whatsapp.dart';
 import '../ports/ports.dart';
 import 'ask_history.dart';
 import 'database.dart';
@@ -293,6 +294,11 @@ class PersonLifecycle {
             chatUserKey(r['kind'] as String, r['account_id'] as String, r['external_id'] as String),
         ]);
       }
+      // A WhatsApp chat has one person in it, so the whole chat goes.
+      m.db.execute(
+        "DELETE FROM chat_source WHERE kind = 'whatsapp' AND external_id IN (SELECT external_id FROM chat_person WHERE kind = 'whatsapp' AND person_id = ?)",
+        [personId],
+      );
       m.db.execute('DELETE FROM meta WHERE key = ?', [liveHelpKey(personId)]);
       m.db.execute('DELETE FROM person WHERE id = ?', [personId]);
       // An overlapping call-log re-scan must not re-import their old Calls
@@ -330,7 +336,8 @@ class PersonLifecycle {
 
   /// Daily (workmanager) and on app open: deletes expired unpinned audio
   /// (`audio_path` becomes NULL), and unpinned Proof clips whose Call audio
-  /// has expired, and prunes old finished jobs. Transcripts, Passages and
+  /// has expired, prunes old finished jobs, and deletes WhatsApp messages
+  /// after 30 days. Transcripts, Passages and
   /// Promises stay.
   Future<RetentionResult> sweepRetention() async {
     final m = store.m;
@@ -359,6 +366,7 @@ class PersonLifecycle {
     });
     final failed = await _finishCleanup(sweep.cleanup);
     final pruned = store.jobs.pruneFinished();
+    WhatsAppStore(m, gate: store.gate, clock: store.clock).sweep();
     return RetentionResult(
         audioDeleted: sweep.audio, clipsDeleted: sweep.clips, failedFiles: failed, jobsPruned: pruned);
   }

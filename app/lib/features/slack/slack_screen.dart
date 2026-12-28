@@ -8,7 +8,7 @@ import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/trust.dart' show InfoBanner;
-import 'slack_cards.dart';
+import '../chats/chat_cards.dart' show SlackPersonQuestion;
 
 /// What Slack needs to make the app's entry on its side. Read-only, and with
 /// PKCE there is no secret to copy.
@@ -105,7 +105,7 @@ class _ConnectState extends ConsumerState<_Connect> {
           InfoBanner(icon: Icons.link_off, text: 'Slack ended the sign-in to ${a.teamName}. What was found before is still here.'),
           const SizedBox(height: 16),
         ],
-        Text('See when Slack and a call say different things', style: t.titleLarge),
+        Text('Promises from calls and Slack in one place', style: t.titleLarge),
         const SizedBox(height: 12),
         SectionCard(
           child: Column(
@@ -217,7 +217,7 @@ class _Connected extends ConsumerWidget {
           ),
         ),
         const _Problem(),
-        for (final q in questions) ...[const SizedBox(height: 12), SamePersonCard(question: q)],
+        for (final q in questions) ...[const SizedBox(height: 12), SlackPersonQuestion(question: q)],
         const SizedBox(height: 20),
         const _Channels(),
         const SizedBox(height: 20),
@@ -333,7 +333,7 @@ class _Disconnect extends ConsumerWidget {
       builder: (ctx) => AlertDialog(
         title: const Text('Disconnect Slack?'),
         content: const Text(
-          'Everything that came from Slack is deleted from this phone. Promises you changed with "Use Slack" keep their new terms.',
+          'Everything that came from Slack is deleted from this phone. New terms you accepted stay. Dates that only a Slack message changed go back.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),

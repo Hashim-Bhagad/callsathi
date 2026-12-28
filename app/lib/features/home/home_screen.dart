@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/chats.dart' show chatPromisesProvider;
 import '../../data/clock.dart';
 import '../../data/models.dart';
 import '../../data/providers.dart';
@@ -20,6 +21,7 @@ import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
+import '../../ui/pixel/pixel_field.dart';
 import '../calls/calls_screen.dart' show CallerBriefCard, SampleLine, overlayMissingProvider;
 import '../memory/notes_screen.dart' show userNotesProvider;
 import '../shell.dart';
@@ -92,7 +94,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           title: const CallSathiLogo(size: 24, withWordmark: true),
           actions: const [SettingsAction(), SizedBox(width: 4)],
         ),
-        body: RefreshIndicator(
+        body: PixelField(child: RefreshIndicator(
           color: Palette.amber500,
           backgroundColor: Palette.ink2,
           onRefresh: () async => ref.read(memoryActionsProvider).refresh(),
@@ -131,7 +133,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               const _Lists(),
             ],
           ),
-        ),
+        )),
       ),
     );
   }
@@ -144,10 +146,13 @@ class _Lists extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    // The same rule as the counts on the Promises page (PromiseRow.isFirm).
+    // The same rule as the counts on the Promises page: firm ones from calls
+    // (PromiseRow.isFirm), and the ones made in messages.
     final firm = ref.watch(openPromisesProvider).where((p) => p.isFirm).toList();
-    final owe = firm.where((p) => p.owedBy == OwedBy.user).length;
-    final owed = firm.length - owe;
+    final chats = ref.watch(chatPromisesProvider);
+    final open = firm.length + chats.length;
+    final owe = firm.where((p) => p.owedBy == OwedBy.user).length + chats.where((f) => f.owedBy == OwedBy.user).length;
+    final owed = open - owe;
     final inquiries = ref.watch(inquiriesProvider);
     final fresh = ref.watch(newInquiryCountProvider);
     final notes = ref.watch(userNotesProvider).length;
@@ -158,8 +163,8 @@ class _Lists extends ConsumerWidget {
         key: const Key('homePromises'),
         icon: Icons.handshake_outlined,
         title: 'Promises',
-        count: firm.length,
-        subtitle: firm.isEmpty ? 'None open' : 'You owe $owe · Owed to you $owed',
+        count: open,
+        subtitle: open == 0 ? 'None open' : 'You owe $owe · Owed to you $owed',
         onTap: () => context.push(Routes.promises),
       ),
       _ListTileCard(

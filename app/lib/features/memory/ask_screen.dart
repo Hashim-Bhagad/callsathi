@@ -677,13 +677,14 @@ class _AnswerView extends StatelessWidget {
           const SizedBox(height: 6),
           for (final o in answer.options) _OptionCard(citation: o, onPick: onPick == null ? null : () => onPick!(o)),
         ],
-        if (answer.citations.isNotEmpty || answer.notes.isNotEmpty) ...[
+        if (answer.citations.isNotEmpty || answer.notes.isNotEmpty || answer.messages.isNotEmpty) ...[
           const SizedBox(height: Space.md),
           if (answer.notFound) Text('Closest calls:', style: t.bodySmall),
           if (answer.notFound || answer.asSources)
             for (final c in answer.citations) _SourceCard(citation: c)
           else ...[
             for (final c in answer.citations) AskSourceRow.call(c),
+            for (final m in answer.messages) AskSourceRow.message(m),
             for (final n in answer.notes) NoteChip(source: n),
           ],
         ],

@@ -18,7 +18,9 @@ extension _AskLoop on _Turn {
   /// The model's final text ('' when it has none).
   Future<String> _generate(List<Map<String, dynamic>> messages) async {
     final maxRounds = a.budget.maxToolRounds;
-    final definitions = heard ? AskTools.readOnlyDefinitions : AskTools.definitions;
+    final base = heard ? AskTools.readOnlyDefinitions : AskTools.definitions;
+    // search_messages reads only, so it stays for words heard on a call.
+    final definitions = ctx.standIns == null ? base : [...base, AskTools.messagesDefinition];
     final cancel = genkit.CancellationController();
     var rounds = 0;
     var calls = const <ToolCall>[];

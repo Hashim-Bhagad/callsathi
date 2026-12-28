@@ -8,6 +8,7 @@ library;
 import 'dart:async';
 
 import 'package:callsathi_core/ask.dart' as core show ConfirmCheck, DraftCard;
+import 'package:callsathi_core/chat.dart' show ChatMessageHit;
 import 'package:callsathi_core/memory.dart' as mem show AskTurnAnswer, AskTurnRecord;
 import 'package:callsathi_core/callsathi_core.dart';
 
@@ -99,6 +100,7 @@ class AskAnswer {
     required this.text,
     this.citations = const [],
     this.notes = const [],
+    this.messages = const [],
     this.unverified = const [],
     this.drafts = const [],
     this.options = const [],
@@ -131,6 +133,9 @@ class AskAnswer {
 
   /// Note sections the answer cites, beside the call [citations].
   final List<NoteSource> notes;
+
+  /// Chat messages the answer cites (WhatsApp, Slack).
+  final List<ChatMessageHit> messages;
 
   /// Substrings of [text] (numbers) not found in any cited Passage.
   final List<String> unverified;

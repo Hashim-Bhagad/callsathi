@@ -100,9 +100,9 @@ void main() {
       expect(seedSampleSlackComparison(store), isTrue);
       expect(seedSampleSlackComparison(store), isTrue, reason: 'again: nothing new');
       final chat = ChatStore(m, clock: clock);
-      final x = chat.mismatches().single;
+      final x = chat.newTerms().single;
       expect(x.what, 'Send ₹5,000 advance to Ramesh');
-      expect((x.callAmountPaise, x.fact.amountPaise), (500000, 600000));
+      expect((x.amountPaise, x.fact.amountPaise), (500000, 600000));
       expect(x.difference.amount, isTrue);
       expect(x.difference.due, isFalse, reason: 'the same date');
       expect(x.fact.sourceName, sampleSlackSourceName);
@@ -110,7 +110,7 @@ void main() {
       expect(n('SELECT count(*) AS n FROM chat_fact'), 1);
 
       clearSampleSlackComparison(m);
-      expect(chat.mismatches(), isEmpty);
+      expect(chat.newTerms(), isEmpty);
       expect(n('SELECT count(*) AS n FROM chat_source'), 0);
       expect(n("SELECT count(*) AS n FROM promise WHERE amount_paise = 500000 AND status = 'open'"), 1,
           reason: 'the call Promise stays as it was');

@@ -30,6 +30,11 @@
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <!-- WhatsApp's own encrypted backup, only when the User adds its key
+         (Settings > WhatsApp > Add your side). Full APK only. -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
     <!-- "Tap to turn on call protection" after a reboot; workmanager re-arms its jobs. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
@@ -52,7 +57,7 @@
 
     <application
         android:name=".CallSathiApplication"
-        android:label="CallSathi"
+        android:label="${appLabel}"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:fullBackupContent="@xml/backup_rules"
@@ -167,6 +172,19 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!-- WhatsApp message notifications, once the User turns WhatsApp on in
+             Settings and allows notification access. Reads no other app's
+             (whatsapp/WhatsAppListener.kt). Not in the download APK. -->
+        <service
+            android:name=".whatsapp.WhatsAppListener"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:label="@string/whatsapp_listener_label"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
         </service>
 
         <!-- Incoming SMS for the OTP shield: sms/SmsBridge.kt registers its own

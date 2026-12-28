@@ -8,6 +8,7 @@
 /// words as said.
 library;
 
+import 'package:callsathi_core/chat.dart' show ChatMessageHit;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -18,6 +19,7 @@ import '../../data/providers.dart';
 import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
+import '../chats/chat_cards.dart' show sourceIcon;
 
 /// One quoted line and who said it (null: not known).
 typedef QuoteLine = ({String? who, String text});
@@ -237,6 +239,16 @@ class AskSourceRow extends StatelessWidget {
         onTap: (context) => context.push(Routes.noteSection(n.noteSectionId)),
       );
 
+  /// A cited message: shows its exact words.
+  AskSourceRow.message(ChatMessageHit m, {Key? key})
+    : this(
+        key: key,
+        icon: sourceIcon(m.app),
+        label: m.label,
+        hint: 'Shows the message',
+        onTap: (context) => showMessageSource(context, m),
+      );
+
   final IconData icon;
   final String label;
   final String hint;
@@ -277,3 +289,41 @@ class AskSourceRow extends StatelessWidget {
     );
   }
 }
+
+/// The exact words of a message an answer is from, and the way to its writer.
+Future<void> showMessageSource(BuildContext context, ChatMessageHit m) => showModalBottomSheet<void>(
+  context: context,
+  isScrollControlled: true,
+  useSafeArea: true,
+  builder: (ctx) {
+    final t = Theme.of(ctx).textTheme;
+    return SingleChildScrollView(
+      key: const Key('messageSource'),
+      padding: const EdgeInsets.fromLTRB(Space.lg, 0, Space.lg, Space.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(sourceIcon(m.app), size: 18, color: Palette.amber500),
+              const SizedBox(width: Space.sm),
+              Expanded(child: Text(m.label, style: t.titleSmall)),
+            ],
+          ),
+          const SizedBox(height: Space.md),
+          Text(m.byUser ? 'You wrote' : '${m.personName} wrote', style: t.bodySmall),
+          const SizedBox(height: 4),
+          Text('"${m.text}"', style: t.bodyMedium),
+          const SizedBox(height: Space.lg),
+          OutlinedButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              context.push(Routes.person(m.personId));
+            },
+            child: Text("Open ${m.personName}'s page"),
+          ),
+        ],
+      ),
+    );
+  },
+);

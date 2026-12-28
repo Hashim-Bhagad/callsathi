@@ -3,9 +3,11 @@
 
 import 'dart:convert';
 
+import 'package:callsathi/data/chats.dart';
 import 'package:callsathi/data/clock.dart';
 import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/features/slack/slack_screen.dart' show slackManifest;
+import 'package:callsathi/platform/platform_api.dart';
 import 'package:callsathi/router/router.dart';
 import 'package:callsathi/slack/slack_service.dart';
 import 'package:callsathi_core/callsathi_core.dart';
@@ -161,7 +163,7 @@ void main() {
     expect(find.text('Demo'), findsOneWidget);
     await r.tap(tester, find.byKey(const Key('slack-DAMIT')));
     await r.tap(tester, find.byKey(const Key('slackCheckNow')));
-    expect(c.read(slackMismatchesProvider), hasLength(1));
+    expect(c.read(newTermsProvider), hasLength(1));
 
     await r.tap(tester, find.byKey(const Key('slackDisconnect')));
     await r.tap(tester, find.text('Disconnect and delete').last);
@@ -183,32 +185,55 @@ void main() {
     expect(r.tokens.tokens, isNull);
   });
 
-  testWidgets("Doesn't match: both quotes, links, Use Slack and Undo", (tester) async {
+  testWidgets('New terms: nothing changes until the User says so, and Undo', (tester) async {
     final r = _Rig()..answer();
     final c = await r.connected(tester);
     c.read(routerProvider).go(Routes.promises);
     await tester.pumpAndSettle();
-    expect(find.text("DOESN'T MATCH"), findsOneWidget);
+    expect(find.text('NEW TERMS'), findsOneWidget);
+    expect(find.text('Amit says on Slack, 17 Dec'), findsOneWidget);
+    expect(find.text('Now, from the call on 15 Dec'), findsOneWidget);
     expect(find.text('"saadhe chaar lakh de dunga"'), findsOneWidget);
     expect(find.text('"Final is 5.2L"'), findsOneWidget);
     expect(find.text('₹4,50,000'), findsWidgets);
     expect(find.text('₹5,20,000'), findsOneWidget);
+    expect(r.promise['amount_paise'], 45 * _lakh ~/ 10, reason: 'a message never changes money');
     expectNoFakeWord(tester);
 
     await r.tap(tester, find.text('Open in Slack'));
     expect(r.opened.single, startsWith('https://demo.slack.com/archives/DAMIT/p'));
 
-    await r.tap(tester, find.text('Use Slack'));
-    expect(find.text("DOESN'T MATCH"), findsNothing);
+    await r.tap(tester, find.text('Use ₹5,20,000'));
+    expect(find.text('NEW TERMS'), findsNothing);
     expect(r.promise['amount_paise'], 52 * _lakh ~/ 10);
-    await r.tap(tester, find.textContaining('Owed to you ('));
-    expect(find.text('Also on Slack · 17 Dec'), findsOneWidget);
     await r.tap(tester, find.text('Undo'));
     expect(r.promise['amount_paise'], 45 * _lakh ~/ 10);
-    expect(find.text("DOESN'T MATCH"), findsOneWidget);
+    expect(find.text('NEW TERMS'), findsOneWidget);
+
+    await r.tap(tester, find.text('Keep ₹4,50,000'));
+    expect(find.text('NEW TERMS'), findsNothing);
+    expect(r.promise['amount_paise'], 45 * _lakh ~/ 10);
   });
 
-  testWidgets('Ask Amit: a draft the User sends', (tester) async {
+  testWidgets('a changed Promise says so, and a tap shows every version', (tester) async {
+    final r = _Rig()..answer();
+    final c = await r.connected(tester);
+    c.read(routerProvider).go(Routes.promises);
+    await tester.pumpAndSettle();
+    await r.tap(tester, find.text('Use ₹5,20,000'));
+    await r.tap(tester, find.textContaining('Owed to you ('));
+    await r.tap(tester, find.text('Changed · Slack 17 Dec'));
+    expect(find.text('CHANGED'), findsOneWidget);
+    expect(find.text('FIRST SAID'), findsOneWidget);
+    expect(find.text('"Final is 5.2L"'), findsOneWidget);
+    expect(find.text('"saadhe chaar lakh de dunga"'), findsOneWidget);
+    expectNoFakeWord(tester);
+
+    await r.tap(tester, find.byKey(const Key('takeBack')));
+    expect(r.promise['amount_paise'], 45 * _lakh ~/ 10);
+  });
+
+  testWidgets('Call and Message: a draft the User sends', (tester) async {
     final r = _Rig()..answer();
     String? copied;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
@@ -218,7 +243,9 @@ void main() {
     final c = await r.connected(tester);
     c.read(routerProvider).go(Routes.promises);
     await tester.pumpAndSettle();
-    await r.tap(tester, find.text('Ask Amit'));
+    await r.tap(tester, find.text('Call'));
+    expect((c.read(platformApiProvider) as FakePlatformApi).dialed, ['+919800000000']);
+    await r.tap(tester, find.text('Message'));
     expectNoFakeWord(tester);
     await r.tap(tester, find.text('Copy and open Slack'));
     expect(
@@ -228,19 +255,19 @@ void main() {
     expect(r.opened, hasLength(1));
   });
 
-  testWidgets('a Slack promise has its own group; the counts stay the calls', (tester) async {
+  testWidgets('a Slack promise has its own group and counts with the calls', (tester) async {
     final r = _Rig()..answer(about: null, kind: 'promise', owedBy: 'user');
     final c = await r.connected(tester);
     c.read(routerProvider).go(Routes.promises);
     await tester.pumpAndSettle();
-    expect(find.text('You owe (0)'), findsOneWidget);
-    expect(find.text('From Slack\u20021'), findsOneWidget);
+    expect(find.text('You owe (1)'), findsOneWidget);
+    expect(find.text('From messages\u20021'), findsOneWidget);
     await r.tap(tester, find.byTooltip('Mark done'));
-    expect(find.text('From Slack\u20021'), findsNothing);
+    expect(find.text('From messages\u20021'), findsNothing);
 
     c.read(routerProvider).push(Routes.person(1));
     await tester.pumpAndSettle();
-    expect(find.text('Slack\u20021'), findsOneWidget);
+    expect(find.text('Messages\u20021'), findsOneWidget);
   });
 
   testWidgets('a name alone is asked about, then compared', (tester) async {
@@ -254,7 +281,7 @@ void main() {
       ],
     });
     await r.tap(tester, find.textContaining('Yes, Amit'));
-    expect(ChatStore(r.db).mismatches(), hasLength(1));
+    expect(ChatStore(r.db).newTerms(), hasLength(1));
     expect(find.textContaining('someone you talk to'), findsNothing);
   });
 
@@ -282,7 +309,7 @@ void main() {
       await tester.pumpAndSettle();
     }
     expect(r.llm.requests, hasLength(1));
-    expect(c.read(slackMismatchesProvider), hasLength(1));
+    expect(c.read(newTermsProvider), hasLength(1));
     expect(r.slack.calls.where((c) => c.method == 'conversations.history'), hasLength(1));
   });
 

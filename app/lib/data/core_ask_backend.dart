@@ -223,6 +223,7 @@ class CoreAskBackend implements AskBackend, ResumableAskBackend {
       citations: options.isEmpty ? shown : const [],
       options: options,
       notes: answered ? notes : const [],
+      messages: answered ? [for (final c in a.citations) ?c.message] : const [],
       unverified: a.unverifiedNumbers,
       drafts: [for (final d in a.drafts) draftOf(d)],
       notFound: a.outcome == core.AskOutcome.notFound,

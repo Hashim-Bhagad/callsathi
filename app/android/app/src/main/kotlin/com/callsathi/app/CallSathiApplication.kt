@@ -15,6 +15,7 @@ import com.callsathi.app.calllog.CallLogReader
 import com.callsathi.app.screening.ScreeningBridge
 import com.callsathi.app.sms.SmsBridge
 import com.callsathi.app.voiceguard.VoiceGuardNpu
+import com.callsathi.app.whatsapp.WhatsAppInbox
 import com.pravera.flutter_foreground_task.FlutterForegroundTaskLifecycleListener
 import com.pravera.flutter_foreground_task.FlutterForegroundTaskPlugin
 import com.pravera.flutter_foreground_task.FlutterForegroundTaskStarter
@@ -48,6 +49,7 @@ class CallSathiApplication : Application() {
                 MicBridge.attach(this@CallSathiApplication, m)
                 CallAudioBridge.attachGuard(this@CallSathiApplication, m)
                 SmsBridge.attach(this@CallSathiApplication, m)
+                WhatsAppInbox.attach(this@CallSathiApplication, m)
                 CallLogReader.attach(this@CallSathiApplication, m)
                 Buzzer.attach(this@CallSathiApplication, m)
                 // Tips in the User's earbuds during a call (off unless the User turns it on).
@@ -69,6 +71,7 @@ class CallSathiApplication : Application() {
                     MicBridge.detach(it)
                     CallAudioBridge.detach(it)
                     SmsBridge.detach(it)
+                    WhatsAppInbox.detach(it)
                     CallLogReader.detach(it)
                     Buzzer.detach(it)
                     EarVoice.detach(it)

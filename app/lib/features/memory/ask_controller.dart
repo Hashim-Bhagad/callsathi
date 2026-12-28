@@ -135,6 +135,7 @@ AskTurn askTurnOf(int id, ResolvedAskTurn r, MemoryRepo repo, {List<DraftAction>
           citations: options.isEmpty ? cites : const [],
           options: options,
           notes: [for (final n in r.notes) NoteSource(noteSectionId: n.id, label: n.label)],
+          messages: r.messages,
           unverified: r.unverified,
           drafts: drafts,
           notFound: a.status == AskTurnStatus.noAnswer,
@@ -402,6 +403,7 @@ class AskController extends Notifier<List<AskTurn>> {
         r.text,
         r.passages.map((p) => p.passageId).join(','),
         r.notes.map((n) => n.id).join(','),
+        r.messages.map((m) => m.key).join(','),
         r.people.join(','),
       ].join('|');
 
