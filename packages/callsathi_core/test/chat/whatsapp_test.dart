@@ -30,7 +30,7 @@ class Rig {
   late final store = WhatsAppStore(m, gate: gate, clock: clock);
   late final chats = ChatStore(m, gate: gate, clock: clock);
   late final overviews = OverviewStore(m, clock: clock);
-  List<SavedContactInfo> contacts = [contact('Amit Shah', '+919800000000'), contact('Priya', '+919811111111')];
+  List<SavedContactInfo> contacts = [contact('Amit Shah', '+919800000000'), contact('Kavita', '+919811111111')];
   late final sync = WhatsAppSync(
     store: store,
     chats: chats,
@@ -90,15 +90,15 @@ void main() {
 
   group('taking messages in', () {
     test('a notification repeats the older messages; each is kept once', () {
-      expect(r.take('Priya', [('hello', ten), ('kal aaungi', ten + 60000)]), 2);
-      expect(r.take('Priya (3 messages)', [('hello', ten), ('kal aaungi', ten + 60000), ('5 baje', ten + 120000)]), 1);
+      expect(r.take('Kavita', [('hello', ten), ('kal aaungi', ten + 60000)]), 2);
+      expect(r.take('Kavita (3 messages)', [('hello', ten), ('kal aaungi', ten + 60000), ('5 baje', ten + 120000)]), 1);
       expect(r.count('chat_message'), 3);
       expect(r.count('chat_source'), 1);
     });
 
     test('two messages in one second are two', () {
-      expect(r.take('Priya', [('a1', ten), ('a2', ten)]), 2);
-      expect(r.take('Priya', [('a2', ten)]), 0, reason: 'the first one was cleared');
+      expect(r.take('Kavita', [('a1', ten), ('a2', ten)]), 2);
+      expect(r.take('Kavita', [('a2', ten)]), 0, reason: 'the first one was cleared');
       expect(r.count('chat_message'), 2);
     });
 
@@ -107,18 +107,18 @@ void main() {
       r.take('Family', [('hi all', ten)], id: '12036300@g.us');
       r.take('WhatsApp', [('Checking for new messages', ten)]);
       r.take('~Stranger', [('buy now', ten)]);
-      r.take('Priya', [('Missed voice call', ten)]);
+      r.take('Kavita', [('Missed voice call', ten)]);
       expect((r.count('chat_message'), r.count('chat_source')), (0, 0));
     });
 
     test('nothing is kept while it is turned off', () {
       final off = Rig(on: false);
-      expect(off.take('Priya', [('hello', ten)]), 0);
+      expect(off.take('Kavita', [('hello', ten)]), 0);
       expect(off.count('chat_source'), 0);
     });
 
     test('photos and voice notes are marked; a caption is text', () {
-      r.take('Priya', [('📷 Photo', ten), ('📷 the red tiles, 40 boxes', ten + 1000), ('🎤 Voice message (0:12)', ten + 2000)]);
+      r.take('Kavita', [('📷 Photo', ten), ('📷 the red tiles, 40 boxes', ten + 1000), ('🎤 Voice message (0:12)', ten + 2000)]);
       expect(
         r.m.db.select('SELECT media, text, state FROM chat_message ORDER BY id').map((x) => (x['media'], x['text'], x['state'])),
         [('photo', '', 'small_talk'), ('photo', 'the red tiles, 40 boxes', 'new'), ('voice', '', 'small_talk')],
@@ -141,13 +141,13 @@ void main() {
 
   group('who is who', () {
     test('a Private person leaves no trace, by number, by name and later', () async {
-      r.take('Priya', [('secret one', ten)]);
+      r.take('Kavita', [('secret one', ten)]);
       expect(r.count('chat_message'), 1);
       r.gate.addContact(r.contacts[1]);
       r.noFacts();
       await r.sync.run();
       expect((r.count('chat_message'), r.count('chat_person'), r.count('chat_source')), (0, 0, 0));
-      expect(r.take('Priya', [('secret two', ten)]), 0);
+      expect(r.take('Kavita', [('secret two', ten)]), 0);
       expect(r.take('Unknown', [('secret three', ten)], id: '919811111111@s.whatsapp.net'), 0);
       expect(r.count('chat_source'), 0);
       expect(r.llm.requests, isEmpty);
@@ -155,11 +155,11 @@ void main() {
 
     test('messages wait until the first call, and are never sent before it', () async {
       r.noFacts();
-      r.take('Priya', [('5 lakh kal dungi', ten)]);
+      r.take('Kavita', [('5 lakh kal dungi', ten)]);
       await r.sync.run();
       expect((r.llm.requests.length, r.store.waitingCount), (0, 1));
       // A missed call is not a call yet.
-      final p = r.mem.person(name: 'Priya');
+      final p = r.mem.person(name: 'Kavita');
       r.m.db.execute("INSERT INTO person_phone(e164, person_id) VALUES ('+919811111111', ?)", [p]);
       r.mem.call(p, ten, direction: 'missed');
       await r.sync.run();
@@ -176,7 +176,7 @@ void main() {
     test('messages go after 30 days, a Promise and its words stay', () async {
       final a = r.amit();
       r.take('Amit Shah', [('Friday now', ten)]);
-      r.take('Priya', [('hello ji website', ten)]);
+      r.take('Kavita', [('hello ji website', ten)]);
       r.facts([r.fact(0, 'Friday now', due: 'Friday', date: '2026-12-18', about: a.promise)]);
       r.overview([]);
       await r.sync.run();
@@ -349,7 +349,7 @@ void main() {
 
     test('the online AI never sees a name, number or address; the quote has the real words', () async {
       final a = r.amit();
-      const text = 'Amit Shah here, Priya 9811111111 will collect at Station Road Friday, 5.2 lakh';
+      const text = 'Amit Shah here, Kavita 9811111111 will collect at Station Road Friday, 5.2 lakh';
       r.take('Amit Shah', [(text, ten)]);
       r.llm.enqueueJson({
         'facts': [
@@ -362,13 +362,13 @@ void main() {
       r.overview([('status', '[Person 1] delivers on Friday', 'M1')]);
       await r.sync.run();
       expect(r.llm.requests, hasLength(2));
-      for (final secret in ['Amit', 'Shah', 'Priya', '9811111111', 'Station']) {
+      for (final secret in ['Amit', 'Shah', 'Kavita', '9811111111', 'Station']) {
         expect(r.sent, isNot(contains(secret)), reason: secret);
       }
       expect(r.sent, contains('5.2 lakh'));
       expect(r.sent, contains('Friday'));
       final v = r.chats.history(DealRef.call(a.promise)).last;
-      expect(v.quote, 'Priya 9811111111 will collect at Station Road Friday');
+      expect(v.quote, 'Kavita 9811111111 will collect at Station Road Friday');
       expect(r.overviews.lines(a.person).single.text, 'Amit Shah delivers on Friday');
     });
 
@@ -550,7 +550,7 @@ void main() {
     /// Amit moves the date and names another price in one message.
     Future<({int person, int promise})> moved() async {
       final a = r.amit();
-      const text = 'Friday now, and it will be 5.2 lakh. Priya 9811111111 will collect';
+      const text = 'Friday now, and it will be 5.2 lakh. Kavita 9811111111 will collect';
       r.take('Amit Shah', [(text, ten)]);
       r.facts([r.fact(0, 'Friday now, and it will be 5.2 lakh', amount: '5.2 lakh', paise: 52 * lakh ~/ 10, due: 'Friday', date: '2026-12-18', about: a.promise)]);
       r.overview([('status', 'Delivery moved to 18 Dec', 'M1')]);
@@ -617,10 +617,10 @@ void main() {
       expect(a.outcome, AskOutcome.answered);
       final cited = a.citations.single;
       expect((cited.kind, cited.message!.label), (CitationKind.message, 'Amit Shah · WhatsApp · 16 Dec'));
-      expect(a.text, contains('Priya will collect'));
+      expect(a.text, contains('Kavita will collect'));
       final sent = llm.requests.map((q) => jsonEncode(q.messages)).join();
       expect(sent, contains('5.2 lakh'));
-      for (final secret in ['Priya', '9811111111']) {
+      for (final secret in ['Kavita', '9811111111']) {
         expect(sent, isNot(contains(secret)), reason: secret);
       }
 
