@@ -411,6 +411,8 @@ class OverlayCard extends StatefulWidget {
     this.onChip,
     this.onAskAbout,
     this.onCheckWhatTheySay,
+    this.helpOffer = false,
+    this.onHelpEveryCall,
     this.onSeeCall,
     this.now,
     this.haptics = true,
@@ -461,6 +463,11 @@ class OverlayCard extends StatefulWidget {
   /// compare prices with past calls.
   final VoidCallback? onCheckWhatTheySay;
 
+  /// After that tap: "Do this on every call with Ramesh". The Guard withdraws
+  /// the offer once the yes is stored.
+  final bool helpOffer;
+  final VoidCallback? onHelpEveryCall;
+
   /// "See that call" under a past price: opens the app at that Call without
   /// playing it.
   final ValueChanged<LastQuote>? onSeeCall;
@@ -507,11 +514,16 @@ class _OverlayCardState extends State<OverlayCard> {
   /// Chips saved on this call: shown as saved, and not sent twice.
   final _savedChips = <String>{};
 
+  /// "Do this on every call" was tapped on this call. The card says it is on
+  /// only once the Guard has stored it and withdrawn the offer.
+  bool _helpTapped = false;
+
   @override
   void didUpdateWidget(OverlayCard old) {
     super.didUpdateWidget(old);
     // A new call starts with no chips, so nothing stays marked saved.
     _savedChips.retainWhere((raw) => widget.view.trust.chips.any((c) => c.rawText == raw));
+    if (!widget.view.streaming || widget.view.otherPartyName != old.view.otherPartyName) _helpTapped = false;
     if (widget.haptics) _hapticOnRise(old.view.trust, widget.view.trust);
   }
 
@@ -533,6 +545,10 @@ class _OverlayCardState extends State<OverlayCard> {
     final canStreamSaved =
         widget.onCheckWhatTheySay != null && view.otherPartyName != null && !view.streaming && !view.replay;
     final voiceDoubt = s.reasons.any((r) => _voiceDoubt.contains(r.code));
+    // Where "Compare with past prices" was, once it runs. Never beside a warning.
+    final helpPerson = view.streaming && !view.replay && s.level.rank < TrustLevel.beCareful.rank
+        ? view.otherPartyName
+        : null;
     final callBack = widget.onCallBackTrusted != null && showsCallBackTrusted(view);
     // One automatic slot: never on a risky call, and a tapped answer wins.
     final assist = widget.quickAnswer == null && s.level.rank < TrustLevel.beCareful.rank ? widget.assist : null;
@@ -734,6 +750,34 @@ class _OverlayCardState extends State<OverlayCard> {
               "Sends this call's audio to Sarvam to read the words. Only when you tap.",
               style: t.bodySmall,
               textAlign: TextAlign.center,
+            ),
+          ] else if (helpPerson != null && widget.helpOffer && widget.onHelpEveryCall != null) ...[
+            const SizedBox(height: Space.sm),
+            OutlinedButton.icon(
+              key: const Key('helpEveryCall'),
+              onPressed: () {
+                _helpTapped = true;
+                widget.onHelpEveryCall!();
+              },
+              icon: const Icon(Icons.event_repeat_outlined, size: 18),
+              label: Text('Do this on every call with $helpPerson', textAlign: TextAlign.center),
+            ),
+            const SizedBox(height: Space.xs),
+            Text(
+              "Sends the audio of their calls to Sarvam to read the words. You can turn it off in Settings.",
+              style: t.bodySmall,
+              textAlign: TextAlign.center,
+            ),
+          ] else if (helpPerson != null && _helpTapped) ...[
+            const SizedBox(height: Space.sm),
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                'On for every call with $helpPerson. Change it in Settings.',
+                key: const Key('helpEveryCallOn'),
+                style: t.bodyMedium?.copyWith(color: Palette.paper),
+                textAlign: TextAlign.center,
+              ),
             ),
           ],
           // Without call audio there is nothing to measure.

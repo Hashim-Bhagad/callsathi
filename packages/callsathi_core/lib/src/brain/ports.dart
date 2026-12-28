@@ -198,6 +198,13 @@ final class CheckWhatTheyAreSaying extends BrainCommand {
   final String token;
 }
 
+/// "Do this on every call with ...": the User's standing yes for the Saved
+/// contact on this call (ADR-0007). Only after a tap for live text on it.
+final class HelpOnEveryCall extends BrainCommand {
+  const HelpOnEveryCall(this.token);
+  final String token;
+}
+
 /// The app changed the Private list or deleted a Person. The database is
 /// authoritative; the brain re-checks the current call and its windows.
 final class PrivacyChanged extends BrainCommand {

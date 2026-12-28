@@ -6,6 +6,7 @@ import 'package:callsathi_core/memory.dart' show AskHistory;
 
 import '../../app.dart';
 import '../../data/ask_history.dart';
+import '../../data/live_help.dart' show liveHelpPeopleProvider;
 import '../../data/providers.dart';
 import '../../guard/daily_digest_job.dart' show dailyDigestSettingProvider;
 import '../../platform/adapters/ear_voice.dart' show speakInEarbudsProvider;
@@ -19,6 +20,7 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../calendar/calendar_settings_tiles.dart';
+import '../live_help/live_help_ui.dart' show LiveHelpList, liveHelpSubtitle;
 import '../memory/ask_controller.dart' show askControllerProvider;
 import '../onboarding/onboarding_screen.dart';
 import '../onboarding/voice_model_download.dart' show voiceModelDownloadProvider;
@@ -53,6 +55,7 @@ class SettingsScreen extends ConsumerWidget {
     // that some exist when no Saved contact is Private.
     final privateNumbers = ref.watch(privateNumberCountProvider);
     final privateCount = profile.privateKeys.length;
+    final helped = ref.watch(liveHelpPeopleProvider);
     final privateSubtitle = privateCount == 0
         ? (privateNumbers > 0
               ? 'Only Unsaved people you marked Private. Their calls never enter Memory.'
@@ -136,9 +139,23 @@ class SettingsScreen extends ConsumerWidget {
               value: profile.liveCheckAllCalls,
               title: const Text('Check words on every call'),
               subtitle: const Text(
-                'Scam checks on what is said, for saved contacts too. Call audio goes to Sarvam for live text while the call lasts. Off: only numbers you have not saved.',
+                'Scam checks on what is said, for saved contacts too. Call audio goes to Sarvam for live text while the call lasts. Off: only numbers you have not saved, and people you choose below.',
               ),
               onChanged: (v) => ref.read(profileProvider.notifier).setLiveCheckAllCalls(v),
+            ),
+            ListTile(
+              key: const Key('liveHelpTile'),
+              leading: const Icon(Icons.support_agent_outlined),
+              title: const Text('Help during calls'),
+              subtitle: Text(
+                liveHelpSubtitle(
+                  on: helped.where((p) => p.on).length,
+                  found: helped.length,
+                  all: profile.liveCheckAllCalls,
+                ),
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _sheet(context, const _SheetBody(title: 'Help during calls', child: LiveHelpList())),
             ),
             SwitchListTile(
               key: const Key('vibrateOnWarningsSwitch'),

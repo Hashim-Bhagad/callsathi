@@ -9,6 +9,7 @@ import '../ports/ports.dart';
 import 'ask_history.dart';
 import 'database.dart';
 import 'jobs.dart';
+import 'live_help.dart';
 import 'models.dart';
 import 'private_gate.dart';
 import 'repositories.dart';
@@ -292,6 +293,7 @@ class PersonLifecycle {
             chatUserKey(r['kind'] as String, r['account_id'] as String, r['external_id'] as String),
         ]);
       }
+      m.db.execute('DELETE FROM meta WHERE key = ?', [liveHelpKey(personId)]);
       m.db.execute('DELETE FROM person WHERE id = ?', [personId]);
       // An overlapping call-log re-scan must not re-import their old Calls
       // (BRAIN_DESIGN 3.4). Later Calls from a deleted (not Private) number

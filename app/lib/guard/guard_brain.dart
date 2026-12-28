@@ -134,6 +134,12 @@ class GuardBrain implements CaptureControl {
   /// Pitch mode is on, so the overlay offers Quick answer.
   bool get pitchMode => _settings.brain.pitchMode;
 
+  /// The overlay may offer "Do this on every call with ..." on this call.
+  bool get helpOffer {
+    final token = _brain.token;
+    return token != null && _brain.canOfferHelp(token);
+  }
+
   /// Ask over the Guard's own Memory connection, with the 5 s Quick answer
   /// budget. Built on first use.
   AskService get _quickAsk => _ask ??= AskService(
@@ -504,6 +510,8 @@ class GuardBrain implements CaptureControl {
         _brain.onCommand(StartLiveCheck(token));
       case OverlayActions.checkWhatTheyAreSaying:
         _brain.onCommand(CheckWhatTheyAreSaying(token));
+      case OverlayActions.helpEveryCall:
+        _brain.onCommand(HelpOnEveryCall(token));
       case OverlayActions.callBackTrusted:
         // Only for the live call it was tapped on, never a replay.
         if (_brain.token == token && _brain.liveCallFor(token) != null) unawaited(callBack.request());

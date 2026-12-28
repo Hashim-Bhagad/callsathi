@@ -67,6 +67,11 @@ class LiveSession {
   int challengeId=0;
   int persisted=0;
   bool optedIn=false;
+
+  /// [optedIn] came from the User's standing yes (this Person's, or "Check
+  /// words on every call"), not from a tap on this call: turning that off
+  /// ends it at once.
+  bool helped=false;
   bool streamed=false;
   /// PCM bytes handed to the open speech-to-text stream.
   int sentBytes=0;

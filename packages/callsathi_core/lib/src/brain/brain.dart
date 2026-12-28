@@ -296,6 +296,15 @@ final class CallBrain {
     return person==null ? null : (callId:id,personId:person);
   }
 
+  /// Whether the card may offer "Do this on every call with ...": the User
+  /// tapped for live text on this Saved contact's call, and has no standing
+  /// yes for them.
+  bool canOfferHelp(String token) {
+    final a=_current, live=a?.live;
+    return a!=null && live!=null && this.token==token && !a.replay && _active(a) &&
+        live.optedIn && !live.helped && !live.unsaved && !live.voiceOnly && !_helpOn(live);
+  }
+
   /// The most of the latest words a Quick answer sends.
   static const quickAnswerMaxChars=300;
 
@@ -491,6 +500,7 @@ final class CallBrain {
           _syncSocket(a);
           if(live.socket!=null) _present(a);
         }
+        if(a!=null && !a.replay && _active(a)) _syncHelp(a);
         return;
       case PrivacyChanged():
         // Cascading deletion removes a discovery job before its temporary
@@ -529,6 +539,12 @@ final class CallBrain {
       live.optedIn=true;
       trust.enableSavedStreaming();
       _syncSocket(a);
+    } else if(command is HelpOnEveryCall && canOfferHelp(command.token)) {
+      final call=live.store.memory.calls.byId(live.ref.call.id);
+      if(call!=null && LiveHelp(live.store.m).set(call.personId,on:true)) {
+        live.helped=true;
+        _present(a);
+      }
     }
   });
 

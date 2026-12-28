@@ -21,6 +21,7 @@ class OverlayFrame {
     this.otpShield = false,
     this.expanded = false,
     this.pitchMode = false,
+    this.helpOffer = false,
     this.quickAnswer,
     this.shieldId,
     this.stampVerdict = false,
@@ -39,6 +40,10 @@ class OverlayFrame {
 
   /// Pitch mode is on, so the card offers Quick answer.
   final bool pitchMode;
+
+  /// The User tapped for live text on this Saved contact's call: the card
+  /// offers to do it on every call with them.
+  final bool helpOffer;
 
   /// The latest Quick answer for this call, if the User asked for one.
   final QuickAnswerView? quickAnswer;
@@ -85,6 +90,7 @@ class OverlayFrame {
     otpShield: otpShield,
     expanded: expanded,
     pitchMode: pitchMode,
+    helpOffer: helpOffer,
     quickAnswer: quickAnswer,
     shieldId: shieldId,
     assist: keepAssist ? this.assist : assist,
@@ -106,6 +112,7 @@ class OverlayFrame {
     otpShield: otpShield ?? this.otpShield,
     expanded: expanded ?? this.expanded,
     pitchMode: pitchMode,
+    helpOffer: helpOffer,
     quickAnswer: quickAnswer ?? this.quickAnswer,
     shieldId: shieldId ?? this.shieldId,
     stampVerdict: stampVerdict,
@@ -228,6 +235,7 @@ class OverlayController {
               expanded: same && frame.value.expanded,
               otpShield: frame.value.otpShield,
               pitchMode: msg['pitchMode'] == true,
+              helpOffer: msg['helpOffer'] == true,
               quickAnswer: same ? frame.value.quickAnswer : null,
               shieldId: frame.value.shieldId,
               assist: same ? frame.value.assist : null,

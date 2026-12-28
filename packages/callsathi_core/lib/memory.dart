@@ -26,6 +26,7 @@ export 'src/memory/inquiries.dart';
 export 'src/memory/jobs.dart';
 export 'src/memory/keys.dart';
 export 'src/memory/lifecycle.dart';
+export 'src/memory/live_help.dart';
 export 'src/memory/missed_triage.dart';
 export 'src/memory/models.dart';
 export 'src/memory/people.dart' show briefForNumber, roleConfidenceThreshold, OtherPartyUnit;

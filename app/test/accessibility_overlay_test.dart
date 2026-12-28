@@ -46,6 +46,7 @@ void main() {
     sink = OverlayWindowSink(minInterval: Duration.zero, log: log, onChanged: statuses.add);
     sink.selection = () => OverlayPath.selected(prefs);
     sink.scope = () => (token: 'call', challengeId: 7, pitchMode: true);
+    sink.helpOffer = () => true;
     binary.setMockMethodCallHandler(window, (call) async {
       native.add(call);
       return call.method == 'showOverlay' ? connected : null;
@@ -153,6 +154,7 @@ void main() {
     await pumpEventQueue();
     expect(controller.frame.value.view?.speakerOn, isTrue);
     expect(controller.frame.value.pitchMode, isTrue);
+    expect(controller.frame.value.helpOffer, isTrue);
     expect(controller.frame.value.challengeId, 7);
     expect(resizes.single, {'width': 260, 'height': 72, 'enableDrag': true});
 
