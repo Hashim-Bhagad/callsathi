@@ -21,6 +21,7 @@ class OverlayFrame {
     this.otpShield = false,
     this.expanded = false,
     this.pitchMode = false,
+    this.helpOffer = false,
     this.quickAnswer,
     this.shieldId,
     this.stampVerdict = false,
@@ -39,6 +40,10 @@ class OverlayFrame {
 
   /// Pitch mode is on, so the card offers Quick answer.
   final bool pitchMode;
+
+  /// The User tapped for live text on this Saved contact's call: the card
+  /// offers to do it on every call with them.
+  final bool helpOffer;
 
   /// The latest Quick answer for this call, if the User asked for one.
   final QuickAnswerView? quickAnswer;
@@ -85,6 +90,7 @@ class OverlayFrame {
     otpShield: otpShield,
     expanded: expanded,
     pitchMode: pitchMode,
+    helpOffer: helpOffer,
     quickAnswer: quickAnswer,
     shieldId: shieldId,
     assist: keepAssist ? this.assist : assist,
@@ -106,6 +112,7 @@ class OverlayFrame {
     otpShield: otpShield ?? this.otpShield,
     expanded: expanded ?? this.expanded,
     pitchMode: pitchMode,
+    helpOffer: helpOffer,
     quickAnswer: quickAnswer ?? this.quickAnswer,
     shieldId: shieldId ?? this.shieldId,
     stampVerdict: stampVerdict,
@@ -127,14 +134,21 @@ class OverlayController {
   /// a detail and a source at the pill's largest text size.
   static const _captionH = 168;
 
-  /// The collapsed window was last sized for a caption, not the pill.
-  bool _captionSized = false;
+  /// The same for the closing card's title and three lines.
+  static const _closingH = 268;
+
+  static int _captionHeight(LiveAssist a) => a.answer!.lines.isEmpty ? _captionH : _closingH;
+
+  /// The height the collapsed window was last given for a caption; null when
+  /// it was sized for the pill.
+  int? _captionSized;
 
   /// The collapsed window follows the caption coming and going.
   void _syncCaption() {
     final f = frame.value;
     if (f.expanded || f.otpShield || f.view == null) return;
-    if ((f.caption != null) != _captionSized) unawaited(_resize());
+    final caption = f.caption;
+    if ((caption == null ? null : _captionHeight(caption)) != _captionSized) unawaited(_resize());
   }
 
   /// The expanded card never covers more than this share of the screen; past
@@ -195,8 +209,8 @@ class OverlayController {
       return;
     }
     if (f.expanded) return;
-    if (f.caption != null) {
-      if ((size.height - _captionH).abs() > 2) unawaited(_resize());
+    if (f.caption case final a?) {
+      if ((size.height - _captionHeight(a)).abs() > 2) unawaited(_resize());
       return;
     }
     if ((size.width - _collapsedW).abs() > 2 || (size.height - _collapsedH).abs() > 2) unawaited(_resize());
@@ -228,6 +242,7 @@ class OverlayController {
               expanded: same && frame.value.expanded,
               otpShield: frame.value.otpShield,
               pitchMode: msg['pitchMode'] == true,
+              helpOffer: msg['helpOffer'] == true,
               quickAnswer: same ? frame.value.quickAnswer : null,
               shieldId: frame.value.shieldId,
               assist: same ? frame.value.assist : null,
@@ -270,10 +285,9 @@ class OverlayController {
     if (a == null || f.token == null || a.token != f.token || msg['token'] != f.token) return;
     if (a.sequence <= f.assistSequence) return;
     frame.value = switch (a.kind) {
-      LiveAssistKind.answer || LiveAssistKind.tip || LiveAssistKind.research => f.withAssist(
-        sequence: a.sequence,
-        assist: a,
-      ),
+      LiveAssistKind.answer ||
+      LiveAssistKind.tip ||
+      LiveAssistKind.research => f.withAssist(sequence: a.sequence, assist: a),
       LiveAssistKind.clear => f.withAssist(sequence: a.sequence),
       LiveAssistKind.quote => f.withAssist(
         sequence: a.sequence,
@@ -401,16 +415,16 @@ class OverlayController {
   }
 
   Future<void> _resize({bool expanded = false, bool full = false, int? height}) async {
-    final caption = !expanded && !full && frame.value.caption != null;
-    _captionSized = caption;
+    final shown = expanded || full ? null : frame.value.caption;
+    final caption = _captionSized = shown == null ? null : _captionHeight(shown);
     _expandedAt = expanded && !full ? (height ?? _expandedAt ?? _fitted ?? _expandedH) : null;
     try {
       if (full) {
         await FlutterOverlayWindow.resizeOverlay(WindowSize.matchParent, WindowSize.matchParent, false);
       } else if (expanded) {
         await FlutterOverlayWindow.resizeOverlay(WindowSize.matchParent, _expandedAt!, true);
-      } else if (caption) {
-        await FlutterOverlayWindow.resizeOverlay(WindowSize.matchParent, _captionH, true);
+      } else if (caption != null) {
+        await FlutterOverlayWindow.resizeOverlay(WindowSize.matchParent, caption, true);
       } else {
         await FlutterOverlayWindow.resizeOverlay(_collapsedW, _collapsedH, true);
       }

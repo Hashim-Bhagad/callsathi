@@ -3,6 +3,8 @@
 ///
 /// One tip at a time, the most useful first:
 ///
+/// 0. **Not what they said last time** ([AssistSource.changed]): a later date,
+///    or other terms, than this Person gave before ([ChangedTerms]).
 /// 1. **Their word** ([AssistSource.word]): a day is promised, and this
 ///    Person's earlier dates were kept or slipped ([WordRecord]).
 /// 2. **Your day** ([AssistSource.busy]): the User already promised something
@@ -12,25 +14,34 @@
 /// 4. **Not said yet** ([AssistSource.terms]): a rate was given, and GST,
 ///    freight, delivery or payment never came up.
 ///
-/// Live finals do not prove who spoke, so every line states a fact that is
-/// true whoever said the words. Each is given once per Call.
+/// When the call is wrapping up and a price was said, one card comes before
+/// all of these ([AssistSource.closing], [CallTerms]).
+///
+/// Live finals do not always prove who spoke ([LiveSpeaker.unsure]), so every
+/// line states a fact that is true whoever said the words. When it is known,
+/// their word is for a day they promise, and the User's day for a day the User
+/// promises. Each is given once per Call.
 library;
 
+import '../dto/live.dart' show LastQuote;
 import '../memory/database.dart';
 import '../memory/values.dart';
 import '../memory/word_record.dart';
 import '../retrieval/quote_matcher.dart';
 import '../retrieval/quote_words.dart';
 import 'assist.dart';
+import 'call_terms.dart';
+import 'changed_terms.dart';
+import 'live_sides.dart';
 
 Set<String> _w(String words) => {for (final w in words.split(RegExp(r'\s+'))) if (w.isNotEmpty) normaliseWord(w)};
 
 /// Something will be done.
 final _willDo = _w(
   'bhejunga bhejungi bhejenge bhejega bhejwa bhijwa dunga dungi denge dega dedunga dedenge karunga karungi karenge karega '
-  'jayega jayegi jaega jaegi jaayega aayega aayegi ayega pahunchega pahunch pahuncha milega milegi '
+  'jayega jayegi jayenge jayengi aayengi milengi jaega jaegi jaayega jaayenge aayega aayegi aayenge ayega pahunchega pahunchenge pahunch pahuncha milega milegi milenge payega payegi payenge paunga niklega niklegi '
   'pakka deliver delivered dispatch ready taiyar tayyar complete finish send pay will '
-  'भेजूंगा भेजूंगी भेजेंगे भेजेगा दूंगा दूंगी देंगे देगा करूंगा करूंगी करेंगे करेगा जाएगा जाएगी जायेगा आएगा आएगी '
+  'भेजूंगा भेजूंगी भेजेंगे भेजेगा दूंगा दूंगी देंगे देगा करूंगा करूंगी करेंगे करेगा जाएगा जाएगी जाएंगे जायेगा आएगा आएगी आएंगे '
   'पहुंच पहुंचेगा मिलेगा मिलेगी पक्का तैयार डिलीवर',
 );
 
@@ -93,12 +104,36 @@ class InCallTips {
   final _heard = <String>{};
   int? _finalsSinceRate;
   QuoteMatcher? _others;
+  ChangedTerms? _changes;
+  late final _said = CallTerms(_m, personId: personId);
+
+  /// What the closing card said when it was shown.
+  String? _closedWith;
+  String? _closingState;
+
+  /// How much earlier talk can name what a day or a term is for.
+  static const topicMs = 30000;
+
+  /// The last [topicMs] of finals, and whether [next] has looked at them:
+  /// "Monday tak bhej dunga" and "theek hai" can come before one [next].
+  final _recent = <({String text, LiveSpeaker who, int atMs})>[];
+  var _unread = 0;
 
   /// Memory changed (a new commit, or a Person erased): read it again.
-  void refresh() => _others = null;
+  void refresh() {
+    _others = null;
+    _changes = null;
+  }
 
-  /// Every final segment, in order, before [next].
-  void hear(String text) {
+  /// The verified last rate for the price in the next [hear].
+  void rateWas(LastQuote quote) => _said.rateWas(quote);
+
+  /// Every final segment, in order, before [next]. [atMs] is any steady clock.
+  void hear(String text, {LiveSpeaker who = LiveSpeaker.unsure, int atMs = 0, int? nowMs}) {
+    _recent.removeWhere((r) => atMs - r.atMs > topicMs);
+    if (_said.hear(text, earlier: [for (final r in _recent) r.text], who: who, atMs: atMs, nowMs: nowMs)) _heard.add('delivery time');
+    _recent.add((text: text, who: who, atMs: atMs));
+    _unread++;
     final said = cleanText(text).toLowerCase();
     for (final (name, words) in _terms) {
       if (RegExp(words).hasMatch(said)) _heard.add(name);
@@ -112,10 +147,19 @@ class InCallTips {
   /// The tip for the latest final, or null. [slotEmpty] is false while an
   /// answer is showing: only a fact about the words just said replaces it.
   /// The caller shows it, then calls [given].
-  AssistAnswer? next(String text, {List<String> earlier = const [], required int nowMs, required bool slotEmpty}) {
+  AssistAnswer? next(String text, {List<String> earlier = const [], required int nowMs, required bool slotEmpty,
+      LiveSpeaker who = LiveSpeaker.unsure}) {
+    final unread = _recent.sublist((_recent.length - _unread).clamp(0, _recent.length));
+    final changed = _changed(nowMs);
+    if (unread.any((r) => _said.closes(r.text, r.atMs))) {
+      final card = _closingCard();
+      if (card != null) return card;
+    }
+    if (changed != null) return changed;
     final day = promisedDay(text, nowMs: nowMs);
     for (final find in [
-      if (day != null) ...[() => _word(day), () => _busy(day)],
+      if (day != null && who != LiveSpeaker.user) () => _word(day),
+      if (day != null && who != LiveSpeaker.them) () => _busy(day),
       () => _otherPrice(text, earlier),
       if (slotEmpty) () => _notSaid(text),
     ]) {
@@ -125,7 +169,35 @@ class InCallTips {
     return null;
   }
 
-  void given(AssistAnswer tip) => _given.add(_keyOf(tip));
+  void given(AssistAnswer tip) {
+    _given.add(_keyOf(tip));
+    if (tip.source == AssistSource.closing) {
+      _closedWith = _closingState;
+      // The card asked about them.
+      _given.add(AssistSource.terms.name);
+    }
+  }
+
+  List<String> get _missing => [
+    for (final (name, _) in _terms)
+      if (!_heard.contains(name)) name,
+  ];
+
+  /// Once, and again only when something it says has changed since.
+  AssistAnswer? _closingCard() {
+    final card = _said.card(_missing);
+    if (card == null || card.state == _closedWith) return null;
+    _closingState = card.state;
+    return AssistAnswer(
+      source: AssistSource.closing,
+      text: 'Before you hang up',
+      lines: card.lines,
+      spoken: card.missing.isEmpty ? null : 'Ask about ${_list(card.missing)}.',
+    );
+  }
+
+  static String _list(List<String> names) =>
+      names.length == 1 ? names.single : '${names.take(names.length - 1).join(', ')} and ${names.last}';
 
   /// Their word and the missing terms once per Call; a day or a price once
   /// for each different one.
@@ -133,6 +205,36 @@ class InCallTips {
     AssistSource.word || AssistSource.terms => a.source.name,
     _ => a.key,
   };
+
+  /// The newest unread line of theirs that changes something. The User's own
+  /// words never do.
+  AssistAnswer? _changed(int nowMs) {
+    final from = _recent.length - _unread;
+    _unread = 0;
+    for (var i = _recent.length - 1; i >= 0 && i >= from; i--) {
+      final line = _recent[i];
+      if (line.who == LiveSpeaker.user) continue;
+      final c = (_changes ??= ChangedTerms(_m, personId: personId, callId: callId))
+          .check(line.text, earlier: [for (final r in _recent.take(i)) r.text], nowMs: nowMs);
+      if (c == null) continue;
+      _said.changed(c);
+      final later = c.daysLater == null ? '' : ' ${WordRecord.days(c.daysLater!)} later.';
+      final tip = AssistAnswer(
+        source: AssistSource.changed,
+        text: 'Last time: ${c.last}',
+        detail: 'Now: ${c.now}.$later',
+        sourceAtMs: c.calledAtMs,
+        callId: c.callId,
+        atMs: c.atMs,
+        heading: c.about,
+        promiseId: c.promiseId,
+        // In the ear only when it is certain that they said it.
+        spoken: line.who == LiveSpeaker.them ? spokenLine('Last time they said ${c.last}. Now ${c.now}.') : null,
+      );
+      if (!_given.contains(_keyOf(tip))) return tip;
+    }
+    return null;
+  }
 
   AssistAnswer? _word(DateTime day) {
     final r = wordRecordFor(_m, personId);
@@ -211,19 +313,16 @@ class InCallTips {
   AssistAnswer? _notSaid(String text) {
     final since = _finalsSinceRate;
     if (since == null) return null;
-    final closing = _closing.hasMatch(cleanText(text).toLowerCase());
+    // With a price, the closing card asks instead.
+    final closing = !_said.priced && _closing.hasMatch(cleanText(text).toLowerCase());
     if (!closing && since < termsAfterFinals) return null;
-    final missing = [
-      for (final (name, _) in _terms)
-        if (!_heard.contains(name)) name,
-    ];
+    final missing = _missing;
     if (missing.isEmpty) return null;
-    final list = missing.length == 1 ? missing.single : '${missing.take(missing.length - 1).join(', ')} and ${missing.last}';
     return AssistAnswer(
       source: AssistSource.terms,
       text: 'Not said yet: ${missing.join(', ')}',
       detail: 'Ask before you hang up.',
-      spoken: 'Ask about $list.',
+      spoken: 'Ask about ${_list(missing)}.',
     );
   }
 }

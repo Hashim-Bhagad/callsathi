@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:callsathi_core/ask.dart' show AgentBudget, AskOutcome, AskService;
+import 'package:callsathi_core/ask.dart' show AgentBudget, AskOutcome, AskService, offScope;
 import 'package:callsathi_core/brain.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart' show AfterCallPipeline, PersonLifecycle, RetentionResult;
@@ -133,6 +133,12 @@ class GuardBrain implements CaptureControl {
 
   /// Pitch mode is on, so the overlay offers Quick answer.
   bool get pitchMode => _settings.brain.pitchMode;
+
+  /// The overlay may offer "Do this on every call with ..." on this call.
+  bool get helpOffer {
+    final token = _brain.token;
+    return token != null && _brain.canOfferHelp(token);
+  }
 
   /// Ask over the Guard's own Memory connection, with the 5 s Quick answer
   /// budget. Built on first use.
@@ -294,7 +300,14 @@ class GuardBrain implements CaptureControl {
         (frame) {
           final at = stamp();
           if (!current() || _capture != id || !_settings.recordingAllowed) return;
-          _brain.onPcm(frame.mix, caller: frame.caller, token: token, audioEpoch: audioEpoch, capturedAtMs: at);
+          _brain.onPcm(
+            frame.mix,
+            caller: frame.caller,
+            sidesKnown: source is GuardPcmSource && source.sidesKnown,
+            token: token,
+            audioEpoch: audioEpoch,
+            capturedAtMs: at,
+          );
         },
         onError: (Object e) {
           log.log('Guard', LogLevel.warn, 'Microphone stream failed');
@@ -504,6 +517,8 @@ class GuardBrain implements CaptureControl {
         _brain.onCommand(StartLiveCheck(token));
       case OverlayActions.checkWhatTheyAreSaying:
         _brain.onCommand(CheckWhatTheyAreSaying(token));
+      case OverlayActions.helpEveryCall:
+        _brain.onCommand(HelpOnEveryCall(token));
       case OverlayActions.callBackTrusted:
         // Only for the live call it was tapped on, never a replay.
         if (_brain.token == token && _brain.liveCallFor(token) != null) unawaited(callBack.request());
@@ -604,6 +619,13 @@ class GuardBrain implements CaptureControl {
     }
 
     final query = _brain.quickAnswerQuery(token);
+    // An interview question is not answered for the User, from Memory or Ask.
+    if (query != null) {
+      if (offScope(query.question, heard: true) case final why?) {
+        send(QuickAnswerView(QuickAnswerState.answered, text: why.line));
+        return;
+      }
+    }
     if (query == null || !_brain.connectivity.isOnline) {
       send(local() ?? const QuickAnswerView(QuickAnswerState.unavailable));
       return;
@@ -611,9 +633,9 @@ class GuardBrain implements CaptureControl {
     _quickAnswering = token;
     send(const QuickAnswerView(QuickAnswerState.working));
     try {
-      final a = await _quickAsk.ask(query.question, personId: query.personId).answer;
+      final a = await _quickAsk.ask(query.question, personId: query.personId, heard: true).answer;
       send(
-        a.outcome == AskOutcome.answered
+        a.outcome == AskOutcome.answered || a.outcome == AskOutcome.declined
             ? QuickAnswerView(QuickAnswerState.answered, text: a.text, source: a.citations.firstOrNull?.label)
             : local() ?? const QuickAnswerView(QuickAnswerState.notFound),
       );

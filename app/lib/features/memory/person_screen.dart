@@ -18,6 +18,7 @@ import '../../ui/pixel/pixel_field.dart';
 import '../../ui/format.dart';
 import '../calendar/calendar_flow.dart' show suggestTimeFor;
 import '../calls/calls_screen.dart';
+import '../live_help/live_help_ui.dart' show LiveHelpPersonTile;
 import '../promises/promise_tile.dart';
 import '../chats/chat_cards.dart';
 import '../../whatsapp/whatsapp_service.dart' show overviewProvider;
@@ -135,6 +136,7 @@ class PersonScreen extends ConsumerWidget {
             const SizedBox(height: 16),
             SectionCard(child: BriefBody(brief: b, showTitle: false, showLast: !inOverview)),
           ],
+          if (p.isSaved && !p.isSample) ...[const SizedBox(height: 16), LiveHelpPersonTile(person: p)],
           if (!sample)
             for (final x in ref.watch(newTermsProvider))
               if (x.fact.personId == personId) ...[const SizedBox(height: 16), NewTermsCard(terms: x)],

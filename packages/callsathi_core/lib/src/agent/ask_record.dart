@@ -6,6 +6,7 @@ import '../memory/ask_history.dart';
 import '../retrieval/models.dart';
 import 'agent.dart';
 import 'conversation.dart';
+import 'scope.dart';
 
 /// What [a] showed, ready for `AskHistory.add`. Fingerprints are hashed;
 /// the words themselves stay in the Passage rows. Steps are added by the
@@ -43,7 +44,11 @@ AskTurnAnswer askTurnAnswerOf(AskAnswer a) {
   // The screen shows the top 3 source cards.
   final hits = a.sources.take(3).toList();
   return AskTurnAnswer(
-    status: a.outcome == AskOutcome.notFound ? AskTurnStatus.noAnswer : AskTurnStatus.sources,
+    // A declined question has no answer and no sources: its text says why.
+    status: switch (a.outcome) {
+      AskOutcome.notFound || AskOutcome.declined => AskTurnStatus.noAnswer,
+      _ => AskTurnStatus.sources,
+    },
     errorCode: switch (a.outcome) {
       AskOutcome.offline => AskErrorCode.offline,
       AskOutcome.fallback when a.text == AskAnswer.errorText => AskErrorCode.aiFailed,
@@ -92,6 +97,9 @@ AskConversation restoreAskConversation(AskHistory history, List<AskTurnRecord> t
   for (final t in turns) {
     final a = t.answer;
     if (a.status != AskTurnStatus.answered && a.status != AskTurnStatus.noAnswer) continue;
+    // As in [AskConversation.record]: a declined question is nothing to
+    // follow up on.
+    if (OffScope.values.any((w) => w.line == a.answerText)) continue;
     if (history.check(t) != AskEvidence.live) continue;
     final answered = a.status == AskTurnStatus.answered;
     final p = answered ? a.passageIds.toSet() : <int>{};

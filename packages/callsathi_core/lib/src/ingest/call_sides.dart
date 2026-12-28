@@ -81,11 +81,17 @@ class CallSides {
     return out;
   }
 
+  /// Whether the User said what was heard between these times; null when it
+  /// cannot be told.
+  bool? isUser(int startMs, int endMs) => _isUser(_heardAt(startMs, endMs));
+
   /// Milliseconds of the User and of the Other party during [t].
-  (int, int) _heard(SttTurn t) {
+  (int, int) _heard(SttTurn t) => _heardAt(t.startMs, t.endMs);
+
+  (int, int) _heardAt(int startMs, int endMs) {
     var user = 0, other = 0;
     for (final s in spans) {
-      final int ms = math.min(s.endMs, t.endMs) - math.max(s.startMs, t.startMs);
+      final int ms = math.min(s.endMs, endMs) - math.max(s.startMs, startMs);
       if (ms <= 0) continue;
       s.user ? user += ms : other += ms;
     }

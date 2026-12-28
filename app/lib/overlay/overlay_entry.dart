@@ -83,6 +83,8 @@ Widget defaultOverlayBuilder(BuildContext context, OverlayFrame frame, OverlayCo
           onSeeCall: (q) =>
               controller.sendAction(OverlayActions.openCall, {'callId': q.callId, 'atMs': q.atMs}, frame),
           onCheckWhatTheySay: () => controller.sendAction(OverlayActions.checkWhatTheyAreSaying, const {}, frame),
+          helpOffer: frame.helpOffer,
+          onHelpEveryCall: () => controller.sendAction(OverlayActions.helpEveryCall, const {}, frame),
           onCallBackTrusted: () => controller.sendAction(OverlayActions.callBackTrusted, const {}, frame),
           quickAnswer: frame.quickAnswer,
           onQuickAnswer: frame.pitchMode ? controller.requestQuickAnswer : null,

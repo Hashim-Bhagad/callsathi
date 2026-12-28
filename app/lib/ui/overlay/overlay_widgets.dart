@@ -13,7 +13,7 @@ import 'dart:async';
 import 'package:flutter/services.dart' show HapticFeedback, KeyUpEvent, LogicalKeyboardKey;
 
 import 'package:callsathi_core/brain.dart'
-    show AssistAnswer, LiveAssist, LiveAssistKind, ResearchField, ResearchSuggestion;
+    show AssistAnswer, AssistSource, LiveAssist, LiveAssistKind, ResearchField, ResearchSuggestion;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/trust.dart' show ScamTaxonomy;
 import 'package:material_ui/material_ui.dart';
@@ -341,7 +341,8 @@ class OverlayCaption extends StatelessWidget {
                 button: true,
                 liveRegion: true,
                 label:
-                    '${answer.text}. ${answer.detail == null ? '' : '${answer.detail}. '}$source. '
+                    '${answer.text}. ${answer.detail == null ? '' : '${answer.detail}. '}'
+                    '${[for (final l in answer.lines) '$l. '].join()}$source. '
                     'Trust check: ${trustWords(view.trust)}. Tap to open.',
                 excludeSemantics: true,
                 child: GestureDetector(
@@ -370,13 +371,21 @@ class OverlayCaption extends StatelessWidget {
                                 overflow: TextOverflow.ellipsis,
                                 style: t.bodyMedium?.copyWith(color: Palette.paper),
                               ),
-                            const SizedBox(height: Space.xxs),
-                            Text(
-                              source,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
-                            ),
+                            if (answer.lines.isNotEmpty)
+                              ClosingLines(
+                                answer.lines,
+                                style: t.bodyMedium?.copyWith(color: Palette.paper),
+                                maxLines: 2,
+                              )
+                            else ...[
+                              const SizedBox(height: Space.xxs),
+                              Text(
+                                source,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500),
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -398,6 +407,46 @@ class OverlayCaption extends StatelessWidget {
   }
 }
 
+/// What was said on this call, what changed and what to ask about: one short
+/// paragraph each, its first words quieter than the facts.
+class ClosingLines extends StatelessWidget {
+  const ClosingLines(this.lines, {super.key, this.style, this.maxLines});
+  final List<String> lines;
+  final TextStyle? style;
+
+  /// For each paragraph. Null: as many as it needs.
+  final int? maxLines;
+
+  /// "9 Jan" and "₹65" stay on one line with what they belong to.
+  static String together(String s) =>
+      s.replaceAllMapped(RegExp(r'(\d) (?=[A-Za-z])|(?<=was) (?=[₹\d])'), (m) => '${m[1] ?? ''}\u00a0');
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      for (final line in lines)
+        Padding(
+          padding: const EdgeInsets.only(top: Space.xs),
+          child: Text.rich(
+            TextSpan(
+              children: [
+                TextSpan(
+                  text: line.substring(0, line.indexOf(':') + 1),
+                  style: const TextStyle(color: Palette.grey500),
+                ),
+                TextSpan(text: together(line.substring(line.indexOf(':') + 1))),
+              ],
+            ),
+            maxLines: maxLines,
+            overflow: maxLines == null ? null : TextOverflow.ellipsis,
+            style: style,
+          ),
+        ),
+    ],
+  );
+}
+
 /// Expanded: the Caller brief or the level, then the safe next step, the
 /// reasons, the Live check, the meter and chips. Read top to bottom in the
 /// order a User on a call needs them.
@@ -411,6 +460,8 @@ class OverlayCard extends StatefulWidget {
     this.onChip,
     this.onAskAbout,
     this.onCheckWhatTheySay,
+    this.helpOffer = false,
+    this.onHelpEveryCall,
     this.onSeeCall,
     this.now,
     this.haptics = true,
@@ -461,6 +512,11 @@ class OverlayCard extends StatefulWidget {
   /// compare prices with past calls.
   final VoidCallback? onCheckWhatTheySay;
 
+  /// After that tap: "Do this on every call with Ramesh". The Guard withdraws
+  /// the offer once the yes is stored.
+  final bool helpOffer;
+  final VoidCallback? onHelpEveryCall;
+
   /// "See that call" under a past price: opens the app at that Call without
   /// playing it.
   final ValueChanged<LastQuote>? onSeeCall;
@@ -507,11 +563,16 @@ class _OverlayCardState extends State<OverlayCard> {
   /// Chips saved on this call: shown as saved, and not sent twice.
   final _savedChips = <String>{};
 
+  /// "Do this on every call" was tapped on this call. The card says it is on
+  /// only once the Guard has stored it and withdrawn the offer.
+  bool _helpTapped = false;
+
   @override
   void didUpdateWidget(OverlayCard old) {
     super.didUpdateWidget(old);
     // A new call starts with no chips, so nothing stays marked saved.
     _savedChips.retainWhere((raw) => widget.view.trust.chips.any((c) => c.rawText == raw));
+    if (!widget.view.streaming || widget.view.otherPartyName != old.view.otherPartyName) _helpTapped = false;
     if (widget.haptics) _hapticOnRise(old.view.trust, widget.view.trust);
   }
 
@@ -533,6 +594,10 @@ class _OverlayCardState extends State<OverlayCard> {
     final canStreamSaved =
         widget.onCheckWhatTheySay != null && view.otherPartyName != null && !view.streaming && !view.replay;
     final voiceDoubt = s.reasons.any((r) => _voiceDoubt.contains(r.code));
+    // Where "Compare with past prices" was, once it runs. Never beside a warning.
+    final helpPerson = view.streaming && !view.replay && s.level.rank < TrustLevel.beCareful.rank
+        ? view.otherPartyName
+        : null;
     final callBack = widget.onCallBackTrusted != null && showsCallBackTrusted(view);
     // One automatic slot: never on a risky call, and a tapped answer wins.
     final assist = widget.quickAnswer == null && s.level.rank < TrustLevel.beCareful.rank ? widget.assist : null;
@@ -734,6 +799,34 @@ class _OverlayCardState extends State<OverlayCard> {
               "Sends this call's audio to Sarvam to read the words. Only when you tap.",
               style: t.bodySmall,
               textAlign: TextAlign.center,
+            ),
+          ] else if (helpPerson != null && widget.helpOffer && widget.onHelpEveryCall != null) ...[
+            const SizedBox(height: Space.sm),
+            OutlinedButton.icon(
+              key: const Key('helpEveryCall'),
+              onPressed: () {
+                _helpTapped = true;
+                widget.onHelpEveryCall!();
+              },
+              icon: const Icon(Icons.event_repeat_outlined, size: 18),
+              label: Text('Do this on every call with $helpPerson', textAlign: TextAlign.center),
+            ),
+            const SizedBox(height: Space.xs),
+            Text(
+              "Sends the audio of their calls to Sarvam to read the words. You can turn it off in Settings.",
+              style: t.bodySmall,
+              textAlign: TextAlign.center,
+            ),
+          ] else if (helpPerson != null && _helpTapped) ...[
+            const SizedBox(height: Space.sm),
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                'On for every call with $helpPerson. Change it in Settings.',
+                key: const Key('helpEveryCallOn'),
+                style: t.bodyMedium?.copyWith(color: Palette.paper),
+                textAlign: TextAlign.center,
+              ),
             ),
           ],
           // Without call audio there is nothing to measure.
@@ -1552,6 +1645,10 @@ class AssistInset extends StatelessWidget {
     final research = assist.kind == LiveAssistKind.research ? assist.research : null;
     final heading = research != null
         ? 'LOOK THIS UP?'
+        : answer?.source == AssistSource.changed
+        ? 'CHANGED SINCE LAST TIME'
+        : answer?.source == AssistSource.closing
+        ? 'BEFORE YOU HANG UP'
         : tip
         ? 'GOOD TO KNOW'
         : assist.possible
@@ -1576,7 +1673,8 @@ class AssistInset extends StatelessWidget {
           children: [
             ExcludeSemantics(child: Text(heading, style: label)),
             const SizedBox(height: Space.xs),
-            if (answer != null) ...[
+            if (answer != null && answer.lines.isNotEmpty) ClosingLines(answer.lines, style: body),
+            if (answer != null && answer.lines.isEmpty) ...[
               Text(answer.text, maxLines: 2, overflow: TextOverflow.ellipsis, style: body),
               if (answer.detail != null) ...[
                 const SizedBox(height: Space.xxs),
