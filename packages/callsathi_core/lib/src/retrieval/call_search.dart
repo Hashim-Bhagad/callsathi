@@ -7,8 +7,8 @@
 /// 3. VectorIndex KNN top 30 for `EmbedText.query(query)`.
 /// 4. Reciprocal rank fusion, score = sum 1 / (60 + rank), times 1.3 when the
 ///    Passage has an entity of the requested kind and 1.2 for an exact role
-///    or alias match. Recency breaks ties, except for "last time" questions,
-///    which sort newest Call first.
+///    or alias match. Recency breaks ties. A "last time" question puts those
+///    that fit it about as well as the best one newest Call first.
 /// 5. Top k (default 8, max 12) with neighbouring Passages.
 ///
 /// Without network, or when the embedding fails, results are FTS-only and
@@ -17,8 +17,10 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:collection/collection.dart' show mergeSort;
 import 'package:sqlite3/sqlite3.dart';
 
 import '../llm/fireworks.dart';
@@ -77,7 +79,9 @@ class SearchRequest {
 }
 
 final _lastTimeRe = RegExp(
-  r'\b(last time|last call|latest|most recent|recently|pichhli baar|pichli baar|aakhri baar|akhri baar)\b',
+  r'\b(last time|last call|latest|most recent|recently|pichh?li (?:baar|bar)|aa?khh?ri (?:baar|bar))\b|'
+  // \b knows no Indian letters.
+  r'(?:पिछली|आख़?िरी|मागच्या|शेवटच्या) (?:बार|वेळी|वेळेस|कॉल)|(?:கடைசி|போன)(?:யாக|யா| முறை| தடவை| கால்)',
   caseSensitive: false,
 );
 
@@ -150,6 +154,16 @@ class CallSearch {
 
   static const listDepth = 30;
   static const rrfK = 60;
+
+  /// What counts as about the same thing for a "last time" question: in both
+  /// lists (one alone has at most half the score), and nearly as close in
+  /// meaning as the closest. Real vectors leave a gap there: the same subject
+  /// is above 0.87 of the best, another subject mostly below 0.82
+  /// (`tools/ask_lab/evals/rag`).
+  static const lastTimeFit = 0.6, lastTimeClose = 0.85;
+
+  /// So many of the best by words, and by meaning, are always returned.
+  static const sureOfEach = 3;
   static const kindBoost = 1.3;
   static const roleBoost = 1.2;
 
@@ -185,6 +199,8 @@ class CallSearch {
     final hits = _fuse(
       ftsIds,
       [for (final h in vecHits) h.id],
+      closeness: {for (final h in vecHits) h.id: h.score},
+      words: {...ftsTokens(r.query), if (r.rawQuery != null) ...ftsTokens(r.rawQuery!)},
       hasKind: r.hasKind,
       roleTerms: {
         if (r.role != null) r.role!.trim().toLowerCase(),
@@ -193,6 +209,7 @@ class CallSearch {
         if (r.rawQuery != null) ...ftsTokens(r.rawQuery!),
       },
       lastTime: lastTime,
+      onePerson: r.personId != null,
       k: r.clampedK,
     );
     _attachNeighbours(hits);
@@ -348,9 +365,12 @@ class CallSearch {
   List<PassageHit> _fuse(
     List<int> ftsIds,
     List<int> vecIds, {
+    Map<int, double> closeness = const {},
+    Set<String> words = const {},
     String? hasKind,
     Set<String> roleTerms = const {},
     bool lastTime = false,
+    bool onePerson = false,
     required int k,
   }) {
     final rrf = <int, double>{};
@@ -382,18 +402,44 @@ class CallSearch {
       if (roleTerms.isNotEmpty && _roleOrAliasMatch(p, roleTerms)) s *= roleBoost;
       hits.add(p.withScore(s, ftsRank[p.passageId], vecRank[p.passageId]));
     }
-    hits.sort((a, b) {
-      if (lastTime) {
-        final c = b.callStartedAt.compareTo(a.callStartedAt);
-        if (c != 0) return c;
-      }
+    int newestFirst(PassageHit a, PassageHit b) => b.callStartedAt.compareTo(a.callStartedAt);
+    int byScore(PassageHit a, PassageHit b) {
       final c = b.score.compareTo(a.score);
       if (c != 0) return c;
-      final t = b.callStartedAt.compareTo(a.callStartedAt);
-      if (t != 0) return t;
-      return a.passageId.compareTo(b.passageId);
-    });
-    final top = hits.length > k ? hits.sublist(0, k) : hits;
+      final t = newestFirst(a, b);
+      return t != 0 ? t : a.passageId.compareTo(b.passageId);
+    }
+
+    hits.sort(byScore);
+    var top = hits;
+    if (hits.length > k) {
+      // The best few of each list stay, also when many hits that are middling
+      // in both lists add up to more: the words of a question are often not
+      // the words of the call.
+      bool best(PassageHit h) => (h.ftsRank ?? k) <= sureOfEach || (h.vectorRank ?? k) <= sureOfEach;
+      final sure = hits.skip(k).where(best).toList();
+      top = hits.sublist(0, k);
+      for (var i = k - 1; i >= 0 && sure.isNotEmpty; i--) {
+        if (!best(top[i])) top[i] = sure.removeLast();
+      }
+      top.sort(byScore);
+    }
+    if (lastTime) {
+      // The newest of those that fit, not the newest of all: the two lists
+      // also hold Passages that share one word with the question. About one
+      // Person every hit is theirs, so all of them go by date.
+      final double Function(PassageHit) how;
+      if (vecIds.isEmpty) {
+        how = (h) => ftsTokens('${h.textOriginal} ${h.rewriteEn ?? ''} ${h.keywordsEn ?? ''}').where(words.contains).length.toDouble();
+      } else {
+        how = (h) => h.score >= top.first.score * lastTimeFit ? closeness[h.passageId] ?? 0 : 0;
+      }
+      final fits = {for (final h in top) h.passageId: how(h)};
+      final least = fits.values.fold(0.0, math.max) * (vecIds.isEmpty ? 1 : lastTimeClose);
+      if (!onePerson) mergeSort(top, compare: (a, b) => (fits[a.passageId]! < least ? 1 : 0) - (fits[b.passageId]! < least ? 1 : 0));
+      final fit = onePerson ? top.length : fits.values.where((v) => v >= least).length;
+      mergeSort(top, end: fit, compare: newestFirst);
+    }
     return _attachEntities(top);
   }
 

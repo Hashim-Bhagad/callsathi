@@ -11,6 +11,7 @@ import 'dart:typed_data';
 
 import 'package:sqlite3/sqlite3.dart';
 
+import '../agent/scope.dart' show OffScope, hasCode, offScope;
 import '../memory/database.dart';
 import '../ports/ports.dart';
 import 'fts_query.dart';
@@ -89,7 +90,8 @@ class PitchMatcher {
       "WHERE n.kind = 'pitch' AND (n.person_id IS NULL OR n.person_id = ?) ORDER BY n.updated_at DESC, ns.idx",
       [personId],
     ))
-      PitchSection(
+      if (!_notAPitch(r['heading'] as String?, r['body'] as String))
+        PitchSection(
         id: r['id'] as int,
         noteId: r['note_id'] as int,
         title: r['title'] as String?,
@@ -97,6 +99,14 @@ class PitchMatcher {
         body: r['body'] as String,
       ),
   ];
+
+  /// An interview answer or program code, kept in a pitch Note.
+  static bool _notAPitch(String? heading, String body) =>
+      hasCode(body) ||
+      switch (offScope(heading ?? '', heard: true)) {
+        OffScope.study || OffScope.code => true,
+        _ => false,
+      };
 
   Map<int, Float32List> _loadVectors() {
     if (sections.isEmpty) return const {};
@@ -124,6 +134,9 @@ class PitchMatcher {
 
   Future<PitchMatch?> _match(String text) async {
     if (sections.isEmpty || text.trim().isEmpty) return null;
+    // Pitch mode helps to sell. In an interview or a test it shows nothing,
+    // also when the answers were written into the Notes beforehand.
+    if (offScope(text, heard: true) case OffScope.study || OffScope.code) return null;
     final byWords = _keywords(text);
     if (byWords != null) return byWords;
     final api = embeddings;

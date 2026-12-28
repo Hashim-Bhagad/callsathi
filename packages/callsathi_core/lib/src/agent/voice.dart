@@ -104,6 +104,8 @@ String spokenAnswer(AskAnswer a, {int maxChars = 420}) {
       return "You're offline. I've put keyword matches on the screen.";
     case AskOutcome.fallback:
       return 'That took too long. The closest matches are on the screen.';
+    case AskOutcome.declined:
+      return a.text;
     case AskOutcome.answered:
       break;
   }

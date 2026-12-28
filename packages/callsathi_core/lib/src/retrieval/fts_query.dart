@@ -21,6 +21,25 @@ const ftsStopWords = {
   'ne', 'se', 'ko', 'mein', 'aur',
 };
 
+/// More of the same, in the languages of the calls. They are in most calls
+/// and say nothing about which one is meant, so they are left out when the
+/// question has other words.
+const _weakWords = {
+  'am', 'not', 'no', 'so', 'if', 'as', 'than', 'then', 'there', 'here', 'us', 'him', 'mine', 's', 't', 'm', 're', 'll', 've', 'd',
+  'much', 'many', 'more', 'most', 'just', 'also', 'each', 'one', 'someone', 'anyone', 'something', 'anything',
+  'told', 'says', 'spoke', 'talk', 'talked', 'mention', 'mentioned', 'heard',
+  'latest', 'recent', 'recently', 'going',
+  'kitni', 'kahaan', 'kaisa', 'kaisi', 'kyu', 'kyon', 'kaunsa', 'kaunsi', 'thee', 'hain', 'ho', 'hua', 'hui', 'hoga', 'hogi',
+  'kaha', 'bola', 'boli', 'bole', 'bataya', 'raha', 'rahi', 'rahe', 'karna', 'karne', 'baar', 'pichli', 'pichhli', 'aakhri', 'akhri',
+  'par', 'pe', 'bhi', 'toh', 'mera', 'meri', 'mere', 'uska', 'uski', 'unka', 'unki', 'kisne', 'kis',
+  'क्या', 'कब', 'कौन', 'कितना', 'कितनी', 'कितने', 'कहाँ', 'कहां', 'क्यों', 'कैसे', 'कैसा', 'कैसी', 'है', 'हैं', 'था', 'थी', 'थे', 'हो', 'होगा', 'होगी',
+  'का', 'की', 'के', 'ने', 'से', 'को', 'में', 'और', 'पर', 'भी', 'तो', 'तक', 'यह', 'वह', 'वो', 'मेरा', 'मेरी', 'मेरे', 'मुझे', 'कहा', 'बोला', 'बोली', 'बताया',
+  'पिछली', 'आखिरी', 'बार',
+  'काय', 'कधी', 'कोण', 'किती', 'कुठे', 'कसा', 'कशी', 'कसे', 'कसं', 'आहे', 'आहेत', 'होता', 'होती', 'होते', 'आणि', 'माझा', 'माझी', 'माझे', 'मला', 'म्हणाला', 'म्हणाली',
+  'सांगितलं', 'सांगितले', 'शेवटच्या', 'मागच्या', 'वेळी',
+  'என்ன', 'எப்போது', 'எப்போ', 'யார்', 'எவ்வளவு', 'எங்கே', 'ஏன்', 'எப்படி', 'எந்த', 'என்', 'என்னோட', 'ஒரு', 'அவர்', 'சொன்னார்', 'சொன்னாங்க', 'கடைசியா', 'கடைசியாக',
+};
+
 /// Lower-cased word tokens of [text], stop words removed, in first-seen
 /// order without duplicates.
 List<String> ftsTokens(String text, {bool dropStopWords = true}) {
@@ -31,6 +50,7 @@ List<String> ftsTokens(String text, {bool dropStopWords = true}) {
     if (dropStopWords && ftsStopWords.contains(w)) continue;
     if (seen.add(w)) out.add(w);
   }
+  if (dropStopWords && out.any((w) => !_weakWords.contains(w))) out.removeWhere(_weakWords.contains);
   return out;
 }
 

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:callsathi_core/ask.dart' show AgentBudget, AskOutcome, AskService;
+import 'package:callsathi_core/ask.dart' show AgentBudget, AskOutcome, AskService, offScope;
 import 'package:callsathi_core/brain.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart' show AfterCallPipeline, PersonLifecycle, RetentionResult;
@@ -604,6 +604,13 @@ class GuardBrain implements CaptureControl {
     }
 
     final query = _brain.quickAnswerQuery(token);
+    // An interview question is not answered for the User, from Memory or Ask.
+    if (query != null) {
+      if (offScope(query.question, heard: true) case final why?) {
+        send(QuickAnswerView(QuickAnswerState.answered, text: why.line));
+        return;
+      }
+    }
     if (query == null || !_brain.connectivity.isOnline) {
       send(local() ?? const QuickAnswerView(QuickAnswerState.unavailable));
       return;
@@ -611,9 +618,9 @@ class GuardBrain implements CaptureControl {
     _quickAnswering = token;
     send(const QuickAnswerView(QuickAnswerState.working));
     try {
-      final a = await _quickAsk.ask(query.question, personId: query.personId).answer;
+      final a = await _quickAsk.ask(query.question, personId: query.personId, heard: true).answer;
       send(
-        a.outcome == AskOutcome.answered
+        a.outcome == AskOutcome.answered || a.outcome == AskOutcome.declined
             ? QuickAnswerView(QuickAnswerState.answered, text: a.text, source: a.citations.firstOrNull?.label)
             : local() ?? const QuickAnswerView(QuickAnswerState.notFound),
       );

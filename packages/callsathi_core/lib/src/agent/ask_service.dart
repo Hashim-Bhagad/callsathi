@@ -78,7 +78,10 @@ class AskService {
   ///
   /// Pass the Ask screen's [conversation] so follow-ups ("the one from 3
   /// Dec") are understood. Clear it when Memory's privacy changes.
-  AskRun ask(String question, {int? personId, AskConversation? conversation}) {
+  ///
+  /// [heard]: [question] is what the Other party said on a live call, not
+  /// the User's own words (Quick answer).
+  AskRun ask(String question, {int? personId, AskConversation? conversation, bool heard = false}) {
     conversation?.prune(
       live: ({required passages, required notes}) => {
         for (final r in db.db.select('SELECT id, text_original FROM passage WHERE id IN (SELECT value FROM json_each(?))',
@@ -88,7 +91,7 @@ class AskService {
       },
       livePeople: (ids) => _live('person', ids),
     );
-    return agent.run(question, personId: personId, conversation: conversation);
+    return agent.run(question, personId: personId, conversation: conversation, heard: heard);
   }
 
   Set<int> _live(String table, Set<int> ids) => {
