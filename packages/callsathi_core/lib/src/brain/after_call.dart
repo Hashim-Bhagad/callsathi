@@ -128,8 +128,8 @@ extension _AfterCall on CallBrain {
         modelId:scored ? trust.voiceHistory.last.score.modelId : null);
     var committed=false;
     try {
-      committed=live.store.finish(live.ref,record,talk,path,sides:live.sides,ambiguous:ambiguous,
-          audioDeclined:live.audioDeclined,liveLines:live.streamed ? live.liveLines : const []);
+      committed=live.store.finish(live.ref,record,talk,path,sides:live.sides,sidesUnsure:live.sidesUncertain,
+          ambiguous:ambiguous,audioDeclined:live.audioDeclined,liveLines:live.streamed ? live.liveLines : const []);
       if(committed && !_disposed) {
         if(path!=null) _queuedCaptures.add(path);
         _ended.add(result);

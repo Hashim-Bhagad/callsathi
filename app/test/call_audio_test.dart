@@ -72,9 +72,9 @@ void main() {
       expect(f.caller, isNull);
     });
 
-    for (final (side, start) in [(CallerSide.right, null), (CallerSide.auto, CallerSide.right)]) {
-      test('duplicated speech has no known side with ${start == null ? 'a forced side' : 'a learned side'}', () {
-        final source = CallAudioPcmSource(side: side, start: start);
+    for (final side in [CallerSide.left, CallerSide.right]) {
+      test('duplicated speech has no known side (${side.name})', () {
+        final source = CallAudioPcmSource(side: side);
         expect(source.split(stereo([(50, 70)])).sidesKnown, isTrue);
         expect(source.split(silence).sidesKnown, isTrue);
 
@@ -141,12 +141,6 @@ void main() {
         expect(CallAudio.side(await prefsWith({CallAudio.sidePrefKey: side.name, CallAudio.swapPrefKey: true})), side);
       }
       expect(CallAudio.side(await prefsWith({CallAudio.sidePrefKey: 'middle'})), CallerSide.auto);
-    });
-
-    test('auto starts from the learned side once two calls agree', () async {
-      expect(CallAudio.learnedSide(await prefsWith({})), isNull);
-      expect(CallAudio.learnedSide(await prefsWith({CallAudio.sideVotesPrefKey: 1})), isNull);
-      expect(CallAudio.learnedSide(await prefsWith({CallAudio.sideVotesPrefKey: 2})), CallerSide.right);
     });
   });
 
@@ -244,63 +238,50 @@ void main() {
       await pumpEventQueue();
       expect(samples(got.single.caller).first, 100);
       expect(samples(got.single.mix).first, 107);
-      expect(guard.activeLabel, 'Call audio (adb), Other party on the left (auto)');
+      expect(guard.activeLabel, 'Call audio (adb), side of the Other party not known yet');
       await guard.stop();
       expect((mic.starts, opens, closes), (0, 1, 1));
       expect(guard.activeLabel, isNull);
     });
 
-    test('caller on the right: auto follows it, logs numbers once, and learns the side', () async {
+    test('more speech on one side teaches nothing; the call is logged once, as numbers', () async {
       await setUpWith(on: true);
-      var sides = 0;
-      final got = <PcmFrame>[];
-      final stream = await guard.startCall(
-        silence: const Duration(seconds: 6),
-        onMic: () => micTakesOver++,
-        onSide: () => sides++,
-      );
-      stream.listen(got.add);
-      await pumpEventQueue();
+      final got = await listen();
       // 40 s: the right side talks in syllables, the left is a quiet room.
       int right(int i, int j) => (i * 1600 + j) % 3840 < 2560 ? ((j % 73) - 36) * 90 : (j % 9) - 4;
       for (var i = 0; i < 400; i++) {
         sink.success(stereo([for (var j = 0; j < 1600; j++) ((j * 31 % 41) - 20, right(i, j))]));
       }
       await pumpEventQueue();
-      expect(sides, 1);
-      expect(guard.activeLabel, 'Call audio (Shizuku), Other party on the right (auto)');
-      expect(samples(got.last.caller), [for (var j = 0; j < 1600; j++) right(399, j)]);
+      expect(got.map((f) => f.sidesKnown), everyElement(isFalse));
       expect(log.lines, isEmpty);
       await guard.stop();
-      expect(log.lines.single, startsWith('[CallAudio] info: call audio: Other party right (auto, start left, 1 moves)'));
+      expect(log.lines.single, startsWith('[CallAudio] info: call audio: Other party not known;'));
       expect(log.lines.single, isNot(contains(RegExp(r'\+?\d{10}'))));
-      expect(prefs.getInt(CallAudio.sideVotesPrefKey), 1);
+      expect(CallAudio.side(prefs), CallerSide.auto);
+      expect(CallerSide.parse(prefs.getString(CallAudio.soundCheckPrefKey)), isNull);
     });
 
-    for (final (votes, known) in [(0, false), (-1, false), (-2, true), (2, true)]) {
-      test('frames identify a learned side at $votes votes only when it is known', () async {
-        await setUpWith(on: true);
-        await prefs.setInt(CallAudio.sideVotesPrefKey, votes);
-        final got = await listen();
-        sink.success(stereo([(5, 9)]));
-        await pumpEventQueue();
-        expect(got.single.sidesKnown, known);
-        expect(samples(got.single.caller), [votes == 2 ? 9 : 5]);
-      });
-    }
+    test('a side learned by the old rule is not trusted', () async {
+      await setUpWith(on: true);
+      await prefs.setInt('call_audio.side_votes', 3);
+      final got = await listen();
+      sink.success(stereo([(5, 9)]));
+      await pumpEventQueue();
+      expect(got.single.sidesKnown, isFalse);
+    });
 
-    test('a forced side is used and logged as forced', () async {
+    test('a stored side is used and logged', () async {
       await setUpWith(on: true);
       await prefs.setString(CallAudio.sidePrefKey, 'right');
       final got = await listen();
       sink.success(stereo([(5, 9)]));
       await pumpEventQueue();
       expect(samples(got.single.caller), [9]);
-      expect(guard.activeLabel, 'Call audio (Shizuku), Other party on the right (set in Debug)');
+      expect(guard.activeLabel, 'Call audio (Shizuku), Other party on the right');
       expect(got.single.sidesKnown, isTrue);
       await guard.stop();
-      expect(log.lines.single, contains('Other party right (forced'));
-      expect(prefs.getInt(CallAudio.sideVotesPrefKey), isNull);
+      expect(log.lines.single, contains('Other party right;'));
     });
 
     test('opening fails: the mic takes over the same stream', () async {

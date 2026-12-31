@@ -27,6 +27,7 @@ import 'package:callsathi_core/memory.dart'
         readLiveTranscript,
         recordOutcome,
         settleOutcome,
+        SideQuestions,
         SwapSpeakersUndo;
 
 import '../platform/audio_vault.dart';
@@ -46,6 +47,9 @@ class MemoryRepo {
   /// in step: Tasks, the Caller brief, search and the profile embedding. None
   /// of the calls made through it reads the Private gate, so its key is unused.
   late final MemoryStore _core = MemoryStore(memory, gate: PrivateGate.withKey(memory, Uint8List(32)));
+
+  /// "Did you say this?" after a call recorded with call audio.
+  late final sideQuestions = SideQuestions(_core);
 
   // ---------------------------------------------------------------- reads
 

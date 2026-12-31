@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import '../memory/models.dart' show TurnRow;
 import 'stt.dart';
 
 /// One stretch of the recording where one side was clearly the louder one.
@@ -84,6 +85,29 @@ class CallSides {
   /// Whether the User said what was heard between these times; null when it
   /// cannot be told.
   bool? isUser(int startMs, int endMs) => _isUser(_heardAt(startMs, endMs));
+
+  /// [isUser], only when nearly all of at least 0.8 s was on one side.
+  bool? clearlyUser(int startMs, int endMs) {
+    final (user, other) = _heardAt(startMs, endMs);
+    if (user + other < 800) return null;
+    if (user >= 4 * other) return true;
+    return other >= 4 * user ? false : null;
+  }
+
+  /// Whether the speech-to-text speaker [id] is the User, from all its lines.
+  bool? isSpeakerUser(String? id, List<TurnRow> turns) {
+    if (id == null) return null;
+    var user = 0, other = 0;
+    for (final t in turns.where((t) => t.speakerId == id)) {
+      final (u, o) = _heardAt(t.tStartMs, t.tEndMs);
+      user += u;
+      other += o;
+    }
+    return _isUser((user, other));
+  }
+
+  /// The same stretches with the two sides the other way round.
+  CallSides turned() => CallSides([for (final s in spans) (startMs: s.startMs, endMs: s.endMs, user: !s.user)]);
 
   /// Milliseconds of the User and of the Other party during [t].
   (int, int) _heard(SttTurn t) => _heardAt(t.startMs, t.endMs);

@@ -10,7 +10,8 @@ import '../../data/memory_repo.dart';
 import '../../data/models.dart';
 import '../../data/providers.dart';
 import '../../guard/guard_service.dart' show GuardService;
-import '../../guard/call_audio.dart' show CallAudio, CallerSide, LearnedSide;
+import '../../data/side_question.dart';
+import '../../guard/call_audio.dart' show CallAudio, CallerSide;
 import '../../guard/mic_capture.dart' show MicInput;
 import '../../platform/accessibility_channel.dart';
 import '../../platform/adapters/npu_voiceguard_engine.dart';
@@ -28,11 +29,12 @@ import 'demo_tools.dart';
 
 final _activeMicProvider = StreamProvider.autoDispose<String?>((ref) => GuardService.watchMic());
 
-/// The side learned on this phone. The Guard engine writes it, so read it fresh.
-final _learnedSideProvider = FutureProvider.autoDispose<CallerSide?>((ref) async {
+/// Which side spoke first on the last call. The Guard engine writes it, so
+/// read it fresh.
+final _firstVoiceProvider = FutureProvider.autoDispose<CallerSide?>((ref) async {
   final prefs = ref.watch(sharedPrefsProvider);
   await prefs.reload();
-  return LearnedSide.of(prefs.getInt(CallAudio.sideVotesPrefKey) ?? 0);
+  return CallerSide.parse(prefs.getString(CallAudio.soundCheckPrefKey));
 });
 
 final _activeOverlayProvider = StreamProvider.autoDispose<String?>((ref) => GuardService.watchOverlay());
@@ -147,6 +149,12 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
     final prefs = ref.watch(sharedPrefsProvider);
     final mic = MicInput.selected(prefs);
     final callAudio = prefs.getBool(CallAudio.prefKey) == true;
+    final firstVoice = ref.watch(_firstVoiceProvider).value;
+    Future<void> setSide(CallerSide side) async {
+      await ref.read(callerSideActionsProvider).set(side);
+      if (mounted) setState(() {});
+    }
+
     final activeMic = ref.watch(_activeMicProvider).value;
     final useAccessibility = OverlayPath.selected(prefs) == OverlayPath.accessibility;
     final activeOverlay = ref.watch(_activeOverlayProvider).value;
@@ -203,8 +211,10 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
                   Text('Other party in call audio', style: t.titleMedium),
                   const SizedBox(height: 4),
                   Text(
-                    'Auto picks the side with more speech on each call. '
-                    'Learned on this phone: ${ref.watch(_learnedSideProvider).value?.name ?? 'not yet'}.',
+                    'Not known: the app asks "Did you say this?" after a call. '
+                    'Sound check: call another phone and count to ten aloud while they are silent. '
+                    'Then they count to ten while you are silent. Hang up and come back here.\n'
+                    'Last call: ${firstVoice == null ? 'no clear sound check' : 'first voice on the ${firstVoice.name}'}.',
                     style: t.bodySmall,
                   ),
                   const SizedBox(height: 8),
@@ -212,17 +222,19 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
                     key: const Key('callAudioSideButtons'),
                     showSelectedIcon: false,
                     segments: const [
-                      ButtonSegment(value: CallerSide.auto, label: Text('Auto')),
+                      ButtonSegment(value: CallerSide.auto, label: Text('Not known')),
                       ButtonSegment(value: CallerSide.left, label: Text('Left')),
                       ButtonSegment(value: CallerSide.right, label: Text('Right')),
                     ],
                     selected: {CallAudio.side(prefs)},
-                    onSelectionChanged: (picked) async {
-                      await CallAudio.setSide(prefs, picked.single);
-                      GuardService.settingsChanged();
-                      if (mounted) setState(() {});
-                    },
+                    onSelectionChanged: (picked) => setSide(picked.single),
                   ),
+                  if (firstVoice != null)
+                    TextButton(
+                      key: const Key('soundCheckUse'),
+                      onPressed: () => setSide(firstVoice.opposite),
+                      child: const Text('The first voice was mine'),
+                    ),
                 ],
               ),
             ),

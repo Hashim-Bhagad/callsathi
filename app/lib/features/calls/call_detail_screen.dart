@@ -19,6 +19,7 @@ import '../../data/memory_repo.dart' show MemoryRepo;
 import '../../data/models.dart';
 import '../../data/providers.dart';
 import '../../data/quote_compare.dart' show quoteComparisonProvider;
+import '../../data/side_question.dart';
 import '../../platform/audio_vault.dart';
 import '../../platform/build_variant.dart';
 import '../../platform/platform_api.dart';
@@ -40,6 +41,7 @@ import '../today/today_screen.dart' show callbacksOf, nextTimeAt;
 import '../promises/promise_tile.dart';
 import '../settings/voice_models.dart' show voiceModelName;
 import 'calls_screen.dart' show IngestLabel;
+import 'side_question_card.dart';
 
 class CallDetailScreen extends ConsumerStatefulWidget {
   const CallDetailScreen({super.key, required this.callId, this.seekToMs, this.autoplay = true});
@@ -270,6 +272,8 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
         !audioOff &&
         !ref.watch(profileProvider).liveCheckAllCalls &&
         ref.watch(liveHelpAskProvider(c.id));
+    // Once per phone, after a call recorded with call audio.
+    final askSide = c.isSample || c.isReplay || risky ? null : ref.watch(sideQuestionProvider(c.id));
     final canCompare = c.direction != CallDirection.missed && !c.inProgress;
 
     return SampleScope(
@@ -415,6 +419,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
                 ),
               ),
             ],
+            if (askSide != null) ...[const SizedBox(height: Space.xxl), SideQuestionCard(question: askSide)],
             if (askHelp) ...[const SizedBox(height: Space.xxl), LiveHelpAskCard(person: c.person)],
             if (meetings.isNotEmpty) MeetingTimesCard(callId: c.id, times: meetings),
             if (c.recapDraft != null && c.recapDraft!.trim().isNotEmpty && !scam) ...[
