@@ -54,6 +54,7 @@ class ModelCheckResult {
     required this.msPerWindow,
     this.sha256,
     this.error,
+    this.busy = false,
     this.downloadError,
     this.downloadNeedsWifi = false,
     this.downloadMegabytes = 356,
@@ -64,6 +65,9 @@ class ModelCheckResult {
   final int msPerWindow;
   final String? sha256;
   final String? error;
+
+  /// True when the NPU was in use by a call, so the check did not run.
+  final bool busy;
 
   /// The XLS-R download failed; the check ran on AASIST-L instead.
   final String? downloadError;

@@ -546,6 +546,23 @@ void main() {
       await tester.pumpAndSettle();
       expect(s.done, isTrue);
     });
+
+    testWidgets('interrupted mid-stamp by the motion gate finishes stamped once the gate opens', (tester) async {
+      await tester.pumpWidget(_app(const VerdictStamp(level: TrustLevel.looksReal, callId: 99), gate: false));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      final s = tester.state<VerdictStampState>(find.byType(VerdictStamp));
+      expect(s.done, isFalse);
+
+      // A call starts ringing (gate closes mid-animation), then ends (gate opens).
+      await tester.pumpWidget(_app(const VerdictStamp(level: TrustLevel.looksReal, callId: 99), gate: true));
+      await tester.pump();
+      expect(s.done, isTrue);
+      await tester.pumpWidget(_app(const VerdictStamp(level: TrustLevel.looksReal, callId: 99), gate: false));
+      await tester.pump();
+      expect(s.done, isTrue, reason: 'must not stay half-drawn in amber after the call');
+      expect(tester.hasRunningAnimations, isFalse);
+    });
   });
 
   group('Pixel voice bars', () {

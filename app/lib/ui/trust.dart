@@ -193,7 +193,7 @@ class TrustBadge extends StatelessWidget {
 /// A tinted block with a 28 dp icon, the level words in 22 sp semibold, and
 /// one honest caption. Announced to TalkBack when it changes.
 class TrustVerdict extends StatelessWidget {
-  const TrustVerdict(this.state, {super.key, this.caption, this.reasonCount});
+  const TrustVerdict(this.state, {super.key, this.caption, this.reasonCount, this.hideAdvice = false});
   final TrustState state;
 
   /// How many reasons are listed under the header; [TrustPanel] leaves out
@@ -202,6 +202,9 @@ class TrustVerdict extends StatelessWidget {
 
   /// Overrides the default caption.
   final String? caption;
+
+  /// Omits the soft voice advice caption (the User marked the result a mistake).
+  final bool hideAdvice;
 
   static String? defaultCaption(TrustState s) => switch (s.level) {
     TrustLevel.checking => 'Listening. A level shows once there is enough to go on.',
@@ -220,7 +223,7 @@ class TrustVerdict extends StatelessWidget {
     final t = Theme.of(context).textTheme;
     final neutral = !isVerdict(level);
     final words = trustWords(state);
-    final note = caption ?? defaultCaption(state);
+    final note = caption ?? (hideAdvice && isSoftVoice(state) ? null : defaultCaption(state));
     final reasons = reasonCount ?? state.reasons.length;
     return Semantics(
       container: true,
@@ -556,7 +559,7 @@ class TrustPanel extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         if (prominent)
-          TrustVerdict(state, reasonCount: all.length)
+          TrustVerdict(state, reasonCount: all.length, hideAdvice: hideCallBack)
         else
           // No Spacer: beside a Flexible it took half the room and cut the
           // badge to "Not checked:...".

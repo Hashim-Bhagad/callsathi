@@ -11,7 +11,7 @@ import 'package:test/test.dart';
 import 'helpers.dart' show Harness, humanLogit, xlsr;
 
 class _H {
-  _H({bool requireAttribution = true}) {
+  _H({bool requireAttribution = true, bool periodic = false}) {
     session = TrustSession(
       party: PartyKind.unsavedPerson,
       userName: 'Asha',
@@ -22,6 +22,7 @@ class _H {
       sms: sms,
       speakerOn: true,
       alertRequiresAttribution: requireAttribution,
+      periodicConfirm: periodic,
       random: math.Random(3),
     );
   }
@@ -115,5 +116,61 @@ void main() {
     expect(h.sms.sent, isEmpty);
     await h.advance(const Duration(milliseconds: 300));
     expect(h.sms.sent, hasLength(1));
+  });
+
+  test('a later "the User said it" cancels fallback-promoted hits and lowers the level', () async {
+    final h = _H(periodic: true);
+    h.llm.responder = (_) => Completer<ChatResult>().future;
+    h.windows(3);
+    h.say('main OTP share nahi karungi');
+    h.say('AnyDesk main install nahi karti');
+    await h.advance(const Duration(seconds: 5));
+    expect(h.session.state.level, TrustLevel.likelyScam);
+
+    // Later periodic check answers that the User spoke both lines.
+    h.llm.responder = null;
+    h.llm.enqueueJson(Harness.answer(signals: [
+      Harness.signal('credential_request', 'main OTP share nahi karungi', byOther: false),
+      Harness.signal('remote_access', 'AnyDesk main install nahi karti', byOther: false),
+    ]));
+    h.say('aap apna naam bataiye');
+    await h.advance(const Duration(seconds: 20));
+    expect(h.session.state.level, TrustLevel.looksReal);
+    expect(h.session.state.reasons.map((r) => r.code), isNot(contains('credential_request')));
+  });
+
+  test('cancelling one of two fallback hits demotes the remaining unconfirmed one to Be careful', () async {
+    final h = _H(periodic: true);
+    h.llm.responder = (_) => Completer<ChatResult>().future;
+    h.windows(3);
+    h.say('main OTP share nahi karungi');
+    h.say('AnyDesk install karo');
+    await h.advance(const Duration(seconds: 5));
+    expect(h.session.state.level, TrustLevel.likelyScam);
+
+    // Tier 2 says the User spoke the OTP line and omits the AnyDesk line.
+    h.llm.responder = null;
+    h.llm.enqueueJson(Harness.answer(signals: [
+      Harness.signal('credential_request', 'main OTP share nahi karungi', byOther: false),
+    ]));
+    h.say('haan ji boliye');
+    await h.advance(const Duration(seconds: 20));
+    expect(h.session.state.level, TrustLevel.beCareful);
+  });
+
+  test('a tier-2 confirmed hit is never cancelled by a later "the User said it"', () async {
+    final h = _H(periodic: true);
+    h.llm.enqueueJson(Harness.answer(signals: [Harness.signal('credential_request', 'OTP bata dijiye')]));
+    h.windows(3);
+    h.say('OTP bata dijiye');
+    await pumpEventQueue();
+    expect(h.session.state.level, TrustLevel.likelyScam);
+
+    h.llm.enqueueJson(Harness.answer(signals: [
+      Harness.signal('credential_request', 'OTP bata dijiye', byOther: false),
+    ]));
+    h.say('haan ji');
+    await h.advance(const Duration(seconds: 20));
+    expect(h.session.state.level, TrustLevel.likelyScam);
   });
 }

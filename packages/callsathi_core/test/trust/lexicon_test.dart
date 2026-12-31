@@ -197,6 +197,14 @@ void main() {
         'training fee bharo, phir naukri pakki',
         'नौकरी के लिए फीस जमा करो',
         'जॉइनिंग फीस भरनी होगी',
+        'registration fee nahi doge to job cancel ho jayegi',
+        'bina registration fee ke job nahi milegi',
+        'processing fee nahi bhara to job nahi milegi',
+        'security deposit nahi kiya to offer letter cancel ho jayega',
+        'रजिस्ट्रेशन फीस नहीं दोगे तो जॉब कैंसल हो जाएगी',
+        'बिना रजिस्ट्रेशन फीस के नौकरी नहीं मिलेगी',
+        'without registration fee you will not get the job',
+        "without registration fee, you won't get the job",
       ]) {
         final h = ScamLexicon.scan(t).where((h) => h.category.code.startsWith('job_')).toList();
         expect(h.map((h) => h.category), [ScamCategory.jobFee], reason: '$t: strong hides its weak sibling');
@@ -224,7 +232,19 @@ void main() {
       for (final t in [
         'Hi, I am calling from Infosys HR about the software engineer job. Are you free for an interview tomorrow?',
         'there is no registration fee for this job',
+        'you can join this job without registration fee',
+        'we charge zero processing fee for this internship',
+        'no security deposit is needed for this job',
         'is naukri ke liye koi fees nahi hai',
+        'bina registration fee ke job milegi',
+        'bina fee ke job hai, koi charge nahi hai',
+        'is job mein registration fee nahi deni hai',
+        'aapko processing fee nahi bharna hai is job ke liye',
+        'job interview ke liye koi fees nahi lagti',
+        'is job ke liye aap koi registration fee nahi denge',
+        'इस नौकरी के लिए कोई रजिस्ट्रेशन फीस नहीं है',
+        'बिना किसी फीस के जॉब मिलेगी',
+        'इस जॉब में कोई डिपॉजिट नहीं देना है',
         'internship ka offer letter mail kar diya hai',
       ]) {
         expect(ScamLexicon.scan(t).where((h) => h.strong), isEmpty, reason: t);

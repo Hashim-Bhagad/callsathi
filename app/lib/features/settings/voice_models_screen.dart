@@ -51,7 +51,10 @@ class _VoiceModelsScreenState extends ConsumerState<VoiceModelsScreen> {
             'The app runs one of these models, picked for this phone.',
             style: t.bodyMedium?.copyWith(color: Palette.grey500),
           ),
-          if (facts != null && active == null) ...[
+          if (facts != null && facts.modelId == OnPhoneAiFacts.notChecked) ...[
+            const SizedBox(height: Space.md),
+            Text('No voice model has been checked on this phone yet.', style: t.bodySmall),
+          ] else if (facts != null && active == null) ...[
             const SizedBox(height: Space.md),
             Text('This phone reports ${facts.modelId}, a model not listed here.', style: t.bodySmall),
           ],

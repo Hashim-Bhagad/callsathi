@@ -64,7 +64,19 @@ class VoiceModelDownload extends Notifier<VoiceModelDownloadState> {
     });
     WidgetsBinding.instance.addObserver(resume);
     ref.onDispose(() => WidgetsBinding.instance.removeObserver(resume));
+    // Call audio turned off: clear any pending Wi-Fi wait or failure card.
+    ref.listen(profileProvider.select((p) => p.recordingOptIn), (_, on) {
+      if (!on) clearWaiting();
+    });
     return const VoiceModelDownloadState();
+  }
+
+  /// Clears a waiting or failed state (e.g. call audio turned off, or a
+  /// manual "Check again" downloaded the model).
+  void clearWaiting() {
+    if (state.phase == VoiceModelDownloadPhase.needsWifi || state.phase == VoiceModelDownloadPhase.failed) {
+      state = const VoiceModelDownloadState();
+    }
   }
 
   /// On app open, tries once per process to fetch the bigger model on Wi-Fi
@@ -100,6 +112,10 @@ class VoiceModelDownload extends Notifier<VoiceModelDownloadState> {
     }
     if (!ref.mounted) return;
     if (!f.ok) {
+      if (!ref.read(profileProvider).recordingOptIn) {
+        state = const VoiceModelDownloadState();
+        return;
+      }
       state = VoiceModelDownloadState(
         phase: f.needsWifi ? VoiceModelDownloadPhase.needsWifi : VoiceModelDownloadPhase.failed,
         megabytes: f.megabytes,
@@ -117,12 +133,13 @@ class VoiceModelDownload extends Notifier<VoiceModelDownloadState> {
     final r = await runModelCheckSafely(api);
     if (!ref.mounted) return;
     ref.invalidate(onPhoneAiFactsProvider);
-    // Nothing new came (no download in this build, or the bigger model is
-    // not for this phone): the bundled model runs and there is nothing to say.
-    final nothingNew = r.error == null &&
+    // Nothing to say: no download in this build, the bigger model is not for
+    // this phone, or the check did not finish (a call holds the NPU, or it
+    // failed). On-phone AI offers "Check again" for the last one.
+    final nothingNew =
         !r.downloadNeedsWifi &&
         r.downloadError == null &&
-        (lookupVoiceModel(r.modelId)?.model.bundled ?? false);
+        (r.error != null || (lookupVoiceModel(r.modelId)?.model.bundled ?? false));
     if (nothingNew) {
       state = const VoiceModelDownloadState();
       return;

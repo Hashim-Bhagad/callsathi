@@ -12,9 +12,13 @@ class _Buzzer implements Buzzer {
 
 class _Notices implements WarningNotices {
   final shown = <(String, String)>[];
+  int cancels = 0;
 
   @override
   Future<void> show({required String title, required String body}) async => shown.add((title, body));
+
+  @override
+  Future<void> cancel() async => cancels++;
 }
 
 LiveCallView _at(TrustLevel level, [List<TrustReason> reasons = const []]) =>
@@ -106,6 +110,42 @@ void main() {
         a.onFrame('call-1', const LiveCallView(trust: TrustState(level: TrustLevel.likelyScam), replay: true)),
         isNull,
       );
+    });
+
+    test('cancels the notice when a warning clears on the same call or a new call starts', () async {
+      final buzzer = _Buzzer();
+      final notices = _Notices();
+      final a = WarningAlerter(buzzer: buzzer, notices: notices, vibrateOnWarnings: () async => true);
+      a.onFrame('call-1', _at(TrustLevel.beCareful));
+      await Future<void>.delayed(Duration.zero);
+      expect(notices.shown, hasLength(1));
+      expect(notices.cancels, 0);
+
+      // Live check passes: warning clears -> notice is cancelled.
+      a.onFrame('call-1', _at(TrustLevel.looksReal));
+      await Future<void>.delayed(Duration.zero);
+      expect(notices.cancels, 1);
+
+      // Repeated non-warning frames do not cancel again.
+      a.onFrame('call-1', _at(TrustLevel.looksReal));
+      await Future<void>.delayed(Duration.zero);
+      expect(notices.cancels, 1);
+
+      // Warning rises again, then a new unrelated call starts -> notice is cancelled.
+      a.onFrame('call-1', _at(TrustLevel.likelyScam));
+      await Future<void>.delayed(Duration.zero);
+      expect(notices.shown, hasLength(2));
+      a.onFrame('call-2', _at(TrustLevel.checking));
+      await Future<void>.delayed(Duration.zero);
+      expect(notices.cancels, 2);
+
+      // A new call that starts straight on a warning replaces the notice without cancelling first.
+      a.onFrame('call-2', _at(TrustLevel.likelyScam));
+      await Future<void>.delayed(Duration.zero);
+      a.onFrame('call-3', _at(TrustLevel.beCareful));
+      await Future<void>.delayed(Duration.zero);
+      expect(notices.cancels, 2);
+      expect(notices.shown, hasLength(4));
     });
   });
 

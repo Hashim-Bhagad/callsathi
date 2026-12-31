@@ -10,8 +10,6 @@
 /// heads-up notice. A later strong warning on the same call still alerts.
 library;
 
-import 'dart:async';
-
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/trust.dart' show ScamTactic, ScamTaxonomy, SoftVoice, WarningStrength;
 import 'package:flutter/foundation.dart';
@@ -113,6 +111,7 @@ abstract final class WarningNotice {
 /// Posts [WarningNotice]s.
 abstract interface class WarningNotices {
   Future<void> show({required String title, required String body});
+  Future<void> cancel();
 }
 
 /// [WarningNotices] over flutter_local_notifications, from the Guard engine.
@@ -153,6 +152,16 @@ class LocalWarningNotices implements WarningNotices {
       // No plugin (tests) or notifications off: the buzz and the overlay remain.
     }
   }
+
+  @override
+  Future<void> cancel() async {
+    try {
+      await LocalNotifications.init();
+      await LocalNotifications.plugin.cancel(id: WarningNotice.id);
+    } on Object {
+      // No plugin (tests) or notifications off.
+    }
+  }
 }
 
 /// Decides and fires the alerts for each frame of a call.
@@ -167,15 +176,39 @@ class WarningAlerter {
   final WarningNotices notices;
   final Future<bool> Function() _vibrate;
   final _rise = WarningRise();
+  String? _token;
+  bool _noticeShown = false;
+  Future<void> _op = Future<void>.value();
 
   /// [shieldUp]: the OTP shield already buzzed, so a rise only posts the
   /// notice. Returns the alert fired, for tests.
   WarningAlert? onFrame(String? token, LiveCallView view, {bool shieldUp = false}) {
     if (view.replay) return null;
+    final newCall = token != _token;
+    _token = token;
     final alert = _rise.nextState(token, view.trust);
-    if (alert == null) return null;
-    unawaited(_fire(alert, view.trust.reasons, buzz: !shieldUp));
-    return alert;
+    final strongWarning =
+        view.trust.level == TrustLevel.likelyScam ||
+        (view.trust.level == TrustLevel.beCareful && WarningStrength.of(view.trust) != WarningStrength.soft);
+    if (alert != null) {
+      final postsNotice = alert != WarningAlert.softVoice;
+      if (_noticeShown && newCall && !postsNotice) {
+        _noticeShown = false;
+        _enqueue(notices.cancel);
+      }
+      if (postsNotice) _noticeShown = true;
+      _enqueue(() => _fire(alert, view.trust.reasons, buzz: !shieldUp));
+      return alert;
+    }
+    if (_noticeShown && (newCall || !strongWarning)) {
+      _noticeShown = false;
+      _enqueue(notices.cancel);
+    }
+    return null;
+  }
+
+  void _enqueue(Future<void> Function() task) {
+    _op = _op.then((_) => task(), onError: (Object _) => task());
   }
 
   Future<void> _fire(WarningAlert alert, List<TrustReason> reasons, {required bool buzz}) async {

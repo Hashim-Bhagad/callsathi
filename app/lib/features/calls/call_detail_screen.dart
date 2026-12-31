@@ -744,7 +744,8 @@ TurnRow? focusTurn(List<TurnRow> turns, int? seekToMs) {
   if (seekToMs == null) return null;
   TurnRow? focus;
   for (final turn in turns) {
-    if (turn.tStartMs <= seekToMs + 500) focus = turn;
+    if (turn.tStartMs == seekToMs) return turn;
+    if (turn.tStartMs < seekToMs) focus = turn;
   }
   return focus;
 }
@@ -1835,12 +1836,18 @@ class _TimelineRow extends StatelessWidget {
         level = null;
       }
       if (level != null) {
+        final rawReasons = event.detail['reasons'];
+        final reasons = [
+          if (rawReasons is List)
+            for (final code in rawReasons)
+              if (code is String) TrustReason(code: code, text: ''),
+        ];
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 4),
           child: Row(
             children: [
               time,
-              Flexible(child: TrustBadge(level, compact: true)),
+              Flexible(child: TrustBadge.of(TrustState(level: level, reasons: reasons), compact: true)),
             ],
           ),
         );

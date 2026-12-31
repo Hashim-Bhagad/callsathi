@@ -321,6 +321,14 @@ String formatCheckTime(int ms) {
   return '${s.endsWith('.0') ? s.substring(0, s.length - 2) : s} s';
 }
 
+/// Plain note explaining why the phone switched from the bigger model to Lite.
+/// Only XLS-R switches under 15 s; the pair (15 s limit) only above it.
+String slowModelFallbackNote(int ms) {
+  final limit = ms <= pairLimitMs ? ' the ${formatCheckTime(SlowModelSwitch.limitMs)}' : ' its';
+  return 'The bigger model took ${formatCheckTime(ms)} a window on this phone, over$limit limit, '
+      'so VoiceGuard Lite runs.';
+}
+
 /// Why the app runs [modelId] on this phone, from the On-phone AI facts.
 /// [msPerWindow] is the measured speed; [xlsrTooSlowMs] the bigger model's
 /// window that made the app switch to Lite.

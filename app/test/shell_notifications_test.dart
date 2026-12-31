@@ -6,6 +6,7 @@ import 'package:callsathi/features/onboarding/voice_model_download.dart';
 import 'package:callsathi/features/settings/permissions_list.dart';
 import 'package:callsathi/guard/daily_digest_job.dart' show DailyDigestJob, appOpenNotificationsProvider;
 import 'package:callsathi/platform/platform_api.dart';
+import 'package:callsathi/router/router.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -185,5 +186,68 @@ void main() {
     await pumpApp(tester, platform: api, overrides: [appOpenNotificationsProvider.overrideWithValue(() async {})]);
     expect(api.downloads, isEmpty);
     expect(api.checks, 0);
+  });
+
+  testWidgets('turning call audio off clears a waiting download and stops Wi-Fi resume', (tester) async {
+    await usePhone(tester);
+    SharedPreferences.setMockInitialValues({'onboarded': true, ProfileKeys.recordingOptIn: true});
+    final prefs = await SharedPreferences.getInstance();
+    final api = _CountingModelApi(result: const ModelFetchResult(megabytes: 635, needsWifi: true, downloaded: false));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPrefsProvider.overrideWithValue(prefs),
+          platformApiProvider.overrideWithValue(api),
+          appOpenNotificationsProvider.overrideWithValue(() async {}),
+        ],
+        child: const CallSathiApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final container = ProviderScope.containerOf(tester.element(find.byType(CallSathiApp)));
+    expect(container.read(voiceModelDownloadProvider).phase, VoiceModelDownloadPhase.needsWifi);
+    expect(api.downloads, [false]);
+
+    // Turn call audio off: waiting card resets to idle, and resuming on Wi-Fi does not download.
+    await container.read(profileProvider.notifier).setRecordingOptIn(false);
+    await tester.pumpAndSettle();
+    expect(container.read(voiceModelDownloadProvider).phase, VoiceModelDownloadPhase.idle);
+
+    api.result = const ModelFetchResult(megabytes: 635, downloaded: true);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(api.downloads, [false], reason: 'must not download after call audio is turned off');
+  });
+
+  testWidgets('Check again on On-phone AI clears a stale waiting or failed download card', (tester) async {
+    await usePhone(tester);
+    SharedPreferences.setMockInitialValues({'onboarded': true, ProfileKeys.recordingOptIn: true});
+    final prefs = await SharedPreferences.getInstance();
+    final api = _CountingModelApi(result: const ModelFetchResult(megabytes: 635, error: 'offline', downloaded: false));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPrefsProvider.overrideWithValue(prefs),
+          platformApiProvider.overrideWithValue(api),
+          appOpenNotificationsProvider.overrideWithValue(() async {}),
+        ],
+        child: const CallSathiApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final container = ProviderScope.containerOf(tester.element(find.byType(CallSathiApp)));
+    expect(container.read(voiceModelDownloadProvider).phase, VoiceModelDownloadPhase.failed);
+
+    container.read(routerProvider).push(Routes.onPhoneAi);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('voiceModelDownload')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('modelCheckAgain')));
+    await tester.pumpAndSettle();
+    expect(container.read(voiceModelDownloadProvider).phase, VoiceModelDownloadPhase.idle);
+    expect(find.byKey(const Key('voiceModelDownload')), findsNothing);
   });
 }

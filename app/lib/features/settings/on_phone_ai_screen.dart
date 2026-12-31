@@ -12,7 +12,7 @@ import '../../theme/tokens.dart';
 import '../../ui/common.dart';
 import '../../ui/format.dart' show isNpuProvider;
 import '../../ui/model_check_card.dart';
-import '../onboarding/voice_model_download.dart' show VoiceModelDownloadStatus;
+import '../onboarding/voice_model_download.dart' show VoiceModelDownloadStatus, voiceModelDownloadProvider;
 import 'voice_models.dart';
 
 /// Chooses the VectorIndex first, so `VectorIndexStatus.current` (what the
@@ -76,17 +76,18 @@ class OnPhoneAiScreen extends ConsumerWidget {
                   ),
                 ],
               ),
-            const SizedBox(height: Space.sm),
-            Text(
-              isNpuProvider(f.executionProvider) ? 'Runs on the NPU.' : 'Runs on the CPU.',
-              key: const Key('runsOn'),
-              style: t.bodyLarge,
-            ),
+            if (f.executionProvider != OnPhoneAiFacts.notChecked) ...[
+              const SizedBox(height: Space.sm),
+              Text(
+                isNpuProvider(f.executionProvider) ? 'Runs on the NPU.' : 'Runs on the CPU.',
+                key: const Key('runsOn'),
+                style: t.bodyLarge,
+              ),
+            ],
             if (f.xlsrTooSlowMs != null) ...[
               const SizedBox(height: Space.sm),
               Text(
-                'XLS-R took ${f.xlsrTooSlowMs} ms a window on this phone, over the 4 s limit, '
-                'so the faster AASIST-L model runs.',
+                slowModelFallbackNote(f.xlsrTooSlowMs!),
                 key: const Key('xlsrTooSlow'),
                 style: t.bodySmall,
               ),
@@ -200,7 +201,12 @@ class _ActiveModel extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('${voiceModelName(modelId)} is checking voices', style: t.headlineSmall),
+              Text(
+                modelId == OnPhoneAiFacts.notChecked
+                    ? 'No voice model has been checked on this phone yet'
+                    : '${voiceModelName(modelId)} is checking voices',
+                style: t.headlineSmall,
+              ),
               if (model != null) ...[
                 const SizedBox(height: Space.xs),
                 Text(model.description, style: t.bodyMedium?.copyWith(color: Palette.grey500)),
@@ -252,6 +258,9 @@ class _CheckAgainState extends ConsumerState<_CheckAgain> {
     setState(() => (_result = r, _running = false, _download = null));
     // The check saved new facts (speed, model): show them.
     ref.invalidate(onPhoneAiFactsProvider);
+    if (r.error == null && !r.downloadNeedsWifi && r.downloadError == null) {
+      ref.read(voiceModelDownloadProvider.notifier).clearWaiting();
+    }
   }
 
   @override

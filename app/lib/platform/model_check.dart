@@ -69,8 +69,20 @@ Future<ModelCheckResult> runVoiceModelCheck({
   var engine = createEngine();
   try {
     await engine.load();
+    ModelCheckResult busyResult() => ModelCheckResult(
+      modelId: engine.modelId,
+      executionProvider: engine.executionProvider,
+      msPerWindow: 0,
+      error: 'The NPU is in use by a call. Try again after the call ends.',
+      busy: true,
+      downloadError: downloadError,
+      downloadNeedsWifi: needsWifi,
+      downloadMegabytes: ModelDownload.megabytesFor(npu: downloadNpu),
+    );
+    if (engine.npuBusy) return busyResult();
     // A failed NPU load is already known: skip timing a window for nothing.
     var ms = engine.npuWanted && engine.npuFailureRemembered ? 0 : await _timeOneWindow(engine);
+    if (engine.npuBusy) return busyResult();
     if (engine.npuWanted && engine.npuFailureRemembered) {
       downloadNpu = false;
       await engine.unload();
@@ -171,7 +183,7 @@ Future<int> _timeOneWindow(VoiceGuardChooser engine) async {
     await engine.infer(window);
     sw.stop();
     ms = sw.elapsedMilliseconds;
-    if (engine.modelId == model) break;
+    if (engine.modelId == model && !engine.switchPending) break;
   }
   return ms;
 }

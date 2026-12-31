@@ -89,6 +89,10 @@ class VerdictStampState extends State<VerdictStamp> with SingleTickerProviderSta
     if (_still) {
       sleep();
       _detach();
+      if (_started && _t < fillSeconds + stampSeconds) {
+        _t = fillSeconds + stampSeconds;
+        frame.value++;
+      }
     } else {
       _scheduleStart();
     }

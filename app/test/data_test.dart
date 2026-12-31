@@ -262,6 +262,11 @@ void main() {
     expect(call.scamSignals, [(category: 'remote_access', turnIdx: 2)]);
     expect(call.scamSignsUnchecked, isTrue);
     expect(repo.calls(filter: CallFilter.risky).map((c) => c.id), contains(id));
+    // Marking the call a mistake clears the unchecked scam warning.
+    repo.setTrustMistake(id, true);
+    expect(repo.call(id)!.scamSignsUnchecked, isFalse);
+    repo.setTrustMistake(id, false);
+    expect(repo.call(id)!.scamSignsUnchecked, isTrue);
     // A live "Looks real" stands: the signs alone do not make it risky.
     db.db.execute("UPDATE call SET trust_level = 'looks_real' WHERE id = ?", [id]);
     expect(repo.call(id)!.scamSignsUnchecked, isFalse);

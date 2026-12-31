@@ -235,8 +235,9 @@ abstract final class TrustFusion {
       // party made, with a quote and medium or high confidence, is Likely
       // scam; an uncertain one (low confidence, no quote, a story we do not
       // know) is Be careful, so an unknown scam still warns.
+      final askSecond = secondSigns(i, withNewNumber: true).isNotEmpty;
       for (final e in i.asks) {
-        if (likelyAsk(e, i.tactics.keys, secondSign: second.isNotEmpty)) {
+        if (likelyAsk(e, i.tactics.keys, secondSign: askSecond)) {
           likely.add(e.toReason(strong: true));
         } else {
           careful.add(e.toReason(strong: false));

@@ -5,7 +5,7 @@ library;
 
 import 'package:material_ui/material_ui.dart';
 
-import '../features/settings/voice_models.dart' show voiceModelName, formatCheckTime;
+import '../features/settings/voice_models.dart' show slowModelFallbackNote, voiceModelName;
 import '../platform/platform_api.dart';
 import '../theme/theme.dart';
 import '../theme/tokens.dart';
@@ -105,7 +105,13 @@ class ModelCheckResultCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Eyebrow(passed ? 'Model check passed' : 'Model check failed'),
+          Eyebrow(
+            passed
+                ? 'Model check passed'
+                : r.busy
+                ? 'Model check skipped'
+                : 'Model check failed',
+          ),
           const SizedBox(height: 12),
           if (passed && showFacts) ...[
             Row(
@@ -128,8 +134,7 @@ class ModelCheckResultCard extends StatelessWidget {
             if (r.xlsrTooSlowMs != null) ...[
               const SizedBox(height: Space.sm),
               Text(
-                'VoiceGuard XLS-R took ${formatCheckTime(r.xlsrTooSlowMs!)} a window on this phone, '
-                'over the 4 s limit, so CallSathi uses VoiceGuard Lite.',
+                slowModelFallbackNote(r.xlsrTooSlowMs!),
                 key: const Key('modelXlsrTooSlow'),
                 style: t.bodySmall,
               ),
@@ -140,7 +145,11 @@ class ModelCheckResultCard extends StatelessWidget {
               key: const Key('modelCheckPassedNow'),
               style: t.bodyMedium,
             )
-          else ...[
+          else if (r.busy) ...[
+            Text('A call is using the voice model right now.', style: t.bodyMedium),
+            const SizedBox(height: Space.sm),
+            Text('Try again after the call ends.', style: t.bodySmall),
+          ] else ...[
             Text("The voice model didn't run on this phone.", style: t.bodyMedium),
             const SizedBox(height: Space.sm),
             Text(failedHint, style: t.bodySmall),

@@ -649,15 +649,16 @@ class TrustSession {
         } else {
           h.status = _HitStatus.unconfirmed;
         }
-      } else if (h.status == _HitStatus.unconfirmed && saidByUser(h)) {
-        // "The User said it" cancels an earlier hit too.
-        h.status = _HitStatus.cancelled;
-        cancelled = true;
-      } else if (h.status == _HitStatus.unconfirmed && c.confirms(h.hit, segmentText: h.segment.text)) {
+      } else if ((h.status == _HitStatus.unconfirmed || (h.status == _HitStatus.confirmed && h.viaFallback)) &&
+          c.confirms(h.hit, segmentText: h.segment.text)) {
         h.status = _HitStatus.confirmed;
         h.viaFallback = false;
-      } else if (h.status == _HitStatus.confirmed && h.viaFallback && c.confirms(h.hit, segmentText: h.segment.text)) {
+      } else if ((h.status == _HitStatus.unconfirmed || (h.status == _HitStatus.confirmed && h.viaFallback)) &&
+          saidByUser(h)) {
+        // "The User said it" cancels an earlier unconfirmed or fallback hit too.
+        h.status = _HitStatus.cancelled;
         h.viaFallback = false;
+        cancelled = true;
       }
     }
     // Weak words the User said ("I won't tell anyone") are not pressure from
@@ -670,7 +671,18 @@ class TrustSession {
       if (cat == null || cat.strong || s.saidByOtherParty || _confirmedWeak.containsKey(cat)) continue;
       if (_weak.remove(cat) != null) _comboTriggered = false;
     }
-    if (cancelled) _wayDown = true;
+    if (cancelled) {
+      // Timeout fallback needs two strong hits in separate segments; if
+      // cancelling a User hit leaves fewer, demote the rest back to unconfirmed.
+      final fb = _hits.where((h) => h.status == _HitStatus.confirmed && h.viaFallback).toList();
+      if (fb.map((h) => h.hit.segmentIndex).toSet().length < 2) {
+        for (final h in fb) {
+          h.status = _HitStatus.unconfirmed;
+          h.viaFallback = false;
+        }
+      }
+      _wayDown = true;
+    }
 
     for (final s in c.byOtherParty) {
       final cat = s.category;
