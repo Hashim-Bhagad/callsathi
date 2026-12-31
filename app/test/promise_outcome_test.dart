@@ -221,4 +221,46 @@ void main() {
     );
     expectNoFakeWord(tester);
   });
+
+  testWidgets('Reopen + Undo puts back the on-time or late record, while plain Reopen still drops it', (tester) async {
+    final (c, m, s) = await _setUp(tester);
+    final userLate = _promise(m, s, dueDaysAgo: 3, status: 'done');
+    final autoOnTime = _promise(m, s, dueDaysAgo: 2, status: 'done');
+    final unknown = _promise(m, s, dueDaysAgo: 4, status: 'done');
+    m.db.execute(
+      "INSERT INTO promise_outcome(promise_id, days_late, source, decided_at) VALUES (?, 3, 'user', 1000)",
+      [userLate],
+    );
+    m.db.execute(
+      "INSERT INTO promise_outcome(promise_id, days_late, source, decided_at) VALUES (?, 0, 'auto', 2000)",
+      [autoOnTime],
+    );
+    await _openPerson(tester, c, s.person);
+
+    Future<void> reopenAndUndo(int id) async {
+      final btn = find.byKey(ValueKey('reopen-$id'));
+      await tester.scrollUntilVisible(btn, 200, scrollable: find.byType(Scrollable).first);
+      await tester.tap(btn);
+      await tester.pumpAndSettle();
+      expect(_status(m, id), 'open');
+      expect(_outcomes(m, id), isEmpty, reason: 'reopening drops the outcome');
+      await tester.tap(find.text('Undo'));
+      await tester.pumpAndSettle();
+      expect(_status(m, id), 'done');
+    }
+
+    await reopenAndUndo(userLate);
+    expect(_outcomes(m, userLate), [
+      {'days_late': 3, 'source': 'user'},
+    ]);
+
+    await reopenAndUndo(autoOnTime);
+    expect(_outcomes(m, autoOnTime), [
+      {'days_late': 0, 'source': 'auto'},
+    ]);
+
+    // A done Promise with no recorded outcome still has none after Reopen + Undo.
+    await reopenAndUndo(unknown);
+    expect(_outcomes(m, unknown), isEmpty);
+  });
 }

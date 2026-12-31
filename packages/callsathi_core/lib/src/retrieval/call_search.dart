@@ -132,8 +132,15 @@ bool isFastQuery(String query) {
     'kaise',
     'kisne',
     'kisko',
+    'kitni', 'kahaan', 'kidhar', 'kyu', 'kyon', 'kaisa', 'kaisi', 'kon', 'kaunsa', 'kaunsi', 'konsa', 'konsi', //
+    'kis', 'kise', 'kiska', 'kiski', 'kiske',
+    'क्या', 'कब', 'कौन', 'कौनसा', 'कौनसी', 'कितना', 'कितनी', 'कितने', 'कहाँ', 'कहां', 'किधर', 'क्यों', 'कैसे', 'कैसा', 'कैसी', //
+    'किस', 'किसे', 'किसने', 'किसको', 'किसका', 'किसकी', 'किसके',
+    'काय', 'कधी', 'केव्हा', 'कोण', 'कोणी', 'कोणता', 'कोणती', 'किती', 'कुठे', 'कसा', 'कशी', 'कसे', 'कसं', //
+    'என்ன', 'எப்போது', 'எப்போ', 'யார்', 'எவ்வளவு', 'எத்தனை', 'எங்கே', 'ஏன்', 'எப்படி', 'எந்த',
   };
-  return !words.any((w) => questionWords.contains(w.toLowerCase().replaceAll(RegExp(r'[^\p{L}]', unicode: true), '')));
+  // With \p{M}: vowel signs are part of an Indian word.
+  return !words.any((w) => questionWords.contains(w.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{M}]', unicode: true), '')));
 }
 
 class CallSearch {

@@ -8,8 +8,9 @@
 /// how a done Promise offers "Remove it or keep it?".
 ///
 /// Sources: `promise:<id>` (a Promise either way, or its Task),
-/// `meeting:<callId>:<startMs>` (a time said on a call) and
-/// `callback:<personId>:<startMs>` (the callback list).
+/// `meeting:<callId>:<startMs>` (a time said on a call),
+/// `callback:<personId>:<startMs>` (the callback list) and `gone:<eventId>`
+/// (its row was deleted; the event still has to come off the calendar).
 ///
 /// Nothing from a transcript goes into an event: the title is the
 /// Promise's own short line or "Call back" and a name, and the description one
@@ -20,6 +21,7 @@ import 'dart:convert';
 
 import '../memory/database.dart';
 import '../memory/tasks.dart' show firmPromiseConfidence;
+import '../memory/tx.dart' show inTx;
 import '../memory/values.dart' show formatDay, istDate, istDayTimeMs, istWallClock;
 import '../ports/ports.dart';
 import 'device_calendar.dart';
@@ -53,6 +55,12 @@ class CalendarLink {
   final bool kept;
 
   static const keyPrefix = 'calendar_link:';
+  static const gonePrefix = 'gone:';
+
+  /// What it was written for is deleted. A blank title says the same: older
+  /// versions blanked it and kept the row's id, which a new row may have now.
+  bool get isGone => source.startsWith(gonePrefix) || title.isEmpty;
+
   String get key => '$keyPrefix$source';
 
   /// `promise:12` -> 12; null for other sources.
@@ -118,6 +126,42 @@ void carryCalendarLinks(MemoryDatabase m) => m.db.execute(
 );
 
 const _promiseLink = '${CalendarLink.keyPrefix}promise:';
+
+/// Links whose Promise, Call or Person was just deleted go under
+/// `gone:<eventId>`: SQLite gives a deleted row's id to a later row, which
+/// must not inherit the event. The stored title (it holds the name) is
+/// blanked. Call in the transaction that deletes them.
+void retireGoneCalendarLinks(MemoryDatabase m) {
+  carryCalendarLinks(m);
+  for (final l in _linksIn(m)) {
+    if (l.source.startsWith(CalendarLink.gonePrefix) || _sourceExists(m, l)) continue;
+    m.setMeta('${CalendarLink.keyPrefix}${CalendarLink.gonePrefix}${l.eventId}', jsonEncode(l.copyWith(title: '').toJson()));
+    m.db.execute('DELETE FROM meta WHERE key = ?', [l.key]);
+  }
+}
+
+List<CalendarLink> _linksIn(MemoryDatabase m) => [
+      for (final r in m.db.select("SELECT key, value FROM meta WHERE key LIKE '${CalendarLink.keyPrefix}%' ORDER BY key"))
+        if (r['value'] case final String v)
+          CalendarLink.fromJson((r['key'] as String).substring(CalendarLink.keyPrefix.length),
+              (jsonDecode(v) as Map).cast<String, Object?>()),
+    ];
+
+/// Whether the Promise, Call or Person a link was written for is still
+/// in Memory. Erasing a Person or marking them Private deletes all three.
+bool _sourceExists(MemoryDatabase m, CalendarLink l) {
+  if (l.isGone) return false;
+  final parts = l.source.split(':');
+  final id = parts.length > 1 ? int.tryParse(parts[1]) : null;
+  final table = switch (parts.first) {
+    'promise' => 'promise',
+    'meeting' => 'call',
+    'callback' => 'person',
+    _ => null,
+  };
+  if (table == null || id == null) return true;
+  return m.db.select('SELECT 1 FROM $table WHERE id = ?', [id]).isNotEmpty;
+}
 
 enum CalendarAddStatus {
   added,
@@ -213,13 +257,7 @@ class CalendarSync {
     return j == null ? null : CalendarLink.fromJson(source, j);
   }
 
-  List<CalendarLink> links() => [
-        for (final r in memory.db.select(
-            "SELECT key, value FROM meta WHERE key LIKE '${CalendarLink.keyPrefix}%' ORDER BY key"))
-          if (r['value'] case final String v)
-            CalendarLink.fromJson((r['key'] as String).substring(CalendarLink.keyPrefix.length),
-                (jsonDecode(v) as Map).cast<String, Object?>()),
-      ];
+  List<CalendarLink> links() => _linksIn(memory);
 
   void _save(CalendarLink l) => memory.setMeta(l.key, jsonEncode(l.toJson()));
   void _forget(String source) => memory.db.execute('DELETE FROM meta WHERE key = ?', ['${CalendarLink.keyPrefix}$source']);
@@ -514,39 +552,19 @@ class CalendarSync {
     return null;
   }
 
-  /// Whether the Promise, Call or Person a link was written for is still
-  /// in Memory. Erasing a Person or marking them Private deletes all three.
-  bool _sourceExists(CalendarLink l) {
-    final parts = l.source.split(':');
-    final id = parts.length > 1 ? int.tryParse(parts[1]) : null;
-    final table = switch (parts.first) {
-      'promise' => 'promise',
-      'meeting' => 'call',
-      'callback' => 'person',
-      _ => null,
-    };
-    if (table == null || id == null) return true;
-    return memory.db.select('SELECT 1 FROM $table WHERE id = ?', [id]).isNotEmpty;
-  }
-
   /// Events whose Promise, meeting Call or callback Person is gone (erased
   /// or made Private) come off the calendar, and their links out of Memory:
   /// a Private person never stays in an event. Without calendar permission
   /// the event id is kept to try again, but the stored title (it holds the
   /// name) is blanked now. Returns how many events were removed.
   Future<int> removeOrphans() async {
-    carryCalendarLinks(memory);
+    if (links().isEmpty) return 0;
+    inTx(memory, () => retireGoneCalendarLinks(memory));
     final gone = [
       for (final l in links())
-        if (!_sourceExists(l)) l,
+        if (l.isGone) l,
     ];
-    if (gone.isEmpty) return 0;
-    if (await calendar.access() != CalendarAccess.granted) {
-      for (final l in gone) {
-        if (l.title.isNotEmpty) _save(l.copyWith(title: ''));
-      }
-      return 0;
-    }
+    if (gone.isEmpty || await calendar.access() != CalendarAccess.granted) return 0;
     var removed = 0;
     for (final l in gone) {
       if (await calendar.exists(l.eventId) && !await calendar.delete(l.eventId)) continue;
@@ -636,17 +654,27 @@ class CalendarSync {
   // ------------------------------------------------------ free and busy
 
   /// Free or busy for a slot; null without calendar permission (never asks).
-  Future<SlotCheck?> check(int startMs, int endMs) async {
+  /// The event CallSathi wrote for [source] does not clash with itself.
+  Future<SlotCheck?> check(int startMs, int endMs, {String? source}) async {
     if (await calendar.access() != CalendarAccess.granted) return null;
-    return checkSlot(await calendar.busy(startMs, endMs), startMs, endMs);
+    final busy = [...await calendar.busy(startMs, endMs)];
+    final own = source == null ? null : linkFor(source);
+    if (own != null) {
+      final i = busy.indexWhere((b) => b.startMs == own.startMs && b.endMs == own.endMs && b.title == own.title);
+      if (i >= 0) busy.removeAt(i);
+    }
+    return checkSlot(busy, startMs, endMs);
   }
 
-  /// When [startMs] is busy: 2 or 3 free slots that day and the next working day.
+  /// When [startMs] is busy: 2 or 3 free slots that day and the next working
+  /// day. For a time that has passed, from now on.
   Future<List<int>> alternatives(int startMs, int endMs) async {
     if (await calendar.access() != CalendarAccess.granted) return const [];
-    final from = istDayTimeMs(istDate(startMs), 0);
+    final now = clock.nowMs();
+    // The days [alternativeSlots] searches.
+    final from = istDayTimeMs(istDate(startMs > now ? startMs : now), 0);
     final busy = await calendar.busy(from, from + const Duration(days: 5).inMilliseconds);
-    return alternativeSlots(busy, startMs: startMs, endMs: endMs, hours: settings.hours, nowMs: clock.nowMs());
+    return alternativeSlots(busy, startMs: startMs, endMs: endMs, hours: settings.hours, nowMs: now);
   }
 
   /// "Suggest a time": 3 free slots from an hour from now, spread out.

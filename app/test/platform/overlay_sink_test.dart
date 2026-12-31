@@ -17,9 +17,13 @@ class _CountingBuzzer implements Buzzer {
 
 class _Notices implements WarningNotices {
   final shown = <String>[];
+  int cancels = 0;
 
   @override
   Future<void> show({required String title, required String body}) async => shown.add(title);
+
+  @override
+  Future<void> cancel() async => cancels++;
 }
 
 /// A sink whose warning buzz shares [buzzer], with the setting on.

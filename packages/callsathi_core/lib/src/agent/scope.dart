@@ -175,7 +175,7 @@ final _general = [
   // Health.
   _w(r"(?:which|what|kaun ?si|konsi|kaunsa|best|suggest|recommend)(?: \w+){0,2} (?:medicines?|tablets?|dawai|dawa|dava|drugs?|antibiotics?|syrup|treatment|home remedy|gharelu nuskha)(?: \w+){0,3} (?:should|can|do|to|for|is|khau|khaun|khaoon|khani|leni|lu|lun|loon|le|lena|good)"),
   _w(r'(?:bukhar|sir ?dard|sar ?dard|pet ?dard|khansi|zukam|sardi|sugar|bp|fever|headache|cough|cold|stomach pain|back pain|acidity|diabetes)(?: \w+){0,5} (?:(?:dawa|dawai|medicine|tablet|ilaj|upay|treatment|remedy)|kya (?:lu|lun|loon|khau|khaun|karu|karun|kare|karein))'),
-  _w(r'(?:symptoms|side effects|treatment|cure|dosage|dose) (?:of|for)|is it safe to (?:take|eat|mix|drink)|(?:how (?:to|do i|can i)|kaise) (?:cure|treat|reduce) (?:\w+ ){0,3}(?:fever|pain|cough|cold|sugar|bp|weight|headache|acidity)|(?:medicine|tablet|dawai) for'),
+  _w(r"(?:symptoms|side effects|treatment|cure|dosage|dose) (?:of|for)|is it safe to (?:take|eat|mix|drink)|(?:how (?:to|do i|can i)|kaise) (?:cure|treat|reduce) (?:\w+ ){0,3}(?:fever|pain|cough|cold|sugar|bp|weight|headache|acidity)|(?:medicines?|tablets?|dawai|syrup) for (?:[\w']+ ){0,3}(?:fever|bukhar|pain|\w*ache|migraine|cough|khansi|cold|flu|sugar|diabetes|bp|blood pressure|thyroid|cholesterol|acidity|gas|ulcer|allergy|infection|vomiting|loose motions?|diarrh?oea|asthma|sleep|anxiety|depression|weight loss)"),
   _s('(?:बुखार|सिर ?दर्द|सरदर्द|पेट दर्द|खांसी|खाँसी|जुकाम|ताप|डोकेदुखी|पोटदुखी|खोकला|सर्दी|शुगर)[\\p{L}\\p{M}]*.{0,30}(?:दवा|दवाई|औषध|गोळी|गोली|इलाज|उपाय|क्या (?:लूँ|लूं|लू|खाऊँ|खाऊं|करूँ|करूं|करें)|काय (?:घेऊ|करू|घ्याव))'),
   _s('(?:காய்ச்சல|தலைவலி|இருமல|வயிற்று ?வலி|சளி)[\\p{L}\\p{M}]*.{0,30}(?:மருந்து|மாத்திரை|என்ன (?:செய்|சாப்பிட|எடுக்க))'),
   // Law.

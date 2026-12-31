@@ -417,14 +417,62 @@ class DigestInvalid implements Exception {
   String toString() => 'DigestInvalid(${errors.join('; ')})';
 }
 
+final _thousandsComma = RegExp(r'(?<=\d),(?=(?:\d{2,3},)*\d{3}(?!\d))');
 final _asciiNumber = RegExp(r'\d+(?:\.\d+)?');
+final _numberOrTime = RegExp(r'(?<![\d:])(\d{1,2}):(\d{2})(?![\d:])|\d+(?:\.\d+)?');
+final _digitGroups = RegExp(r'\d+(?:[ ,\-]\d+)*');
 
-/// The numbers in [s]: commas dropped, Devanagari digits read as ASCII, and
-/// a zero decimal part ("12,000.00") the same as none.
+/// The numbers in [s]: thousands commas dropped, Devanagari digits read as
+/// ASCII, and a zero decimal part ("12,000.00") the same as none.
 Set<String> _numbers(String s) => {
-      for (final m in _asciiNumber.allMatches(asciiDigits(s).replaceAllMapped(RegExp(r'(\d),(?=\d)'), (m) => m[1]!)))
-        m[0]!.replaceFirst(RegExp(r'\.0+$'), ''),
+      for (final m in _asciiNumber.allMatches(asciiDigits(s).replaceAll(_thousandsComma, '')))
+        _wholeOrDecimal(m[0]!),
     };
+
+String _wholeOrDecimal(String number) => number.replaceFirst(RegExp(r'\.0+$'), '');
+
+/// Phone numbers in [s] by their digits, also written in groups
+/// ("98765 43210", "98765-43210"), with where each stands.
+Iterable<({int start, int end, String digits})> _phoneDigits(String s) sync* {
+  for (final run in _digitGroups.allMatches(s)) {
+    final groups = RegExp(r'\d+').allMatches(run[0]!).toList();
+    for (var i = 0; i < groups.length; i++) {
+      var digits = '';
+      for (final g in groups.skip(i)) {
+        digits += g[0]!;
+        if (digits.length > 15) break;
+        if (digits.length >= 10) yield (start: run.start + groups[i].start, end: run.start + g.end, digits: digits);
+      }
+    }
+  }
+}
+
+/// The numbers of [original] that [rewrite] does not have. A number in
+/// another form counts as kept: a phone number in other groups, "10:00" as
+/// "10", and "5.30" as "5:30".
+Set<String> _droppedNumbers(String original, String rewrite) {
+  final from = asciiDigits(original).replaceAll(_thousandsComma, '');
+  final to = asciiDigits(rewrite).replaceAll(_thousandsComma, '');
+  final all = _numbers(rewrite);
+  final times = {for (final m in _numberOrTime.allMatches(to)) ?_asTime(m[0]!)};
+  final notInTimes = {for (final m in _numberOrTime.allMatches(to)) if (m[1] == null) m[0]!};
+  final phones = {for (final p in _phoneDigits(to)) p.digits};
+  final keptPhones = [for (final p in _phoneDigits(from)) if (phones.contains(p.digits)) p];
+  bool kept(Match m) {
+    if (times.contains(_asTime(m[0]!)) || keptPhones.any((p) => m.start >= p.start && m.end <= p.end)) return true;
+    final hour = m[1], minutes = m[2];
+    if (hour == null || minutes == null) return all.contains(_wholeOrDecimal(m[0]!));
+    return minutes == '00' ? notInTimes.contains('${int.parse(hour)}') : notInTimes.containsAll([hour, minutes]);
+  }
+
+  return {for (final m in _numberOrTime.allMatches(from)) if (!kept(m)) _wholeOrDecimal(m[0]!)};
+}
+
+/// "5:30", "05:30" and "5.30" as "5:30"; null for any other number.
+String? _asTime(String s) {
+  final m = RegExp(r'^(\d{1,2})[:.](\d{2})$').firstMatch(s);
+  return m == null ? null : '${int.parse(m[1]!)}:${m[2]}';
+}
 
 /// Parses and validates a digest answer: every Passage id exactly once, every
 /// turn_idx exists, and each rewrite keeps every number of its Passage.
@@ -704,7 +752,7 @@ DigestOutput validateDigest(String? content, DigestInput input) {
       for (final t in input.turns)
         if (t.idx >= chunk.turnFrom && t.idx <= chunk.turnTo) t.text
     ].join(' ');
-    final missing = _numbers(original).difference(_numbers(rewrite));
+    final missing = _droppedNumbers(original, rewrite);
     if (missing.isNotEmpty) errors.add('Passage $id rewrite_en drops the numbers ${missing.join(', ')}');
     passages.add(DigestPassage(
       id: id,
@@ -1154,9 +1202,11 @@ class DigestRunner {
     final promises = promisesSaidOnce(all, input.callStartMs).toList();
     final entities = [for (final o in outs) ...o.entities];
     final turnText = {for (final t in input.turns) t.idx: t.text};
-    // The surest Other party that says something; else the first given.
+    // The surest Other party that says something, from a part that did not
+    // mix up the sides; else the first given.
     DigestOtherParty? other;
     for (final o in outs) {
+      if (speaker != 'unknown' && o.userSpeakerId != 'unknown' && o.userSpeakerId != speaker) continue;
       final c = o.otherParty;
       if (c == null) continue;
       bool says(DigestOtherParty x) => x.nameSaid != null || x.role != null || x.org != null;

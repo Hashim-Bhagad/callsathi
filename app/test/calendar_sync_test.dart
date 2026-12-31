@@ -9,6 +9,7 @@ import 'package:callsathi/features/calendar/calendar_import_screen.dart';
 import 'package:callsathi/features/calendar/meeting_times_card.dart';
 import 'package:callsathi/features/memory/ask_screen.dart' show DraftCard;
 import 'package:callsathi/features/promises/promise_tile.dart';
+import 'package:callsathi/features/today/today_screen.dart' show callbacksOf;
 import 'package:callsathi/platform/adapters/device_calendar_channel.dart';
 import 'package:callsathi/platform/platform_api.dart';
 import 'package:callsathi/router/router.dart';
@@ -248,6 +249,40 @@ void main() {
     expect(api.calendar.events, isEmpty);
   });
 
+  testWidgets('a call back in the Sample opens the calendar draft and writes nothing', (tester) async {
+    final (_, api) = await pumpApp(tester, platform: FakePlatformApi()..calendar.state = CalendarAccess.granted);
+    final c = _container(tester);
+    expect(c.read(usingSampleProvider), isTrue);
+    final row = c.read(memoryRepoProvider).memory.db
+        .select('SELECT c.id FROM call c JOIN person p ON p.id = c.person_id '
+            "WHERE p.contact_lookup_key IS NOT NULL AND c.trust_level != 'likely_scam' ORDER BY c.started_at DESC LIMIT 1")
+        .single;
+    final call = row['id'] as int;
+    final due = DateTime.now().add(const Duration(hours: 2)).millisecondsSinceEpoch;
+    expect(c.read(memoryActionsProvider).run((r) => callbacksOf(r).schedule(call, due)), isTrue);
+    c.read(routerProvider).go(Routes.call(call));
+    await tester.pumpAndSettle();
+    final button = find.byKey(const Key('callBackCalendar'));
+    await dragUntilFound(tester, button, find.byType(Scrollable).first);
+    await tester.ensureVisible(button);
+    await tester.pumpAndSettle();
+
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(find.text(sampleDraftNote), findsOneWidget);
+    expectNoFakeWord(tester);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(api.calendarDrafts, isEmpty);
+
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, 'Open calendar'));
+    await tester.pumpAndSettle();
+    expect(api.calendarDrafts.single.title, startsWith('Call back '));
+    expect(api.calendar.events, isEmpty);
+  });
+
   testWidgets('a meeting time said on a call: Free or Busy, then added once', (tester) async {
     final (seed, api) = await _pump(tester);
     // "kal" on a call made 15 Dec: 16 Dec at 16:00.
@@ -273,6 +308,12 @@ void main() {
     expect(e.spec.description, isNot(contains('baje')), reason: 'no call words in the event');
     expect(e.spec.description, contains('Added by CallSathi'));
     expect(find.byKey(ValueKey('meetingAdd-$at')), findsNothing);
+    expect(find.text('Busy: Site visit'), findsOneWidget);
+    // Without that visit, its own event is not a clash.
+    api.calendar.others.clear();
+    _container(tester).read(memoryActionsProvider).refresh();
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(find.byKey(ValueKey('meetingFreeBusy-$at'))).data, 'Free');
   });
 
   testWidgets('Settings: choose the calendar CallSathi writes to', (tester) async {

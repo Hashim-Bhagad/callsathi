@@ -1099,5 +1099,161 @@ void main() {
       expect(r.store.openPromises(), hasLength(1));
       expect((await r.sync.run()).status, SlackCheck.signedOut);
     });
+
+    test('declining a pre-call chat change resettles the later call Promise that carried it over', () async {
+      final amit = r.amit();
+      r.m.db.execute('DELETE FROM promise');
+      r.pickDm();
+      r.slack.post('DAMIT', 'UAMIT', 'I will send the logo on Wednesday', istMs(2026, 12, 14, 10));
+      r.slack.post('DAMIT', 'UAMIT', 'actually Friday', istMs(2026, 12, 14, 12));
+      r.answer([
+        {...r.fact(0, kind: 'promise', due: 'Wednesday', date: '2026-12-16'), 'what': 'Send logo'},
+        {...r.fact(1, due: 'Friday', date: '2026-12-18'), 'what': 'Send logo', 'about_m': 0, 'about_confidence': 0.9},
+      ]);
+      await r.sync.run();
+      final rootId = r.store.openPromises().single.id;
+      final followId = r.store.history(DealRef.chat(rootId)).last.factId!;
+
+      // Later call repeats the Promise with no date: it carries Friday from the chat.
+      final c = r.mem.call(amit.person, istMs(2026, 12, 15, 10));
+      final callPromise = r.mem.promise(c, amit.person, owedBy: 'other', what: 'Send logo');
+      r.llm.enqueueJson({
+        'links': [
+          {'fact': 0, 'about': -rootId, 'about_confidence': 0.95},
+        ],
+      });
+      await r.sync.run();
+      expect(formatDay(r.promise(callPromise)['due_at'] as int), '18 Dec');
+
+      // Taking the pre-call change back settles both the chat root and the call Promise back to Wednesday.
+      expect(r.store.decline(followId), isNull);
+      expect(formatDay(r.promise(callPromise)['due_at'] as int), '16 Dec');
+      r.store.undo(followId);
+      expect(formatDay(r.promise(callPromise)['due_at'] as int), '18 Dec');
+    });
+
+    test('refused New terms are labelled offered in history and do not mark a repeated call as changed', () async {
+      final amit = r.amit();
+      r.pickDm();
+      r.slack.post('DAMIT', 'UAMIT', 'Final is 5.2L', istMs(2026, 12, 16, 10));
+      r.answer([r.fact(0, amount: '5.2L', paise: 52 * lakh ~/ 10, about: amit.promise)]);
+      await r.sync.run();
+      final factId = r.store.newTerms().single.factId;
+
+      // Accept then decline returns previous choice 'use_chat'; plain decline returns null.
+      r.store.accept(factId);
+      expect(r.store.decline(factId), 'use_chat');
+      final hist = r.store.history(DealRef.call(amit.promise));
+      expect(hist.last.effect, VersionEffect.offered);
+      expect(hist.last.waits, isFalse);
+
+      // A later call repeating the original 4.5L is 'same', not 'changed'.
+      final c2 = r.mem.call(amit.person, istMs(2026, 12, 17, 10));
+      final p2 = r.mem.promise(c2, amit.person, owedBy: 'other', what: 'Pay for the website', amountPaise: 45 * lakh ~/ 10);
+      r.llm.enqueueJson({
+        'links': [
+          {'fact': 0, 'about': amit.promise, 'about_confidence': 0.95},
+        ],
+      });
+      await r.sync.run();
+      final h2 = r.store.history(DealRef.call(p2));
+      expect(h2.map((v) => v.effect), [VersionEffect.first, VersionEffect.offered, VersionEffect.same]);
+    });
+
+    test('unusable AI answers do not advance Slack read_to or wipe edited Promises, and give up after 3 tries', () async {
+      final ts = r.slack.post('C1', 'UAMIT', 'I will send the logo tomorrow', istMs(2026, 12, 17, 9));
+      r.llm
+        ..enqueueText('not json')
+        ..enqueueText('still not json');
+      expect((await r.sync.run()).status, SlackCheck.failed);
+      expect(r.store.sources().single.readTo, isNull);
+      expect(r.store.openPromises(), isEmpty);
+
+      // Next run succeeds and picks up the message that was kept unread.
+      r.answer([r.fact(0, kind: 'promise', due: 'tomorrow', date: '2026-12-18')]);
+      expect((await r.sync.run()).status, SlackCheck.done);
+      expect(r.store.openPromises(), hasLength(1));
+
+      // Edit the message, then fail with unusable JSON 3 times: existing Promise stays and channel advances on try 3.
+      r.clock.advance(const Duration(minutes: 5));
+      r.slack.edit('C1', ts, 'I will send the logo Saturday', r.clock.nowMs() - 1000);
+      for (var i = 0; i < 2; i++) {
+        r.llm
+          ..enqueueText('bad')
+          ..enqueueText('bad');
+        expect((await r.sync.run()).status, SlackCheck.failed);
+        expect(r.store.openPromises(), hasLength(1));
+        // More messages do not start the count again.
+        r.clock.advance(const Duration(minutes: 5));
+        r.slack.post('C1', 'UAMIT', 'Any news $i', r.clock.nowMs() - 1000);
+      }
+      r.llm
+        ..enqueueText('bad')
+        ..enqueueText('bad');
+      expect((await r.sync.run()).status, SlackCheck.done);
+      expect(r.store.openPromises(), hasLength(1), reason: 'existing Promise survives an unreadable edit');
+    });
+
+    test('unusable AI answers in late link and later-call checks retry instead of marking compared', () async {
+      final amit = r.amit(phone: true);
+      r.m.db.execute('DELETE FROM promise');
+      r.pickDm();
+      r.slack.post('DAMIT', 'UAMIT', 'Final is 5.2L', istMs(2026, 12, 16, 10));
+      r.answer([r.fact(0, kind: 'promise', amount: '5.2L', paise: 52 * lakh ~/ 10)]);
+      await r.sync.run();
+
+      // An earlier call Promise arrives later -> factsToLink picks up the fact.
+      final c1 = r.mem.call(amit.person, istMs(2026, 12, 15, 10));
+      final p1 = r.mem.promise(c1, amit.person, owedBy: 'other', what: 'Pay for the website', amountPaise: 45 * lakh ~/ 10);
+      r.llm
+        ..enqueueText('bad')
+        ..enqueueText('bad');
+      expect((await r.sync.run()).status, SlackCheck.failed);
+      expect(r.store.factsToLink(), hasLength(1));
+
+      // Next run succeeds and links the fact to p1.
+      r.llm.enqueueJson({
+        'links': [
+          {'fact': 0, 'about': p1, 'about_confidence': 0.95},
+        ],
+      });
+      expect((await r.sync.run()).status, SlackCheck.done);
+      expect(r.store.newTerms().single.deal, DealRef.call(p1));
+    });
+
+    test('a thread broadcast reply to an older thread is read instead of dropped', () async {
+      // First sync advances readTo to 17 Dec 08:00, so the 3-day look-back starts 14 Dec 08:00.
+      final oldParent = r.slack.post('C1', 'UAMIT', 'old thread start', istMs(2026, 12, 10, 9));
+      r.slack.post('C1', 'UAMIT', 'nothing much', istMs(2026, 12, 17, 8));
+      r.answer([]);
+      await r.sync.run();
+      r.llm.requests.clear();
+
+      // Reply to the week-old thread with "Also send to channel" ticked.
+      r.slack.post('C1', 'UAMIT', 'I will deliver on Monday', istMs(2026, 12, 17, 10), thread: oldParent, subtype: 'thread_broadcast');
+      r.answer([r.fact(1, kind: 'promise', quote: 'I will deliver on Monday', due: 'Monday', date: '2026-12-21')]);
+      final res = await r.sync.run();
+      expect((res.status, res.messages, res.facts), (SlackCheck.done, 1, 1));
+      expect(r.store.openPromises().single.quote, 'I will deliver on Monday');
+
+      // A broadcast reply whose parent IS in the same page is read once in its thread, not duplicated.
+      r.llm.requests.clear();
+      final recentParent = r.slack.post('C1', 'UAMIT', 'recent thread start', istMs(2026, 12, 17, 11));
+      r.slack.post('C1', 'UAMIT', 'will send invoice Friday', istMs(2026, 12, 17, 11) + 60000, thread: recentParent, subtype: 'thread_broadcast');
+      r.answer([]);
+      r.answer([]);
+      final res2 = await r.sync.run();
+      expect(res2.messages, 2, reason: 'parent once in channel, broadcast reply once in thread');
+
+      // A broadcast reply to an old thread started by a Private person is still dropped.
+      r.slack.addUser('UPRIV', 'Private Person', phone: '+91 98999 00000');
+      r.gate.addNumbers(['+919899900000']);
+      final privParent = r.slack.post('C1', 'UPRIV', 'private start', istMs(2026, 12, 10, 10));
+      r.slack.post('C1', 'UAMIT', 'replying to private thread', istMs(2026, 12, 17, 11) + 120000, thread: privParent, subtype: 'thread_broadcast');
+      r.llm.requests.clear();
+      final res3 = await r.sync.run();
+      expect(res3.messages, 0);
+      expect(r.llm.requests, isEmpty);
+    });
   });
 }

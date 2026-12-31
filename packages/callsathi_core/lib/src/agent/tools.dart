@@ -417,7 +417,10 @@ class AskTools {
     if (++ctx.callsThisRound > maxCallsPerRound) {
       return ToolOutcome.error('too many calls at once, at most $maxCallsPerRound', label: '$start: too many at once');
     }
-    final out = _fit(await _run(name, args, ctx, start, embeddingQuery: embeddingQuery));
+    final out = _fit(
+      await _run(name, args, ctx, start, embeddingQuery: embeddingQuery),
+      oneCall: name == 'get_call' || name == 'get_last_calls',
+    );
     if (!out.isError) ctx.done[key] = out;
     return out;
   }
@@ -439,8 +442,15 @@ class AskTools {
     }
   }
 
-  /// [out] with its longest list cut until it fits. The model is told.
-  static ToolOutcome _fit(ToolOutcome out) {
+  static const _middleCut = 'The middle of this call is left out. Use search_calls before you say something was not said.';
+
+  /// A long call keeps its start and its end, where things are agreed.
+  static List<T> _startAndEnd<T>(List<T> passages, int max) =>
+      passages.length <= max ? passages : [...passages.take(max ~/ 2), ...passages.skip(passages.length - max ~/ 2)];
+
+  /// [out] with its longest list cut until it fits. The model is told. With
+  /// [oneCall], a call's Passages are cut from the middle.
+  static ToolOutcome _fit(ToolOutcome out, {required bool oneCall}) {
     if (out.isError || out.content.length <= maxResultChars) return out;
     final cut = {...out.result, 'cut': 'Too long to show all of it. Ask for one call or one Person.'};
     List<Object?>? longest(Object? v) {
@@ -461,7 +471,14 @@ class AskTools {
     while (jsonEncode(copy).length > maxResultChars) {
       final list = longest(copy);
       if (list == null || list.isEmpty) break;
-      list.length -= (list.length / 4).ceil();
+      final drop = (list.length / 4).ceil();
+      if (oneCall && list.first is Map && (list.first! as Map).containsKey('passage_id')) {
+        copy['cut'] = '${cut['cut']} $_middleCut';
+        final from = (list.length - drop + 1) ~/ 2;
+        list.removeRange(from, from + drop);
+      } else {
+        list.length -= drop;
+      }
     }
     if (jsonEncode(copy).length > maxResultChars) {
       return ToolOutcome.error('that is too long to read', label: out.label);
@@ -693,12 +710,12 @@ class AskTools {
     );
   }
 
-  /// The brief can hold a line from a chat: hidden like the messages, or left
-  /// out when it cannot be.
+  /// The brief can hold a line from a chat, also when the messages themselves
+  /// are gone: hidden like the messages, or left out when it cannot be.
   Map<String, Object?> _hiddenBrief(Map<String, Object?> card, TurnContext ctx) {
-    if (card['brief'] == null || (ctx.standIns == null && !_chats.hasAny)) return card;
+    if (card['brief'] == null) return card;
     final standIns = ctx.standIns;
-    if (standIns == null) return {...card}..remove('brief');
+    if (standIns == null) return _chats.hasAny || _overviewFromChat(card['person_id'] as int) ? ({...card}..remove('brief')) : card;
     Object? hide(Object? v) => switch (v) {
           String() => standIns.hide(v).text,
           List() => [for (final x in v) hide(x)],
@@ -707,6 +724,10 @@ class AskTools {
         };
     return {...card, 'brief': hide(jsonDecode(jsonEncode(card['brief'])))};
   }
+
+  bool _overviewFromChat(int personId) => db.db.select(
+        'SELECT 1 FROM overview_line WHERE person_id = ? AND removed = 0 AND chat_kind IS NOT NULL LIMIT 1',
+        [personId]).isNotEmpty;
 
   ToolOutcome _getPromises(Map<String, dynamic> a, TurnContext ctx, String start) {
     final conds = <String>[];
@@ -737,7 +758,8 @@ class AskTools {
     }
     final rows = db.db.select(
       'SELECT pr.id, pr.call_id, pr.person_id, pr.passage_id, pr.turn_idx, pr.owed_by, pr.what, pr.amount_paise, '
-      'pr.due_at, pr.due_phrase, pr.status, pr.confidence, pr.needs_review, ${personNameColumns('pe')}, t.id AS task_id '
+      'pr.due_at, pr.due_phrase, pr.status, pr.confidence, pr.needs_review, ${personNameColumns('pe')}, t.id AS task_id, '
+      'count(*) OVER () AS total '
       'FROM promise pr JOIN person pe ON pe.id = pr.person_id LEFT JOIN task t ON t.promise_id = pr.id '
       '${conds.isEmpty ? '' : 'WHERE ${conds.join(' AND ')}'} '
       'ORDER BY pr.due_at IS NULL, pr.due_at, pr.id LIMIT 30',
@@ -768,11 +790,13 @@ class AskTools {
       ctx.promises[r['id'] as int] = r['person_id'] as int;
     }
     final all = _withChats(list, ctx, personId: personId, owedBy: owedBy, status: status, dueBefore: dueBefore);
+    final left = rows.isEmpty ? 0 : (rows.first['total'] as int) - rows.length;
     return ToolOutcome({
       'promises': all,
       // A real model stopped here and said "no one owes you", though a call said so.
       if (all.isEmpty) 'note': 'No saved Promise fits. A call may still say it: use search_calls before you say there is none.',
-    }, label: '$start, ${all.length} found', count: all.length);
+      if (left > 0) 'cut': '$left more Promises are not shown. Those with no due date are left out first. Say the list is not complete, or ask for one Person.',
+    }, label: '$start, ${left > 0 ? '${all.length} of ${all.length + left}' : all.length} found', count: all.length);
   }
 
   ToolOutcome _getCall(Map<String, dynamic> a, TurnContext ctx, String start) {
@@ -784,10 +808,11 @@ class AskTools {
     ).firstOrNull;
     if (c == null) return ToolOutcome.error('no call with id $callId', label: '$start: not found');
     ctx.personIds.add(c['person_id'] as int);
-    final ps = db.db.select(
-      'SELECT id, idx, t_start_ms, rewrite_en, text_original FROM passage WHERE call_id = ? ORDER BY idx LIMIT 60',
+    final every = db.db.select(
+      'SELECT id, idx, t_start_ms, rewrite_en, text_original FROM passage WHERE call_id = ? ORDER BY idx',
       [callId],
     );
+    final ps = _startAndEnd(every, 60);
     for (final p in ps) {
       ctx.passageIds.add(p['id'] as int);
     }
@@ -807,6 +832,7 @@ class AskTools {
         'summary_en': ?summary,
         // From live text with no speaker labels: cite Passages, not this.
         if (summary != null && c['summary_is_draft'] == 1) 'summary_is_draft': true,
+        if (ps.length < every.length) 'cut': _middleCut,
         'passages': [
           for (final p in ps)
             {
@@ -819,7 +845,7 @@ class AskTools {
             }
         ],
       },
-      label: '$start, ${ps.length} passages',
+      label: '$start, ${ps.length < every.length ? '${ps.length} of ${every.length}' : ps.length} passages',
       count: ps.length,
     );
   }
@@ -854,10 +880,11 @@ class AskTools {
     final passageIds = <int>[];
     for (final c in calls) {
       final callId = c['id'] as int;
-      final ps = db.db.select(
-        'SELECT id, turn_from, turn_to, t_start_ms, text_original, rewrite_en FROM passage WHERE call_id = ? ORDER BY idx LIMIT ?',
-        [callId, maxLastCallPassages],
+      final every = db.db.select(
+        'SELECT id, turn_from, turn_to, t_start_ms, text_original, rewrite_en FROM passage WHERE call_id = ? ORDER BY idx',
+        [callId],
       );
+      final ps = _startAndEnd(every, maxLastCallPassages);
       final turns = db.db.select(
         'SELECT idx, speaker, text_original FROM turn WHERE call_id = ? ORDER BY idx',
         [callId],
@@ -898,6 +925,7 @@ class AskTools {
         if (summary != null && c['summary_is_draft'] == 1) 'summary_is_draft': true,
         // Who said which line is not known: never say who said it.
         if (unsure) 'speakers_unsure': true,
+        if (ps.length < every.length) 'cut': _middleCut,
         'passages': passages,
       });
     }
@@ -1144,8 +1172,8 @@ class AskTools {
     if (text.length > max) throw ToolArgumentError('$field is too long');
     if (hasCode(text)) throw ToolArgumentError('$field holds code. Write plain words only.');
     final odd = [
-      for (final n in numberReadingsIn(text))
-        if (n.any((n) => n >= 100 && !(n >= 1900 && n <= 2100))) n,
+      for (final n in numberReadingsIn(text, year: DateTime.fromMillisecondsSinceEpoch(clock.nowMs()).year))
+        if (n.any((n) => n >= 100)) n,
     ];
     if (odd.isEmpty) return;
     final known = {for (final s in [ctx.question, ...ctx.earlier, ...?ctx.standIns?.realWords]) ...numbersIn(s)};

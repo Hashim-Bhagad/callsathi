@@ -39,9 +39,13 @@ class _Buzzer implements Buzzer {
 
 class _Notices implements WarningNotices {
   final shown = <String>[];
+  int cancels = 0;
 
   @override
   Future<void> show({required String title, required String body}) async => shown.add(title);
+
+  @override
+  Future<void> cancel() async => cancels++;
 }
 
 void main() {
@@ -174,10 +178,15 @@ void main() {
       expectNoAiWord(tester);
     });
 
-    testWidgets('marked as a mistake: no advice either', (tester) async {
+    testWidgets('marked as a mistake: no advice either (non-prominent and prominent)', (tester) async {
       await usePhone(tester);
       await tester.pumpWidget(themed(const TrustPanel(soft, afterCall: true, hideCallBack: true)));
       expect(find.text(SoftVoice.advice), findsNothing);
+      await tester.pumpWidget(themed(const TrustPanel(soft, afterCall: true, prominent: true, hideCallBack: true)));
+      expect(find.text(SoftVoice.advice), findsNothing);
+      // Prominent without mistake still shows the advice.
+      await tester.pumpWidget(themed(const TrustPanel(soft, afterCall: true, prominent: true, hideCallBack: false)));
+      expect(find.text(SoftVoice.advice), findsOneWidget);
     });
 
     testWidgets('the compact feed badge reads "Unusual voice"; a strong one "Be careful"', (tester) async {

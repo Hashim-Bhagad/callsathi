@@ -157,5 +157,52 @@ void main() {
       expect(d.title, 'Today: no calls · You owe 1 by tomorrow');
       expect(d.body, ['You owe Ramesh Tiles: Send the advance · today']);
     });
+
+    test('east of India, date-only Promises follow their IST day rather than shifting a day ahead', () {
+      final b = Mem();
+      final p = b.person(name: 'Ramesh Tiles');
+      final c = b.call(p, istMs(2026, 12, 1, 10));
+      // 3 Dec 20:00 Singapore (UTC+8) = 3 Dec 12:00 UTC = 3 Dec 17:30 IST.
+      const sgt = Duration(hours: 8);
+      final nowSgt = DateTime.utc(2026, 12, 3, 12).millisecondsSinceEpoch;
+      b.promise(c, p, what: 'Pay old bill', dueAt: endOfIstDayMs(DateTime.utc(2026, 12, 2)));
+      b.promise(c, p, what: 'Send today quote', dueAt: endOfIstDayMs(DateTime.utc(2026, 12, 3)));
+      b.promise(c, p, what: 'Ship tomorrow order', dueAt: endOfIstDayMs(DateTime.utc(2026, 12, 4)));
+      b.promise(c, p, what: 'Later visit', dueAt: endOfIstDayMs(DateTime.utc(2026, 12, 5)));
+      // A timed Promise earlier today (12:00 IST = 14:30 SGT) still shows its local clock time.
+      b.promise(c, p, what: 'Call warehouse', dueAt: istMs(2026, 12, 3, 12));
+
+      final d = composeDailyDigest(b.m, nowMs: nowSgt, utcOffset: sgt)!;
+      expect(d.youOweCount, 4);
+      expect(d.overdueCount, 2);
+      expect(d.laterYouOwe, 1);
+      expect(d.body, [
+        'You owe Ramesh Tiles: Pay old bill · overdue, 2 Dec',
+        'You owe Ramesh Tiles: Call warehouse · overdue, today 14:30',
+        'You owe Ramesh Tiles: Send today quote · today',
+        '+1 more',
+        'Also open, no date or later: 1 you owe',
+      ]);
+      expect(d.youOwe[3].line, 'You owe Ramesh Tiles: Ship tomorrow order · tomorrow');
+    });
+
+    test('west of India, date-only Promises still match today and tomorrow in local calendar days', () {
+      final b = Mem();
+      final p = b.person(name: 'Ramesh Tiles');
+      final c = b.call(p, istMs(2026, 12, 1, 10));
+      // 3 Dec 20:00 UTC (4 Dec 01:30 IST).
+      final nowUtc = DateTime.utc(2026, 12, 3, 20).millisecondsSinceEpoch;
+      b.promise(c, p, what: 'Pay old bill', dueAt: endOfIstDayMs(DateTime.utc(2026, 12, 2)));
+      b.promise(c, p, what: 'Send today quote', dueAt: endOfIstDayMs(DateTime.utc(2026, 12, 3)));
+      b.promise(c, p, what: 'Ship tomorrow order', dueAt: endOfIstDayMs(DateTime.utc(2026, 12, 4)));
+
+      final d = composeDailyDigest(b.m, nowMs: nowUtc, utcOffset: Duration.zero)!;
+      expect(d.overdueCount, 1);
+      expect(d.body, [
+        'You owe Ramesh Tiles: Pay old bill · overdue, 2 Dec',
+        'You owe Ramesh Tiles: Send today quote · today',
+        'You owe Ramesh Tiles: Ship tomorrow order · tomorrow',
+      ]);
+    });
   });
 }

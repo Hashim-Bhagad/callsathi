@@ -6,6 +6,7 @@ import 'package:callsathi/platform/platform_api.dart';
 import 'package:callsathi/platform/providers.dart' show contactsSourceProvider, privateGateProvider, secretStoreProvider;
 import 'package:callsathi/app.dart';
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
+import 'package:callsathi_core/chat.dart' show WhatsAppLine, WhatsAppNotice, WhatsAppStore;
 import 'package:callsathi_core/memory.dart' show MemoryStore;
 import 'package:callsathi_core/testing.dart' as fx;
 import 'package:flutter/widgets.dart';
@@ -26,6 +27,16 @@ class _SharedNumberApi extends FakePlatformApi {
     SavedContactInfo(lookupKey: 'lk:mom', displayName: 'Mom', numbersE164: ['+919811122222', '+912226000022']),
     SavedContactInfo(lookupKey: 'lk:shop', displayName: 'Shop', numbersE164: ['+912226000022', '+919811133333']),
   ];
+}
+
+/// A mutable fake PlatformApi so tests can delete or rename contacts.
+class _MutableContactsApi extends FakePlatformApi {
+  _MutableContactsApi(this.list) {
+    statuses[PermissionItem.contacts] = PermissionStatusView.granted;
+  }
+  List<SavedContactInfo> list;
+  @override
+  Future<List<SavedContactInfo>> savedContacts() async => list;
 }
 
 void main() {
@@ -155,5 +166,110 @@ void main() {
     expect(gate.isPrivate('+919811133333'), isFalse);
     expect(gate.isPrivateContact('lk:shop'), isFalse);
     expect(cancelled, isEmpty);
+  });
+
+  testWidgets('picker shows deleted Private contacts and remaps renamed ones so both can be unticked', (tester) async {
+    final real = MemoryDatabase.inMemory();
+    addTearDown(real.close);
+    final api = _MutableContactsApi(const [
+      SavedContactInfo(lookupKey: 'lk:del', displayName: 'Old Friend', numbersE164: ['+919811100001']),
+      SavedContactInfo(lookupKey: 'lk:mom-old', displayName: 'Mom', numbersE164: ['+919811100002']),
+      SavedContactInfo(lookupKey: 'lk:other', displayName: 'Other', numbersE164: ['+919811100003']),
+    ]);
+    await pumpApp(
+      tester,
+      platform: api,
+      overrides: [
+        memoryDatabaseProvider.overrideWithValue(real),
+        secretStoreProvider.overrideWithValue(fx.FakeSecretStore()),
+      ],
+    );
+    final c = ProviderScope.containerOf(tester.element(find.byType(CallSathiApp)));
+    final gate = (await tester.runAsync(() => c.read(privateGateProvider.future)))!;
+
+    // Mark both Private while they exist under their original keys.
+    await tester.runAsync(() => c.read(profileProvider.notifier).setPrivateKeys(
+      ['lk:del', 'lk:mom-old'],
+      contacts: api.list.take(2),
+      known: api.list,
+    ));
+    expect(gate.isPrivate('+919811100001'), isTrue);
+    expect(gate.isPrivate('+919811100002'), isTrue);
+
+    // Delete Old Friend and rename Mom (Android changes her lookup key).
+    api.list = const [
+      SavedContactInfo(lookupKey: 'lk:mummy-new', displayName: 'Mummy', numbersE164: ['+919811100002']),
+      SavedContactInfo(lookupKey: 'lk:other', displayName: 'Other', numbersE164: ['+919811100003']),
+    ];
+
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    await dragUntilFound(tester, find.text('Private people'), find.byType(Scrollable).first);
+    await tester.ensureVisible(find.text('Private people'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Private people'));
+    await tester.pumpAndSettle();
+
+    // Deleted contact shows a row so it can be unticked; renamed contact shows ticked under its new name.
+    expect(find.text('No longer in your contacts'), findsOneWidget);
+    expect(tester.widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, 'Mummy')).value, isTrue);
+    expect(tester.widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, 'Other')).value, isFalse);
+
+    // Untick both and save.
+    await tester.tap(find.text('No longer in your contacts'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Mummy'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('privateSave')));
+    for (var i = 0; i < 100 && find.text('Private people saved').evaluate().isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 10));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    }
+
+    expect(c.read(profileProvider).privateKeys, isEmpty);
+    expect(gate.isPrivate('+919811100001'), isFalse);
+    expect(gate.isPrivate('+919811100002'), isFalse);
+    expect(gate.isPrivateContact('lk:del'), isFalse);
+    expect(gate.isPrivateContact('lk:mom-old'), isFalse);
+    expect(gate.isPrivateContact('lk:mummy-new'), isFalse);
+  });
+
+  testWidgets('resume resync updates saved privateKeys when a Private contact is renamed and drops Waiting WhatsApp chats while off', (tester) async {
+    final real = MemoryDatabase.inMemory();
+    addTearDown(real.close);
+    const momOld = SavedContactInfo(lookupKey: 'lk:mom-old', displayName: 'Mom', numbersE164: ['+919811100010']);
+    const momRenamed = SavedContactInfo(lookupKey: 'lk:mummy-new', displayName: 'Mummy', numbersE164: ['+919811100010', '+919811100011']);
+    final contacts = fx.FakeContactsSource([momOld]);
+    await pumpApp(
+      tester,
+      overrides: [
+        memoryDatabaseProvider.overrideWithValue(real),
+        secretStoreProvider.overrideWithValue(fx.FakeSecretStore()),
+        contactsSourceProvider.overrideWithValue(contacts),
+      ],
+    );
+    final c = ProviderScope.containerOf(tester.element(find.byType(CallSathiApp)));
+    final gate = (await tester.runAsync(() => c.read(privateGateProvider.future)))!;
+    final wa = WhatsAppStore(real, gate: gate)..setOn(true);
+    wa.take(
+      WhatsAppNotice(
+        title: '+919811100011',
+        chatId: '919811100011@s.whatsapp.net',
+        lines: [WhatsAppLine(text: 'waiting text', sentAtMs: DateTime.now().millisecondsSinceEpoch - 1000)],
+      ),
+      const [momOld],
+    );
+    wa.setOn(false);
+    expect(wa.waitingCount, 1);
+
+    await tester.runAsync(() => c.read(profileProvider.notifier).setPrivateKeys(['lk:mom-old'], contacts: const [momOld]));
+    // Rename Mom and add the second number on the phone.
+    contacts.contacts[0] = momRenamed;
+    await tester.runAsync(() => c.read(profileProvider.notifier).resyncPrivateContacts());
+    await tester.pumpAndSettle();
+
+    expect(c.read(profileProvider).privateKeys, ['lk:mummy-new']);
+    expect(gate.isPrivate('+919811100011'), isTrue);
+    expect(wa.waitingCount, 0, reason: 'Waiting WhatsApp message dropped even while WhatsApp is off');
   });
 }

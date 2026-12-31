@@ -119,6 +119,8 @@ final class CallBrain {
   int _generation=0;
   int? _lastEnd;
   String? _lastParty;
+  /// Calls that ended without a Call row: when they started and ended.
+  final _recentSuppressed=<({int start,int end})>[];
   bool _started=false, _disposed=false, _reducing=false;
   final _pending=Queue<void Function()>();
   final _shield=ShieldWindows();
@@ -537,7 +539,7 @@ final class CallBrain {
           _track(_removeCapture(path));
           _queuedCaptures.remove(path);
         }
-        _shield.removeWhere((w)=>!_store.valid(w.call));
+        _shield.removeWhere((w)=>!_store.validWindow(w));
         // The past call a quote came from may be the one just deleted.
         final live=a?.live, shown=live?.lastQuote!=null;
         live?..quotes=null..lastQuote=null;

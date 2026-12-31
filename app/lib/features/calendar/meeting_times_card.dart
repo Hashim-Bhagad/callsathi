@@ -100,7 +100,7 @@ class _MeetingRowState extends ConsumerState<_MeetingRow> {
     final m = widget.time;
     if (_check == null || rev != _rev) {
       _rev = rev;
-      _check = sync.check(m.startMs, m.endOrDefault);
+      _check = sync.check(m.startMs, m.endOrDefault, source: _source);
     }
     final added = sync.linkFor(_source) != null;
     final action = added

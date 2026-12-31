@@ -40,6 +40,9 @@ const _weakWords = {
   'என்ன', 'எப்போது', 'எப்போ', 'யார்', 'எவ்வளவு', 'எங்கே', 'ஏன்', 'எப்படி', 'எந்த', 'என்', 'என்னோட', 'ஒரு', 'அவர்', 'சொன்னார்', 'சொன்னாங்க', 'கடைசியா', 'கடைசியாக',
 };
 
+/// Whether [token] is only more of the same, as in [_weakWords].
+bool isWeakWord(String token) => _weakWords.contains(token);
+
 /// Lower-cased word tokens of [text], stop words removed, in first-seen
 /// order without duplicates.
 List<String> ftsTokens(String text, {bool dropStopWords = true}) {

@@ -533,5 +533,83 @@ void main() {
       expect(h.files.deleted, ['/x']);
       expect(h.store.jobs.byId(id)!.state, 'done');
     });
+
+    test('a quiet background reprocess that fails permanently restores indexed with no failure notice', () async {
+      // 1. Non-retryable 400
+      final h1 = Harness();
+      final id1 = await h1.ingest();
+      h1.m.db.execute("UPDATE call SET proc_version = 'digest:v1@old|embed:old' WHERE id = ?", [id1]);
+      h1.notifier.shown.clear();
+      h1.llm.enqueueError(ApiError(400, 'bad request', retryable: false));
+      expect(h1.pipeline.queueReprocessForVersionChange(), 1);
+      await h1.runUntilIdle();
+      expect(h1.call(id1).ingestState, IngestState.indexed);
+      expect(h1.call(id1).procVersion, 'digest:v1@old|embed:old');
+      expect(h1.notifier.shown, isEmpty);
+      // Tried again on a later start, not on every one, and not for ever.
+      expect(h1.pipeline.queueReprocessForVersionChange(), 0);
+      final asked = h1.llm.requests.length;
+      var runs = 1;
+      for (var day = 0; day < 10; day++) {
+        h1.clock.advance(const Duration(days: 1));
+        h1.llm.enqueueError(ApiError(400, 'bad request', retryable: false));
+        runs += h1.pipeline.queueReprocessForVersionChange();
+        await h1.runUntilIdle();
+      }
+      expect(runs, AfterCallPipeline.maxQuietRebuilds);
+      expect(h1.llm.requests.length - asked, AfterCallPipeline.maxQuietRebuilds - 1);
+      expect(h1.call(id1).ingestState, IngestState.indexed);
+      expect(h1.notifier.shown, isEmpty);
+
+      // 2. Exhausted retries (8 timeouts)
+      final h2 = Harness();
+      final id2 = await h2.ingest();
+      h2.m.db.execute("UPDATE call SET proc_version = 'digest:v1@old|embed:old' WHERE id = ?", [id2]);
+      h2.notifier.shown.clear();
+      h2.llm.responder = (_) => throw ApiTimeout('down');
+      expect(h2.pipeline.queueReprocessForVersionChange(), 1);
+      await h2.runUntilIdle();
+      expect(h2.call(id2).ingestState, IngestState.indexed);
+      expect(h2.notifier.shown, isEmpty);
+
+      // 3. Lease expired on the final attempt in recoverRunning
+      final h3 = Harness();
+      final id3 = await h3.ingest();
+      h3.m.db.execute("UPDATE call SET proc_version = 'digest:v1@old|embed:old' WHERE id = ?", [id3]);
+      h3.pipeline.reprocess(id3, quiet: true);
+      final job = h3.store.jobs.claim(h3.store.jobs.due().single.id)!;
+      h3.m.db.execute('UPDATE job SET attempts = ? WHERE id = ?', [JobQueue.maxAttempts - 1, job.id]);
+      h3.clock.now = h3.now + JobQueue.lease.inMilliseconds + 1;
+      expect(h3.store.jobs.recoverRunning(), 1);
+      expect(h3.call(id3).ingestState, IngestState.indexed);
+
+      // Nearest case that must not change: a non-quiet reprocess (e.g. Try again) marks failed and notifies.
+      final h4 = Harness();
+      final id4 = await h4.ingest();
+      h4.notifier.shown.clear();
+      h4.llm.enqueueError(ApiError(400, 'bad request', retryable: false));
+      h4.pipeline.reprocess(id4);
+      await h4.runUntilIdle();
+      expect(h4.call(id4).ingestState, IngestState.failed);
+      expect(h4.notifier.shown, hasLength(1));
+    });
+
+    test('a leftover embed job keeps the stored digest version instead of stamping the new one', () async {
+      final h = Harness();
+      final id = await h.ingest();
+      // Simulate a Call digested by an older digest version whose embed job was still waiting across an update.
+      h.m.db.execute(
+        "UPDATE call SET proc_version = 'digest:v1@old-model|made:glm-4p7-flash' WHERE id = ?",
+        [id],
+      );
+      h.store.jobs.enqueue(JobKind.embed, callId: id, payload: {'rev': h.call(id).ingestRev});
+      await h.pipeline.drain();
+      expect(
+        h.call(id).procVersion,
+        'digest:v1@old-model|embed:${h.embeddings.modelId}|made:glm-4p7-flash',
+      );
+      // Because the old digest version stayed honest, the next start queues a rebuild.
+      expect(h.pipeline.queueReprocessForVersionChange(), 1);
+    });
   });
 }

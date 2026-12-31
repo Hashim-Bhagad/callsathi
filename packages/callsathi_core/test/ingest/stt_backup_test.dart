@@ -192,5 +192,74 @@ void main() {
       expect(h.call(id).ingestState, IngestState.failed);
       expect(h.log.lines.join(), isNot(contains('bhai')));
     });
+
+    test('two unrelated failures separated by a good poll do not trigger the backup', () async {
+      final (h, id) = await call();
+      // Poll 1 fails (timeout) -> retry succeeds (running) -> next poll fails once -> next retry completes.
+      var statusCalls = 0;
+      final flaky = _FlakyPollStt(
+        turns: standardTurns,
+        onStatus: () {
+          statusCalls++;
+          if (statusCalls == 1) throw ApiTimeout('blip 1');
+          if (statusCalls == 2) return const SttJobStatus(SttJobState.running);
+          if (statusCalls == 3) throw ApiTimeout('blip 2');
+          return const SttJobStatus(SttJobState.completed);
+        },
+      );
+      final backup = FakeSttBackup(turns: const [SttTurn(speakerId: '0', startMs: 0, endMs: 1000, text: 'from backup')]);
+      final p = AfterCallPipeline(
+        store: h.store,
+        recordings: h.recordings,
+        stt: flaky,
+        sttBackup: backup,
+        llm: h.llm,
+        embeddings: h.embeddings,
+        vectors: h.vectors,
+        connectivity: h.connectivity,
+        notifier: h.notifier,
+        widget: h.widget,
+        files: h.files,
+        log: h.log,
+      );
+      await h.runUntilIdle(on: p);
+      expect(backup.paths, isEmpty, reason: 'Sarvam worked between the two blips');
+      expect(h.call(id).ingestState, IngestState.indexed);
+      expect(h.store.calls.turns(id).first.textOriginal, standardTurns.first.text);
+
+      // A job that never finishes still ends, also when every other poll fails.
+      final (h3, id3) = await call();
+      var asked = 0;
+      final stuck = _FlakyPollStt(
+        turns: standardTurns,
+        onStatus: () => (++asked).isOdd ? throw ApiTimeout('blip') : const SttJobStatus(SttJobState.running),
+      );
+      final p3 = AfterCallPipeline(
+        store: h3.store, recordings: h3.recordings, stt: stuck, llm: h3.llm, embeddings: h3.embeddings, //
+        vectors: h3.vectors, connectivity: h3.connectivity, notifier: h3.notifier, widget: h3.widget, files: h3.files,
+      );
+      for (var i = 0; i < 10; i++) {
+        await h3.runUntilIdle(on: p3, limit: const Duration(days: 1));
+      }
+      expect(h3.call(id3).ingestState, IngestState.failed);
+      expect(asked, lessThanOrEqualTo(2 * 720));
+      expect(h3.store.jobs.nextRunAt(), isNull);
+
+      // Nearest case that must not change: two consecutive poll failures still use the backup.
+      final (h2, id2) = await call();
+      h2.stt.failNext('status', ApiTimeout('down'), times: 99);
+      final backup2 = FakeSttBackup(turns: standardTurns);
+      await h2.runUntilIdle(on: _pipeline(h2, backup2));
+      expect(backup2.paths, hasLength(1));
+      expect(h2.call(id2).ingestState, IngestState.indexed);
+    });
   });
+}
+
+class _FlakyPollStt extends FakeSttBatch {
+  _FlakyPollStt({required super.turns, required this.onStatus});
+  final SttJobStatus Function() onStatus;
+
+  @override
+  Future<SttJobStatus> status(String jobId) async => onStatus();
 }

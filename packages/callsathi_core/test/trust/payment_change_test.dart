@@ -91,6 +91,24 @@ void main() {
       'Hinglish: Google Pay open karo': 'Google Pay open karo, new UPI ID bhej raha hoon',
       'English: open the payment app': 'Open the payment app and send it to the new account',
       'Hindi: फोनपे खोलो': 'फोनपे खोलो और नए खाते में पैसे भेजो',
+      'Hinglish: account no change ho gaya': 'hamara account no change ho gaya hai',
+      'English: account no. has changed': 'our bank account no. has changed',
+      'Hinglish: account no badal gaya': 'mera account no badal gaya hai',
+      'English: account no. changed': 'bank account no. changed from today',
+      'Hinglish: change ho gaya na tag question': 'account change ho gaya na, isliye naye mein bhejo',
+      'Hinglish: change ho gaya nahi to otherwise': 'account change ho gaya nahi to payment ruk jayega',
+      'Hinglish: change ho gaya, purana nahi chalega': 'account change ho gaya, purana nahi chalega',
+      'Hinglish: badal gaya purana nahi chalega': 'hamara account badal gaya purana nahi chalega',
+      'Hinglish: naya account nahi mila kya': 'naya account nahi mila kya aapko, usme bhejo',
+      'Hinglish: naya UPI nahi aaya': 'naya UPI nahi aaya WhatsApp pe, check karo',
+      'Hinglish: purane mein mat, naye mein': 'purane account mein mat bhejo, naye account mein bhejo',
+      'Hindi: पुराने खाते में मत भेजो': 'पुराने खाते में मत भेजो, नए खाते में भेजो',
+      'Hindi: खाता बदल गया नहीं तो': 'हमारा खाता बदल गया नहीं तो पेमेंट रुक जाएगा',
+      'Hindi: नया अकाउंट नहीं मिला': 'नया अकाउंट नहीं मिला क्या, उसमें पैसे भेजो',
+      'English: changed, never pay old': 'our bank account has changed, never pay the old one',
+      'English: old account not working': 'the old account is not working, send to the new account',
+      'Hinglish: first denied, second hits': 'naya account nahi hai, dusre account mein bhejo',
+      'Hindi: खाता बदल गया है ना': 'खाता बदल गया है ना, इसी में भेज दो',
     };
     hits.forEach((name, text) {
       test(name, () => expect(codes(text), contains('payment_change'), reason: text));
@@ -149,6 +167,24 @@ void main() {
       'a bank: PhonePe se khol lijiye': 'PhonePe se khol lijiye, naye account mein 7 percent interest milega',
       'something else changed': 'Delivery date changed, account details same hain',
       'has not changed': 'no, our bank account has not changed',
+      'Hinglish: change hua nahi hai': 'hamara account number change hua nahi hai',
+      'Hinglish: change hua hi nahi': 'account number change hua hi nahi hai',
+      'Hinglish: koi naya account nahi hai': 'hamara koi naya account nahi hai, purane mein hi bhejo',
+      'Hindi: खाता बदल गया नहीं है': 'हमारा खाता बदल गया नहीं है',
+      'Hindi: कोई नया खाता नहीं है': 'हमारा कोई नया खाता नहीं है, पुराने में ही भेजो',
+      'Hindi: कोई नई यूपीआई आईडी नहीं है': 'कोई नई यूपीआई आईडी नहीं है',
+      'Hinglish: purana account band nahi hua': 'purana account band nahi hua hai',
+      'Hindi: पुराना खाता बंद नहीं हुआ': 'पुराना खाता बंद नहीं हुआ है',
+      'English: account no. has not changed': 'our bank account no. has not changed',
+      'Hinglish: account no change hua nahi': 'hamara account no change hua nahi hai',
+      'Hinglish: account no nahi badla': 'hamara account no nahi badla hai',
+      'English: no change in account no.': 'there is no change in our bank account no.',
+      'Hinglish: account no first-time share': 'mera account no note kar lijiye',
+      'English: invoice with account no': 'please send the payment to our account no 12345',
+      'Hinglish: account no wahi hai': 'hamara account no wahi hai, kuch nahi badla',
+      'Hinglish: account no same hai': 'account no same hai, purane pe hi bhejo',
+      'Hindi: अकाउंट नंबर बदला नहीं है': 'हमारा अकाउंट नंबर बदला नहीं है, वही है',
+      'Hindi: खाता नंबर लिख लीजिए': 'मेरा खाता नंबर लिख लीजिए, यूपीआई भी भेज रहा हूँ',
       'a new order': 'new order ka payment hamare account mein kar dena',
       'a refund for a return, no mistake': 'maal wapas bhej diya, refund kab aayega',
     };
@@ -248,8 +284,33 @@ void main() {
 
     test('the same ask with a second sign is Likely scam', () {
       expect(fuse(asks: [send()], confirmedWeak: {ScamCategory.urgency: _urgency}).level, TrustLevel.likelyScam);
+      expect(fuse(asks: [send()], confirmedWeak: {ScamCategory.newNumber: _newNumber}).level, TrustLevel.likelyScam);
+      expect(
+        fuse(
+          asks: [send()],
+          confirmedWeak: {ScamCategory.newNumber: _newNumber},
+          confirmedMoney: _money,
+        ).level,
+        TrustLevel.likelyScam,
+      );
       const threat = TrustReason(code: 'tactic_threat', text: 'Threatened you', quote: 'q');
       expect(fuse(asks: [send()], tactics: {ScamTactic.threat: threat}).level, TrustLevel.likelyScam);
+    });
+
+    test('new number counts as a second sign for a payment-change ask only when attributed and confirmed', () {
+      expect(fuse(asks: [send()], weak: {ScamCategory.newNumber: _newNumber}).level, TrustLevel.beCareful);
+      const lowAsk = AskEvidence(
+        ask: ScamAsk.transferMoney,
+        quote: 'naye account mein bhejo',
+        saidByOtherParty: true,
+        quoteFound: true,
+        scenario: ScamScenario.paymentChange,
+        confidence: ScamConfidence.low,
+      );
+      expect(
+        fuse(asks: [lowAsk], confirmedWeak: {ScamCategory.newNumber: _newNumber}, confirmedMoney: _money).level,
+        TrustLevel.beCareful,
+      );
     });
 
     test('other known stories are unchanged: a known story with a money ask is Likely scam', () {

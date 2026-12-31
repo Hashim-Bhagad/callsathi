@@ -164,7 +164,7 @@ class JobQueue {
   /// failure: no "Trying again", and "Try again now" leaves its poll time
   /// alone ([retrying], [runNow]).
   bool reschedule(JobClaim job, int runAtMs, {Map<String, Object?>? payload}) => _update(job,
-      "state = 'queued', $_release, next_run_at = ?, last_error = NULL, payload_json = COALESCE(?, payload_json)",
+      "state = 'queued', $_release, attempts = 0, next_run_at = ?, last_error = NULL, payload_json = COALESCE(?, payload_json)",
       [runAtMs, payload == null ? null : jsonEncode(payload)]);
 
   bool updatePayload(JobClaim job, Map<String, Object?> payload) =>
@@ -233,11 +233,15 @@ class JobQueue {
     const last = "job.kind != 'cleanup' AND job.attempts + 1 >= ?";
     return inTx(_m, () {
       // An embed or inquiry failure leaves the Call readable, as in the pipeline.
+      // A quiet background re-summary goes back to indexed instead of failed.
       _m.db.execute(
-        "UPDATE call SET ingest_state = 'failed' WHERE EXISTS (SELECT 1 FROM job WHERE job.call_id = call.id AND "
+        "UPDATE call SET ingest_state = CASE WHEN EXISTS (SELECT 1 FROM job WHERE job.call_id = call.id AND "
+        "$expired AND $last AND job.kind = 'digest' AND json_extract(job.payload_json, '\$.quiet') = 1 "
+        "AND json_extract(job.payload_json, '\$.rev') = call.ingest_rev) THEN 'indexed' ELSE 'failed' END "
+        "WHERE EXISTS (SELECT 1 FROM job WHERE job.call_id = call.id AND "
         "$expired AND $last AND job.kind NOT IN ('embed', 'inquiry') "
         "AND json_extract(job.payload_json, '\$.rev') = call.ingest_rev)",
-        [now, ?kind, maxAttempts],
+        [now, ?kind, maxAttempts, now, ?kind, maxAttempts],
       );
       _m.db.execute(
         "UPDATE job SET state = CASE WHEN $last THEN 'failed' ELSE 'queued' END, attempts = attempts + 1, "

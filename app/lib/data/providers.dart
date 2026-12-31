@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
+import 'package:callsathi_core/chat.dart' show WhatsAppStore;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -456,13 +457,20 @@ class ProfileNotifier extends Notifier<UserProfile> {
     List<String> keys, {
     Iterable<SavedContactInfo> contacts = const [],
     Iterable<SavedContactInfo> known = const [],
+    Iterable<String> extraRemoved = const [],
+    Map<String, List<String>> rekeyed = const {},
   }) async {
     final erase = newlyPrivatePeople(keys, contacts: contacts);
-    final removed = state.privateKeys.toSet().difference(keys.toSet());
+    final removed = {...state.privateKeys.toSet().difference(keys.toSet()), ...extraRemoved}..removeAll(keys);
     await _p.setStringList(ProfileKeys.privateKeys, keys);
     final repo = ref.read(realMemoryRepoProvider);
-    if (removed.isNotEmpty || contacts.isNotEmpty) {
+    var droppedChats = 0;
+    if (removed.isNotEmpty || contacts.isNotEmpty || rekeyed.isNotEmpty) {
       final gate = await ref.read(privateGateProvider.future);
+      for (final e in rekeyed.entries) {
+        gate.rekeyContact(e.key, e.value);
+        removed.remove(e.key);
+      }
       final byKey = {
         for (final c in [...known, ...contacts]) c.lookupKey: c,
       };
@@ -471,6 +479,12 @@ class ProfileNotifier extends Notifier<UserProfile> {
       }
       // After the removals, so a number shared with a removed contact is gated again.
       contacts.forEach(gate.addContact);
+      if (contacts.isNotEmpty) {
+        droppedChats = WhatsAppStore(
+          ref.read(memoryDatabaseProvider),
+          gate: gate,
+        ).dropPrivate(contacts: [...known, ...contacts]);
+      }
     }
     repo.addPrivateLookupKeys(keys);
     final cancel = ref.read(cancelCallNotificationsProvider);
@@ -487,7 +501,7 @@ class ProfileNotifier extends Notifier<UserProfile> {
       }
     }
     if (calls.isNotEmpty) await cancel(calls);
-    if (erased.isNotEmpty) ref.read(memoryActionsProvider).refresh();
+    if (erased.isNotEmpty || droppedChats > 0) ref.read(memoryActionsProvider).refresh();
     ref.invalidateSelf();
     ref.invalidate(privateNumberCountProvider);
     GuardService.privacyChanged();
@@ -510,13 +524,30 @@ class ProfileNotifier extends Notifier<UserProfile> {
     final cancel = ref.read(cancelCallNotificationsProvider);
     final lifecycle = await ref.read(personLifecycleProvider.future);
     final r = await lifecycle.resyncPrivateContacts(source);
+    if (r.replacedKeys.isNotEmpty && _p.containsKey(ProfileKeys.privateKeys)) {
+      final current = _p.getStringList(ProfileKeys.privateKeys) ?? const [];
+      final updated = <String>[];
+      final seen = <String>{};
+      for (final k in current) {
+        final next = r.replacedKeys[k];
+        if (next != null) {
+          for (final nk in next) {
+            if (seen.add(nk)) updated.add(nk);
+          }
+        } else if (seen.add(k)) {
+          updated.add(k);
+        }
+      }
+      await _p.setStringList(ProfileKeys.privateKeys, updated);
+      if (ref.mounted) ref.invalidateSelf();
+    }
     // Only on a change: this runs on every app open and resume.
     if (r.changed) {
-      ref.invalidate(privateNumberCountProvider);
+      if (ref.mounted) ref.invalidate(privateNumberCountProvider);
       GuardService.privacyChanged();
     }
     if (r.erasedCallIds.isNotEmpty) await cancel(r.erasedCallIds);
-    if (r.erasedPersonIds.isNotEmpty) actions.refresh();
+    if (r.erasedPersonIds.isNotEmpty || r.droppedChats > 0) actions.refresh();
     return r.erasedPersonIds;
   }
 

@@ -12,6 +12,7 @@ extension _AfterCall on CallBrain {
     if(!a.replay) {
       _lastEnd=at;
       _lastParty=a.live==null ? null : _store.memory.gate.hmacOf(a.number!);
+      if(a.live==null) _recentSuppressed.add((start:a.start,end:at));
     }
     _stop(a,discard:ambiguous);
     _current=null;
@@ -33,7 +34,7 @@ extension _AfterCall on CallBrain {
       final risk=state.level.rank>=TrustLevel.beCareful.rank;
       final shield=answered && !ambiguous && !a.replay && (live.unsaved || risk);
       if(shield) {
-        _shield.add(ShieldWindow(call:live.ref.call,startedAtMs:a.offHook!,endedAtMs:at,
+        _shield.add(ShieldWindow(call:live.ref.call,callStartedAtMs:a.start,startedAtMs:a.offHook!,endedAtMs:at,
             endedElapsed:_elapsed,unsaved:live.unsaved,risky:risk));
       }
       final events=<TrustEventInput>[
@@ -48,10 +49,23 @@ extension _AfterCall on CallBrain {
       ];
       _track(_safe(()=>_finalize(a,live,at,seconds,state,events,ambiguous,answered)));
       if(!answered && !ambiguous && !a.replay && a.offHook!=null && a.direction==CallDirection.outgoing) {
-        _lateCheck(live.ref.call,a.offHook!,at,_elapsed,live.unsaved,risk);
+        _lateCheck(live.ref.call,a.start,a.offHook!,at,_elapsed,live.unsaved,risk);
+      } else if(ambiguous && !a.replay) {
+        _scheduleLateReconcile();
       }
+    } else if(!a.replay && live==null) {
+      _scheduleLateReconcile();
     }
     if(!a.replay) unawaited(_safe(reconcileCallLog));
+  }
+
+  /// Reads the call log again once Android has had time to write this call's row.
+  void _scheduleLateReconcile() {
+    for(final delay in CallBrain.lateReconcileMs) {
+      scheduler.schedule(Duration(milliseconds:delay),(){
+        if(!_disposed) unawaited(_safe(reconcileCallLog));
+      });
+    }
   }
 
   /// An outgoing call on the earpiece hears nothing, so at hang-up it looks
@@ -59,22 +73,22 @@ extension _AfterCall on CallBrain {
   /// again at 2 s and 8 s. Reconciliation then records the real talk time
   /// and looks for the recording, and an answered call still gets the rest
   /// of its 120 s OTP shield window (M5).
-  void _lateCheck(CallRef call,int offHook,int endedAt,int endedElapsed,bool unsaved,bool risky) {
+  void _lateCheck(CallRef call,int callStartedAt,int offHook,int endedAt,int endedElapsed,bool unsaved,bool risky) {
     for(final delay in CallBrain.lateReconcileMs) {
       scheduler.schedule(Duration(milliseconds:delay),(){
         if(_disposed) return;
         unawaited(_safe(() async {
           await reconcileCallLog();
           if(_disposed || !(unsaved || risky)) return;
-          if(_shield.windows.any((w)=>w.call==call) || _elapsed-endedElapsed>=OtpShield.afterCallMs) return;
+          if(_shield.windows.any((w)=>w.call.id==call.id) || _elapsed-endedElapsed>=OtpShield.afterCallMs) return;
           final row=_store.memory.calls.byId(call.id);
-          if(row==null || row.durationS<=0 || !_store.valid(call)) return;
-          final w=ShieldWindow(call:call,startedAtMs:offHook,endedAtMs:endedAt,
+          final w=ShieldWindow(call:call,callStartedAtMs:callStartedAt,startedAtMs:offHook,endedAtMs:endedAt,
               endedElapsed:endedElapsed,unsaved:unsaved,risky:risky);
+          if(row==null || row.durationS<=0 || !_store.validWindow(w)) return;
           _shield.add(w);
           // An OTP that came before this window existed (N2).
           for(final s in _shield.held(_elapsed)) {
-            if(s.receivedAtMs>=endedAt && _fireShield(_store,call,s,w.decide(s),false)) _shield.release(s);
+            if(s.receivedAtMs>=endedAt && _fireShield(_store,call,s,w.decide(s),false,window:w)) _shield.release(s);
           }
         }));
       });
@@ -190,8 +204,25 @@ extension _AfterCall on CallBrain {
         }
         watermark=e.startedAtMs;
       }
-      if(!_disposed && complete && watermark!=null) { _store.memory.tx(()=>ingestor.advanceWatermark(watermark!)); }
+      if(!_disposed && complete && watermark!=null) {
+        final target=min(watermark,_unloggedStart(_wall.nowMs())??watermark);
+        _store.memory.tx(()=>ingestor.advanceWatermark(target));
+      }
     } while(_rescan);
+  }
+
+  /// The start of the oldest call that ended within the overlap and whose
+  /// log row was not seen yet. Android writes a row only once the call is
+  /// over, so a ring during a long call is logged first: the watermark waits
+  /// for the long call's row, and moves on once the overlap has passed.
+  int? _unloggedStart(int now) {
+    final cutoff=now-_settings.callLogOverlapMs;
+    _recentSuppressed.removeWhere((r)=>r.end<cutoff);
+    return [
+      _store.m.db.select("SELECT min(started_at) AS t FROM call WHERE source_key LIKE 'live:%' AND ended_at>=?",
+          [cutoff]).first['t'] as int?,
+      for(final r in _recentSuppressed) r.start,
+    ].nonNulls.fold<int?>(null,(a,b)=>a==null ? b : min(a,b));
   }
 
   Future<void> _drain() async {

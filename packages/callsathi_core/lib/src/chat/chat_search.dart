@@ -118,7 +118,12 @@ class ChatSearch {
     if (rows.isEmpty) return const [];
     final facts = <(int, String), List<Map<String, Object?>>>{};
     for (final r in m.db.select(
-      'SELECT source_id, message_id, what, amount_paise, due_at FROM chat_fact WHERE source_id IN (${{for (final r in rows) r['source_id']}.join(',')})',
+      'SELECT f.source_id, f.message_id, '
+      'CASE WHEN ps.id IS NULL THEN f.what ELSE ps.what END AS what, '
+      'CASE WHEN ps.id IS NULL THEN f.amount_paise ELSE ps.amount_paise END AS amount_paise, '
+      'CASE WHEN ps.id IS NULL THEN f.due_at ELSE ps.due_at END AS due_at '
+      'FROM chat_fact f LEFT JOIN promise_start ps ON ps.fact_id = f.id '
+      'WHERE f.source_id IN (${{for (final r in rows) r['source_id']}.join(',')})',
     )) {
       (facts[(r['source_id'] as int, r['message_id'] as String)] ??= []).add(r);
     }

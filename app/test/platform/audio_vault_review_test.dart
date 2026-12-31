@@ -110,12 +110,14 @@ void main() {
     );
     final jobs = JobQueue(m, FakeClock(0));
     jobs.enqueue(JobKind.sttSubmit, callId: call, payload: {'rev': 0});
+    writeLiveTranscript(m, call, const [LiveLine(startMs: 0, endMs: 1000, text: 'hello')]);
     final locked = LockedAudio(prefs, vault, memory: () => m);
     await locked.remember([a, clip]);
     expect(await locked.deleteAll(), 2);
     final row = m.db.select('SELECT audio_path, ingest_state FROM call WHERE id = ?', [call]).single;
     expect(row['audio_path'], isNull);
     expect(row['ingest_state'], 'metadata_only');
+    expect(readLiveTranscript(m, call), isEmpty);
     expect(m.db.select('SELECT file_path FROM proof_clip').single['file_path'], isNull);
     expect(m.db.select("SELECT state FROM job WHERE kind = 'stt_submit'").single['state'], 'cancelled');
   });

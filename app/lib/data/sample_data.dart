@@ -927,6 +927,14 @@ int addSampleSupplierExamples(MemoryDatabase db, {DateTime? now}) {
         [person, e.key, e.e164, started, started + durationS * 1000, durationS, jsonEncode(e.summary)],
       );
       final call = x.lastInsertRowId;
+      x.execute(
+        '''UPDATE person SET
+          call_count = (SELECT COUNT(*) FROM call WHERE person_id = ?1),
+          first_call_at = (SELECT MIN(started_at) FROM call WHERE person_id = ?1),
+          last_call_at = (SELECT MAX(started_at) FROM call WHERE person_id = ?1)
+        WHERE id = ?1''',
+        [person],
+      );
       for (final (i, (who, text)) in e.turns.indexed) {
         x.execute(
           'INSERT INTO turn(call_id, idx, speaker, t_start_ms, t_end_ms, text_original) VALUES (?, ?, ?, ?, ?, ?)',

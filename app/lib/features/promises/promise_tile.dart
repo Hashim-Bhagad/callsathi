@@ -1,6 +1,7 @@
 import 'package:callsathi_core/calendar.dart' show CalendarChangeKind, CalendarSync;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/chat.dart' show DealRef;
+import 'package:callsathi_core/memory.dart' show isDateOnlyIst, istWallClock;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -53,18 +54,19 @@ class CitationChip extends StatelessWidget {
 /// True for a due time the core stores for a date with no time said: the
 /// last millisecond of that day in India (23:59:59.999 IST), so the
 /// Promise is not overdue until the day is over.
-bool isDateOnlyDue(int dueAtMs) {
-  final ist = DateTime.fromMillisecondsSinceEpoch(dueAtMs, isUtc: true).add(const Duration(hours: 5, minutes: 30));
-  return ist.hour == 23 && ist.minute == 59 && ist.second == 59 && ist.millisecond == 999;
-}
+bool isDateOnlyDue(int dueAtMs) => isDateOnlyIst(dueAtMs);
 
 /// The calendar slot for a Task: the time that was said, or for a date-only
 /// Promise 09:00 to 09:30 on that day, not a 23:59 slot that runs past
 /// midnight.
 ({DateTime start, DateTime end}) calendarSlot(int dueAtMs) {
+  if (isDateOnlyDue(dueAtMs)) {
+    final d = istWallClock(dueAtMs);
+    final start = DateTime(d.year, d.month, d.day, 9);
+    return (start: start, end: start.add(const Duration(minutes: 30)));
+  }
   final due = DateTime.fromMillisecondsSinceEpoch(dueAtMs);
-  final start = isDateOnlyDue(dueAtMs) ? DateTime(due.year, due.month, due.day, 9) : due;
-  return (start: start, end: start.add(const Duration(minutes: 30)));
+  return (start: due, end: due.add(const Duration(minutes: 30)));
 }
 
 /// The calendar entry's text, the right way round for who owes it. A name
@@ -158,7 +160,7 @@ class PromiseTile extends ConsumerWidget {
             const SizedBox(height: 10),
             Text(
               p.isSample
-                  ? 'This is a Sample. Your calendar opens with it filled in, and nothing is added unless you save it there.'
+                  ? sampleDraftNote
                   : 'Your calendar opens with this filled in. You save it there.',
             ),
           ],
@@ -257,21 +259,8 @@ class PromiseTile extends ConsumerWidget {
       );
   }
 
-  void _reopen(BuildContext context, WidgetRef ref) {
-    final actions = ref.read(memoryActionsProvider);
-    actions.run((r) => r.setPromiseStatus(promise.id, 'open'));
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: const Text('Open again.'),
-          action: SnackBarAction(
-            label: 'Undo',
-            onPressed: () => actions.run((r) => r.setPromiseStatus(promise.id, 'done')),
-          ),
-        ),
-      );
-  }
+  void _reopen(BuildContext context, WidgetRef ref) =>
+      _withUndo(context, ref, 'Open again.', (r) => r.setPromiseStatus(promise.id, 'open'));
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {

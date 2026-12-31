@@ -422,7 +422,7 @@ void main() {
     expect(find.text('64'), findsOneWidget);
   });
 
-  testWidgets('Model check says when XLS-R is over the 4 s limit', (tester) async {
+  testWidgets('Model check says when the bigger model is over its limit', (tester) async {
     final api = _DownloadingApi(
       const ModelCheckResult(
         modelId: 'aasist-l-indic-v0.1',
@@ -436,7 +436,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       find.text(
-        'VoiceGuard XLS-R took 5.2 s a window on this phone, over the 4 s limit, so CallSathi uses VoiceGuard Lite.',
+        'The bigger model took 5.2 s a window on this phone, over the 4 s limit, so VoiceGuard Lite runs.',
       ),
       findsOneWidget,
     );
@@ -444,7 +444,28 @@ void main() {
     expectNoFakeWord(tester);
   });
 
-  testWidgets('On-phone AI says when XLS-R is over the 4 s limit', (tester) async {
+  testWidgets('Model check over 15 s does not blame XLS-R or quote the 4 s limit', (tester) async {
+    final pairApi = _DownloadingApi(
+      const ModelCheckResult(
+        modelId: 'aasist-l-indic-v0.1',
+        executionProvider: 'CPU',
+        msPerWindow: 42,
+        xlsrTooSlowMs: 16200,
+      ),
+    )..finish.complete();
+    await pumpApp(tester, onboarded: false, platform: pairApi);
+    await _toModelStep(tester);
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'The bigger model took 16.2 s a window on this phone, over its limit, so VoiceGuard Lite runs.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('XLS-R'), findsNothing);
+  });
+
+  testWidgets('On-phone AI says when the bigger model is over its limit', (tester) async {
     await pumpApp(tester, platform: _SlowXlsrFactsApi());
     await tester.tap(find.byTooltip('Settings').first);
     await tester.pumpAndSettle();
@@ -456,10 +477,34 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(OnPhoneAiScreen), findsOneWidget);
     expect(
-      find.text('XLS-R took 5210 ms a window on this phone, over the 4 s limit, so the faster AASIST-L model runs.'),
+      find.text('The bigger model took 5.2 s a window on this phone, over the 4 s limit, so VoiceGuard Lite runs.'),
       findsOneWidget,
     );
     expectNoFakeWord(tester);
+  });
+
+  testWidgets('On-phone AI over 15 s does not blame XLS-R or quote the 4 s limit', (tester) async {
+    final pairApi = FakePlatformApi()
+      ..aiFacts = const OnPhoneAiFacts(
+        modelId: 'aasist-l-indic-v0.1',
+        executionProvider: 'CPU',
+        msPerWindow: 42,
+        xlsrTooSlowMs: 16200,
+      );
+    await pumpApp(tester, platform: pairApi);
+    await tester.tap(find.byTooltip('Settings').first);
+    await tester.pumpAndSettle();
+    final onPhoneAi = find.widgetWithText(ListTile, 'On-phone AI');
+    await tester.scrollUntilVisible(onPhoneAi, 200, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(onPhoneAi);
+    await tester.pumpAndSettle();
+    await tester.tap(onPhoneAi);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('The bigger model took 16.2 s a window on this phone, over its limit, so VoiceGuard Lite runs.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('over the 4 s limit'), findsNothing);
   });
 
   testWidgets('On-phone AI shows no XLS-R line by default', (tester) async {

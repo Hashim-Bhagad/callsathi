@@ -4,6 +4,7 @@ library;
 
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/chat.dart';
+import 'package:callsathi_core/memory.dart' show formatDay;
 import 'package:callsathi_core/testing.dart' show sampleSlackSourceName;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -32,7 +33,7 @@ IconData sourceIcon(ChatApp? app) => switch (app) {
 
 /// "17 Dec", or "17 Dec, 17:00" when a time was said: two terms can differ
 /// only in that.
-String _dueWords(int ms) => isDateOnlyDue(ms) ? formatDayMonth(ms) : '${formatDayMonth(ms)}, ${formatClock(ms)}';
+String _dueWords(int ms) => isDateOnlyDue(ms) ? formatDay(ms) : '${formatDayMonth(ms)}, ${formatClock(ms)}';
 
 /// "₹4,50,000 · by 17 Dec"
 String termsLabel(int? amountPaise, int? dueAtMs) => [

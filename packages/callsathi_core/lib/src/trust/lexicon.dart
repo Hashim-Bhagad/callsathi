@@ -1040,16 +1040,19 @@ abstract final class ScamLexicon {
 
     // A bank's "open a new account" is not a change of payment details.
     if (!_hasAccountOpening(text, textAscii, tokens)) {
-      final phrase = _compiledPaymentChange.find(text, textAscii);
+      final phrase = [
+        for (final p in _compiledPaymentChange.find(text, textAscii))
+          if (!_paymentPhraseDenied(text, tokens, p)) p,
+      ];
       if (phrase.isNotEmpty) {
         add(ScamCategory.paymentChange, phrase.first);
       } else {
-        // "has not changed", "account details same hain": no change.
+        // "has not changed", "change hua nahi hai", "account details same hain": no change.
         _pairNear(
           tokens,
           [
             for (final v in _compiledChangeVerbs.find(text, textAscii))
-              if (!_near(tokens, v, _negationsBefore.union(_changeNegations), before: 2)) v,
+              if (!_changeVerbDenied(text, tokens, v)) v,
           ],
           [
             for (final d in _compiledPaymentDetails.find(text, textAscii))
@@ -1178,16 +1181,114 @@ abstract final class ScamLexicon {
   }
 
   /// "no registration fee", "bina deposit", "koi fees nahi", "फीस नहीं":
-  /// a negation within two tokens of the fee.
+  /// a negation within two tokens of the fee. Threats that demand the fee
+  /// ("registration fee nahi doge to job cancel", "bina fee ke job nahi
+  /// milegi") are not denials.
   static bool _feeDenied(String text, List<_Token> tokens, _Span s) {
     final first = tokens.indexWhere((t) => t.end > s.start);
     final last = tokens.lastIndexWhere((t) => t.start < s.end);
     if (first < 0 || last < 0) return false;
     for (var i = math.max(0, first - 2); i < first; i++) {
-      if (_negationsBefore.contains(tokens[i].lower)) return true;
+      final w = tokens[i].lower;
+      if (!_negationsBefore.contains(w)) continue;
+      if (_withoutWords.contains(w) && _hasFeeThreatAfter(text, tokens, last)) continue;
+      return true;
     }
     for (var i = last + 1; i <= math.min(tokens.length - 1, last + 2); i++) {
-      if (_negationsAfter.contains(tokens[i].lower)) return true;
+      if (!_negationsAfter.contains(tokens[i].lower)) continue;
+      final next = i + 1 < tokens.length ? tokens[i + 1].lower : null;
+      // "aap koi fee nahi denge" still says there is no fee.
+      final any = tokens.sublist(math.max(0, first - 2), first).any((t) => _koiWords.contains(t.lower));
+      if (!any && next != null && _feeThreatPayVerbs.contains(next)) continue;
+      return true;
+    }
+    return false;
+  }
+
+  static const _withoutWords = <String>{'bina', 'without', 'बिना'};
+  static const _feeThreatPayVerbs = <String>{
+    'doge', 'denge', 'diya', 'di', 'diye', 'bhara', 'bhari', 'bhare', 'bharoge', 'bharenge', //
+    'kiya', 'karoge', 'karenge', 'bheja', 'bhejoge',
+    'दोगे', 'देंगे', 'दिया', 'दी', 'दिए', 'भरा', 'भरी', 'भरे', 'भरोगे', 'भरेंगे',
+    'किया', 'करोगे', 'करेंगे', 'भेजा', 'भेजोगे',
+  };
+  static const _laterThreatNegations = <String>{'nahi', 'nahin', 'nhi', 'not', 'cannot', 'नहीं', 'नही'};
+  static const _koiWords = <String>{'koi', 'कोई'};
+  static final _sentenceBreak = RegExp(r'[.;।?!]');
+
+  static bool _hasFeeThreatAfter(String text, List<_Token> tokens, int last) {
+    for (var i = last + 1; i < tokens.length; i++) {
+      if (_sentenceBreak.hasMatch(text.substring(tokens[i - 1].end, tokens[i].start))) return false;
+      final w = tokens[i].lower;
+      final contracted =
+          w == 't' &&
+          i > last + 1 &&
+          (tokens[i - 1].lower == 'won' || tokens[i - 1].lower == 'can') &&
+          text.substring(tokens[i - 1].end, tokens[i].start) == "'";
+      if (!_laterThreatNegations.contains(w) && !contracted) continue;
+      var deniedByKoi = false;
+      for (var j = math.max(last + 1, i - 2); j < i; j++) {
+        if (_koiWords.contains(tokens[j].lower)) {
+          deniedByKoi = true;
+          break;
+        }
+      }
+      if (!deniedByKoi) return true;
+    }
+    return false;
+  }
+
+  static const _negationInterveners = <String>{
+    'hi', 'bhi', 'to', 'toh', 'koi', 'abhi', 'tak', 'id', 'number', 'no', 'bana', 'bani', //
+    'ही', 'भी', 'तो', 'कोई', 'अभी', 'तक', 'आईडी', 'नंबर', 'बना', 'बनी',
+  };
+  static const _afterNegationClosers = <String>{
+    'hai', 'hain', 'he', 'h', 'tha', 'thi', 'the', 'hoga', 'hogi', 'hua', 'hui', 'hue', //
+    'bana', 'bani', 'sir', 'ji', 'madam', 'bhai', 'bhaiya', 'abhi', 'tak',
+    'है', 'हैं', 'था', 'थी', 'थे', 'होगा', 'होगी', 'हुआ', 'हुई', 'हुए', 'बना', 'बनी', 'सर', 'जी', 'अभी', 'तक',
+  };
+  static final _changeBeforeNegations = _negationsBefore.union(_changeNegations);
+
+  static final _forbidTermRe = RegExp(r'(?:^|\s)(?:mat|not|मत)(?:\s|$)');
+
+  /// True when a payment-change phrase is denied right after it ("koi naya
+  /// account nahi hai"), skipping phrases that already forbid the old account.
+  static bool _paymentPhraseDenied(String text, List<_Token> tokens, _Span s) {
+    if (_forbidTermRe.hasMatch(s.term)) return false;
+    return _deniedAfter(text, tokens, s);
+  }
+
+  /// True when a change verb is negated before it (ignoring the "no" of
+  /// "account no") or right after it ("change hua nahi hai").
+  static bool _changeVerbDenied(String text, List<_Token> tokens, _Span s) {
+    final first = tokens.indexWhere((t) => t.end > s.start);
+    if (first >= 0) {
+      for (var i = math.max(0, first - 2); i < first; i++) {
+        final w = tokens[i].lower;
+        if (w == 'no' && i > 0 && tokens[i - 1].lower == 'account') continue;
+        if (_changeBeforeNegations.contains(w)) return true;
+      }
+    }
+    return _deniedAfter(text, tokens, s);
+  }
+
+  /// A negation within two tokens after [s] in the same clause ("change hua
+  /// nahi hai", "naya account nahi hai"), excluding a "nahi" that belongs to
+  /// a following verb ("naya account nahi mila", "change ho gaya nahi to...").
+  static bool _deniedAfter(String text, List<_Token> tokens, _Span s) {
+    final last = tokens.lastIndexWhere((t) => t.start < s.end);
+    if (last < 0) return false;
+    var prevEnd = s.end;
+    for (var i = last + 1; i <= math.min(tokens.length - 1, last + 2); i++) {
+      if (_clauseBreak.hasMatch(text.substring(prevEnd, tokens[i].start))) return false;
+      if (i == last + 2 && !_negationInterveners.contains(tokens[last + 1].lower)) return false;
+      if (_negationsAfter.contains(tokens[i].lower)) {
+        if (i + 1 >= tokens.length) return true;
+        if (_clauseBreak.hasMatch(text.substring(tokens[i].end, tokens[i + 1].start))) return true;
+        if (_afterNegationClosers.contains(tokens[i + 1].lower)) return true;
+        return false;
+      }
+      prevEnd = tokens[i].end;
     }
     return false;
   }

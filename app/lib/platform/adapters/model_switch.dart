@@ -105,8 +105,15 @@ class SlowModelSwitch implements VoiceGuardEngine {
   bool _factsDue = false;
   int? _slowMs;
 
+  /// A slow window asked to switch to AASIST-L before the next [infer], so
+  /// the slow window itself keeps the big model's id and thresholds.
+  int? _switchDueMs;
+
   /// The XLS-R window (ms) that made this engine use AASIST-L, if any.
   int? get xlsrTooSlowMs => _slowMs;
+
+  /// True after a slow window, until the next [infer] switches to AASIST-L.
+  bool get switchPending => _switchDueMs != null;
 
   @override
   String get modelId => _inner.modelId;
@@ -147,6 +154,10 @@ class SlowModelSwitch implements VoiceGuardEngine {
   /// The first window after a load warms the session and is not measured.
   @override
   Future<double> infer(Float32List window) async {
+    if (_switchDueMs case final slowMs?) {
+      _switchDueMs = null;
+      await _switch(slowMs);
+    }
     final start = clock.nowMs();
     final logit = await _inner.infer(window);
     final ms = clock.nowMs() - start;
@@ -156,7 +167,7 @@ class SlowModelSwitch implements VoiceGuardEngine {
       _factsDue = false;
       await _saveFacts(ms);
     }
-    if (measured && !_inner.isWeakFallback && ms > limitFor(modelId)) await _switch(ms);
+    if (measured && !_inner.isWeakFallback && ms > limitFor(modelId)) _switchDueMs = ms;
     return logit;
   }
 
@@ -205,5 +216,8 @@ class SlowModelSwitch implements VoiceGuardEngine {
   }
 
   @override
-  Future<void> unload() => _inner.unload();
+  Future<void> unload() {
+    _switchDueMs = null;
+    return _inner.unload();
+  }
 }

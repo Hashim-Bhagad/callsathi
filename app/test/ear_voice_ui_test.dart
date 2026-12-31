@@ -244,6 +244,24 @@ void main() {
         );
         expect(tester.getSize(find.byType(OverlayCaption)).height, lessThanOrEqualTo(268));
         expect(find.textContaining('Ask about:', findRichText: true), findsOneWidget);
+        expect(find.text('REPLAY'), findsNothing);
+        await show(
+          Align(
+            alignment: Alignment.topCenter,
+            child: OverlayCaption(
+              view: LiveCallView(trust: const TrustState(level: TrustLevel.looksReal), replay: true),
+              assist: LiveAssist(
+                token: closing.token,
+                sequence: closing.sequence,
+                kind: closing.kind,
+                answer: closing.answer,
+                replay: true,
+              ),
+            ),
+          ),
+        );
+        expect(find.text('REPLAY'), findsOneWidget);
+        expect(tester.getSize(find.byType(OverlayCaption)).height, lessThanOrEqualTo(268));
         await show(
           OverlayCard(
             view: LiveCallView(trust: const TrustState(level: TrustLevel.looksReal)),

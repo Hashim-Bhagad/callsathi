@@ -539,6 +539,11 @@ void main() {
       expect(focusTurn(turns, 500), isNull); // before the first line: nothing to scroll to
       expect(focusTurn(const [], 3000), isNull);
       expect(focusTurn(turns, 4200)!.idx, 1);
+      // Exact start time wins even when the next line begins within 500 ms.
+      final tight = [t(12, 62000, 'other'), t(13, 62300, 'user')];
+      expect(focusTurn(tight, 62000)!.idx, 12);
+      expect(focusTurn(tight, 62200)!.idx, 12);
+      expect(focusTurn(tight, 62300)!.idx, 13);
       const p = PersonRow(
         id: 1,
         displayName: 'Raju',

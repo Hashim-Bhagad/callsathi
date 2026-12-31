@@ -119,7 +119,11 @@ class OverviewStore {
             ).isNotEmpty,
           };
           final msgDeleted = line.messageId != null &&
-              m.db.select('SELECT 1 FROM chat_message WHERE id = ? AND deleted_at IS NOT NULL', [line.messageId]).isNotEmpty;
+              m.db.select(
+                'SELECT 1 FROM chat_message cm JOIN chat_person cp ON cp.id = cm.chat_person_id '
+                'WHERE cm.id = ? AND cp.person_id = ? AND cm.deleted_at IS NOT NULL',
+                [line.messageId, personId],
+              ).isNotEmpty;
           m.db.execute(
             'INSERT INTO overview_line(person_id, idx, kind, text, by_user, call_id, chat_kind, message_id, source_at, source_quote) '
             'VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)',
@@ -239,26 +243,31 @@ class OverviewBuilder {
   final Log log;
   final String model;
 
+  static const _parts = 4;
+
   /// What an Overview is built from. It is built again only when this moved.
   String _marker(int personId) {
     final r = m.db.select(
       'SELECT (SELECT max(started_at) FROM call WHERE person_id = ?1 AND summary_en IS NOT NULL) AS c, '
       "(SELECT max(max(cm.sent_at, COALESCE(cm.edited_at, 0), COALESCE(cm.deleted_at, 0))) FROM chat_message cm JOIN chat_person cp ON cp.id = cm.chat_person_id WHERE cp.person_id = ?1 AND cm.state <> 'small_talk') AS w, "
-      '(SELECT max(f.id) FROM chat_fact f JOIN chat_person cp ON cp.id = f.chat_person_id WHERE cp.person_id = ?1) AS f',
+      '(SELECT max(f.id) FROM chat_fact f JOIN chat_person cp ON cp.id = f.chat_person_id WHERE cp.person_id = ?1) AS f, '
+      '(SELECT COALESCE(sum(CASE WHEN summary_is_draft = 0 THEN 2 ELSE 1 END), 0) FROM call WHERE person_id = ?1 AND summary_en IS NOT NULL) AS s',
       [personId],
     ).first;
-    return '${r['c'] ?? 0}/${r['w'] ?? 0}/${r['f'] ?? 0}';
+    return '${r['c'] ?? 0}/${r['w'] ?? 0}/${r['f'] ?? 0}/${r['s'] ?? 0}';
   }
 
   bool isStale(int personId) {
     final marker = _marker(personId);
-    if (marker == '0/0/0') return false;
+    if (marker == '0/0/0/0') return false;
     final rows = m.db.select('SELECT seen FROM person_overview WHERE person_id = ?', [personId]);
     if (rows.isEmpty) return true;
     // Messages going after 30 days is no news.
     final was = (rows.first['seen'] as String).split('/').map(int.parse).toList();
     final now = marker.split('/').map(int.parse).toList();
-    return [for (var i = 0; i < 3; i++) now[i] > was[i]].any((b) => b);
+    // Rows written before the 4th part stored only c/w/f (or c/w/f/tries/c'/w'/f').
+    final n = was.length == 3 || was.length == 7 ? 3 : _parts;
+    return [for (var i = 0; i < n; i++) now[i] > was[i]].any((b) => b);
   }
 
   /// People with a WhatsApp chat whose Overview is behind.
@@ -503,12 +512,13 @@ class OverviewBuilder {
     // Deleted or made Private while the AI wrote it.
     if (m.db.select('SELECT 1 FROM person WHERE id = ?', [personId]).isEmpty) return;
     final rows = m.db.select('SELECT seen FROM person_overview WHERE person_id = ?', [personId]);
-    final was = (rows.isEmpty ? '0/0/0' : rows.first['seen'] as String).split('/');
-    final same = was.length >= 7 && was.sublist(4, 7).join('/') == marker;
-    final tried = (same ? int.parse(was[3]) : 0) + 1;
+    final was = (rows.isEmpty ? '0/0/0/0' : rows.first['seen'] as String).split('/');
+    final base = was.length == 3 || was.length == 7 ? [...was.take(3), '0'] : was.take(_parts).toList();
+    final same = was.length >= _parts * 2 + 1 && was.sublist(_parts + 1, _parts * 2 + 1).join('/') == marker;
+    final tried = (same ? int.parse(was[_parts]) : 0) + 1;
     m.db.execute(
       'INSERT INTO person_overview(person_id, built_at, seen) VALUES (?, ?, ?) ON CONFLICT(person_id) DO UPDATE SET seen = excluded.seen',
-      [personId, clock.nowMs(), tried < _tries ? '${was.take(3).join('/')}/$tried/$marker' : marker],
+      [personId, clock.nowMs(), tried < _tries ? '${base.join('/')}/$tried/$marker' : marker],
     );
   });
 
@@ -565,7 +575,11 @@ class OverviewBuilder {
         continue;
       }
       if (s.messageId != null &&
-          m.db.select('SELECT 1 FROM chat_message WHERE id = ? AND deleted_at IS NOT NULL', [s.messageId]).isNotEmpty) {
+          m.db.select(
+            'SELECT 1 FROM chat_message cm JOIN chat_person cp ON cp.id = cm.chat_person_id '
+            'WHERE cm.id = ? AND cp.person_id = ? AND cm.deleted_at IS NOT NULL',
+            [s.messageId, personId],
+          ).isNotEmpty) {
         continue;
       }
       if (s.factId != null &&

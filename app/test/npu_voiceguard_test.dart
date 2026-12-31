@@ -677,6 +677,24 @@ void main() {
       expect(events, ['fetch npu', 'delete npu', 'fetch int8']);
     });
 
+    test('when a call holds the NPU (busy), model check saves no facts and asks to try after the call', () async {
+      host().loadCode = 'busy';
+      final saved = <Map<String, Object?>>[];
+      final r = await runVoiceModelCheck(
+        plan: () => NpuPlan.decide(channel: channel, settings: settings),
+        fetch: fetch,
+        createEngine: chooser,
+        allowMobileData: false,
+        saveFacts: (f) async => saved.add(f),
+        deleteNpuModel: () async => events.add('delete npu'),
+      );
+      expect(r.busy, isTrue);
+      expect(r.error, isNotNull);
+      expect(saved, isEmpty, reason: 'must not overwrite NPU facts with CPU fallback');
+      expect(events, ['fetch npu']);
+      expect(await settings.stored(), isNull);
+    });
+
     test('a download error keeps its plain message for the screen', () async {
       host();
       npuError = ModelDownloadNoSpace(neededBytes: 795000000, freeBytes: 400000000);

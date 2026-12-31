@@ -243,6 +243,25 @@ void main() {
     expect(find.text('When does Mehta ji pay?'), findsOneWidget);
   });
 
+  testWidgets('a renamed Person has the new name in the answers on screen', (tester) async {
+    await pumpApp(tester, overrides: instant);
+    await _openMemory(tester);
+    await _ask(tester, 'courier');
+    await _ask(tester, 'What did the courier say?');
+    final c = _container(tester);
+    List<AskTurn> turns() => c.read(askControllerProvider);
+    final before = turns();
+    c.read(memoryActionsProvider).refresh();
+    await tester.pumpAndSettle();
+    expect(identical(turns().first, before.first) && identical(turns().last, before.last), isTrue, reason: 'nothing changed');
+
+    final raju = c.read(peopleProvider).firstWhere((p) => p.displayName == 'Raju');
+    await c.read(memoryActionsProvider).runAsync((r) async => r.editPerson(raju.id, name: 'Suresh', role: 'milkman'));
+    await tester.pumpAndSettle();
+    expect(turns().first.people!.people.map((p) => p.label), ['Suresh, milkman']);
+    expect(turns().last.answer!.options.map((o) => o.personName), everyElement('Suresh'));
+  });
+
   testWidgets('a reprocessed call never shows stale evidence: the answer is checked again', (tester) async {
     await pumpApp(tester, overrides: instant);
     await _openMemory(tester);

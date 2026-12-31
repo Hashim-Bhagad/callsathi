@@ -399,8 +399,12 @@ class CallRepository {
     return true;
   });
 
-  void setIngestState(int callId, IngestState state) =>
-      _m.db.execute('UPDATE call SET ingest_state = ? WHERE id = ?', [state.wire, callId]);
+  void setIngestState(int callId, IngestState state) => _s.tx(() {
+    _m.db.execute('UPDATE call SET ingest_state = ? WHERE id = ?', [state.wire, callId]);
+    if (state == IngestState.metadataOnly) {
+      _m.db.execute('DELETE FROM meta WHERE key = ?', [liveTranscriptKey(callId)]);
+    }
+  });
 
   /// The Calls tab, newest first. Page with [beforeStartedAt].
   List<CallListItem> feed({CallFilter filter = CallFilter.all, int limit = 50, int? beforeStartedAt}) {
@@ -472,10 +476,16 @@ class CallRepository {
   ];
 
   /// Pinned Calls keep their audio past 30 days. Any pin change here also
-  /// clears the mark that a Proof clip pinned the Call.
-  void setPinned(int callId, bool pinned) => _s.tx(() {
+  /// clears the mark that a Proof clip pinned the Call. Returns whether it
+  /// was there: an Undo passes it back as [byClip], so unpinning the clip
+  /// still unpins the Call.
+  bool setPinned(int callId, bool pinned, {bool byClip = false}) => _s.tx(() {
+    final key = ProofClipRepository.clipPinKey(callId);
+    final wasByClip = _m.getMeta(key) == '1';
     _m.db.execute('UPDATE call SET pinned = ? WHERE id = ?', [pinned ? 1 : 0, callId]);
-    _m.db.execute('DELETE FROM meta WHERE key = ?', [ProofClipRepository.clipPinKey(callId)]);
+    _m.db.execute('DELETE FROM meta WHERE key = ?', [key]);
+    if (pinned && byClip && _s.proofClips.forCall(callId).any((c) => c.pinned)) _m.setMeta(key, '1');
+    return wasByClip;
   });
 
   /// "This was a mistake" on a Call's Trust result (feeds the next calibration).
@@ -518,6 +528,16 @@ abstract interface class PromiseRowsWidget implements WidgetRefresher {
   static const maxRows = 12;
 
   Future<void> setRows(List<WidgetPromise> rows, {required int newInquiries});
+}
+
+/// One open dated Promise's due time, so the widget header counts every late
+/// and due-today Promise even when more than [PromiseRowsWidget.maxRows] are open.
+typedef WidgetDue = ({int id, int dueAt});
+
+/// A widget that counts late and due-today Promises from every open dated
+/// Promise, not only the rows it draws.
+abstract interface class PromiseDueWidget implements WidgetRefresher {
+  Future<void> setDueTimes(List<WidgetDue> dueTimes);
 }
 
 /// A widget that offers "Undo" after a tick, with the Promise's words. They
@@ -652,6 +672,9 @@ class PromiseRepository {
     if (widget case final PromiseRowsWidget w) {
       await w.setRows(_widgetRows(rows.take(PromiseRowsWidget.maxRows)), newInquiries: _s.inquiries.countNew());
     }
+    if (widget case final PromiseDueWidget w) {
+      await w.setDueTimes([for (final p in rows) if (p.dueAt != null) (id: p.id, dueAt: p.dueAt!)]);
+    }
     if (widget case final PromiseUndoWidget w) await w.syncUndo((id) => byId(id)?.status == 'done');
     await widget.refresh(youOwe: mine, owedToYou: rows.length - mine, nextThree: _widgetLines(rows));
   }
@@ -670,18 +693,32 @@ class PromiseRepository {
   ];
 
   /// The User confirms a Promise (also lifts a Possible one): Task rules re-run.
-  void confirm(int promiseId) =>
-      _update(promiseId, 'UPDATE promise SET user_confirmed = 1, needs_review = 0 WHERE id = ?');
+  void confirm(int promiseId) => _s.tx(() {
+    final p = byId(promiseId);
+    if (p == null) return;
+    final lifted = !p.userConfirmed && p.confidence < firmPromiseConfidence;
+    _update(promiseId, 'UPDATE promise SET user_confirmed = 1, needs_review = 0 WHERE id = ?');
+    if (lifted) {
+      _m.db.execute(
+        'UPDATE chat_fact SET linked_upto = ?1 - 1 '
+        'WHERE linked_upto >= ?1 AND chat_person_id IN (SELECT id FROM chat_person WHERE person_id = ?2)',
+        [promiseId, p.personId],
+      );
+    }
+  });
 
   /// Done or cancelled by the User: also marked as the User's, so a later
   /// digest of the Call keeps the row and never brings it back as open.
   void markDone(int promiseId) => _s.tx(() {
+    noteSettled(_m, promiseId, _s.clock.nowMs());
     _update(promiseId, "UPDATE promise SET status = 'done', user_confirmed = 1 WHERE id = ?");
     settleOutcome(_m, promiseId, _s.clock.nowMs());
   });
 
-  void cancel(int promiseId) =>
-      _update(promiseId, "UPDATE promise SET status = 'cancelled', user_confirmed = 1 WHERE id = ?");
+  void cancel(int promiseId) => _s.tx(() {
+    noteSettled(_m, promiseId, _s.clock.nowMs());
+    _update(promiseId, "UPDATE promise SET status = 'cancelled', user_confirmed = 1 WHERE id = ?");
+  });
 
   void _update(int promiseId, String sql) => _s.tx(() {
     final p = byId(promiseId);
@@ -695,7 +732,8 @@ class PromiseRepository {
   /// every Promise of the Call, and rebuilds their Tasks. The User's tap
   /// settles the labels, so review flags are cleared. With no User speaker
   /// known before, owed_by was only a guess: each Promise then goes to whoever
-  /// speaks in its turn, except one the User confirmed.
+  /// speaks in its turn, except one the User confirmed. With three or more
+  /// speakers, what one who is not swapped promised stays theirs.
   ///
   /// Returns what [undoSwapSpeakers] needs: a second swap is not an Undo.
   /// Null when the Call is gone.
@@ -740,8 +778,11 @@ class PromiseRepository {
     final user = _s.calls.byId(callId)!.userSpeakerId;
     final speakerOf = {for (final t in _s.calls.turns(callId)) t.idx: t.speakerId};
     OwedBy sideNow(PromiseRow p) {
-      if (knew) return p.owedBy == OwedBy.user ? OwedBy.other : OwedBy.user;
       final speaker = speakerOf[p.turnIdx];
+      if (knew) {
+        if (speaker != null && speaker != current && speaker != user) return OwedBy.other;
+        return p.owedBy == OwedBy.user ? OwedBy.other : OwedBy.user;
+      }
       if (p.userConfirmed || speaker == null) return p.owedBy;
       return speaker == user ? OwedBy.user : OwedBy.other;
     }
@@ -828,6 +869,21 @@ String callSidesKey(int callId) => 'call_sides:$callId';
 /// (`ingest/quote_read.dart`).
 String quoteDetailsKey(int callId) => 'quote_details:$callId';
 
+/// `meta` key of the hash of the recording file attached to a Call.
+String recordingFileKey(Object callId) => 'recording_file:$callId';
+
+/// `meta` key of when the User marked the Promises of a Call done or not
+/// agreed: a JSON map of Promise id to time.
+String promisesSettledKey(int callId) => 'promises_settled:$callId';
+
+/// The User marked this Promise done or not agreed at [atMs].
+void noteSettled(MemoryDatabase m, int promiseId, int atMs) {
+  final rows = m.db.select('SELECT call_id FROM promise WHERE id = ?', [promiseId]);
+  if (rows.isEmpty) return;
+  final key = promisesSettledKey(rows.first['call_id'] as int);
+  m.setMetaJson(key, {...?m.getMetaJson(key), '$promiseId': atMs});
+}
+
 /// Drops what `meta` keeps for one Call: a reused id must not inherit it.
 void deleteCallMeta(MemoryDatabase m, int callId) {
   final keys = [
@@ -837,6 +893,8 @@ void deleteCallMeta(MemoryDatabase m, int callId) {
     liveTranscriptKey(callId),
     callbackKey(callId),
     quoteDetailsKey(callId),
+    recordingFileKey(callId),
+    promisesSettledKey(callId),
   ];
   m.db.execute('DELETE FROM meta WHERE key IN (${List.filled(keys.length, '?').join(', ')})', keys);
 }

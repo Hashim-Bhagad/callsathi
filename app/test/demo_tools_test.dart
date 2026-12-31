@@ -182,6 +182,13 @@ void main() {
       expect(q.columns.every((x) => x.isSample && !x.canRead), isTrue, reason: 'Read quote details skips the Sample');
       expect(c.read(demoDataProvider).addSupplierExamples(), (added: 0, showing: true));
 
+      final people = {for (final p in c.read(memoryRepoProvider).people()) p.displayName: p};
+      for (final name in ['Balaji Steel', 'Om Steel Traders']) {
+        final supplier = people[name]!;
+        expect(supplier.callCount, 1, reason: '$name has one call');
+        expect(supplier.lastCallAt, isNotNull, reason: '$name has a last call date');
+      }
+
       await c.read(demoDataProvider).loadWorkday();
       expect(c.read(demoDataProvider).addSupplierExamples().showing, isFalse);
       expect(supplierExamplesText((added: 0, showing: false)), contains('remove the demo workday first'));

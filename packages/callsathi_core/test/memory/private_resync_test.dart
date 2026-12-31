@@ -1,6 +1,7 @@
 // The Private resync on app open and resume (after-call re-check N1, N2;
 // UI re-check N3, N6, N7; after-call M14's call ids).
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/chat.dart';
 import 'package:callsathi_core/memory.dart' show privatePersonCandidates;
 import 'package:callsathi_core/testing.dart';
 import 'package:test/test.dart';
@@ -164,5 +165,48 @@ void main() {
     expect((await h.lifecycle.markPrivateIfPrivate(unsavedOnMom)).deleted, isTrue);
     expect(h.gate.isPrivate(_shopMobile), isFalse);
     expect(h.gate.isPrivateContact('lk:shop'), isFalse);
+  });
+
+  test('making a Person Private removes their Slack DM source and keeps channels intact', () async {
+    final h = Harness();
+    const personContact = SavedContactInfo(lookupKey: 'lk:amit', displayName: 'Amit', numbersE164: [_mom]);
+    final personId = h.store.people.ensureForNumber(_mom, contact: personContact);
+    final chats = ChatStore(h.m, gate: h.gate, clock: h.clock);
+    chats.connect(const SlackAccount(teamId: 'T1', teamName: 'Team', userId: 'U0'));
+    chats.addSource(const SlackChannel(id: 'D1', name: 'U1', type: SlackChannelType.dm, otherUserId: 'U1'), name: 'Amit');
+    chats.addSource(const SlackChannel(id: 'C1', name: 'general', type: SlackChannelType.channel), name: 'general');
+    chats.savePerson(const SlackUser(id: 'U1', name: 'Amit'), e164: _mom);
+
+    await h.lifecycle.markPrivate(personId);
+    expect(chats.sources().map((s) => s.externalId), ['C1']);
+    expect(h.m.db.select("SELECT 1 FROM chat_source WHERE other_user_id = 'U1'"), isEmpty);
+
+    // forgetPrivate also removes a DM source even if no chat_person row exists yet.
+    chats.addSource(const SlackChannel(id: 'D2', name: 'U2', type: SlackChannelType.dm, otherUserId: 'U2'), name: 'Other');
+    chats.forgetPrivate('U2');
+    expect(chats.sources().map((s) => s.externalId), ['C1']);
+  });
+
+  test('making a contact Private drops Waiting WhatsApp messages even while WhatsApp is off', () async {
+    final h = Harness();
+    const mom = SavedContactInfo(lookupKey: 'lk:mom', displayName: 'Mom', numbersE164: [_mom]);
+    const other = SavedContactInfo(lookupKey: 'lk:other', displayName: 'Other', numbersE164: [_shopMobile]);
+    final wa = WhatsAppStore(h.m, gate: h.gate, clock: h.clock)..setOn(true);
+    wa.take(
+      WhatsAppNotice(title: 'Mom', lines: [WhatsAppLine(text: 'call me back', sentAtMs: h.now - 1000)]),
+      const [mom, other],
+    );
+    wa.take(
+      WhatsAppNotice(title: 'Other', lines: [WhatsAppLine(text: 'see you tomorrow', sentAtMs: h.now - 1000)]),
+      const [mom, other],
+    );
+    expect(wa.waitingCount, 2);
+
+    // Turn WhatsApp off before marking Mom Private via resync.
+    wa.setOn(false);
+    h.gate.addContact(mom);
+    await h.lifecycle.resyncPrivateContacts(FakeContactsSource(const [mom, other]));
+    expect(wa.waitingCount, 1);
+    expect(h.m.db.select('SELECT text FROM chat_message').map((r) => r['text']), ['see you tomorrow']);
   });
 }

@@ -2,6 +2,7 @@
 /// terms out. Whole channels are never kept.
 library;
 
+import '../memory/database.dart';
 import '../memory/tx.dart';
 import '../memory/values.dart';
 import '../ports/ports.dart';
@@ -9,6 +10,7 @@ import 'chat_extract.dart';
 import 'chat_store.dart';
 import 'compare.dart';
 import 'overview.dart' show hiddenNames;
+import 'settle.dart' show DealRef;
 import 'slack_api.dart';
 import 'slack_session.dart';
 import 'stand_ins.dart';
@@ -109,12 +111,14 @@ class SlackSync {
       if (saved.isEmpty && privateKeys.isNotEmpty) return result(SlackCheck.contactsNeeded);
       _private = {for (final c in saved) if (privateKeys.contains(c.lookupKey)) normaliseName(c.displayName)}..remove('');
       final standIns = StandIns(names: hiddenNames(store.m, saved));
+      var unusable = false;
       for (final s in store.sources()) {
         _lease.renew(lease, _leaseTime);
         try {
           final r = await _channel(account, s, standIns, lease);
           messages += r.messages;
           facts += r.facts;
+          if (r.unusable) unusable = true;
         } on SlackError catch (e) {
           if (e.signedOut || e.tokenExpired) rethrow;
           // Archived, or the User left it: the other channels still count.
@@ -122,7 +126,8 @@ class SlackSync {
         }
       }
       _lease.renew(lease, _leaseTime);
-      await linkLate(store, extractor, standIns: standIns);
+      if ((await linkLate(store, extractor, standIns: standIns)).unusable) unusable = true;
+      if (unusable) return result(SlackCheck.failed);
       store.markChecked();
       return result(SlackCheck.done);
     } on SlackError catch (e) {
@@ -172,8 +177,8 @@ class SlackSync {
     return _users[id] = u;
   }
 
-  Future<({int messages, int facts})> _channel(SlackAccount a, ChatSourceRow s, StandIns standIns, String lease) async {
-    const nothing = (messages: 0, facts: 0);
+  Future<({int messages, int facts, bool unusable})> _channel(SlackAccount a, ChatSourceRow s, StandIns standIns, String lease) async {
+    const nothing = (messages: 0, facts: 0, unusable: false);
     if (s.otherUserId case final other? when s.type == SlackChannelType.dm && await _user(a, other) == null) return nothing;
 
     final now = clock.nowMs();
@@ -206,8 +211,11 @@ class SlackSync {
 
     // The channel itself, then each thread that moved. One with something
     // saved from a reply is read whole: nothing else tells that a reply was
-    // edited or deleted.
-    final talks = <List<SlackMessage>>[page.messages.where((m) => m.threadTs == null || m.threadTs == m.ts).toList()];
+    // edited or deleted. A broadcast reply whose parent is older than this
+    // page has no thread opened for it, so it stays in the channel talk.
+    final talks = <List<SlackMessage>>[
+      page.messages.where((m) => m.threadTs == null || m.threadTs == m.ts || !top.contains(m.threadTs)).toList(),
+    ];
     for (final m in page.messages) {
       final replies = {for (final f in saved) if (f.threadId == m.ts && f.messageId != m.ts) f.messageId};
       if (replies.isEmpty && (m.replyCount == 0 || !slackTsAfter(m.latestReply ?? m.ts, readTo))) continue;
@@ -263,6 +271,7 @@ class SlackSync {
     final comparedUpto = store.newestPromiseId;
     final editedOf = {for (final t in talks) for (final m in t) m.ts: m.editedTs};
     String keyOf(String ts, int n) => 'slack:${a.teamId}:${s.externalId}:$ts${editedOf[ts] == null ? '' : ':${editedOf[ts]}'}:$n';
+    final badKeys = 'chat:bad:slack:${s.id}:';
     final found = <NewChatFact>[];
     var sent = 0;
     for (final batch in _batches(lines, editedOf)) {
@@ -274,16 +283,28 @@ class SlackSync {
             e.key: (name: e.value.name, personId: e.value.personId),
       };
       if (inBatch.isEmpty) continue;
-      sent += batch.where((l) => l.isNew).length;
-      final facts = await extractor.facts(
-        ChatBatch(
-          lines: batch,
-          people: inBatch,
-          promises: store.linkablePromises(personIds: inBatch.values.map((p) => p.personId).nonNulls, chatPersonIds: inBatch.keys),
-          isDm: s.type == SlackChannelType.dm,
-        ),
-        promiseStandIns: standIns,
-      );
+      final newIds = [for (final l in batch) if (l.isNew) l.id];
+      final List<ExtractedFact> facts;
+      try {
+        facts = await extractor.facts(
+          ChatBatch(
+            lines: batch,
+            people: inBatch,
+            promises: store.linkablePromises(personIds: inBatch.values.map((p) => p.personId).nonNulls, chatPersonIds: inBatch.keys),
+            isDm: s.type == SlackChannelType.dm,
+          ),
+          promiseStandIns: standIns,
+        );
+      } on UnusableChatAnswer {
+        if (!giveUpOnBatch(store.m, '$badKeys${newIds.firstOrNull}')) {
+          return (messages: sent, facts: 0, unusable: true);
+        }
+        // Retry limit reached: skip this batch without wiping edited Promises.
+        rereadIds.removeAll(newIds);
+        sent += newIds.length;
+        continue;
+      }
+      sent += newIds.length;
       final counts = <String, int>{};
       for (final f in facts) {
         final ts = f.line.id, edited = editedOf[ts];
@@ -314,8 +335,9 @@ class SlackSync {
         );
       }
     }
+    clearBadBatches(store.m, badKeys);
     store.commitRead(s.id, facts: found, rereadIds: rereadIds, readTo: newest ?? readTo, comparedUpto: comparedUpto);
-    return (messages: sent, facts: found.length);
+    return (messages: sent, facts: found.length, unusable: false);
   }
 
   /// The replies after [readTo], or all of them.
@@ -396,36 +418,79 @@ class SlackSync {
   );
 }
 
+/// Counts an unusable AI answer for the batch [key] names, by its first item:
+/// new messages must not start the count again. True from the third time on,
+/// so that one bad batch does not hold up the chat for good.
+bool giveUpOnBatch(MemoryDatabase m, String key) {
+  final tries = int.parse(m.getMeta(key) ?? '0') + 1;
+  m.setMeta(key, '$tries');
+  return tries >= 3;
+}
+
+void clearBadBatches(MemoryDatabase m, String prefix) =>
+    m.db.execute('DELETE FROM meta WHERE substr(key, 1, length(?1)) = ?1', [prefix]);
+
 /// A call Promise can reach Memory after the message about it was read, and
 /// the User can say later who someone is: those are compared now. Then the
-/// other way round: a later call that says a chat Promise again. False, with
-/// nothing more saved, when [stillOn] says the app was turned off meanwhile.
-Future<bool> linkLate(ChatStore store, ChatExtractor extractor, {required StandIns standIns, bool Function()? stillOn}) async {
+/// other way round: a later call that says a chat Promise again. `on` is false,
+/// with nothing more saved, when [stillOn] says the app was turned off meanwhile.
+Future<({bool on, bool unusable})> linkLate(
+  ChatStore store,
+  ChatExtractor extractor, {
+  required StandIns standIns,
+  bool Function()? stillOn,
+}) async {
   bool on() => stillOn == null || stillOn();
   bool save(void Function() write) => inTx(store.m, () {
     if (!on()) return false;
     write();
     return true;
   });
+  var unusable = false;
   final upto = store.newestPromiseId;
   final byPerson = <int, List<ChatFactRow>>{};
   for (final f in store.factsToLink()) {
     (byPerson[f.personId!] ??= []).add(f);
   }
   for (final e in byPerson.entries) {
-    if (!on()) return false;
+    if (!on()) return (on: false, unusable: unusable);
     final promises = [for (final p in store.linkablePromises(personIds: [e.key])) if (p.deal.promiseId != null) p];
-    final links = await extractor.link(e.value, promises, standIns: standIns);
-    if (!save(() => store.commitLinks(links, comparedUpto: upto))) return false;
+    final badKey = 'chat:bad:link:${e.value.first.id}';
+    Map<int, DealRef?> links;
+    try {
+      links = await extractor.link(e.value, promises, standIns: standIns);
+    } on UnusableChatAnswer {
+      if (!on()) return (on: false, unusable: unusable);
+      if (!giveUpOnBatch(store.m, badKey)) {
+        unusable = true;
+        continue;
+      }
+      links = {for (final f in e.value) f.id: null};
+    }
+    if (!save(() => store.commitLinks(links, comparedUpto: upto))) return (on: false, unusable: unusable);
+    clearBadBatches(store.m, badKey);
   }
   final later = <int, List<LaterCallPromise>>{};
   for (final l in store.laterCallPromises()) {
     (later[l.promise.personId!] ??= []).add(l);
   }
-  for (final l in later.values) {
-    if (!on()) return false;
-    final again = await extractor.again(l, standIns: standIns);
-    if (!save(() => store.commitLaterCalls(again))) return false;
+  for (final e in later.entries) {
+    if (!on()) return (on: false, unusable: unusable);
+    final l = e.value;
+    final badKey = 'chat:bad:again:${l.first.promise.deal.promiseId}';
+    Map<int, DealRef?> again;
+    try {
+      again = await extractor.again(l, standIns: standIns);
+    } on UnusableChatAnswer {
+      if (!on()) return (on: false, unusable: unusable);
+      if (!giveUpOnBatch(store.m, badKey)) {
+        unusable = true;
+        continue;
+      }
+      again = {for (final x in l) x.promise.deal.promiseId!: null};
+    }
+    if (!save(() => store.commitLaterCalls(again))) return (on: false, unusable: unusable);
+    clearBadBatches(store.m, badKey);
   }
-  return on();
+  return (on: on(), unusable: unusable);
 }

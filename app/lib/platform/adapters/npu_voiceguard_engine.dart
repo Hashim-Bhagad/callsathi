@@ -99,21 +99,30 @@ class NpuProbe {
 /// later calls skip the NPU. [hung]: the host did not answer in time, so
 /// its worker may still be blocked and must not be waited on.
 class NpuFailure implements Exception {
-  const NpuFailure(this.message, {required this.remember, this.hung = false});
+  const NpuFailure(this.message, {required this.remember, this.hung = false, this.busy = false});
   final String message;
   final bool remember;
   final bool hung;
+  final bool busy;
   @override
   String toString() => 'NPU failed: $message';
 }
 
 class NpuLoadResult {
-  const NpuLoadResult({required this.ok, this.error, this.loadMs, this.remember = false, this.hung = false});
+  const NpuLoadResult({
+    required this.ok,
+    this.error,
+    this.loadMs,
+    this.remember = false,
+    this.hung = false,
+    this.busy = false,
+  });
   final bool ok;
   final String? error;
   final int? loadMs;
   final bool remember;
   final bool hung;
+  final bool busy;
 }
 
 /// The `callsathi/voiceguard_npu` MethodChannel. Every call returns a
@@ -184,6 +193,7 @@ class NpuChannel {
         // "ort": ONNX Runtime or QNN refused the model. "busy", "missing"
         // and "host" are not about the model on this phone.
         remember: m['ok'] != true && m['code'] == 'ort',
+        busy: m['ok'] != true && m['code'] == 'busy',
       );
     } on MissingPluginException {
       return const NpuLoadResult(ok: false, error: 'no NPU host on this build');
@@ -211,7 +221,7 @@ class NpuChannel {
     } on MissingPluginException {
       throw const NpuFailure('no NPU host on this build', remember: false);
     } on PlatformException catch (e) {
-      throw NpuFailure('${e.code}: ${e.message}', remember: e.code == 'npu_failed');
+      throw NpuFailure('${e.code}: ${e.message}', remember: e.code == 'npu_failed', busy: e.code == 'busy');
     }
     final logit = m?['logit'];
     if (logit is! num) throw const NpuFailure('no score came back', remember: true);
@@ -287,7 +297,7 @@ class NpuVoiceGuardEngine implements VoiceGuardEngine {
   Future<void> load() async {
     if (_loaded) return;
     final r = await channel.load(modelPath);
-    if (!r.ok) throw NpuFailure(r.error ?? 'unknown error', remember: r.remember, hung: r.hung);
+    if (!r.ok) throw NpuFailure(r.error ?? 'unknown error', remember: r.remember, hung: r.hung, busy: r.busy);
     _loaded = true;
     loadMs = r.loadMs;
     windowsSinceLoad = 0;
@@ -469,7 +479,18 @@ class VoiceGuardChooser implements VoiceGuardEngine {
   /// That failure was a real ORT or QNN one, now remembered.
   bool npuFailureRemembered = false;
 
+  /// The NPU load was refused because the other engine (a call) holds it.
+  bool npuBusy = false;
+
   bool get onNpu => _inner is NpuVoiceGuardEngine && _inner!.isLoaded;
+
+  /// A slow window asked to switch to a smaller model before the next [infer].
+  bool get switchPending =>
+      _cpuSwitchDue ||
+      switch (_inner) {
+        final SlowModelSwitch s => s.switchPending,
+        _ => false,
+      };
 
   /// The XLS-R window (ms) that made the CPU engine use AASIST-L, if any.
   int? get xlsrTooSlowMs => switch (_inner) {
@@ -504,6 +525,7 @@ class VoiceGuardChooser implements VoiceGuardEngine {
     _cpuSwitchDue = false;
     npuError = null;
     npuFailureRemembered = false;
+    npuBusy = false;
     npuWanted = false;
     File? file;
     try {
@@ -528,6 +550,7 @@ class VoiceGuardChooser implements VoiceGuardEngine {
         _inner = engine;
         return;
       } on NpuFailure catch (e) {
+        npuBusy = e.busy;
         await _npuFailed(e.message, remember: e.remember);
       } on Object catch (e) {
         await _npuFailed('${e.runtimeType}', remember: false);
@@ -558,6 +581,7 @@ class VoiceGuardChooser implements VoiceGuardEngine {
     } on ArgumentError {
       rethrow;
     } on NpuFailure catch (e) {
+      if (e.busy) npuBusy = true;
       await _npuFailed('window: ${e.message}', remember: e.remember);
       return _toCpu(inner, window, hung: e.hung);
     } on Object catch (e) {

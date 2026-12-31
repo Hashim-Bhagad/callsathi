@@ -85,7 +85,10 @@ int localDayStartMs(int nowMs, Duration utcOffset) {
 /// notification is posted.
 DailyDigest? composeDailyDigest(MemoryDatabase m, {required int nowMs, required Duration utcOffset}) {
   const dayMs = Duration.millisecondsPerDay;
-  final dayStart = localDayStartMs(nowMs, utcOffset);
+  final nowWall = DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true).add(utcOffset);
+  final today = DateTime.utc(nowWall.year, nowWall.month, nowWall.day);
+  final tomorrow = DateTime.utc(nowWall.year, nowWall.month, nowWall.day + 1);
+  final dayStart = today.subtract(utcOffset).millisecondsSinceEpoch;
   final tomorrowStart = dayStart + dayMs;
   final tomorrowEnd = tomorrowStart + dayMs;
 
@@ -113,53 +116,76 @@ DailyDigest? composeDailyDigest(MemoryDatabase m, {required int nowMs, required 
   // says nothing and can push real names into "+2 more".
   if (unnamed > 0) names.add(unnamed == 1 ? _unnamed : '$unnamed unsaved people');
 
-  // Open firm Promises from real Calls, due before the end of tomorrow. One
-  // that waits for the User to check who owes it (speakers unsure) is left
-  // out, as on the widget: "You owe" could be the wrong way round.
+  // Open firm Promises from real Calls. One that waits for the User to check
+  // who owes it (speakers unsure) is left out, as on the widget: "You owe"
+  // could be the wrong way round. Date-only Promises are stored at the end of
+  // their IST day, so their calendar day is read in IST and compared with the
+  // phone's local today and tomorrow; timed Promises use the phone's zone.
   final rows = m.db.select(
     'SELECT pr.* FROM promise pr JOIN call c ON c.id = pr.call_id '
     "WHERE pr.status = 'open' AND (pr.user_confirmed = 1 OR (pr.confidence >= ? AND pr.needs_review = 0)) "
-    'AND pr.due_at IS NOT NULL AND pr.due_at < ? AND c.is_sample = 0 AND c.is_replay = 0 '
-    'ORDER BY pr.due_at, pr.id',
-    [firmPromiseConfidence, tomorrowEnd],
+    'AND c.is_sample = 0 AND c.is_replay = 0 '
+    'ORDER BY pr.due_at IS NULL, pr.due_at, pr.id',
+    [firmPromiseConfidence],
   );
   final youOwe = <DigestPromiseLine>[];
   final owedToYou = <DigestPromiseLine>[];
+  var laterYouOwe = 0;
+  var laterOwedToYou = 0;
+  void countLater(OwedBy owedBy) {
+    if (owedBy == OwedBy.user) {
+      laterYouOwe++;
+    } else {
+      laterOwedToYou++;
+    }
+  }
+
   for (final r in rows) {
     final pr = PromiseRow.fromRow(r);
-    // A time that was said ("dopahar 12 baje") is overdue once it passes.
-    final due = pr.dueAt! < nowMs
-        ? DigestDue.overdue
-        : pr.dueAt! < tomorrowStart
-            ? DigestDue.today
-            : DigestDue.tomorrow;
+    final dueAt = pr.dueAt;
+    if (dueAt == null) {
+      countLater(pr.owedBy);
+      continue;
+    }
+    final wIst = istWallClock(dueAt);
+    final dateOnly = wIst.hour == 23 && wIst.minute == 59;
+    final DigestDue due;
+    final bool pastDay;
+    if (dateOnly) {
+      final dueDay = DateTime.utc(wIst.year, wIst.month, wIst.day);
+      if (dueDay.isAfter(tomorrow)) {
+        countLater(pr.owedBy);
+        continue;
+      }
+      pastDay = dueDay.isBefore(today);
+      due = pastDay
+          ? DigestDue.overdue
+          : dueDay == today
+              ? DigestDue.today
+              : DigestDue.tomorrow;
+    } else {
+      if (dueAt >= tomorrowEnd) {
+        countLater(pr.owedBy);
+        continue;
+      }
+      // A time that was said ("dopahar 12 baje") is overdue once it passes.
+      pastDay = dueAt < dayStart;
+      due = dueAt < nowMs
+          ? DigestDue.overdue
+          : dueAt < tomorrowStart
+              ? DigestDue.today
+              : DigestDue.tomorrow;
+    }
     final who = _personLabel(m, pr.personId);
+    final when = _dueText(due, dueAt, dayStart, utcOffset, dateOnly: dateOnly);
     if (pr.owedBy == OwedBy.user) {
-      youOwe.add(DigestPromiseLine(promise: pr, due: due, line: 'You owe $who: ${_what(pr)} · ${_dueText(due, pr.dueAt!, dayStart, utcOffset)}'));
-    } else if (pr.dueAt! >= dayStart) {
-      owedToYou.add(DigestPromiseLine(promise: pr, due: due, line: '$who owes you: ${_what(pr)} · ${_dueText(due, pr.dueAt!, dayStart, utcOffset)}'));
+      youOwe.add(DigestPromiseLine(promise: pr, due: due, line: 'You owe $who: ${_what(pr)} · $when'));
+    } else if (!pastDay) {
+      owedToYou.add(DigestPromiseLine(promise: pr, due: due, line: '$who owes you: ${_what(pr)} · $when'));
     }
   }
 
   if (calls.isEmpty && youOwe.isEmpty && owedToYou.isEmpty) return null;
-
-  // Everything else still open (undated, or due later): counted, not listed.
-  final later = m.db.select(
-    'SELECT pr.owed_by AS owed_by, COUNT(*) AS n FROM promise pr JOIN call c ON c.id = pr.call_id '
-    "WHERE pr.status = 'open' AND (pr.user_confirmed = 1 OR (pr.confidence >= ? AND pr.needs_review = 0)) "
-    'AND (pr.due_at IS NULL OR pr.due_at >= ?) AND c.is_sample = 0 AND c.is_replay = 0 '
-    'GROUP BY pr.owed_by',
-    [firmPromiseConfidence, tomorrowEnd],
-  );
-  var laterYouOwe = 0;
-  var laterOwedToYou = 0;
-  for (final r in later) {
-    if (r['owed_by'] == OwedBy.user.wire) {
-      laterYouOwe = r['n'] as int;
-    } else {
-      laterOwedToYou = r['n'] as int;
-    }
-  }
 
   final callCount = calls.length;
   final overdue = youOwe.where((p) => p.due == DigestDue.overdue).length;
@@ -224,7 +250,8 @@ String _what(PromiseRow p) {
   return p.what.contains(amount) ? p.what : '${p.what} ($amount)';
 }
 
-String _dueText(DigestDue due, int dueAt, int dayStart, Duration utcOffset) => switch (due) {
+String _dueText(DigestDue due, int dueAt, int dayStart, Duration utcOffset, {required bool dateOnly}) => switch (due) {
+      DigestDue.overdue when dateOnly => 'overdue, ${formatDay(dueAt)}',
       // A time today that has passed: "overdue, today 12:00".
       DigestDue.overdue when dueAt >= dayStart =>
         'overdue, today ${DateFormat('HH:mm', 'en_US').format(DateTime.fromMillisecondsSinceEpoch(dueAt, isUtc: true).add(utcOffset))}',

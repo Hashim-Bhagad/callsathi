@@ -166,4 +166,63 @@ void main() {
     );
     expect(tester.getSize(table).width, lessThanOrEqualTo(360));
   });
+
+  testWidgets('scam signs marked as a mistake clear the warning on Call detail and Calls', (tester) async {
+    await pumpApp(tester);
+    final c = _container(tester);
+    final id = _callId(c, SampleKeys.ramesh);
+    final repo = c.read(memoryRepoProvider);
+    repo.memory.db.execute("UPDATE call SET trust_level = 'unchecked', scam_signals_json = ? WHERE id = ?", [
+      '[{"category":"remote_access","turn_idx":0}]',
+      id,
+    ]);
+    c.read(memoryActionsProvider).refresh();
+
+    await _open(tester, c, id);
+    expect(find.textContaining('This call had scam signs'), findsOneWidget);
+    expect(find.text('This was a mistake'), findsOneWidget);
+
+    await tester.tap(find.text('This was a mistake'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('This call had scam signs'), findsNothing);
+    // Trust fold still lets the User unmark it.
+    final fold = find.byKey(const Key('trustFold'));
+    await dragUntilFound(tester, fold, _page);
+    await tester.ensureVisible(fold);
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of: fold, matching: find.textContaining('Trust check')));
+    await tester.pumpAndSettle();
+    await dragUntilFound(tester, find.text('Marked as a mistake'), _page);
+    expect(find.text('Marked as a mistake'), findsOneWidget);
+
+    // On Calls, the red "Scam signs" tag is gone too.
+    c.read(routerProvider).pop();
+    await tester.pumpAndSettle();
+    await openTab(tester, 'Calls');
+    expect(find.text('Scam signs'), findsNothing);
+  });
+
+  testWidgets('the Trust timeline shows Unusual voice for a soft voice level', (tester) async {
+    await pumpApp(tester);
+    final c = _container(tester);
+    final id = _callId(c, SampleKeys.ramesh);
+    final db = c.read(memoryRepoProvider).memory.db;
+    final startedAt = db.select('SELECT started_at FROM call WHERE id = ?', [id]).single['started_at'] as int;
+    db.execute(
+      "UPDATE call SET trust_level = 'be_careful', trust_reasons_json = ? WHERE id = ?",
+      ['[{"code":"voice_unsure","text":"Voice sounds unusual. Check who this is."}]', id],
+    );
+    db.execute('DELETE FROM trust_event WHERE call_id = ?', [id]);
+    db.execute(
+      "INSERT INTO trust_event(call_id, t_ms, kind, value, detail_json) VALUES (?, ?, 'level', 'be_careful', ?)",
+      [id, startedAt + 5000, '{"reasons":["voice_unsure"]}'],
+    );
+    c.read(memoryActionsProvider).refresh();
+
+    await _open(tester, c, id);
+    await tester.tap(find.text('What happened, minute by minute'));
+    await tester.pumpAndSettle();
+    expect(find.text('Unusual voice'), findsOneWidget);
+    expect(find.text('Be careful'), findsNothing);
+  });
 }

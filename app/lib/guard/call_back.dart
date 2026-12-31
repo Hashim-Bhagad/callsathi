@@ -14,6 +14,8 @@ import 'package:android_intent_plus/flag.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
+import '../platform/phone_numbers.dart' show dialForm;
+
 /// What happens once the call is over.
 sealed class CallBackStep {
   const CallBackStep();
@@ -63,6 +65,7 @@ class CallBackTrusted {
 
   String? _e164;
   bool _inCall = false;
+  bool _offHook = false;
   CallBackStep? _pending;
 
   /// The step waiting for hang-up (tests).
@@ -79,14 +82,18 @@ class CallBackTrusted {
 
   void onCallEvent(CallEvent e) {
     switch (e.kind) {
+      // Off hook, this is another caller waiting, or the number of this call
+      // arriving late. What the User asked for still stands.
+      case CallEventKind.detected when _offHook:
+        _e164 ??= e.e164;
       case CallEventKind.detected:
         _e164 = e.e164;
         _inCall = true;
         _pending = null;
       case CallEventKind.offHook:
-        _inCall = true;
+        _inCall = _offHook = true;
       case CallEventKind.hungUp:
-        _inCall = false;
+        _inCall = _offHook = false;
         final step = _pending;
         _pending = null;
         if (step != null) unawaited(_run(step));
@@ -132,7 +139,7 @@ class CallBackTrusted {
   /// presses call. From the Guard's engine, so a new task.
   static Future<void> openDialer(String e164) => AndroidIntent(
     action: 'android.intent.action.DIAL',
-    data: Uri(scheme: 'tel', path: e164).toString(),
+    data: Uri(scheme: 'tel', path: dialForm(e164)).toString(),
     flags: const [Flag.FLAG_ACTIVITY_NEW_TASK],
   ).launch();
 

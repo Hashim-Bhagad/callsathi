@@ -5,6 +5,8 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import '../calendar/calendar_sync.dart' show retireGoneCalendarLinks;
+import '../chat/chat_store.dart';
 import '../chat/whatsapp.dart';
 import '../ports/ports.dart';
 import 'ask_history.dart';
@@ -104,7 +106,13 @@ class DeletionResult {
 
 /// What [PersonLifecycle.resyncPrivateContacts] did.
 class PrivateResync {
-  const PrivateResync({this.added = 0, this.erasedPersonIds = const [], this.erasedCallIds = const []});
+  const PrivateResync({
+    this.added = 0,
+    this.erasedPersonIds = const [],
+    this.erasedCallIds = const [],
+    this.replacedKeys = const {},
+    this.droppedChats = 0,
+  });
 
   /// New number HMACs written to the gate.
   final int added;
@@ -115,8 +123,14 @@ class PrivateResync {
   /// Their Calls (their notifications are taken off the screen).
   final List<int> erasedCallIds;
 
+  /// Missing Private lookup keys remapped to renamed contacts on the phone.
+  final Map<String, List<String>> replacedKeys;
+
+  /// Waiting or linked WhatsApp chats dropped as Private.
+  final int droppedChats;
+
   /// True when the gate or Memory changed.
-  bool get changed => added > 0 || erasedPersonIds.isNotEmpty;
+  bool get changed => added > 0 || erasedPersonIds.isNotEmpty || replacedKeys.isNotEmpty || droppedChats > 0;
 }
 
 class RetentionResult {
@@ -221,7 +235,14 @@ class PersonLifecycle {
       erasedPeople.add(id);
       erasedCalls.addAll(d.callIds);
     }
-    return PrivateResync(added: r.added, erasedPersonIds: erasedPeople, erasedCallIds: erasedCalls);
+    final droppedChats = WhatsAppStore(store.m, gate: gate, clock: store.clock).dropPrivate(contacts: r.contacts);
+    return PrivateResync(
+      added: r.added,
+      erasedPersonIds: erasedPeople,
+      erasedCallIds: erasedCalls,
+      replacedKeys: r.replacedKeys,
+      droppedChats: droppedChats,
+    );
   }
 
   /// "Mark as Private" for someone the Private picker just made Private
@@ -293,11 +314,28 @@ class PersonLifecycle {
       }
       // Their chat accounts and what was found in their messages go with the
       // row (cascade); a Private person's later messages are dropped too.
-      if (makePrivate && !person.isSample) {
-        store.gate.addNumbers([
+      final chatKeys = [
+        if (makePrivate && !person.isSample)
           for (final r in m.db.select('SELECT kind, account_id, external_id FROM chat_person WHERE person_id = ?', [personId]))
             chatUserKey(r['kind'] as String, r['account_id'] as String, r['external_id'] as String),
-        ]);
+      ];
+      if (makePrivate) {
+        final slackDms = [
+          for (final r in m.db.select(
+            "SELECT cs.external_id FROM chat_source cs JOIN chat_person cp "
+            "ON cp.kind = 'slack' AND cp.person_id = ? "
+            'AND cs.account_id = cp.account_id AND cs.other_user_id = cp.external_id '
+            "WHERE cs.kind = 'slack' AND cs.type = 'dm'",
+            [personId],
+          ))
+            r['external_id'] as String,
+        ];
+        if (slackDms.isNotEmpty) {
+          final chatStore = ChatStore(m, gate: store.gate, clock: store.clock);
+          for (final ch in slackDms) {
+            chatStore.removeSource(ch);
+          }
+        }
       }
       // A WhatsApp chat has one person in it, so the whole chat goes.
       m.db.execute(
@@ -306,6 +344,7 @@ class PersonLifecycle {
       );
       m.db.execute('DELETE FROM meta WHERE key = ?', [liveHelpKey(personId)]);
       m.db.execute('DELETE FROM person WHERE id = ?', [personId]);
+      retireGoneCalendarLinks(m);
       // An overlapping call-log re-scan must not re-import their old Calls
       // (BRAIN_DESIGN 3.4). Later Calls from a deleted (not Private) number
       // are still ingested.
@@ -318,10 +357,13 @@ class PersonLifecycle {
       // A Sample person (Debug seed) leaves nothing in the real gate:
       // "Remove sample Memory" could not take it out again.
       if (makePrivate && !person.isSample) {
-        store.gate.addNumbers(phones);
+        final extra = [...chatKeys, ...phones];
         if (person.contactLookupKey != null) {
-          m.db.execute('INSERT OR IGNORE INTO private_contact(lookup_key) VALUES (?)', [person.contactLookupKey]);
+          store.gate.addContactKeys(person.contactLookupKey!, extra);
+        } else {
+          store.gate.addNumbers(extra);
         }
+        WhatsAppStore(m, gate: store.gate, clock: store.clock).dropPrivate();
       }
       return (cleanup: _queueCleanup(paths), dialer: dialer, count: paths.length, askTurns: askTurns, callIds: callIds);
     });

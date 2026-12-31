@@ -12,6 +12,7 @@ library;
 import 'dart:io';
 
 import 'package:callsathi_core/callsathi_core.dart' show MemoryDatabase;
+import 'package:callsathi_core/memory.dart' show liveTranscriptKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -86,6 +87,10 @@ class LockedAudio {
               "AND NOT EXISTS (SELECT 1 FROM job WHERE call_id = call.id AND state IN ('queued','running')) "
               "THEN 'metadata_only' ELSE ingest_state END WHERE id = ?",
               [id],
+            );
+            m.db.execute(
+              "DELETE FROM meta WHERE key = ? AND EXISTS (SELECT 1 FROM call WHERE id = ? AND ingest_state = 'metadata_only')",
+              [liveTranscriptKey(id), id],
             );
           }
           m.db.execute('UPDATE proof_clip SET file_path = NULL WHERE file_path = ?', [path]);

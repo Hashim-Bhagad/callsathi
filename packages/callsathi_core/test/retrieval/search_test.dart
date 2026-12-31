@@ -313,10 +313,11 @@ void _runSearchTests({required bool fts5}) {
 
   group('fast path', () {
     test('which queries skip the agent', () {
-      for (final q in ['mailman', 'tile guy', 'Raju courier', 'dakiya']) {
+      for (final q in ['mailman', 'tile guy', 'Raju courier', 'dakiya', 'राजू कूरियर', 'राजू का नंबर', 'சிமெண்ட் விலை']) {
         expect(isFastQuery(q), isTrue, reason: q);
       }
-      for (final q in ['what did the tile guy quote', 'mailman?', 'kitna bola plumber', 'when is the delivery', 'tile guy quote price']) {
+      for (final q in ['what did the tile guy quote', 'mailman?', 'kitna bola plumber', 'when is the delivery', 'tile guy quote price', //
+        'भाव क्या था', 'सामान कहाँ है', 'राजू कधी येणार', 'விலை என்ன', 'cement rate kitni', 'Raju kidhar hai', 'kyu nahi aaya']) {
         expect(isFastQuery(q), isFalse, reason: q);
       }
     });

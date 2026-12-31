@@ -953,6 +953,32 @@ void main() {
       });
     }
 
+    // Thousands, lakhs and crores as they are said and written in India.
+    for (final (said, answer, unverified) in [
+      ('12 hazaar dena hai', 'You owe ₹12,000, not ₹13,000', ['₹13,000']),
+      ('12 thousand dena hai', 'You owe ₹12,000', <String>[]),
+      ('5 sau dena hai', 'You owe ₹500', <String>[]),
+      ('5 लाख देना है', 'You owe ₹5,00,000, or 5 lakh', <String>[]),
+      ('१२ हज़ार देना है', 'You owe ₹12,000', <String>[]),
+      ('12 ह\u095Bार देना है', 'You owe ₹12,000', <String>[]),
+      ('2 करोड़ देना है', 'You owe 2 crore', <String>[]),
+      ('12 हजारांचा माल', 'goods for ₹12,000', <String>[]),
+      ('5 லட்சம் தரணும்', 'You owe ₹5,00,000', <String>[]),
+      ('₹12,000 dena hai', 'आपको 12 हज़ार देने हैं, 13 हज़ार नहीं', ['13 हज़ार']),
+      ('12 box bhejna', 'He wants 12 thousand', <String>['12 thousand']),
+      ('12 सौ. पाटील', 'flat 12', <String>[]),
+    ]) {
+      test('the Note says "$said", the answer "$answer"', () async {
+        final id = AskSeed(h.mdb).note(title: 'Raju', sections: [(null, 'Raju: $said')]).single;
+        h.llm
+          ..enqueueToolCalls([
+            {'name': 'search_notes', 'args': {'query': 'Raju'}}
+          ])
+          ..enqueueText('$answer [[n:$id]].');
+        expect((await h.service.ask('What do I owe Raju?').answer).unverifiedNumbers, unverified);
+      });
+    }
+
     test('an amount in a Note written with its unit backs the answer', () async {
       final id = AskSeed(h.mdb).note(title: 'Raju', sections: [(null, 'Raju ko 500rs dena hai')]).single;
       h.llm

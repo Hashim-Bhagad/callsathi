@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:callsathi_core/brain.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart';
+import 'package:callsathi_core/src/brain/assist.dart' show spokenLine;
 import 'package:callsathi_core/testing.dart';
 import 'package:test/test.dart';
 
@@ -112,6 +113,8 @@ void main() {
       expect(ResearchSuggestion.fromJson({...s.toJson(), 'item': '9812345678'})?.item, isNull, reason: 'a number never passes');
       expect(safeResearchField('a@b.com'), isNull);
       expect(safeResearchField('x' * 41), isNull);
+      expect(safeResearchField('TMT ९८७६५ ४३२१०'), isNull);
+      expect(safeResearchField('TMT ५००'), 'TMT ५००');
       expect(safeResearchField(' TMT  bars '), 'TMT bars');
     });
   });
@@ -138,6 +141,67 @@ void main() {
       expect(liveUnit('₹500 per bag, nahi ₹500 per kg'), 'kg');
       expect(quoteChange(past, 'TMT 65 rupaye, haan 65 rupaye kilo'), QuoteChangeKind.changed);
     });
+    test('a bar size said in sut is the mm size it is sold as', () {
+      for (final (said, mm) in [
+        ('4 sut sariya', '12 mm'),
+        ('3 sut ka rod', '10 mm'),
+        ('5 soot TMT', '16 mm'),
+        ('6 सूत सरिया', '20 mm'),
+        ('8 sut', '25 mm'),
+        ('2.5 sut', '8 mm'),
+        ('10 sut ka bar', '32 mm'),
+      ]) {
+        expect(gradesIn(said), [mm], reason: said);
+      }
+      final d = detectResearch('4 sut sariya ka rate check karke batata hoon')!;
+      expect(d.grade, '12 mm');
+      expect(gradesConflict(gradesIn('4 sut sariya'), gradesIn('12 mm TMT')), isFalse);
+      expect(gradesConflict(gradesIn('3 sut sariya'), gradesIn('12 mm TMT')), isTrue);
+      for (final (said, grades) in [
+        ('12 mm TMT ka rate', ['12 mm']),
+        ('4 mm ply chahiye', ['4 mm']),
+        ('8mm sariya', ['8 mm']),
+        ('6 एमएम सरिया', ['6 mm']),
+        ('10 मिमी की छड़', ['10 mm']),
+        ('Fe500 12 mm', ['12 mm', 'Fe500']),
+        ('53 grade cement', ['53 grade']),
+        ('OPC cement 380 rupaye', ['OPC']),
+        ('5 suti saree bhejo', <String>[]),
+        ('5 सूती साड़ी', <String>[]),
+        ('4 bag cement', <String>[]),
+        ('Charge 4 rupees per kg', <String>[]),
+      ]) {
+        expect(gradesIn(said), grades, reason: said);
+      }
+    });
+
+    test('a line for the earbuds reads amounts and areas whole', () {
+      for (final (text, spoken) in [
+        ('Pay ₹1.5 lakh for 2.5 sq mm wire', 'Pay 1.5 lakh rupees for 2.5 square mm wire'),
+        ('Pay ₹2 crore', 'Pay 2 crore rupees'),
+        ('₹1 lakh 20 hazaar de dunga', '1 lakh 20 hazaar rupees de dunga'),
+        ('₹50 हज़ार भेज दूंगा', '50 हज़ार rupees भेज दूंगा'),
+        ('₹5 लाख का काम', '5 लाख rupees का काम'),
+        ('₹5k advance', '5k rupees advance'),
+        ('₹62 per sq metre', '62 rupees per square metre'),
+        // As before.
+        ('₹62 per sq ft', '62 rupees per square foot'),
+        ('₹62 per sq m', '62 rupees per square metre'),
+        ('₹62/sq ft.', '62 rupees/square foot.'),
+        ('1200sq ft tiles', '1200square foot tiles'),
+        ('₹ 1,25,000 on Friday', '125000 rupees on Friday'),
+        ('₹65 kg ka rate', '65 rupees kg ka rate'),
+        ('₹380 per bag', '380 rupees per bag'),
+        ('₹99.50 crate', '99.50 rupees crate'),
+        ('सरिया ₹60 किलो', 'सरिया 60 rupees किलो'),
+        ('टाइल ₹62 लगेगा', 'टाइल 62 rupees लगेगा'),
+        ('Ramesh · Friday', 'Ramesh, Friday'),
+        ('Deliver the tiles', 'Deliver the tiles'),
+      ]) {
+        expect(spokenLine(text), spoken, reason: text);
+      }
+    });
+
     test('sizes of 100 mm and up and decimal sizes are kept distinct', () {
       expect(gradesIn('110 mm pipe'), ['110 mm']);
       expect(gradesIn('100 mm and 300 mm'), ['100 mm', '300 mm']);

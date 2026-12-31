@@ -36,6 +36,46 @@ void main() {
     }
   });
 
+  test('until when a price stands, or how long a credit runs, is no promised day', () {
+    final wed = DateTime.utc(2026, 12, 23, 6).millisecondsSinceEpoch;
+    for (final text in [
+      'Yeh rate Friday tak valid hai',
+      'Rate Friday tak hai',
+      'Yeh bhav kal tak rahega',
+      'Offer Friday tak hai',
+      'The quotation will be valid by Friday',
+      'यह रेट शुक्रवार तक है',
+      'यह भाव शुक्रवार तक वैलिड है',
+      'Hum 30 din ka credit denge',
+      '15 din ki udhaar denge',
+      'Credit 30 din ka milega',
+      '30 days credit will be given',
+      '30 दिन का उधार देंगे',
+      '7 din ki warranty milegi',
+    ]) {
+      expect(promisedDay(text, nowMs: wed), isNull, reason: text);
+    }
+    for (final (text, day) in [
+      ('Rate Friday tak bhej dunga', 25),
+      ('Rate Friday tak confirm kar dunga', 25),
+      ('Bhav woh Friday tak bhej raha hai', 25),
+      ('Quotation Friday tak', 25),
+      ('Price list by Friday', 25),
+      ('Maal Friday tak, rate wahi hai', 25),
+      ('Yeh rate Friday tak valid hai, maal kal pahunch jayega', 24),
+      ('30 din ka credit denge, maal Friday tak pahunch jayega', 25),
+      ('Payment 2 din mein karenge', 25),
+      ('3 din mein credit ho jayega', 26),
+      ('Credit 3 din mein ho jayega', 26),
+      ('Maal Friday tak aapke paas hai', 25),
+      ('शुक्रवार तक माल भेज देंगे', 25),
+      ('2 दिन में मिल जाएगा', 25),
+      ('We will deliver by Friday', 25),
+    ]) {
+      expect(promisedDay(text, nowMs: wed)?.day, day, reason: text);
+    }
+  });
+
   late Script h;
   final assists = <LiveAssist>[];
   setUp(() async {

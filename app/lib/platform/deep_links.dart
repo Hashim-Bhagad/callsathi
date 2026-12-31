@@ -4,6 +4,7 @@
 library;
 
 import 'dart:async';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/services.dart';
 import 'package:home_widget/home_widget.dart';
@@ -44,10 +45,18 @@ class DeepLinks {
     if (call.method == 'route' && call.arguments is String) _push(call.arguments as String);
   }
 
+  /// The location an Intent's `route` extra started the app with (the Guard's
+  /// `launchApp`). The router ignores it, so it goes through [route] like
+  /// every other link. A widget's `callsathi://` link comes from [HomeWidget].
+  @visibleForTesting
+  static String? fromPlatform(String defaultRoute) =>
+      defaultRoute == '/' || !defaultRoute.startsWith('/') ? null : defaultRoute;
+
   /// App engine only. Bootstrap calls this before runApp.
   static Future<void> start() async {
     if (_started) return;
     _started = true;
+    _initial = fromPlatform(PlatformDispatcher.instance.defaultRouteName);
     _routeChannel.setMethodCallHandler(handleRouteCall);
     await LocalNotifications.init(
       onTap: (r) {
@@ -57,7 +66,7 @@ class DeepLinks {
     );
     final launch = await LocalNotifications.plugin.getNotificationAppLaunchDetails();
     if (launch?.didNotificationLaunchApp ?? false) {
-      _initial = _normalise(launch!.notificationResponse?.payload);
+      _initial = _normalise(launch!.notificationResponse?.payload) ?? _initial;
       _tidyCallsSummary();
     }
     try {

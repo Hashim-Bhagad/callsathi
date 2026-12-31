@@ -297,4 +297,64 @@ void main() {
     expect(b.today(), isEmpty);
     expect(b.m.getMeta(callbackKey(c)), isNull);
   });
+
+  test('leading brand or company names in an inquiry keep their capital letter', () {
+    final b = TodayMem();
+    final cases = [
+      ('Apex floor tiles, 200 boxes', 'Asked about Apex floor tiles, 200 boxes today. Not called back yet'),
+      ('Metro Steel TMT bars', 'Asked about Metro Steel TMT bars today. Not called back yet'),
+      ('A.K. Traders cement', 'Asked about A.K. Traders cement today. Not called back yet'),
+      ('GST bill copy', 'Asked about GST bill copy today. Not called back yet'),
+      ('A quote for tiles', 'Asked about a quote for tiles today. Not called back yet'),
+      ('An estimate for painting', 'Asked about an estimate for painting today. Not called back yet'),
+      ('Price of granite slabs', 'Asked about price of granite slabs today. Not called back yet'),
+      ('Floor tiling for a flat', 'Asked about floor tiling for a flat today. Not called back yet'),
+    ];
+    for (final (i, (want, expected)) in cases.indexed) {
+      final p = b.person(saved: false);
+      final c = b.call(p, istMs(2026, 12, 19, 9) + i * 1000);
+      b.inquiry(c, want: want);
+      final row = b.today().firstWhere((r) => r.personId == p);
+      expect(row.primary.reason, expected, reason: want);
+    }
+  });
+
+  test('call-back day bounds and clock follow the phone time zone outside India', () {
+    // Dubai (UTC+4) at 21:00 local = 17:00 UTC = 22:30 IST.
+    const dubai = Duration(hours: 4);
+    final b1 = TodayMem();
+    b1.clock.now = DateTime.utc(2026, 12, 3, 17).millisecondsSinceEpoch;
+    final p1 = b1.person(name: 'Asha');
+    final c1 = b1.call(p1, DateTime.utc(2026, 12, 3, 10).millisecondsSinceEpoch);
+    // 23:00 Dubai (19:00 UTC = 00:30 IST next day): still today in Dubai.
+    b1.repo.schedule(c1, DateTime.utc(2026, 12, 3, 19).millisecondsSinceEpoch);
+    final dubaiRows = callbacksToday(b1.m, nowMs: b1.clock.nowMs(), utcOffset: dubai);
+    expect(dubaiRows, hasLength(1));
+    expect(dubaiRows.single.primary.reason, "Call today, you said you'd call back today at 23:00");
+
+    // London (UTC+0) at 20:00 local = 01:30 IST next day.
+    final b2 = TodayMem();
+    b2.clock.now = DateTime.utc(2026, 12, 3, 20).millisecondsSinceEpoch;
+    final p2 = b2.person(name: 'Mehta');
+    final c2 = b2.call(p2, DateTime.utc(2026, 12, 3, 11).millisecondsSinceEpoch);
+    // Tomorrow 10:00 London (4 Dec 10:00 UTC): hidden today, shown as 10:00 tomorrow.
+    b2.repo.schedule(c2, DateTime.utc(2026, 12, 4, 10).millisecondsSinceEpoch);
+    expect(callbacksToday(b2.m, nowMs: b2.clock.nowMs(), utcOffset: Duration.zero), isEmpty);
+    final nextMorning = DateTime.utc(2026, 12, 4, 9).millisecondsSinceEpoch;
+    final londonRows = callbacksToday(b2.m, nowMs: nextMorning, utcOffset: Duration.zero);
+    expect(londonRows, hasLength(1));
+    expect(londonRows.single.primary.reason, "Call yesterday, you said you'd call back today at 10:00");
+
+    // Singapore (UTC+8) at 20:00 local: a date-only Promise due today (23:59:59.999 IST = next day 02:29 SGT)
+    // still shows as due today, while tomorrow's does not.
+    const sgt = Duration(hours: 8);
+    final b3 = TodayMem();
+    b3.clock.now = DateTime.utc(2026, 12, 3, 12).millisecondsSinceEpoch;
+    final p3 = b3.person(name: 'Neha');
+    final c3 = b3.call(p3, DateTime.utc(2026, 12, 1, 10).millisecondsSinceEpoch);
+    b3.promise(c3, p3, what: 'Send invoice', dueAt: endOfIstDayMs(DateTime.utc(2026, 12, 3)));
+    b3.promise(c3, p3, what: 'Send brochure', dueAt: endOfIstDayMs(DateTime.utc(2026, 12, 4)));
+    final sgtRows = callbacksToday(b3.m, nowMs: b3.clock.nowMs(), utcOffset: sgt);
+    expect(sgtRows.single.items.map((i) => i.reason), ['You promised: Send invoice, due today']);
+  });
 }

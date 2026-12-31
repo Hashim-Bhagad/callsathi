@@ -178,24 +178,76 @@ final slackChoicesProvider = FutureProvider.autoDispose<List<SlackChoice>>((ref)
   final contacts = tryReadPort(ref, contactsSourceProvider);
   final session = ref.read(slackProvider.notifier).session;
   final account = ref.read(slackAccountProvider);
-  if (account == null) return const [];
-  final channels = await session.run(api.channels);
-  final users = await session.run(api.users);
-  final private = {for (final n in await _privateNames(gate, contacts)) normaliseName(n)};
-  final out = <SlackChoice>[];
-  for (final c in channels) {
-    if (c.type == SlackChannelType.dm) {
-      final u = users[c.otherUserId];
-      if (u == null || u.isBot || u.id == account.userId) continue;
-      if (gate.isPrivate(ChatStore.privateKey(account.teamId, u.id)) || (u.phone != null && gate.isPrivate(u.phone!))) continue;
-      if ([u.name, ...u.otherNames].any((n) => private.contains(normaliseName(n)))) continue;
-      out.add((channel: c, name: u.name));
-    } else {
-      out.add((channel: c, name: c.type == SlackChannelType.group ? _groupName(c.name) : c.name));
+  if (account == null || account.signedOut) return const [];
+  final store = ref.read(chatStoreProvider);
+  try {
+    final channels = await session.run(api.channels);
+    final users = await session.run(api.users);
+    final private = {for (final n in await _privateNames(gate, contacts)) normaliseName(n)};
+    final out = <SlackChoice>[];
+    var purged = false;
+    // Past Slack's limit the rest of the big workspace is left out, not the
+    // whole list. A picked one keeps the name it was picked with.
+    var limited = false;
+    final pickedNames = {for (final s in store.sources()) s.externalId: s.name};
+    for (final c in channels) {
+      if (c.type == SlackChannelType.dm) {
+        final otherId = c.otherUserId;
+        if (otherId == null || otherId == account.userId) continue;
+        if (gate.isPrivate(ChatStore.privateKey(account.teamId, otherId))) {
+          purged = store.forgetPrivate(otherId) || purged;
+          continue;
+        }
+        var u = users[otherId];
+        if (u == null) {
+          if (limited) {
+            if (pickedNames[c.id] case final name?) out.add((channel: c, name: name));
+            continue;
+          }
+          try {
+            final fetched = await session.run((t) => api.user(t, otherId));
+            users[otherId] = fetched;
+            u = fetched;
+          } on SlackError catch (e) {
+            if (e.code != 'user_not_found' && e.code != 'user_not_visible') rethrow;
+            continue;
+          } on SlackRateLimited {
+            limited = true;
+            if (pickedNames[c.id] case final name?) out.add((channel: c, name: name));
+            continue;
+          }
+        }
+        if (u.isBot || u.id == account.userId) continue;
+        final isPriv =
+            (u.phone != null && gate.isPrivate(u.phone!)) ||
+            [u.name, ...u.otherNames].any((n) => private.contains(normaliseName(n)));
+        if (isPriv) {
+          purged = store.forgetPrivate(u.id) || purged;
+          continue;
+        }
+        out.add((channel: c, name: u.name));
+      } else {
+        out.add((channel: c, name: c.type == SlackChannelType.group ? _groupName(c.name) : c.name));
+      }
     }
+    for (final s in store.sources()) {
+      if (s.type == SlackChannelType.dm &&
+          s.otherUserId != null &&
+          gate.isPrivate(ChatStore.privateKey(account.teamId, s.otherUserId!))) {
+        purged = store.forgetPrivate(s.otherUserId!) || purged;
+      }
+    }
+    if (purged && ref.mounted) ref.read(memoryRevisionProvider.notifier).bump();
+    int rank(SlackChoice c) => c.channel.type == SlackChannelType.dm ? 0 : 1;
+    return out..sort((a, b) => rank(a) != rank(b) ? rank(a) - rank(b) : a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+  } on SlackError catch (e) {
+    if (e.signedOut || e.tokenExpired) {
+      store.markSignedOut();
+      if (ref.mounted) ref.read(memoryRevisionProvider.notifier).bump();
+      return const [];
+    }
+    rethrow;
   }
-  int rank(SlackChoice c) => c.channel.type == SlackChannelType.dm ? 0 : 1;
-  return out..sort((a, b) => rank(a) != rank(b) ? rank(a) - rank(b) : a.name.toLowerCase().compareTo(b.name.toLowerCase()));
 }, retry: (_, _) => null);
 
 /// "mpdm-amit--bo--me-1" is Slack's name for a group message.
@@ -349,6 +401,11 @@ class SlackController extends Notifier<SlackState> {
     on ? _store.addSource(c.channel, name: c.name) : _store.removeSource(c.channel.id);
     final memory = ref.read(memoryActionsProvider);
     on ? memory.refresh() : memory.refreshReal();
+  }
+
+  void removeSource(String channelId) {
+    _store.removeSource(channelId);
+    ref.read(memoryActionsProvider).refreshReal();
   }
 
   void answerPerson(int chatPersonId, int? personId) {

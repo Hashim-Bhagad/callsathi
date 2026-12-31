@@ -134,7 +134,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
 
   void _setPinned(CallRow c, bool pinned) {
     final actions = ref.read(memoryActionsProvider);
-    actions.run((r) => r.setPinned(c.id, pinned));
+    final byClip = actions.run((r) => r.setPinned(c.id, pinned));
     final expires = c.audioExpiresAt;
     final now = DateTime.now().millisecondsSinceEpoch;
     _snack(
@@ -145,7 +145,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
           : expires <= now
           ? 'Unpinned. The audio is past its 30 days, so it is deleted at the next cleanup.'
           : 'Unpinned. The audio is deleted on ${formatDayMonth(expires)}.',
-      undo: () => actions.run((r) => r.setPinned(c.id, !pinned)),
+      undo: () => actions.run((r) => r.setPinned(c.id, !pinned, byClip: byClip)),
     );
   }
 
@@ -744,7 +744,8 @@ TurnRow? focusTurn(List<TurnRow> turns, int? seekToMs) {
   if (seekToMs == null) return null;
   TurnRow? focus;
   for (final turn in turns) {
-    if (turn.tStartMs <= seekToMs + 500) focus = turn;
+    if (turn.tStartMs == seekToMs) return turn;
+    if (turn.tStartMs < seekToMs) focus = turn;
   }
   return focus;
 }
@@ -1203,9 +1204,14 @@ class _StatusCard extends StatelessWidget {
             IngestState.queuedOffline =>
               noCloudKeys
                   ? 'This build has no cloud keys, so it cannot be turned into text yet.'
+                  : audioOff
+                  ? 'Call audio is off in Settings, so this waits until you turn it on.'
                   : 'It is turned into text when you are back online.',
             IngestState.transcribing ||
-            IngestState.digesting => 'The summary and Promises show up here when it is done.',
+            IngestState.digesting =>
+              audioOff
+                  ? 'Call audio is off in Settings, so this waits until you turn it on.'
+                  : 'The summary and Promises show up here when it is done.',
             IngestState.metadataOnly =>
               audioOff
                   ? 'Call audio is off in Settings, so only the call details are kept.'
@@ -1835,12 +1841,18 @@ class _TimelineRow extends StatelessWidget {
         level = null;
       }
       if (level != null) {
+        final rawReasons = event.detail['reasons'];
+        final reasons = [
+          if (rawReasons is List)
+            for (final code in rawReasons)
+              if (code is String) TrustReason(code: code, text: ''),
+        ];
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 4),
           child: Row(
             children: [
               time,
-              Flexible(child: TrustBadge(level, compact: true)),
+              Flexible(child: TrustBadge.of(TrustState(level: level, reasons: reasons), compact: true)),
             ],
           ),
         );

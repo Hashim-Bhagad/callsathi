@@ -6,7 +6,17 @@ library;
 import '../dto/dtos.dart';
 import '../dto/enums.dart';
 import '../memory/values.dart'
-    show amountScale, foreignMoney, isAmountWord, isFractionWord, isSixOrIs, isTimeUnit, isUnreadNumber, parseAmountPaise;
+    show
+        amountScale,
+        foreignMoney,
+        isAmountWord,
+        isFractionWord,
+        isSixOrIs,
+        isTimeUnit,
+        isUnreadNumber,
+        isoDate,
+        parseAmountPaise,
+        resolveDuePhrase;
 import '../retrieval/quote_words.dart' show startsWithUnit;
 
 abstract final class ChipExtractor {
@@ -148,9 +158,15 @@ abstract final class ChipExtractor {
     for (final m in _tarikh.allMatches(text)) {
       if (!free(m.start, m.end)) continue;
       take(m.start, m.end);
-      final day = int.parse(m.group(1)!);
+      // The day a Promise from the same words gets.
+      final day = resolveDuePhrase('${m.group(1)} tarikh', nowMs);
       chips.add(
-        DetailChip(kind: EntityKind.date, rawText: m.group(0)!, valueDate: _nextDayOfMonth(today, day), tsMs: nowMs),
+        DetailChip(
+          kind: EntityKind.date,
+          rawText: m.group(0)!,
+          valueDate: day == null ? null : isoDate(day),
+          tsMs: nowMs,
+        ),
       );
     }
     for (final m in _dayRe.allMatches(text)) {
@@ -162,7 +178,7 @@ abstract final class ChipExtractor {
         DetailChip(
           kind: EntityKind.date,
           rawText: m.group(0)!,
-          valueDate: off == null ? null : _iso(today.add(Duration(days: off))),
+          valueDate: off == null ? null : isoDate(today.add(Duration(days: off))),
           tsMs: nowMs,
         ),
       );
@@ -291,23 +307,6 @@ abstract final class ChipExtractor {
   }
 
   static num _clean(num v) => v == v.roundToDouble() ? v.round() : v;
-
-  static String? _nextDayOfMonth(DateTime today, int day) {
-    if (day < 1 || day > 31) return null;
-    var y = today.year, m = today.month;
-    if (day < today.day) {
-      m++;
-      if (m > 12) {
-        m = 1;
-        y++;
-      }
-    }
-    final last = DateTime.utc(y, m + 1, 0).day;
-    return _iso(DateTime.utc(y, m, day > last ? last : day));
-  }
-
-  static String _iso(DateTime d) =>
-      '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
   /// The same chip heard twice is shown once.
   static String key(DetailChip c) => '${c.kind.wire}|${c.valueNum ?? ''}|${c.valueDate ?? c.rawText.toLowerCase()}';

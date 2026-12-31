@@ -268,7 +268,52 @@ _Paid? _stateOf(String clause, RegExp word) {
 int? _advanceIn(String line) => _countNear(line, unit: _percent, thing: _advance, max: 100);
 
 /// "30 din ka credit", or null.
-int? _creditIn(String line) => _countNear(line, unit: _w('din day days दिन'), thing: _credit, max: 365);
+int? _creditIn(String line) => _countNear(
+  line.replaceAll(RegExp(r'\binterest[- ]free\b', caseSensitive: false), ' '),
+  unit: _w('din day days दिन'),
+  thing: _credit,
+  max: 365,
+);
+
+/// Words that can stand between a count and the advance or credit it is for:
+/// "30 percent (payment) advance", "credit (milega) 30 din ka".
+final _tie = _w(
+  'ka ki ke ko tak to toh of in mein me as is are the a an will would be total full order bill amount value payment cash token paisa paise '
+  'period terms term time facility free hai hain hi bhi sirf only just kam se minimum at least roop liye aap aapko humko hame hume hamein mujhe '
+  'mera hamara humara apna your our you we i need needs want give get pay dena deni dijiye hoga hogi honge padega padegi lagega lagegi '
+  'chahiye rahega rahegi milega milegi lenge lete leta denge dete deta '
+  'का की के को तक में है हैं ही भी सिर्फ पेमेंट लिए आप आपको हमको हमें मुझे कम से देना होगा होगी पड़ेगा लगेगा चाहिए रहेगा मिलेगा मिलेगी लेंगे देंगे',
+);
+
+/// Money off or on top: "advance pe 2 percent discount".
+final _takenOff = _w('discount chhoot rebate cashback tds byaj interest commission penalty डिस्काउंट छूट टीडीएस ब्याज कमीशन');
+
+/// Right after the unit, these say what else the count is of: "15 din mein".
+final _notOfIt = _w(
+  'off kam less extra zyada jyada gst tax margin charge charges refund mein me mai within baad after delivery '
+  'कम ज्यादा जीएसटी टैक्स में बाद',
+);
+final _otherThing = {..._takenOff, ..._w('note notes card cards limit score rating hone नोट कार्ड लिमिट होने')};
+final _of = _w('ka ki ke का की के');
+
+/// Whether the count before the unit at [unitAt] is said of [thing], and not
+/// only in the same clause.
+bool _belongs(List<Word> words, int unitAt, Set<String> thing) {
+  bool isThing(Word w) => thing.contains(w.text);
+  final after = words.skip(unitAt + 1), before = words.take(unitAt - 1).toList();
+  for (final side in [after, before.reversed]) {
+    if (side.takeWhile((w) => !isThing(w)).any((w) => _takenOff.contains(w.text))) return false;
+  }
+  if (after.where((w) => !_of.contains(w.text)).firstOrNull case final next? when _notOfIt.contains(next.text)) return false;
+  return words.where(isThing).any((w) {
+    final next = words.skip(w.index + 1).where((x) => x.text != 'payment').firstOrNull;
+    if (next != null && _otherThing.contains(next.text)) return false;
+    final first = w.index < unitAt;
+    final between = first ? before.skip(w.index + 1) : after.take(w.index - unitAt - 1);
+    // "Credit in 15 days" is when it comes.
+    return between.every((b) => isThing(b) || (_tie.contains(b.text) && !(first && b.text == 'in')));
+  });
+}
 
 int? _countNear(String line, {required Set<String> unit, required Set<String> thing, required int max}) {
   final found = <int>{};
@@ -278,13 +323,14 @@ int? _countNear(String line, {required Set<String> unit, required Set<String> th
       final words = Talk(clause, const []).words;
       if (!words.any((w) => thing.contains(w.text))) continue;
       if (_isPast(clause) || words.any((w) => _ifOrMaybe.contains(w.text) || _partOrNew.contains(w.text) && w.text != 'balance')) return null;
-      final counts = [
+      final units = [
         for (final (i, w) in words.indexed)
-          if (i > 0 && unit.contains(w.text)) ?words[i - 1].count,
+          if (i > 0 && unit.contains(w.text) && words[i - 1].count != null) i,
       ];
       // "30 se 40 percent": not certain.
-      if (counts.length != 1 || words.where((w) => w.count != null && w.count! > 1).length != 1) return null;
-      final n = counts.single;
+      if (units.length != 1 || words.where((w) => w.count != null && w.count! > 1).length != 1) return null;
+      if (!_belongs(words, units.single, thing)) return null;
+      final n = words[units.single - 1].count!;
       if (n != n.truncate() || n < 1 || n > max) return null;
       found.add(n.toInt());
     }
@@ -417,6 +463,7 @@ class _Promise {
       what = (r['what'] as String).trim(),
       amountPaise = r['amount_paise'] as int?,
       dueAt = r['due_at'] as int,
+      movedInChat = r['start_id'] != null && (r['start_due'] == null || istDate(r['start_due'] as int) != istDate(r['due_at'] as int)),
       callId = r['call_id'] as int,
       calledAt = r['started_at'] as int,
       atMs = r['t_start_ms'] as int? ?? 0 {
@@ -450,6 +497,9 @@ class _Promise {
   final String what;
   final int? amountPaise;
   final int dueAt;
+
+  /// A message set the day, so the call does not say it.
+  final bool movedInChat;
   final int callId;
   final int calledAt;
   final int atMs;
@@ -671,7 +721,7 @@ class ChangedTerms {
   ChangedTerm? _dateFor(String clause, DateTime day, List<String> before, Set<String> grades, int nowMs) {
     final talk = Talk(clause, const []);
     final p = _promiseFor(clause, before);
-    if (p == null) return null;
+    if (p == null || p.movedInChat) return null;
     // "5 din mein" is when, not how much.
     final asked = talk.quantityIn([for (final w in talk.words) if (!const {'day', 'month', 'hour'}.contains(w.unit)) w]);
     if (asked != null && asked != p.quantity) return null;
@@ -822,8 +872,8 @@ class ChangedTerms {
 
   List<_Promise> _loadPromises() => [
     for (final r in _m.db.select(
-      'SELECT p.id, p.what, p.amount_paise, p.due_at, p.call_id, c.started_at, t.t_start_ms FROM promise p '
-      'JOIN call c ON c.id = p.call_id LEFT JOIN turn t ON t.call_id = p.call_id AND t.idx = p.turn_idx '
+      'SELECT p.id, p.what, p.amount_paise, p.due_at, p.call_id, c.started_at, t.t_start_ms, s.id AS start_id, s.due_at AS start_due FROM promise p '
+      'JOIN call c ON c.id = p.call_id LEFT JOIN promise_start s ON s.promise_id = p.id LEFT JOIN turn t ON t.call_id = p.call_id AND t.idx = p.turn_idx '
       "WHERE p.owed_by = 'other' AND p.status = 'open' AND p.due_at IS NOT NULL AND p.person_id = ?1 AND $_comparable "
       'AND (p.user_confirmed = 1 OR (p.confidence >= ?3 AND p.needs_review = 0)) '
       'ORDER BY c.started_at DESC, p.id DESC LIMIT 50',

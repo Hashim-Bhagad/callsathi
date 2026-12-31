@@ -10,6 +10,7 @@ import 'package:callsathi/platform/platform_api.dart' show FakePlatformApi;
 import 'package:callsathi/router/router.dart';
 import 'package:callsathi_core/calendar.dart' show CalendarAccess;
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart' show endOfIstDayMs;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -301,5 +302,33 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.calendarDrafts.map((d) => d.title), ['Call back Ramesh Tiles']);
     expect(find.text("Couldn't open your calendar."), findsNothing);
+  });
+
+  testWidgets('Done and Not a lead say when a Promise keeps the Person on To do', (tester) async {
+    final db = _memory();
+    addTearDown(db.close);
+    // Person 1 already has an inquiry (call 1); add an open Promise due today.
+    db.db.execute(
+      "INSERT INTO promise(call_id, person_id, owed_by, what, due_at, status, confidence, needs_review, extraction_key) "
+      "VALUES (1, 1, 'user', 'Send revised quote', ?, 'open', 0.9, 0, 'p:1')",
+      [endOfIstDayMs(DateTime.utc(2026, 12, 19))],
+    );
+    await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+    await openTab(tester, 'Home');
+
+    await tester.tap(find.byKey(const Key('today-1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('outcomeDone')));
+    await tester.pumpAndSettle();
+    expect(find.text('Done. The Promise stays until you mark it done.'), findsOneWidget);
+    expect(find.byKey(const Key('today-1')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('today-1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('outcomeNotLead')));
+    await tester.pumpAndSettle();
+    expect(find.text('Marked Not a lead. The Promise stays until you mark it done.'), findsOneWidget);
+    expect(find.byKey(const Key('today-1')), findsOneWidget);
+    expectNoFakeWord(tester);
   });
 }

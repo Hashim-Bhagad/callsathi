@@ -1,6 +1,7 @@
 // The in-call research hand-off: core's live suggestion mapped onto the
 // form in one place, "Look this up" on the overlay opening the confirm sheet
 // once (never searching), replays kept out of Today, and Research on Today.
+import 'package:callsathi/data/clock.dart';
 import 'package:callsathi/platform/deep_links.dart';
 import 'package:callsathi/platform/platform_api.dart' show FakePlatformApi;
 import 'package:callsathi/platform/providers.dart' show logProvider;
@@ -28,12 +29,13 @@ ResearchSuggestion said({
   String? location = 'Pune',
   String? unit = 'kg',
   bool replay = false,
+  int atMs = 0,
 }) => ResearchSuggestion(
   id: id,
   sequence: 1,
   callToken: 'tok',
   kind: ResearchKind.price,
-  detectedAtMs: 0,
+  detectedAtMs: atMs,
   offer: true,
   item: item,
   grade: grade,
@@ -224,6 +226,31 @@ void main() {
       await frames(tester);
       expect(find.descendant(of: tile, matching: find.text('Search did not finish')), findsOneWidget);
       expect(find.text('Result ready'), findsNothing);
+    });
+
+    testWidgets('a suggestion says the day of its call, also when the app is opened days later', (tester) async {
+      var now = DateTime(2026, 12, 14, 20);
+      pinAppClock(() => now);
+      addTearDown(() => pinAppClock(null));
+      final (_, api) = await pumpWithResearch(tester);
+      await guardSays(tester, api, ResearchSuggestion.messageType, said(id: 'live1', atMs: now.millisecondsSinceEpoch));
+      expect(find.text('Said on a call today'), findsOneWidget);
+
+      for (final (later, words) in [
+        (DateTime(2026, 12, 15, 9), 'Said on a call yesterday'),
+        (DateTime(2026, 12, 16, 9), 'Said on a call Mon 14 Dec'),
+      ]) {
+        for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
+          tester.binding.handleAppLifecycleStateChanged(s);
+        }
+        now = later;
+        for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+          tester.binding.handleAppLifecycleStateChanged(s);
+        }
+        await frames(tester);
+        expect(find.text(words), findsOneWidget);
+        expect(find.text('Said on a call today'), findsNothing);
+      }
     });
 
     testWidgets('a suggestion from a call waits on Home; a replay never does', (tester) async {

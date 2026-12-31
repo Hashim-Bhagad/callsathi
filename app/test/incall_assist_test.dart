@@ -97,7 +97,29 @@ void main() {
       c.dismissAssist();
       expect(c.frame.value.assist, isNull, reason: 'the User hid it');
 
-      await send(assist(LiveAssist(token: 't1', sequence: 8, kind: LiveAssistKind.quote, changedQuote: quote)));
+      // The open card shows what the collapsed overlay just showed, not a
+      // Quick answer from before; while the User reads that, it stays.
+      Future<void> quick(QuickAnswerState state) => send({
+        OverlayMsg.type: OverlayMsg.quickAnswer,
+        'token': 't1',
+        'answer': QuickAnswerView(state).toJson(),
+      });
+      await quick(QuickAnswerState.notFound);
+      await c.setExpanded(true);
+      expect(c.frame.value.quickAnswer, isNotNull, reason: 'nothing newer to show');
+      await send(assist(LiveAssist(token: 't1', sequence: 8, kind: LiveAssistKind.answer, answer: answer.answer)));
+      expect(c.frame.value.quickAnswer, isNotNull, reason: 'they are reading it');
+      await c.setExpanded(false);
+      expect(c.frame.value.caption, isNotNull);
+      await c.setExpanded(true);
+      expect((c.frame.value.quickAnswer, c.frame.value.assist?.answer?.text), (null, '₹62 per sq ft'));
+      await c.setExpanded(false);
+      await quick(QuickAnswerState.working);
+      await c.setExpanded(true);
+      expect(c.frame.value.quickAnswer?.state, QuickAnswerState.working, reason: 'its answer is on the way');
+      await c.setExpanded(false);
+
+      await send(assist(LiveAssist(token: 't1', sequence: 9, kind: LiveAssistKind.quote, changedQuote: quote)));
       await send(view('t2'));
       expect((c.frame.value.assist, c.frame.value.changedQuote, c.frame.value.assistSequence), (null, null, 0));
       await send({OverlayMsg.type: OverlayMsg.assist, 'token': 't2', 'assist': {'kind': 'answer'}});

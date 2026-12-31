@@ -80,6 +80,68 @@ void main() {
     expect(h.gate.isPrivateContact('lk:doc'), isFalse);
   });
 
+  test('unticking a Saved contact removes its chat-key and old-number gate entries unless another Private contact owns them', () async {
+    final h = Harness();
+    const oldNum = '+919800001111';
+    const currentNum = '+919800002222';
+    const sharedNum = '+919800003333';
+    const contactA = SavedContactInfo(lookupKey: 'lk:a', displayName: 'Person A', numbersE164: [currentNum, sharedNum]);
+    const contactB = SavedContactInfo(lookupKey: 'lk:b', displayName: 'Person B', numbersE164: [sharedNum]);
+    final personId = h.store.people.ensureForNumber(oldNum, contact: contactA);
+    h.m.db.execute(
+      "INSERT INTO chat_person(kind, account_id, external_id, display_name, person_id, state, updated_at) "
+      "VALUES ('slack', 'T1', 'U1', 'Person A', ?, 'linked', 0)",
+      [personId],
+    );
+
+    h.gate.addContact(contactB);
+    h.gate.addContact(contactA);
+    await h.lifecycle.markPrivate(personId);
+    final slackKey = chatUserKey('slack', 'T1', 'U1');
+    expect(h.gate.isPrivate(slackKey), isTrue);
+    expect(h.gate.isPrivate(oldNum), isTrue);
+    expect(h.gate.isPrivate(currentNum), isTrue);
+    expect(h.gate.isPrivate(sharedNum), isTrue);
+
+    // Unticking A with only its current phone list still clears the Slack key and old number,
+    // while keeping the number shared with B.
+    h.gate.removeContact(const SavedContactInfo(lookupKey: 'lk:a', displayName: 'Person A', numbersE164: [currentNum]));
+    expect(h.gate.isPrivateContact('lk:a'), isFalse);
+    expect(h.gate.isPrivate(slackKey), isFalse);
+    expect(h.gate.isPrivate(oldNum), isFalse);
+    expect(h.gate.isPrivate(currentNum), isFalse);
+    expect(h.gate.isPrivate(sharedNum), isTrue, reason: 'still owned by Private contact B');
+
+    // Removing a deleted contact (empty numbersE164) also clears its recorded numbers.
+    h.gate.removeContact(const SavedContactInfo(lookupKey: 'lk:b', displayName: '', numbersE164: []));
+    expect(h.gate.isPrivateContact('lk:b'), isFalse);
+    expect(h.gate.isPrivate(sharedNum), isFalse);
+  });
+
+  test('renaming a Private contact remaps its lookup key on resync without marking a non-Private Memory contact Private', () async {
+    final h = Harness();
+    const momNum = '+919800004444';
+    const momNewNum = '+919800005555';
+    const sharedNum = '+912226004444';
+    const shopNum = '+919800006666';
+    const shop = SavedContactInfo(lookupKey: 'lk:shop', displayName: 'Shop', numbersE164: [sharedNum, shopNum]);
+    h.store.people.ensureForNumber(sharedNum, contact: shop);
+
+    h.gate.addContact(const SavedContactInfo(lookupKey: 'lk:old-mom', displayName: 'Mom', numbersE164: [momNum, sharedNum]));
+    // Renamed on phone: lookup key changed to lk:new-mummy and a new number was added.
+    final contacts = FakeContactsSource(const [
+      SavedContactInfo(lookupKey: 'lk:new-mummy', displayName: 'Mummy', numbersE164: [momNum, momNewNum]),
+      shop,
+    ]);
+    final r = await h.gate.resyncContactNumbers(contacts);
+    expect(r.added, 1);
+    expect(h.gate.isPrivateContact('lk:old-mom'), isFalse);
+    expect(h.gate.isPrivateContact('lk:new-mummy'), isTrue);
+    expect(h.gate.isPrivate(momNewNum), isTrue);
+    expect(h.gate.isPrivateContact('lk:shop'), isFalse, reason: 'Shop is in Memory and only shares a number');
+    expect(h.gate.isPrivate(shopNum), isFalse);
+  });
+
   test('the Caller brief is never built for a Private number (the gate runs first)', () async {
     final h = Harness();
     await h.ingest(e164: raju);

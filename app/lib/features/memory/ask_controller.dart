@@ -398,14 +398,18 @@ class AskController extends Notifier<List<AskTurn>> {
     }
   }
 
-  /// What a resolved turn shows, for [_shown].
-  static String _sig(ResolvedAskTurn r) => [
-        r.text,
-        r.passages.map((p) => p.passageId).join(','),
-        r.notes.map((n) => n.id).join(','),
-        r.messages.map((m) => m.key).join(','),
-        r.people.join(','),
-      ].join('|');
+  /// What a resolved turn shows, for [_shown]. With the names: a Person can be
+  /// renamed.
+  String _sig(ResolvedAskTurn r) {
+    final repo = ref.read(memoryRepoProvider);
+    return [
+      r.text,
+      r.passages.map((p) => '${p.passageId} ${p.personName}').join(','),
+      r.notes.map((n) => '${n.id} ${n.label}').join(','),
+      r.messages.map((m) => '${m.key} ${m.personName}').join(','),
+      r.people.map((id) => '$id ${repo.person(id)?.label}').join(','),
+    ].join('|');
+  }
 
   /// Drops turns whose saved rows were deleted (privacy), stops runs that
   /// started before an erase, and re-checks the evidence of the rest; a turn

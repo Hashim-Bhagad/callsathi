@@ -48,6 +48,10 @@ final _per = _set('per har prati a an ek ka ke ki प्रति हर एक 
 final _strongPer = _set('per har prati a an ek each प्रति हर एक पर');
 final _each = _set('each apiece');
 
+/// What "each" can count: "20 boxes at ₹600 each". Not "10 litre cans at ₹600
+/// each".
+const _countedUnits = {'box', 'carton', 'bag', 'packet', 'bundle', 'piece', 'unit'};
+
 final _money = _set('rs inr rupee rupees rupaye rupaiye rupay rupaya rupiya paise paisa रुपये रुपए रुपया रुपयों पैसे पैसा ரூபாய் only');
 final _price = _set(
   'rate rates price prices priced bhav bhaav daam keemat kimat qimat cost costs quote quotes quoted quotation '
@@ -240,6 +244,17 @@ class AmountSpan {
   int last = -1;
 }
 
+/// Where [raw], an amount read from [text], is said: never inside a longer
+/// number ("62 rupaye" in "162 rupaye", "₹62" in "₹62.50") nor at a place
+/// [taken] already has. -1 when it is nowhere else.
+int amountAt(String text, String raw, {int from = 0, bool Function(int start, int end)? taken}) {
+  if (raw.isEmpty) return -1;
+  for (final m in RegExp('(?<!\\d)(?<!\\d[.,])${RegExp.escape(raw)}(?![.,]?\\d)').allMatches(text, from)) {
+    if (taken == null || !taken(m.start, m.end)) return m.start;
+  }
+  return -1;
+}
+
 class Word {
   Word(this.text, this.index, this.clause, this.sentence) : term = Term(text);
 
@@ -417,24 +432,34 @@ class Talk {
 
   PriceBasis basis(AmountSpan a, List<Word> own) {
     if (a.first < 0) return const PriceBasis();
-    final per = _perAfter(a) ?? _perBefore(a);
+    final per = _perAfter(a, own) ?? _perBefore(a);
     if (per != null) return PriceBasis(perUnit: per);
     return PriceBasis(quantity: quantityIn(own), total: own.any((w) => _totalWords.contains(w.text)));
   }
 
-  String? _perAfter(AmountSpan a) {
+  String? _perAfter(AmountSpan a, List<Word> own) {
     final clause = words[a.first].clause;
     var strong = false;
     for (var i = a.last + 1; i < words.length; i++) {
       final w = words[i];
       if (w.clause != clause) return null;
       strong |= _slashes.contains(i) || _strongPer.contains(w.text);
-      if (_each.contains(w.text)) return 'piece';
+      if (_each.contains(w.text)) {
+        final next = i + 1 < words.length && words[i + 1].clause == clause ? words[i + 1].unit : null;
+        return next ?? _countedIn(own) ?? 'piece';
+      }
       if (w.unit case final u?) return strong || !_needsPer.contains(u) ? u : null;
       if (!_per.contains(w.text) && !_money.contains(w.text)) return null;
     }
     return null;
   }
+
+  /// The one unit [among] counts things in.
+  String? _countedIn(List<Word> among) => {
+    for (final w in among)
+      if (_countedUnits.contains(w.unit) && w.index > 0 && words[w.index - 1].amount == null && countAt(w.index - 1) != null)
+        w.unit!,
+  }.singleOrNull;
 
   /// "kilo ka 62 rupaye", "per box 600", "square foot ka rate 62".
   String? _perBefore(AmountSpan a) {

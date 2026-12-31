@@ -29,7 +29,6 @@ import 'chunker.dart';
 import 'commit.dart';
 import 'digest.dart';
 import 'inquiry.dart';
-import 'live_transcript.dart';
 import 'profile.dart';
 import 'recording_match.dart';
 import 'stt.dart';
@@ -396,16 +395,31 @@ class AfterCallPipeline {
   /// attached to.
   String recordingKey(String uri) => store.gate.hmacOf('recording:$uri');
 
-  /// [uri] is already attached to a Call other than [callId].
-  bool _claimedElsewhere(int callId, String uri) => _m.db
-      .select('SELECT 1 FROM call WHERE recording_uri_hmac = ? AND id != ?', [recordingKey(uri), callId])
-      .isNotEmpty;
+  /// A keyed hash of [c]'s name and size. A file picked by hand is a fresh
+  /// copy with a path of its own, but it keeps both. Picking can replace other
+  /// characters in the name, so they do not count.
+  String _fileKey(RecordingCandidate c) => store.gate.hmacOf(
+    'recording_file:${c.displayName.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_')}:${c.sizeBytes}',
+  );
+
+  /// [c] is already attached to a Call other than [callId], under this URI or
+  /// another one.
+  bool _claimedElsewhere(int callId, RecordingCandidate c) =>
+      _m.db
+          .select('SELECT 1 FROM call WHERE recording_uri_hmac = ? AND id != ?', [recordingKey(c.uri), callId])
+          .isNotEmpty ||
+      (c.sizeBytes > 0 &&
+          _m.db.select("SELECT 1 FROM meta WHERE key GLOB ? AND key != ? AND value = ?", [
+            recordingFileKey('*'),
+            recordingFileKey(callId),
+            _fileKey(c),
+          ]).isNotEmpty);
 
   /// [candidates] that may become [callId]'s recording: not another Call's,
   /// and not named after a Private person's number.
   List<RecordingCandidate> _usable(int callId, List<RecordingCandidate> candidates) => [
     for (final c in candidates)
-      if (!_claimedElsewhere(callId, c.uri) && !filenamePhoneGuesses(c.displayName).any(store.gate.isPrivate)) c,
+      if (!_claimedElsewhere(callId, c) && !filenamePhoneGuesses(c.displayName).any(store.gate.isPrivate)) c,
   ];
 
   /// The User picked the recording. Returns false when the Call is gone,
@@ -460,7 +474,7 @@ class AfterCallPipeline {
     _jobs.cancelForCall(callId);
     _m.db.execute('UPDATE call SET ingest_rev = ? WHERE id = ?', [nextIngestRev(_m), callId]);
     final rev = store.calls.byId(callId)!.ingestRev;
-    _jobs.enqueue(JobKind.digest, callId: callId, payload: {'rev': rev, if (quiet) 'quiet': true});
+    _jobs.enqueue(JobKind.digest, callId: callId, payload: {'rev': rev, if (quiet) ...{'quiet': true, 'version': digestVersion}});
     store.calls.setIngestState(callId, IngestState.digesting);
   });
 
@@ -469,6 +483,9 @@ class AfterCallPipeline {
   /// embedding failed for good) are re-embedded. A "Needs reprocessing" Call
   /// waits until the digest version differs from the one that failed on it.
   /// Returns how many jobs were queued.
+  /// A rebuild that failed for good waits [quietRebuildGap] and is given up
+  /// after [maxQuietRebuilds], so a request the model always refuses is not
+  /// paid for on every start.
   int queueReprocessForVersionChange() => store.tx(() {
     var queued = 0;
     final rows = _m.db.select(
@@ -487,13 +504,29 @@ class AfterCallPipeline {
         reprocess(id);
       } else if (digestPart == digestVersion) {
         _jobs.enqueue(JobKind.embed, callId: id, payload: {'rev': r['ingest_rev']});
-      } else {
+      } else if (_mayRebuild(id)) {
         reprocess(id, quiet: true);
+      } else {
+        continue;
       }
       queued++;
     }
     return queued;
   });
+
+  static const maxQuietRebuilds = 3;
+  static const quietRebuildGap = Duration(days: 1);
+
+  bool _mayRebuild(int callId) {
+    final failed = _m.db.select(
+      "SELECT count(*) AS n, max(created_at) AS last FROM job WHERE call_id = ? AND kind = 'digest' AND state = 'failed' "
+      "AND json_extract(payload_json, '\$.version') = ?",
+      [callId, digestVersion],
+    ).first;
+    final last = failed['last'] as int?;
+    return last == null ||
+        (failed['n'] as int < maxQuietRebuilds && _clock.nowMs() - last >= quietRebuildGap.inMilliseconds);
+  }
 
   /// "Try again" on a Call whose processing failed. With stored turns the
   /// digest runs again from them (speech-to-text never runs twice);
@@ -595,9 +628,19 @@ class AfterCallPipeline {
   /// Steps whose failure leaves the Call readable: never marked failed.
   static const _optional = {JobKind.embed, JobKind.inquiry};
 
+  /// A quiet background re-summary (version change) that fails for good goes
+  /// back to indexed with its old proc_version and posts no failure notice: a
+  /// later start tries again ([queueReprocessForVersionChange]).
+  bool _restoreQuietDigest(JobClaim job) {
+    if (job.kind != JobKind.digest || job.payload['quiet'] != true) return false;
+    _setJobState(job, IngestState.indexed);
+    return true;
+  }
+
   void _permanentFailure(JobClaim job, String error) {
     final failed = store.tx(() {
       if (!_jobs.failPermanently(job, error) || _optional.contains(job.kind)) return false;
+      if (_restoreQuietDigest(job)) return false;
       _setJobState(job, IngestState.failed);
       return true;
     });
@@ -625,6 +668,7 @@ class AfterCallPipeline {
         // a step that never ends. An embed failure leaves the Call readable.
         log.log(_tag, LogLevel.warn, '${job.kind} failed after ${JobQueue.maxAttempts} tries: ${e.runtimeType}');
         if (_optional.contains(job.kind)) return false;
+        if (_restoreQuietDigest(job)) return false;
         _setJobState(job, IngestState.failed);
         return true;
       }
@@ -683,11 +727,8 @@ class AfterCallPipeline {
   }
 
   void _setJobState(JobClaim job, IngestState state) {
-    _m.db.execute('UPDATE call SET ingest_state = ? WHERE id = ? AND ingest_rev = ?', [
-      state.wire,
-      job.callId,
-      job.payload['rev'],
-    ]);
+    final callId = job.callId, rev = job.payload['rev'] as int?;
+    if (callId != null && rev != null && committer.isCurrent(callId, rev)) store.calls.setIngestState(callId, state);
   }
 
   static const _waitingOffline = "ingest_state IN ('transcribing','digesting') AND EXISTS "
@@ -796,11 +837,12 @@ class AfterCallPipeline {
     }
   }
 
-  void _setAudio(CallRow call, String path, AudioSource source, {String? recordingUri}) {
+  void _setAudio(CallRow call, String path, AudioSource source, {RecordingCandidate? recording}) {
     _m.db.execute(
       'UPDATE call SET audio_path = ?, audio_source = ?, audio_expires_at = ?, recording_uri_hmac = ? WHERE id = ?',
-      [path, source.wire, _endedAt(call) + audioRetention.inMilliseconds, recordingUri == null ? null : recordingKey(recordingUri), call.id],
+      [path, source.wire, _endedAt(call) + audioRetention.inMilliseconds, recording == null ? null : recordingKey(recording.uri), call.id],
     );
+    _m.setMeta(recordingFileKey(call.id), recording == null ? null : _fileKey(recording));
   }
 
   /// Copies [c] into the vault and makes it the Call's audio. A recording
@@ -811,7 +853,7 @@ class AfterCallPipeline {
   /// attached.
   Future<bool> _attach(CallRow call, int rev, RecordingCandidate c, {required String? tempWav, JobClaim? job}) async {
     if (job != null && _current(job) == null) return false;
-    if (_claimedElsewhere(call.id, c.uri)) {
+    if (_claimedElsewhere(call.id, c)) {
       if (job != null) store.tx(() => _toPick(job, call, rev, tempWav));
       return false;
     }
@@ -826,21 +868,21 @@ class AfterCallPipeline {
       // Another engine attached the same file during the copy: the search
       // ends in "Pick the recording", never in a completed job that left
       // the Call waiting.
-      if (job != null && _claimedElsewhere(call.id, c.uri)) {
+      if (job != null && _claimedElsewhere(call.id, c)) {
         _toPick(job, call, rev, tempWav);
         return false;
       }
       if (!_finish(job, call.id, rev)) return false;
       // Read again: another pick or engine may have changed it meanwhile.
       final now = store.calls.byId(call.id);
-      if (now == null || _claimedElsewhere(call.id, c.uri)) return false;
+      if (now == null || _claimedElsewhere(call.id, c)) return false;
       var current = rev;
       if (job == null) {
         _jobs.cancelForCall(call.id);
         current = nextIngestRev(_m);
         _m.db.execute('UPDATE call SET ingest_rev = ?, stt_job_id = NULL WHERE id = ?', [current, call.id]);
       }
-      _setAudio(now, path, AudioSource.dialer, recordingUri: c.uri);
+      _setAudio(now, path, AudioSource.dialer, recording: c);
       _jobs.enqueue(JobKind.sttSubmit, callId: call.id, payload: {'rev': current});
       store.calls.setIngestState(call.id, IngestState.transcribing);
       final discard = <String>{?now.audioPath, ?tempWav}..remove(path);
@@ -997,9 +1039,8 @@ class AfterCallPipeline {
     final rev = call.ingestRev;
     if (!_finish(job, call.id, rev)) return;
     if (turns.isEmpty) {
-      // Nothing usable was heard: the Call keeps only its details, so the
-      // live text goes too (the screen would show words it says are not kept).
-      _m.db.execute('DELETE FROM meta WHERE key = ?', [liveTranscriptKey(call.id)]);
+      // Nothing usable was heard: the Call keeps only its details (and
+      // setIngestState clears its live text too).
       store.calls.setIngestState(call.id, IngestState.metadataOnly);
       return;
     }
@@ -1302,9 +1343,12 @@ class AfterCallPipeline {
       if (profileText != null && store.people.byId(person.id)?.profileText == profileText) {
         _writeVector(VectorKind.person, person.id, vecs.last);
       }
-      // Keep the record of which models made the digest.
-      final made = madeOf(store.calls.byId(call.id)?.procVersion);
-      _m.db.execute('UPDATE call SET proc_version = ? WHERE id = ?', [made == null ? procVersion : '$procVersion|$made', call.id]);
+      // Keep the stored digest version and which models made it: embedding
+      // never stamps a newer digest version onto an older digest.
+      final stored = store.calls.byId(call.id)?.procVersion;
+      final digestPart = stored?.split('|').first ?? digestVersion;
+      final version = [digestPart, 'embed:${embeddings.modelId}', ?madeOf(stored)].join('|');
+      _m.db.execute('UPDATE call SET proc_version = ? WHERE id = ?', [version, call.id]);
       return true;
     });
   }

@@ -2,6 +2,7 @@
 // after-call digest and the inquiry brief open their system prompts with the
 // same words, so each must get the answer its own parser accepts. Loopback
 // only.
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:callsathi_core/callsathi_core.dart';
@@ -41,6 +42,45 @@ void main() {
     final brief = await InquiryRunner(llm).run(InquiryInput(callStartMs: callStartMs, turns: turns));
     expect(brief, isNull, reason: 'the generic answer says it is not an inquiry');
     expect(requests, 1, reason: 'a digest in its place fails validation and is asked for again');
+  });
+
+  test('a translation request gets the English of each scripted line', () async {
+    final lines = await TranslateRunner(llm).run([
+      ...turns,
+      DigestTurn(idx: 99, speakerId: '0', startMs: 0, endMs: 1, text: 'Bilkul naya vaakya.'),
+    ]);
+    expect(lines, {for (final t in turns) t.idx: mock.englishFor[t.text] ?? t.text, 99: 'Bilkul naya vaakya.'});
+    expect(lines![0], startsWith('Hello, this is Ramesh'));
+    expect(requests, 1);
+  });
+
+  group('the script name', () {
+    const server = '../../tools/mock_cloud/bin/mock_cloud.dart';
+
+    test('is read in both forms', () async {
+      for (final args in [
+        ['--script=demo2'],
+        ['--script', 'demo2'],
+      ]) {
+        final p = await Process.start(Platform.resolvedExecutable, [server, '--port=0', ...args]);
+        final line = await p.stdout.transform(utf8.decoder).transform(const LineSplitter()).first;
+        p.kill();
+        await p.exitCode;
+        expect(line, contains('(realtime script: demo2)'), reason: '$args');
+      }
+    });
+
+    test('an unknown or missing name stops the server', () async {
+      for (final args in [
+        ['--script=foo'],
+        ['--script', 'foo'],
+        ['--script='],
+        ['--script'],
+      ]) {
+        final r = await Process.run(Platform.resolvedExecutable, [server, '--port=0', ...args]);
+        expect(r.exitCode, 64, reason: '$args');
+      }
+    }, timeout: const Timeout(Duration(minutes: 2)));
   });
 
   test('a digest request gets the scripted digest', () async {

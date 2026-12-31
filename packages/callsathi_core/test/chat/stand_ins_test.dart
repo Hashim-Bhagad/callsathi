@@ -107,6 +107,16 @@ void main() {
       ('123456789012,123456789013', '[Account 1],[Account 2]'),
       ('खाता नंबर १२३४५६७८९०१२', 'खाता नंबर [Account 1]'),
       ('ifsc hdfc0001234', 'ifsc [ID 1]'),
+      ('Bill no: 45000', 'Bill no: [Account 1]'),
+      ('Invoice #45000', 'Invoice #[Account 1]'),
+      ('Order id 98765', 'Order id [Account 1]'),
+      ('Invoice: INV-2026-45', 'Invoice: [Account 1]'),
+      ('Order: ORD-9921', 'Order: [Account 1]'),
+      ('PIN no. 4829', 'PIN no. [Code 1]'),
+      ('Code: 482913', 'Code: [Code 1]'),
+      ('Aapka OTP. 482913', 'Aapka OTP. [Code 1]'),
+      ('OTP bhej diya, 482913', 'OTP bhej diya, [Code 1]'),
+      ('Code bhej diya, 482913', 'Code bhej diya, [Code 1]'),
     ]) {
       expect(hide(text), want, reason: text);
     }
@@ -140,6 +150,8 @@ void main() {
       '500 rs 200 rs 300 rs', '1500, 2500, 3500 aur 4500', 'rate 45.50 per kg, 120 kg', '5000/- advance, 12,500 baaki', '₹1,25,00,000 ka flat', //
       'पाँच लाख, ५०००० आज', '४५,००० रुपये द्या', '50000 anuppunga naalaikku', '25-12-2026 ko 15000', 'account me 5000 daal do', //
       'account me 5000 15-12-2026 ko', 'khata me 45000 rs aaye', '10k 20k 30k', '2 lakh 50 hazaar', 'Rs. 98,765 paid', '6500-7000 per sqft',
+      'Bill: 45000 Friday tak', 'Invoice - 45000 by Friday', 'Bill: 45000 rupees', 'Order: 5000 bags', 'Code bhej do, 5000 dunga',
+      'Code: 5000 rupees', 'Bill: 5000-6000', 'Bill: Rs45000',
     ]) {
       expect(hide(s), s);
     }

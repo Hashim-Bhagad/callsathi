@@ -2,6 +2,7 @@
 // MemoryRepo, the Debug seeder, the providers and the background hooks.
 // Offline and deterministic: core fakes only, no network.
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:callsathi/data/api_keys.dart';
 import 'package:callsathi/data/ask_backend.dart';
@@ -19,6 +20,19 @@ import 'package:callsathi_core/testing.dart' as fx;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+/// Embeddings that wait for [go].
+class _HeldEmbeddings extends fx.FakeEmbeddingApi {
+  final asked = Completer<void>();
+  final go = Completer<void>();
+
+  @override
+  Future<List<Float32List>> embed(List<String> texts, {Duration? timeout}) async {
+    if (!asked.isCompleted) asked.complete();
+    await go.future;
+    return super.embed(texts, timeout: timeout);
+  }
+}
 
 void main() {
   late MemoryDatabase db;
@@ -192,6 +206,39 @@ void main() {
 
       await finished.future;
       expect(ids(await backend.sources(q)), keyword.join(','), reason: 'the run is over: keyword matches again');
+    });
+
+    test('a question stopped before its run starts never reaches the AI or the next session', () async {
+      final llm = fx.FakeLlmClient();
+      core.AskService over(fx.FakeEmbeddingApi embeddings) =>
+          core.AskService(db: db, index: index, embeddings: embeddings, llm: llm, connectivity: fx.FakeConnectivity(online: true));
+
+      // While the service opens.
+      final opening = Completer<core.AskService>();
+      final first = CoreAskBackend(MemoryRepo(db), opening.future);
+      final early = first.ask('What did Ramesh quote for the tiles?').listen((_) {});
+      await pumpEventQueue();
+      unawaited(early.cancel());
+      first.newConversation();
+      opening.complete(over(fx.FakeEmbeddingApi()));
+      await pumpEventQueue(times: 200);
+      expect(llm.requests, isEmpty);
+
+      // While a short query waits for matches by meaning.
+      final slow = _HeldEmbeddings();
+      final second = CoreAskBackend(MemoryRepo(db), Future.value(over(slow)));
+      final short = second.ask('zebra pipe rate').listen((_) {});
+      await slow.asked.future;
+      unawaited(short.cancel());
+      second.newConversation();
+      slow.go.complete();
+      await pumpEventQueue(times: 200);
+      expect(llm.requests, isEmpty);
+
+      // One nobody stopped still goes.
+      llm.enqueueText('Nothing.');
+      await second.ask('What did Ramesh quote for the tiles?').toList();
+      expect(llm.requests, isNotEmpty);
     });
 
     test('confirm re-checks the core draft: a changed number is blocked, the stored one passes', () async {

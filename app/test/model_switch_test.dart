@@ -60,20 +60,26 @@ class _Rig {
 }
 
 void main() {
-  test('a measured XLS-R window over 4 s switches to AASIST-L for the rest of the session', () async {
+  test('a measured XLS-R window over 4 s switches to AASIST-L on the next window', () async {
     final r = _Rig(xlsrLatency: const Duration(milliseconds: 4500));
     await r.engine.load();
     expect(r.engine.modelId, ModelFiles.xlsrId);
     await r.engine.infer(r.window); // warm-up, not measured
     expect(r.engine.modelId, ModelFiles.xlsrId);
+    // The slow window itself still carries XLS-R's id and thresholds.
     await r.engine.infer(r.window); // 4.5 s
+    expect(r.engine.modelId, ModelFiles.xlsrId);
+    expect(r.engine.isWeakFallback, isFalse);
+    expect(r.engine.switchPending, isTrue);
+
+    // The next window switches to AASIST-L before running.
+    expect(await r.engine.infer(r.window), -1, reason: 'AASIST-L answers now');
     expect(r.engine.modelId, ModelFiles.aasistId);
     expect(r.engine.isWeakFallback, isTrue, reason: "AASIST-L's ai state never counts toward Likely scam");
     expect(r.engine.isLoaded, isTrue);
     expect(r.xlsr.unloads, 1, reason: 'XLS-R leaves memory');
     expect(r.memory.ms, 4500);
     expect(r.engine.xlsrTooSlowMs, 4500);
-    expect(await r.engine.infer(r.window), -1, reason: 'AASIST-L answers now');
     expect(r.facts, isEmpty, reason: "AASIST-L's first window is its warm-up");
     await r.engine.infer(r.window);
     expect(r.facts.single, containsPair('modelId', ModelFiles.aasistId));
@@ -113,6 +119,7 @@ void main() {
     await r.engine.load();
     await r.engine.infer(r.window);
     await r.engine.infer(r.window);
+    await r.engine.infer(r.window);
     expect(r.engine.modelId, ModelFiles.xlsrId);
     expect(r.engine.isLoaded, isTrue);
     expect(r.memory.ms, isNull);
@@ -137,6 +144,9 @@ void main() {
     await r.engine.infer(r.window);
     expect(r.engine.modelId, ModelFiles.pairId);
     r.created.first.latency = const Duration(seconds: 16);
+    await r.engine.infer(r.window);
+    expect(r.engine.modelId, ModelFiles.pairId, reason: 'slow window keeps pair id and thresholds');
+    expect(r.engine.isWeakFallback, isFalse);
     await r.engine.infer(r.window);
     expect(r.engine.modelId, ModelFiles.aasistId);
   });

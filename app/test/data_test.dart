@@ -6,7 +6,7 @@ import 'package:callsathi/features/promises/promise_tile.dart' show calendarDesc
 import 'package:callsathi/features/promises/promises_screen.dart';
 import 'package:callsathi/ui/pixel_voice_bars.dart';
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
-import 'package:callsathi_core/memory.dart' show endOfIstDayMs, istDayTimeMs;
+import 'package:callsathi_core/memory.dart' show endOfIstDayMs, istDayTimeMs, promisesSettledKey;
 import 'package:callsathi_core/trust.dart' show parseTrustCsv;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -122,6 +122,8 @@ void main() {
         .promises(callId: callId(SampleKeys.ramesh))
         .firstWhere((p) => p.owedBy == OwedBy.other && !p.isPossible && !p.userConfirmed);
     repo.setPromiseStatus(theirs.id, 'done');
+    // When, so the same words on a call read later do not bring it back.
+    expect(db.getMetaJson(promisesSettledKey(theirs.callId)), contains('${theirs.id}'));
     final row = db.db.select('SELECT status, user_confirmed FROM promise WHERE id = ?', [theirs.id]).first;
     expect(row['status'], 'done');
     expect(row['user_confirmed'], 1);
@@ -146,7 +148,8 @@ void main() {
     final dateOnly = endOfIstDayMs(DateTime.utc(2026, 12, 18));
     final timed = istDayTimeMs(DateTime.utc(2026, 12, 18), 12 * 60);
     expect(calendarSlot(timed).start.millisecondsSinceEpoch, timed);
-    expect(calendarSlot(dateOnly).start.hour, 9);
+    expect(calendarSlot(dateOnly).start, DateTime(2026, 12, 18, 9));
+    expect(calendarSlot(dateOnly).end, DateTime(2026, 12, 18, 9, 30));
     final clock = RegExp(r'\d\d:\d\d');
     final a = dueLabel(dateOnly, 'kal tak', overdue: false);
     expect(a, startsWith('Due '));
@@ -261,6 +264,11 @@ void main() {
     expect(call.scamSignals, [(category: 'remote_access', turnIdx: 2)]);
     expect(call.scamSignsUnchecked, isTrue);
     expect(repo.calls(filter: CallFilter.risky).map((c) => c.id), contains(id));
+    // Marking the call a mistake clears the unchecked scam warning.
+    repo.setTrustMistake(id, true);
+    expect(repo.call(id)!.scamSignsUnchecked, isFalse);
+    repo.setTrustMistake(id, false);
+    expect(repo.call(id)!.scamSignsUnchecked, isTrue);
     // A live "Looks real" stands: the signs alone do not make it risky.
     db.db.execute("UPDATE call SET trust_level = 'looks_real' WHERE id = ?", [id]);
     expect(repo.call(id)!.scamSignsUnchecked, isFalse);

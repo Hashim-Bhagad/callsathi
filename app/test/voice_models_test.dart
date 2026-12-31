@@ -206,6 +206,24 @@ void main() {
     expect(find.byType(VoiceModelsScreen), findsOneWidget);
   });
 
+  testWidgets('with no saved check yet, On-phone AI and Voice models say nothing has been checked', (tester) async {
+    final api = FakePlatformApi()
+      ..aiFacts = const OnPhoneAiFacts(
+        modelId: OnPhoneAiFacts.notChecked,
+        executionProvider: OnPhoneAiFacts.notChecked,
+      );
+    await pumpApp(tester, platform: api);
+    await _push(tester, Routes.onPhoneAi);
+    expect(find.text('No voice model has been checked on this phone yet'), findsOneWidget);
+    expect(find.textContaining('Not checked yet is checking voices'), findsNothing);
+    expect(find.byKey(const Key('runsOn')), findsNothing);
+
+    await tester.tap(find.byKey(const Key('activeVoiceModel')));
+    await tester.pumpAndSettle();
+    expect(find.text('No voice model has been checked on this phone yet.'), findsOneWidget);
+    expect(find.textContaining('a model not listed here'), findsNothing);
+  });
+
   testWidgets('Settings has a Voice models row', (tester) async {
     await pumpApp(tester);
     await _push(tester, Routes.settings);

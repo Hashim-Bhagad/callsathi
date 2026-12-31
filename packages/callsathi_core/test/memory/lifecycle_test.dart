@@ -400,6 +400,32 @@ void main() {
       expect(h.files.deleted, containsAll(['/private/audio/c.m4a', '/private/clips/1.m4a']));
     });
 
+    test('Undo of an unpin gives the pin back to the clip, or to the User who had it', () async {
+      final h = Harness();
+      final id = await h.ingest(contact: rameshContact);
+      h.m.db.execute("UPDATE call SET audio_path = '/private/audio/c.m4a', audio_source = 'dialer' WHERE id = ?", [id]);
+      final clip = h.store.proofClips.create(callId: id, tStartMs: 0, tEndMs: 3000);
+      final byClip = h.store.calls.setPinned(id, false);
+      expect((byClip, h.call(id).pinned), (true, false));
+      h.store.calls.setPinned(id, true, byClip: byClip);
+      expect(h.call(id).pinned, isTrue);
+      h.store.proofClips.setPinned(clip.id, false);
+      expect(h.call(id).pinned, isFalse, reason: 'the clip pinned it, so it goes with the clip');
+
+      // The User's own pin comes back as theirs.
+      h.store.calls.setPinned(id, true);
+      h.store.proofClips.setPinned(clip.id, true);
+      final own = h.store.calls.setPinned(id, false);
+      expect(own, isFalse);
+      h.store.calls.setPinned(id, true, byClip: own);
+      h.store.proofClips.setPinned(clip.id, false);
+      expect(h.call(id).pinned, isTrue);
+
+      // No pinned clip is left to unpin it: a plain pin.
+      h.store.calls.setPinned(id, true, byClip: true);
+      expect(h.m.getMeta(ProofClipRepository.clipPinKey(id)), isNull);
+    });
+
     test('unpinning the last Proof clip unpins the Call it pinned, never a Call the User pinned', () async {
       final h = Harness();
       final id = await h.ingest(contact: rameshContact);

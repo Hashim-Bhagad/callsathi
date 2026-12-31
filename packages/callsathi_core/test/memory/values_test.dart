@@ -1,6 +1,8 @@
 import 'package:callsathi_core/memory.dart';
 import 'package:test/test.dart';
 
+import 'memory_builders.dart' show istMs;
+
 void main() {
   group('E.164 for Indian numbers', () {
     test('every common way of writing a mobile number', () {
@@ -184,6 +186,49 @@ void main() {
       expect(dueTimeOfDayMinutes('कल शाम 5 बजे'), 17 * 60);
       expect(dueTimeOfDayMinutes('कल शाम साढ़े पांच बजे'), 17 * 60 + 30);
       expect(dueTimeOfDayMinutes('நாளை காலை 9 மணிக்கு'), 9 * 60);
+    });
+
+    test('a time written with a dot keeps its hour and minutes', () {
+      for (final (said, minutes) in [
+        ('kal 4.10 pm tak bhej dunga', 16 * 60 + 10),
+        ('2.05 pm', 14 * 60 + 5),
+        ('11.12 am', 11 * 60 + 12),
+        ('kal 5.30 pm', 17 * 60 + 30),
+        ('kal 5.30pm', 17 * 60 + 30),
+        ('by 9.45 a.m.', 9 * 60 + 45),
+        ('kal shaam 4.10 baje', 16 * 60 + 10),
+        ('कल शाम 4.10 बजे', 16 * 60 + 10),
+        ('कल शाम ४.१० बजे तक', 16 * 60 + 10),
+      ]) {
+        expect(dueTimeOfDayMinutes(said), minutes, reason: said);
+      }
+      expect(dueTimeOfDayMinutes('subah 9.5 baje'), isNull, reason: 'never 5 am');
+      expect(resolveDueAtMs('kal 4.10 pm', null, istMs(2026, 12, 30, 15)), istMs(2026, 12, 31, 16, 10));
+    });
+
+    test('a dot in a date, an amount or a sentence leaves the time as it was', () {
+      for (final (said, minutes) in [
+        ('25.12.2026 ko 5 pm', 17 * 60),
+        ('25.12 ko shaam 5 baje', 17 * 60),
+        ('Rs 12.50 kal 5 pm tak', 17 * 60),
+        ('1.5 lakh kal 5 pm tak', 17 * 60),
+        ('डेढ़ लाख यानी 1.5 लाख कल शाम 5 बजे', 17 * 60),
+        ('Friday. 5 pm', 17 * 60),
+        ('kal.5 pm', 17 * 60),
+        ('kal 5 p.m.', 17 * 60),
+        ('kal 4:10 pm', 16 * 60 + 10),
+        ('kal subah 9 baje. Pakka.', 9 * 60),
+        ('2.5 ton maal kal tak', null),
+        ('kal 4.10 tak', null),
+        ('kal 62.50 ke rate pe', null),
+        ('5.30 pm nahi', null),
+        ('4.10 pm ya 5.30 pm', null),
+        ('raat 12.00 baje', null),
+        ('subah 10.30 se 2 baje', null),
+        ('subah 10:30 se 2 baje', null),
+      ]) {
+        expect(dueTimeOfDayMinutes(said), minutes, reason: said);
+      }
     });
 
     test('no time, or one that is not clear, gives null (end of day)', () {

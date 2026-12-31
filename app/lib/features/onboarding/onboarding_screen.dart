@@ -8,6 +8,7 @@
 library;
 
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart' show PrivateGate;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -15,6 +16,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../data/providers.dart';
 import '../../platform/build_variant.dart';
 import '../../platform/platform_api.dart';
+import '../../platform/providers.dart' show privateGateProvider;
 import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -574,6 +576,17 @@ class _PrivatePeoplePickerState extends ConsumerState<PrivatePeoplePicker> with 
   /// a list the User never saw.
   Set<String>? _selected;
 
+  /// Saved Private lookup keys that no longer match any listed contact.
+  Set<String> _missingKeys = const {};
+
+  /// Saved Private lookup keys that matched a renamed contact on the phone.
+  Map<String, List<String>> _remapped = const {};
+
+  /// Listed contacts ticked initially because their number is already in the
+  /// Private gate (so unticking them clears the gate even when their key was
+  /// not yet in `profile.privateKeys`).
+  Set<String> _initialGated = const {};
+
   @override
   void initState() {
     super.initState();
@@ -602,21 +615,62 @@ class _PrivatePeoplePickerState extends ConsumerState<PrivatePeoplePicker> with 
     final status = (await api.permissionStatuses())[PermissionItem.contacts];
     if (status != PermissionStatusView.granted) return null;
     final list = await api.savedContacts();
-    if (mounted) setState(() => _selected ??= _initialTicks(list));
+    PrivateGate? gate;
+    try {
+      gate = ref.read(privateGateProvider).value ?? await ref.read(privateGateProvider.future);
+    } on Object {
+      gate = null;
+    }
+    if (mounted) setState(() => _selected ??= _initialTicks(list, gate));
     return list;
   }
 
   /// The saved choice; starred contacts are pre-ticked only until a choice
-  /// is saved (FINAL_PLAN 7, onboarding step 3).
-  Set<String> _initialTicks(List<SavedContactInfo> contacts) {
+  /// is saved (FINAL_PLAN 7, onboarding step 3). Missing saved keys are
+  /// matched to renamed contacts when possible, or shown so they can be
+  /// unticked. Listed contacts whose number is already gated are ticked too.
+  Set<String> _initialTicks(List<SavedContactInfo> contacts, PrivateGate? gate) {
     final profile = ref.read(profileProvider);
-    return {
-      ...profile.privateKeys,
-      if (!profile.privateChosen) ...[
-        for (final c in contacts)
-          if (c.starred) c.lookupKey,
-      ],
-    };
+    final listedKeys = {for (final c in contacts) c.lookupKey};
+    final remapped = <String, List<String>>{};
+    final missing = <String>{};
+    final gated = <String>{};
+    final ticks = <String>{};
+    final excluded = {...profile.privateKeys};
+    for (final k in profile.privateKeys) {
+      if (listedKeys.contains(k)) {
+        ticks.add(k);
+        continue;
+      }
+      final matches = gate?.matchingRenamedContacts(k, contacts, excludeKeys: excluded) ?? const <SavedContactInfo>[];
+      if (matches.isNotEmpty) {
+        final newKeys = [for (final m in matches) m.lookupKey];
+        remapped[k] = newKeys;
+        ticks.addAll(newKeys);
+        gated.addAll(newKeys);
+        excluded.addAll(newKeys);
+      } else {
+        missing.add(k);
+        ticks.add(k);
+      }
+    }
+    if (gate != null) {
+      for (final c in contacts) {
+        if (!ticks.contains(c.lookupKey) && gate.isMaybePrivate(c)) {
+          ticks.add(c.lookupKey);
+          gated.add(c.lookupKey);
+        }
+      }
+    }
+    if (!profile.privateChosen) {
+      for (final c in contacts) {
+        if (c.starred) ticks.add(c.lookupKey);
+      }
+    }
+    _missingKeys = missing;
+    _remapped = remapped;
+    _initialGated = gated;
+    return ticks;
   }
 
   Future<void> _allowContacts() async {
@@ -689,7 +743,19 @@ class _PrivatePeoplePickerState extends ConsumerState<PrivatePeoplePicker> with 
       if (ok != true) return false;
     }
     // Every listed contact, so the ones unticked leave the Private gate too.
-    final erased = await profile.setPrivateKeys(keys, contacts: contacts, known: listed);
+    final keySet = keys.toSet();
+    final extraRemoved = [for (final k in _initialGated) if (!keySet.contains(k)) k];
+    final rekeyed = {
+      for (final e in _remapped.entries)
+        if (e.value.any(keySet.contains)) e.key: [for (final nk in e.value) if (keySet.contains(nk)) nk],
+    };
+    final erased = await profile.setPrivateKeys(
+      keys,
+      contacts: contacts,
+      known: listed,
+      extraRemoved: extraRemoved,
+      rekeyed: rekeyed,
+    );
     // An Ask session about someone just erased ends with them.
     if (mounted && erased.contains(ref.read(askPersonProvider))) {
       ref.read(askControllerProvider.notifier).newConversation();
@@ -731,7 +797,8 @@ class _PrivatePeoplePickerState extends ConsumerState<PrivatePeoplePicker> with 
             if (a.starred != b.starred) return a.starred ? -1 : 1;
             return a.displayName.compareTo(b.displayName);
           });
-        if (contacts.isEmpty) {
+        final missing = _missingKeys.toList();
+        if (contacts.isEmpty && missing.isEmpty) {
           return const EmptyState(
             icon: Icons.contacts_outlined,
             title: 'No Saved contacts yet',
@@ -741,6 +808,16 @@ class _PrivatePeoplePickerState extends ConsumerState<PrivatePeoplePicker> with 
         return Card(
           child: Column(
             children: [
+              for (final k in missing)
+                CheckboxListTile(
+                  key: Key('private-missing-$k'),
+                  value: selected.contains(k),
+                  onChanged: (v) => setState(() => v! ? selected.add(k) : selected.remove(k)),
+                  title: const Text('No longer in your contacts'),
+                  subtitle: const Text('Untick to stop keeping their calls out of Memory'),
+                  secondary: const Icon(Icons.person_off_outlined, size: 18),
+                  controlAffinity: ListTileControlAffinity.trailing,
+                ),
               for (final c in contacts)
                 CheckboxListTile(
                   value: selected.contains(c.lookupKey),

@@ -106,6 +106,33 @@ void main() {
     });
   });
 
+  group('Caller brief when Contacts changed since the last call', () {
+    const saved = SavedContactInfo(lookupKey: 'lk:raju', displayName: 'Raju Courier', numbersE164: [raju]);
+
+    test('a number saved after its first call shows the contact, with what is known', () async {
+      final h = Harness();
+      await h.ingest(e164: raju, turns: _rajuTurns('Main Raju, dakiya, aapka parcel aaya hai'), digests: [_rajuDigest(evidenceTurn: 1)]);
+      final before = briefForNumber(h.m, raju);
+      final b = briefForNumber(h.m, raju, contact: saved);
+      expect((b.kind, b.title, b.isSavedContact), (BriefKind.known, 'Raju Courier, dakiya', true));
+      expect((b.personId, b.subtitle, b.lastCallLine, b.callCount), (before.personId, before.subtitle, before.lastCallLine, 1));
+      expect(briefForNumber(h.m, raju).title, 'Probably: Raju, dakiya', reason: 'no contact: as stored');
+      // The same words the brief has once it is built again.
+      h.store.people.ensureForNumber(raju, contact: saved);
+      expect(h.store.refresher.buildBrief(h.store.people.byId(b.personId!)!).title, b.title);
+    });
+
+    test('a renamed contact shows the new name; a name the User typed stays', () async {
+      final h = Harness();
+      final person = h.call(await h.ingest(contact: rameshContact)).personId;
+      const renamed = SavedContactInfo(lookupKey: 'lk:new', displayName: 'Ramesh Marble', numbersE164: [ramesh]);
+      expect(briefForNumber(h.m, ramesh, contact: renamed).title, 'Ramesh Marble, tile supplier');
+      expect(briefForNumber(h.m, ramesh, contact: rameshContact).title, 'Ramesh Tiles, tile supplier');
+      h.store.people.editName(person, 'Ramesh bhai');
+      expect(briefForNumber(h.m, ramesh, contact: renamed).title, 'Ramesh bhai, tile supplier');
+    });
+  });
+
   group('Person merge', () {
     test('the Saved contact name wins over a name said; a User edit outranks both', () async {
       final h = Harness();
@@ -444,6 +471,32 @@ void main() {
       expect(widget.rows.map((r) => r.who).toSet(), {'Probably: Raju'});
     });
 
+    test('refreshWidget sends all dated due times past maxRows while capping drawn rows at 12', () async {
+      final h = Harness();
+      await h.ingest();
+      final callId = h.m.db.select('SELECT id FROM call LIMIT 1').single['id'] as int;
+      final personId = h.m.db.select('SELECT person_id FROM call WHERE id = ?', [callId]).single['person_id'] as int;
+      h.m.db.execute('DELETE FROM promise');
+      for (var i = 0; i < 15; i++) {
+        h.m.db.execute(
+          "INSERT INTO promise(call_id, person_id, owed_by, what, due_at, status, confidence, needs_review, extraction_key) "
+          "VALUES (?, ?, 'user', ?, ?, 'open', 0.9, 0, ?)",
+          [callId, personId, 'Late item $i', h.now - (i + 1) * 3600000, 'late:$i'],
+        );
+      }
+      // An undated Promise counts in totals, not in dueTimes.
+      h.m.db.execute(
+        "INSERT INTO promise(call_id, person_id, owed_by, what, due_at, status, confidence, needs_review, extraction_key) "
+        "VALUES (?, ?, 'user', 'Undated item', NULL, 'open', 0.9, 0, 'undated:1')",
+        [callId, personId],
+      );
+      final widget = _RowsRecorder();
+      await h.store.promises.refreshWidget(widget);
+      expect(widget.rows, hasLength(PromiseRowsWidget.maxRows));
+      expect(widget.dueTimes, hasLength(15));
+      expect(widget.log.last, 'draw 16');
+    });
+
     test('Notes are split into sections and searchable', () {
       final h = Harness();
       final id = h.store.notes.create(
@@ -523,9 +576,10 @@ class _CallBackRecorder implements CallBackWidget {
       log.add('draw ${youOwe + owedToYou}');
 }
 
-class _RowsRecorder implements PromiseRowsWidget {
+class _RowsRecorder implements PromiseRowsWidget, PromiseDueWidget {
   final List<String> log = [];
   List<WidgetPromise> rows = const [];
+  List<WidgetDue> dueTimes = const [];
   int newInquiries = -1;
 
   @override
@@ -533,6 +587,11 @@ class _RowsRecorder implements PromiseRowsWidget {
     this.rows = rows;
     this.newInquiries = newInquiries;
     log.add('rows ${rows.length}');
+  }
+
+  @override
+  Future<void> setDueTimes(List<WidgetDue> dueTimes) async {
+    this.dueTimes = dueTimes;
   }
 
   @override

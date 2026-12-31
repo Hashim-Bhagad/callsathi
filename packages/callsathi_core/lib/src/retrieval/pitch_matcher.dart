@@ -132,8 +132,19 @@ class PitchMatcher {
     return current;
   }
 
+  /// "No.", "Okay sir": a reply, about no section at all.
+  static const _replies = {
+    'no', 'nope', 'nah', 'nahi', 'nahin', 'na', 'yes', 'yeah', 'yep', 'ok', 'okay', 'okk', 'haan', 'han', 'ha', 'haanji', 'hanji', 'ji', 'hmm', 'hm',
+    'accha', 'acha', 'achha', 'theek', 'thik', 'sahi', 'right', 'sure', 'fine', 'good', 'great', 'nice', 'thanks', 'thank', 'hello', 'hi',
+    'sir', 'madam', 'bhai', 'bhaiya', 'bilkul',
+    'नहीं', 'नही', 'ना', 'हाँ', 'हां', 'जी', 'ठीक', 'अच्छा', 'सही', 'ओके', 'हम्म', 'सर', 'भाई', 'बिल्कुल', //
+  };
+  static const _withReply = {'hai', 'है', 'you'};
+  static bool _isFiller(String w) => _replies.contains(w) || isWeakWord(w);
+
   Future<PitchMatch?> _match(String text) async {
     if (sections.isEmpty || text.trim().isEmpty) return null;
+    if (ftsTokens(text, dropStopWords: false).every((w) => _replies.contains(w) || _withReply.contains(w))) return null;
     // Pitch mode helps to sell. In an interview or a test it shows nothing,
     // also when the answers were written into the Notes beforehand.
     if (offScope(text, heard: true) case OffScope.study || OffScope.code) return null;
@@ -166,7 +177,7 @@ class PitchMatcher {
 
   PitchMatch? _keywords(String text) {
     final words = ftsTokens(text);
-    if (words.isEmpty) return null;
+    if (words.every(_isFiller)) return null;
     final Map<int, int> count;
     if (!_m.info.fts5) {
       if (!_loggedLikeFallback) {

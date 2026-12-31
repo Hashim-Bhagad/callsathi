@@ -185,6 +185,31 @@ void main() {
   test('relative dates resolve in IST when unambiguous', () {
     expect(chips('5 tarikh ko').single.valueDate, '2027-01-05');
     expect(chips('20 tarikh tak').single.valueDate, '2026-12-20');
+  });
+
+  test('"31 tarikh" is the next month that has a 31st', () {
+    String? day(String s, DateTime now) =>
+        ChipExtractor.extract(s, nowMs: now.millisecondsSinceEpoch).singleWhere((c) => c.kind == EntityKind.date).valueDate;
+    final sep = DateTime.utc(2026, 9, 5, 6), feb = DateTime.utc(2027, 2, 10, 6);
+    for (final (s, now, date) in [
+      ('31 tarikh ko dunga', sep, '2026-10-31'),
+      ('31 तारीख को दूंगा', sep, '2026-10-31'),
+      ('30 tarikh ko dunga', feb, '2027-03-30'),
+      ('29 tarikh ko dunga', feb, '2027-03-29'),
+      ('30 tarikh ko dunga', sep, '2026-09-30'),
+      ('28 tarikh ko dunga', feb, '2027-02-28'),
+      ('5 tarikh ko dunga', sep, '2026-09-05'),
+      ('4 tarikh ko dunga', sep, '2026-10-04'),
+      ('4 तारीख को दूंगा', sep, '2026-10-04'),
+      ('1 tarikh tak', feb, '2027-03-01'),
+      ('10 tareekh ko', feb, '2027-02-10'),
+      ('31 tarikh ko', DateTime.utc(2026, 12, 31, 6), '2026-12-31'),
+      ('5 tarikh ko', DateTime.utc(2026, 12, 31, 6), '2027-01-05'),
+      ('45 tarikh ko', sep, null),
+      ('0 tarikh ko', sep, null),
+    ]) {
+      expect(day(s, now), date, reason: '$s on $now');
+    }
     expect(chips('aaj shaam').single.valueDate, '2026-12-14');
     expect(chips('udya yeto').single.valueDate, '2026-12-15');
     final dayAfter = chips('I will deliver day after tomorrow').single;

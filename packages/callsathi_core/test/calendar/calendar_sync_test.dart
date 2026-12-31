@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:callsathi_core/calendar.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:test/test.dart';
@@ -278,6 +280,74 @@ void main() {
       expect(await sync.alternatives(istMs(2026, 12, 17, 16), istMs(2026, 12, 17, 16, 30)),
           [istMs(2026, 12, 17, 17), istMs(2026, 12, 17, 17, 30), istMs(2026, 12, 17, 18)]);
       expect(await sync.suggestTimes(), [istMs(2026, 12, 16, 11), istMs(2026, 12, 16, 12, 30), istMs(2026, 12, 17, 9)]);
+    });
+
+    test('for a time long past, the free slots offered leave out meetings on the days offered', () async {
+      // Due 6 Dec, now 16 Dec 10:00: the next slots are today and tomorrow.
+      cal.others.addAll([
+        BusyBlock(startMs: istMs(2026, 12, 6, 16), endMs: istMs(2026, 12, 6, 17), title: 'Old visit'),
+        BusyBlock(startMs: istMs(2026, 12, 16, 10), endMs: istMs(2026, 12, 16, 18, 30), title: 'Site visit'),
+        BusyBlock(startMs: istMs(2026, 12, 17, 9), endMs: istMs(2026, 12, 17, 10), title: 'Bank'),
+      ]);
+      expect(await sync.alternatives(istMs(2026, 12, 6, 16), istMs(2026, 12, 6, 16, 30)),
+          [istMs(2026, 12, 16, 18, 30), istMs(2026, 12, 17, 10), istMs(2026, 12, 17, 10, 30)]);
+    });
+
+    test('an event CallSathi wrote does not clash with itself, only with others', () async {
+      final t = parseMeetingTime('kal 4 baje milte hain', nowMs: now)!;
+      final source = 'meeting:$call:${t.startMs}';
+      Future<String> label({String? source}) async => (await sync.check(t.startMs, t.endOrDefault, source: source))!.label;
+      expect(await label(source: source), 'Free');
+      await sync.addMeeting(callId: call, time: t);
+      expect(await label(source: source), 'Free');
+      expect(await label(), 'Busy: Meet Sharma ji', reason: 'any other item still sees it');
+      cal.others.add(BusyBlock(startMs: t.startMs, endMs: t.endOrDefault, title: 'Meet Sharma ji'));
+      expect(await label(source: source), 'Busy: Meet Sharma ji', reason: 'a second one like it is not its own');
+      cal.others
+        ..clear()
+        ..add(BusyBlock(startMs: t.startMs, endMs: t.endOrDefault, title: 'Site visit'));
+      expect(await label(source: source), 'Busy: Site visit');
+    });
+
+    group('a new row that gets the id of a deleted one', () {
+      late String eventId;
+      setUp(() async => eventId = (await sync.addPromise(owed)).eventId!);
+
+      /// Deletes the Person, then a new Person, Call and Promise take the ids.
+      Future<int> reuse(Future<void> Function() between) async {
+        mem.m.db.execute('DELETE FROM person WHERE id = ?', [sharma]);
+        await between();
+        final p = mem.person(name: 'Patel');
+        final id = mem.promise(mem.call(p, istMs(2026, 12, 16, 9)), p, owedBy: 'other', what: 'Send bill', dueAt: istMs(2026, 12, 18, 12));
+        // The first Promise takes the first free id; the second is [owed]'s.
+        final second = mem.promise(call, p, owedBy: 'other', what: 'Send samples', dueAt: istMs(2026, 12, 18, 15));
+        expect([id, second], contains(owed), reason: 'SQLite gives the id again');
+        return owed;
+      }
+
+      Future<void> expectNotInherited(int id) async {
+        expect(sync.linkFor('promise:$id'), isNull);
+        expect([for (final c in sync.upcoming()) c.promiseId], contains(id));
+        cal.state = CalendarAccess.granted;
+        expect(await sync.removeOrphans(), 1);
+        expect(cal.events.containsKey(eventId), isFalse);
+        expect(sync.links(), isEmpty);
+      }
+
+      test('without permission it does not take over the event, which goes once permission is back', () async {
+        cal.state = CalendarAccess.denied;
+        await expectNotInherited(await reuse(sync.removeOrphans));
+      });
+
+      test('nor when the link was blanked by an older version under the old id', () async {
+        cal.state = CalendarAccess.denied;
+        final id = await reuse(() async {
+          final l = sync.linkFor('promise:$owed')!;
+          mem.m.setMeta(l.key, jsonEncode(l.copyWith(title: '').toJson()));
+        });
+        await sync.removeOrphans();
+        await expectNotInherited(id);
+      });
     });
 
     test('a date-only Promise due today after working-day start moves to the next half hour; others keep their slot', () {

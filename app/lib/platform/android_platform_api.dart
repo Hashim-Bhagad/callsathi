@@ -9,6 +9,7 @@ import 'package:callsathi_core/calendar.dart' show DeviceCalendar;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:share_plus/share_plus.dart';
@@ -31,6 +32,7 @@ import 'local_log.dart';
 import 'model_check.dart';
 import 'model_download.dart';
 import 'model_files.dart';
+import 'phone_numbers.dart' show dialForm;
 import 'platform_api.dart';
 import 'screening_channel.dart';
 import 'audio_vault.dart';
@@ -105,17 +107,26 @@ class AndroidPlatformApi implements PlatformApi {
 
   static const _smsChannel = MethodChannel('callsathi/sms_permissions');
 
-  /// Android stops showing its dialog after the second "Don't allow"; it
-  /// reports that only as "asked before, and no rationale".
+  /// Android never says "refused for good". It is so when a request ends with
+  /// no grant and no rationale, and Android had a rationale before it (the
+  /// second "Don't allow") or the request before it ended the same way (a
+  /// sideloaded app gets no dialog at all). Once only can be a dialog closed
+  /// with Back: `asked` remembers that one, `refused` the rest.
   static String _smsAskedKey(String use) => 'sms_permission_asked_$use';
+  static String _smsRefusedKey(String use) => 'sms_permission_refused_$use';
 
   /// `read` is RECEIVE_SMS + READ_SMS (OTP shield), `send` is SEND_SMS
   /// (Emergency contact). MainActivity answers both.
   Future<PermissionStatusView> _smsStatus(String use) async {
     final r = await _smsChannel.invokeMapMethod<String, bool>('status', {'use': use});
-    if (r?['granted'] == true) return PermissionStatusView.granted;
-    final asked = await _prefs.getBool(_smsAskedKey(use)) ?? false;
-    return asked && r?['rationale'] != true ? PermissionStatusView.permanentlyDenied : PermissionStatusView.denied;
+    if (r?['granted'] == true) {
+      for (final key in [_smsAskedKey(use), _smsRefusedKey(use)]) {
+        if (await _prefs.getBool(key) ?? false) await _prefs.remove(key);
+      }
+      return PermissionStatusView.granted;
+    }
+    final refused = await _prefs.getBool(_smsRefusedKey(use)) ?? false;
+    return refused && r?['rationale'] != true ? PermissionStatusView.permanentlyDenied : PermissionStatusView.denied;
   }
 
   Future<PermissionStatusView> _requestSms(PermissionItem item, String use) async {
@@ -124,11 +135,17 @@ class AndroidPlatformApi implements PlatformApi {
       return _status(item);
     }
     try {
-      await _smsChannel.invokeMapMethod<String, bool>('request', {'use': use});
+      final before = await _smsChannel.invokeMapMethod<String, bool>('status', {'use': use});
+      final after = await _smsChannel.invokeMapMethod<String, bool>('request', {'use': use});
+      if (after?['rationale'] == true) {
+        await _prefs.remove(_smsAskedKey(use));
+      } else if (after != null && after['granted'] != true) {
+        final again = before?['rationale'] == true || (await _prefs.getBool(_smsAskedKey(use)) ?? false);
+        await _prefs.setBool(again ? _smsRefusedKey(use) : _smsAskedKey(use), true);
+      }
     } on PlatformException {
       // Status below says what happened.
     }
-    await _prefs.setBool(_smsAskedKey(use), true);
     return _status(item);
   }
 
@@ -264,10 +281,26 @@ class AndroidPlatformApi implements PlatformApi {
     await _tryLaunch(const AndroidIntent(action: 'android.intent.action.DIAL'));
   }
 
+  static const _storageRoot = '/storage/emulated/0';
+
+  /// The dialer's recordings folder under [root], as a path below it: the one
+  /// the User picked, else the first usual place that is there. Android opens
+  /// the Files app for a folder that does not exist too, so look first. Null
+  /// when none is there.
+  @visibleForTesting
+  static String? dialerFolder(String? picked, {String root = _storageRoot}) {
+    const usual = ['Recordings/Call', 'Record/Call', 'Recordings/Record/Call', 'Music/Recordings/Call Recordings'];
+    final own = picked != null && picked.startsWith('$root/') ? picked.substring(root.length + 1) : null;
+    for (final f in [?own, ...usual]) {
+      if (Directory('$root/$f').existsSync()) return f;
+    }
+    return null;
+  }
+
   @override
   Future<void> openDialerRecordingsFolder() async {
-    const folders = ['Recordings/Call', 'Record/Call', 'Recordings/Record/Call', 'Music/Recordings/Call Recordings'];
-    for (final f in folders) {
+    final f = dialerFolder(await _prefs.getString(DeviceRecordingSource.folderPrefKey));
+    if (f != null) {
       final uri = 'content://com.android.externalstorage.documents/document/primary%3A${Uri.encodeComponent(f)}';
       if (await _tryLaunch(
         AndroidIntent(action: 'android.intent.action.VIEW', data: uri, type: 'vnd.android.document/directory'),
@@ -509,7 +542,7 @@ class AndroidPlatformApi implements PlatformApi {
       _launch(Uri.parse('sms:${Uri.encodeComponent(e164)}?body=${Uri.encodeComponent(text)}'));
 
   @override
-  Future<bool> dial(String e164) => _launch(Uri(scheme: 'tel', path: e164));
+  Future<bool> dial(String e164) => _launch(Uri(scheme: 'tel', path: dialForm(e164)));
 
   @override
   Future<void> shareFile(String path, {String? text, bool proofClip = false}) async {

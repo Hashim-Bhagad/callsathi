@@ -137,6 +137,7 @@ class CallRow {
   /// speaker was off, or no check ran): listed with the risky calls.
   bool get scamSignsUnchecked =>
       scamSignals.isNotEmpty &&
+      !trustMistake &&
       trustLevel != TrustLevel.looksReal &&
       trustLevel != TrustLevel.beCareful &&
       trustLevel != TrustLevel.likelyScam;

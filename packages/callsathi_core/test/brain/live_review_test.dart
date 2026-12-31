@@ -494,4 +494,200 @@ void main() {
       expect(reads.where((q) => q.contains('next_run_at <=')), isNotEmpty, reason: 'the drain ran when due');
     });
   });
+
+  group('call-log watermark and late checks', () {
+    test('an ambiguous long outgoing call keeps the watermark behind it and reconciles on the late check', () async {
+      final h = Script();
+      addTearDown(h.close);
+      await h.init();
+      final start = h.now;
+      h.ring(number: first, direction: CallDirection.outgoing);
+      await flush();
+      h.off();
+      await flush();
+      // 30 minutes later a second caller rings (missed) -> call becomes ambiguous.
+      await h.advance(30 * 60 * 1000);
+      final missedAt = h.now;
+      h.ring(number: second);
+      await flush();
+      expect(h.brain.phase, BrainPhase.ambiguous);
+      h.logEntry(missedAt, number: second, duration: 0, direction: CallDirection.missed);
+
+      // Hang up after an hour: Android has not written the 10:00 row yet.
+      await h.advance(30 * 60 * 1000);
+      h.hang();
+      await flush();
+      final longId = h.store.calls.byId(1)!.id;
+      expect(h.store.calls.byId(longId)!.durationS, 0);
+      expect(h.store.calls.byId(longId)!.sourceKey, startsWith('live:'));
+      final wm = int.tryParse(h.db.getMeta(callLogWatermarkKey) ?? '');
+      expect(wm == null || wm <= start, isTrue, reason: 'watermark must not pass the unmatched live call');
+
+      // Android writes the 10:00 call row 1 s later; the 2 s late check picks it up.
+      await h.advance(1000);
+      h.logEntry(start, number: first, duration: 3600, direction: CallDirection.outgoing);
+      await h.advance(2000);
+      final reconciled = h.store.calls.byId(longId)!;
+      expect(reconciled.durationS, 3600);
+      expect(reconciled.sourceKey, startsWith('log:'));
+      expect(h.count('call'), 2, reason: 'the long call once and the missed one once');
+      // More scans add nothing, and with its row seen the watermark moves on.
+      await h.brain.reconcileCallLog();
+      expect(h.count('call'), 2);
+      expect(int.parse(h.db.getMeta(callLogWatermarkKey)!), missedAt);
+      // Ambiguous call still gets no OTP shield window.
+      h.otp('after_ambiguous');
+      await flush();
+      expect(h.overlay.shields, 0);
+    });
+
+    test('a call whose log row never comes holds the watermark for the overlap only', () async {
+      final h = Script();
+      addTearDown(h.close);
+      await h.init();
+      final start = h.now;
+      h.ring(number: first, direction: CallDirection.outgoing);
+      await flush();
+      h.off();
+      await flush();
+      await h.advance(30 * 60 * 1000);
+      final missedAt = h.now;
+      h.ring(number: second);
+      await flush();
+      h.logEntry(missedAt, number: second, duration: 0, direction: CallDirection.missed);
+      h.hang();
+      await flush();
+      await h.advance(10000);
+      expect(int.parse(h.db.getMeta(callLogWatermarkKey)!), lessThanOrEqualTo(start));
+
+      await h.advance(const BrainSettings(userName: '').callLogOverlapMs);
+      await h.brain.reconcileCallLog();
+      expect(int.parse(h.db.getMeta(callLogWatermarkKey)!), missedAt);
+      expect(h.count('call'), 2);
+    });
+
+    test('a suppressed long call keeps the watermark behind it until the late check reads its log row', () async {
+      final h = Script();
+      addTearDown(h.close);
+      h.store = MemoryStore(h.db, gate: await PrivateGate.open(h.db, FakeSecretStore()), clock: h.wall);
+      var failLookup = true;
+      final flaky = _ToggleContacts(() => failLookup);
+      await h.start(source: flaky);
+
+      final start = h.now;
+      h.ring(number: first, direction: CallDirection.outgoing);
+      await flush();
+      h.off();
+      await flush();
+      expect(h.brain.phase, BrainPhase.suppressed);
+      await h.advance(30 * 60 * 1000);
+      final missedAt = h.now;
+      h.logEntry(missedAt, number: second, duration: 0, direction: CallDirection.missed);
+
+      // Contacts work again before hang-up, but the 10:00 log row arrives 2 s late.
+      failLookup = false;
+      await h.advance(30 * 60 * 1000);
+      h.hang();
+      await flush();
+      final wm = int.tryParse(h.db.getMeta(callLogWatermarkKey) ?? '');
+      expect(wm == null || wm <= start, isTrue);
+
+      await h.advance(1000);
+      h.logEntry(start, number: first, duration: 3600, direction: CallDirection.outgoing);
+      await h.advance(2000);
+      final found = h.db.db.select('SELECT duration_s FROM call WHERE e164 = ? AND started_at = ?', [first, start]);
+      expect(found, hasLength(1));
+      expect(found.single['duration_s'], 3600);
+    });
+  });
+
+  group('live text when cut to details only', () {
+    test('reconciling a streamed call down to under 10 s clears its live text', () async {
+      final h = Script();
+      addTearDown(h.close);
+      await h.init();
+      final start = h.now;
+      await h.active(number: second);
+      await h.audio(6); // >= 10 s since offHook so finish() keeps live text
+      h.sockets.single.emitFinal('hello there', startS: 1);
+      await h.advance(1000);
+      h.hang();
+      await flush();
+      final id = h.db.db.select('SELECT id FROM call ORDER BY id DESC LIMIT 1').single['id'] as int;
+      expect(h.store.calls.byId(id)!.ingestState, IngestState.awaitingRecording);
+      expect(readLiveTranscript(h.db, id), isNotEmpty);
+
+      // Call log reports only 4 s of actual talk.
+      h.logEntry(start, number: second, duration: 4);
+      await h.brain.reconcileCallLog();
+      expect(h.store.calls.byId(id)!.ingestState, IngestState.metadataOnly);
+      expect(readLiveTranscript(h.db, id), isEmpty);
+    });
+  });
+
+  group('after-call OTP shield after recording pick', () {
+    test('picking a recording within 2 minutes of hang-up keeps the OTP shield active', () async {
+      final h = Script();
+      addTearDown(h.close);
+      await h.init();
+      await h.active(number: second);
+      await h.audio(6);
+      h.hang();
+      await flush();
+      final call = h.store.calls.byId(1)!;
+      final oldRev = call.ingestRev;
+      final file = RecordingCandidate(
+        uri: 'file:/tmp/picked.m4a',
+        displayName: 'Call_picked.m4a',
+        durationMs: 30000,
+        sizeBytes: 120000,
+        createdAtMs: h.now,
+      );
+      h.recordings.files.add(file);
+
+      // Manual pick advances ingest_rev within the 2-minute window.
+      await h.advance(10000);
+      expect(await h.pipeline.pickRecording(call.id, file, waitForQueue: false), isTrue);
+      expect(h.store.calls.byId(call.id)!.ingestRev, greaterThan(oldRev));
+
+      // An OTP SMS arrives in the rest of the 2-minute window: shield must still fire.
+      await h.advance(5000);
+      h.otp('after_pick');
+      await flush();
+      expect(h.overlay.shields, 1);
+      expect(h.db.db.select("SELECT value FROM trust_event WHERE call_id = ? AND kind = 'otp'", [call.id]), hasLength(1));
+    });
+
+    test('erasing or marking the Person Private within 2 minutes still turns off the OTP shield', () async {
+      final h = Script();
+      addTearDown(h.close);
+      await h.init();
+      await h.active(number: second);
+      await h.audio(6);
+      h.hang();
+      await flush();
+      final call = h.store.calls.byId(1)!;
+
+      await h.advance(10000);
+      await h.lifecycle.markPrivate(call.personId);
+      h.brain.onCommand(const PrivacyChanged());
+      await h.advance(5000);
+      h.otp('after_private');
+      await flush();
+      expect(h.overlay.shields, 0);
+    });
+  });
+}
+
+class _ToggleContacts implements ContactsSource {
+  _ToggleContacts(this.shouldFail);
+  final bool Function() shouldFail;
+  @override
+  Future<SavedContactInfo?> lookupByNumber(String e164) async {
+    if (shouldFail()) throw StateError('contacts unavailable');
+    return null;
+  }
+
+  @override
+  Future<List<SavedContactInfo>> all() async => const [];
 }

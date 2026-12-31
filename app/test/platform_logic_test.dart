@@ -3,6 +3,7 @@
 // host with `flutter test`. Moved from integration_test/.
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:callsathi/guard/call_detector.dart';
 import 'package:callsathi/platform/android_platform_api.dart';
@@ -28,6 +29,32 @@ void main() {
     expect(toE164('+91 98765-43210'), '+919876543210');
     expect(toE164('VM-HDFCBK'), isNull);
     expect(toE164('121'), isNull);
+  });
+
+  test("dialForm: India's toll-free numbers lose +91, all others stay", () {
+    expect(dialForm(toE164('1800 11 2211')!), '1800112211');
+    expect(dialForm('+9118001234567'), '18001234567');
+    expect(dialForm('+918601234567'), '+918601234567');
+    expect(dialForm('+9118601234567'), '18601234567');
+    for (final same in ['+919876543210', '+911140001800', '+18005550100', '1800 123 4567', '121']) {
+      expect(dialForm(same), same);
+    }
+  });
+
+  test('dialerFolder: the picked folder, else the first usual one that is there', () async {
+    final root = await Directory.systemTemp.createTemp('storage');
+    addTearDown(() => root.delete(recursive: true));
+    String? found([String? picked]) =>
+        AndroidPlatformApi.dialerFolder(picked == null ? null : '${root.path}/$picked', root: root.path);
+    expect(found(), isNull);
+    await Directory('${root.path}/Recordings/Record/Call').create(recursive: true);
+    expect(found(), 'Recordings/Record/Call');
+    await Directory('${root.path}/My calls').create();
+    expect(found('My calls'), 'My calls');
+    expect(found('Gone'), 'Recordings/Record/Call', reason: 'the picked folder was deleted');
+    expect(AndroidPlatformApi.dialerFolder(root.path, root: root.path), 'Recordings/Record/Call');
+    await Directory('${root.path}/Recordings/Call').create();
+    expect(found(), 'Recordings/Call');
   });
 
   test('treeUriToPath', () {

@@ -36,14 +36,16 @@ class _AppClock implements Clock {
 CallbackRepository callbacksOf(MemoryRepo repo) => CallbackRepository(repo.memory, const _AppClock());
 
 /// Today's rows, most pressing first.
-final todayCallbacksProvider = Provider<List<CallbackRow>>(
-  (ref) => callbacksToday(
+final todayCallbacksProvider = Provider<List<CallbackRow>>((ref) {
+  final now = appNow();
+  return callbacksToday(
     ref.watch(memoryRepoProvider).memory,
-    nowMs: appNow().millisecondsSinceEpoch,
+    nowMs: now.millisecondsSinceEpoch,
     // The sample store holds only sample rows; real Memory leaves them out.
     includeSample: ref.watch(usingSampleProvider),
-  ),
-);
+    utcOffset: now.timeZoneOffset,
+  );
+});
 
 /// Ms of the next [time] on the phone's clock: today, or tomorrow once
 /// today's has passed.
@@ -224,6 +226,20 @@ class _OutcomeSheet extends ConsumerWidget {
       if (host.mounted) _snack(host, message);
     }
 
+    void finishOutcome(String prefix, void Function(MemoryRepo r) write) {
+      actions.run(write);
+      final still = ref.read(todayCallbacksProvider).where((r) => r.personId == row.personId).firstOrNull;
+      final tail = still == null
+          ? 'Off your To do list.'
+          : still.items.any((it) => it.kind == CallbackKind.promise)
+          ? (still.items.where((it) => it.kind == CallbackKind.promise).length > 1
+                ? 'The Promises stay until you mark them done.'
+                : 'The Promise stays until you mark it done.')
+          : 'Still on your To do list.';
+      Navigator.of(context).pop();
+      if (host.mounted) _snack(host, '$prefix $tail');
+    }
+
     // One tap, never blocked. A dated Promise owed to the User that was past
     // its due day then asks "Did it come on time?" over the screen below.
     Future<void> markDone(int promiseId, int? dueAt) async {
@@ -342,7 +358,7 @@ class _OutcomeSheet extends ConsumerWidget {
                   child: FilledButton(
                     key: const Key('outcomeDone'),
                     onPressed: () =>
-                        finish('Done. Off your To do list.', (r) => callbacksOf(r).done(row.personId, callId: anchor)),
+                        finishOutcome('Done.', (r) => callbacksOf(r).done(row.personId, callId: anchor)),
                     child: const Text('Done'),
                   ),
                 ),
@@ -351,8 +367,8 @@ class _OutcomeSheet extends ConsumerWidget {
                   Expanded(
                     child: OutlinedButton(
                       key: const Key('outcomeNotLead'),
-                      onPressed: () => finish(
-                        'Marked Not a lead. Off your To do list.',
+                      onPressed: () => finishOutcome(
+                        'Marked Not a lead.',
                         (r) => callbacksOf(r).notALead(row.personId, callId: anchor),
                       ),
                       child: const Text('Not a lead'),

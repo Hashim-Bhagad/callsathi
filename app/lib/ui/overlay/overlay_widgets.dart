@@ -358,11 +358,22 @@ class OverlayCaption extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text(
-                              answer.text,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: t.titleMedium?.copyWith(color: Palette.paper, fontSize: 16),
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    answer.text,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: t.titleMedium?.copyWith(color: Palette.paper, fontSize: 16),
+                                  ),
+                                ),
+                                // The other items say it on their source line.
+                                if (assist.replay && answer.lines.isNotEmpty) ...[
+                                  const SizedBox(width: Space.sm),
+                                  const Tag.replay(),
+                                ],
+                              ],
                             ),
                             if (answer.detail != null)
                               Text(
@@ -883,24 +894,28 @@ class _OverlayCardState extends State<OverlayCard> {
               runSpacing: 6,
               children: [
                 for (final chip in s.chips)
-                  ActionChip(
-                    avatar: Icon(
-                      _savedChips.contains(chip.rawText) ? Icons.bookmark_added : Icons.bookmark_add_outlined,
-                      size: 16,
-                      color: _savedChips.contains(chip.rawText) ? Palette.amber500 : null,
+                  // A replay writes nothing to Notes, so there is nothing to tap.
+                  if (view.replay)
+                    Chip(label: Text(chipLabel(chip), style: CsType.of(context).mono.copyWith(fontSize: 13)))
+                  else
+                    ActionChip(
+                      avatar: Icon(
+                        _savedChips.contains(chip.rawText) ? Icons.bookmark_added : Icons.bookmark_add_outlined,
+                        size: 16,
+                        color: _savedChips.contains(chip.rawText) ? Palette.amber500 : null,
+                      ),
+                      label: Text(chipLabel(chip), style: CsType.of(context).mono.copyWith(fontSize: 13)),
+                      tooltip: _savedChips.contains(chip.rawText) ? 'Saved to Notes' : 'Save ${chipLabel(chip)}',
+                      // Stays enabled once saved (a greyed chip reads as broken);
+                      // a second tap sends nothing.
+                      onPressed: widget.onChip == null
+                          ? null
+                          : () {
+                              if (!_savedChips.add(chip.rawText)) return;
+                              setState(() {});
+                              widget.onChip!(chip);
+                            },
                     ),
-                    label: Text(chipLabel(chip), style: CsType.of(context).mono.copyWith(fontSize: 13)),
-                    tooltip: _savedChips.contains(chip.rawText) ? 'Saved to Notes' : 'Save ${chipLabel(chip)}',
-                    // Stays enabled once saved (a greyed chip reads as broken);
-                    // a second tap sends nothing.
-                    onPressed: widget.onChip == null
-                        ? null
-                        : () {
-                            if (!_savedChips.add(chip.rawText)) return;
-                            setState(() {});
-                            widget.onChip!(chip);
-                          },
-                  ),
               ],
             ),
           ],

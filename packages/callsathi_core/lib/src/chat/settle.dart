@@ -95,9 +95,19 @@ _Table _table(DealRef d) =>
     final refused = decided && f['state'] == 'superseded';
     // What waited before this message, and is said again or replaced here.
     final waiting = [for (final (i, s) in steps.indexed) if (s.waits) rows[i]];
-    if (!kept) {
+    final old = now.due;
+    final phrase = f['due_phrase'] as String?;
+    // "8 pm" is a new time on the same day; "tomorrow" only says the day
+    // again. "Make it 8" moves a Plan, though it is no clear time.
+    final newTime = old != due && dueTimeOfDayMinutes(phrase) != null;
+    final amountDiffers = amount != null && amount != now.amount;
+    final dueDiffers = due != null && (old == null || !_sameDay(old, due) || newTime || (plan && phrase != now.phrase));
+    if (kept) {
+      step.amountOffered = amountDiffers;
+      step.dueOffered = dueDiffers;
+    } else {
       final byOwer = byUser == (owedBy == OwedBy.user);
-      if (amount != null && amount != now.amount) {
+      if (amountDiffers) {
         // The User's own word: what they will pay, or a yes to New terms.
         final agreed = byUser && (byOwer || waiting.any((w) => w['by_user'] == 0 && w['amount_paise'] == amount));
         if (taken || agreed) {
@@ -110,12 +120,7 @@ _Table _table(DealRef d) =>
           step.amountWaits = !refused;
         }
       }
-      final old = now.due;
-      final phrase = f['due_phrase'] as String?;
-      // "8 pm" is a new time on the same day; "tomorrow" only says the day
-      // again. "Make it 8" moves a Plan, though it is no clear time.
-      final newTime = old != due && dueTimeOfDayMinutes(phrase) != null;
-      if (due != null && (old == null || !_sameDay(old, due) || newTime || (plan && phrase != now.phrase))) {
+      if (dueDiffers) {
         // Whoever owes it moves their own date. The other side can only give
         // more time; less time is a demand, so it waits.
         final agreed = byUser && waiting.any((w) => w['by_user'] == 0 && w['due_at'] != null && _sameDay(w['due_at'] as int, due));
@@ -207,6 +212,44 @@ bool settleDeal(MemoryDatabase m, DealRef deal) {
 void resettleAfterCall(MemoryDatabase m, int promiseId) {
   m.db.execute('DELETE FROM promise_start WHERE promise_id = ?', [promiseId]);
   settleDeal(m, DealRef.call(promiseId));
+}
+
+/// Before removing messages matching [where], folds only the ones the User
+/// accepted into the Promise row and drops `promise_start`, so anything
+/// changed by itself goes back when [settleDeal] runs afterwards.
+void bakeAccepted(MemoryDatabase m, int promiseId, String where, List<Object?> args) {
+  final row = _dealRow(m, DealRef.call(promiseId));
+  if (row == null) return;
+  final start = m.db.select('SELECT * FROM promise_start WHERE promise_id = ?', [promiseId]);
+  final now = _Terms.of(start.isEmpty ? row : start.first);
+  final firstWhat = now.what, firstAmount = now.amount;
+  final accepted = m.db.select(
+    'SELECT f.* FROM fact_match fm JOIN chat_fact f ON f.id = fm.fact_id '
+    "WHERE fm.promise_id = ? AND fm.state = 'use_chat' AND fm.decided_at IS NOT NULL AND f.sent_at > ? AND ($where) "
+    'ORDER BY f.sent_at, f.id',
+    [promiseId, row['said_at'], ...args],
+  );
+  for (final f in accepted) {
+    final amount = f['amount_paise'] as int?, due = f['due_at'] as int?;
+    if (amount != null && amount != now.amount) {
+      now.amount = amount;
+      if (firstAmount != null && amount != firstAmount && RegExp(r'\d').hasMatch(firstWhat)) now.what = '${f['what']}, ${formatRupees(amount)}';
+    }
+    final old = now.due;
+    final phrase = f['due_phrase'] as String?;
+    final newTime = old != due && dueTimeOfDayMinutes(phrase) != null;
+    if (due != null && (old == null || !_sameDay(old, due) || newTime)) {
+      now.due = due;
+      now.phrase = phrase;
+    }
+    if (now.amount == firstAmount) now.what = firstWhat;
+  }
+  m.db.execute(
+    'UPDATE promise SET what = ?, amount_paise = ?, due_at = ?, due_phrase = ? WHERE id = ?',
+    [now.what, now.amount, now.due, now.phrase, promiseId],
+  );
+  m.db.execute('DELETE FROM promise_start WHERE promise_id = ?', [promiseId]);
+  syncTaskForPromise(m.db, promiseId);
 }
 
 /// The Promises that messages matching [where] (on `chat_fact f`) are about.

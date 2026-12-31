@@ -204,6 +204,27 @@ void main() {
       expect([for (final d in a.drafts.cast<MessageDraft>()) d.body], ['I can pay ₹5L.', 'I can pay ₹5,00,000.']);
     });
 
+    test('an invented amount that could be a year is refused, a year is not', () async {
+      h.llm
+        ..enqueueToolCalls([
+          for (final body in ['I will pay ₹2,000 tomorrow.', 'I will pay 2000 tomorrow.', 'I will pay ₹2026.', 'I will pay 2,026.', 'I will pay 2026 rupees.'])
+            message(body),
+        ])
+        ..enqueueToolCalls([message('See you in January 2027.')])
+        ..enqueueText('ok');
+      final a = await h.service.ask('Message Ramesh when we meet').answer;
+      expect([for (final d in a.drafts.cast<MessageDraft>()) d.body], ['See you in January 2027.']);
+      expect('an amount nobody said'.allMatches(jsonEncode(results())), hasLength(5));
+    });
+
+    test('an amount in thousands is checked like the same amount in digits', () async {
+      h.llm
+        ..enqueueToolCalls([message('I can pay 13 thousand.'), message('I can pay 12 thousand.')])
+        ..enqueueText('ok');
+      final a = await h.service.ask('Message Ramesh that I can pay 12 हज़ार').answer;
+      expect([for (final d in a.drafts.cast<MessageDraft>()) d.body], ['I can pay 12 thousand.']);
+    });
+
     test('an invented amount written with its unit is refused', () async {
       h.llm
         ..enqueueToolCalls([message('Please send 500kg.'), message('Please send 700rs.')])
@@ -302,6 +323,65 @@ void main() {
       await h.service.ask('Show me that call').answer;
       expect(h.toolMessages(1).single['content'] as String, hasLength(lessThan(30000)));
     });
+
+    group('a long call keeps its start and its end, and says what is left out', () {
+      for (final (tool, long) in [('get_call', false), ('get_last_calls', false), ('get_call', true), ('get_last_calls', true)]) {
+        test('$tool, ${long ? 'long' : 'short'} lines', () async {
+          final s = AskSeed(h.mdb);
+          final person = s.person(name: 'Mehta');
+          final call = s.call(personId: person, startedAt: AskSeed.at(12, 8));
+          for (var i = 0; i < 100; i++) {
+            s.passage(callId: call, idx: i, textOriginal: 'line $i.${long ? ' and so on' * 60 : ''}', embed: false);
+          }
+          h.llm
+            ..enqueueToolCalls([
+              {'name': tool, 'args': tool == 'get_call' ? {'call_id': call} : {'person_id': person}},
+            ])
+            ..enqueueText('ok');
+          await h.service.ask('What did Mehta say at the end?').answer;
+          final out = results().single;
+          final read = tool == 'get_call' ? out : (out['calls'] as List).single as Map;
+          final lines = [for (final p in read['passages'] as List) ((p as Map)['text_original'] as String).split('.').first];
+          expect((lines.first, lines.last), ('line 0', 'line 99'));
+          expect(lines, isNot(contains('line 50')));
+          expect('${read['cut']} ${out['cut']}', contains('The middle of this call is left out'));
+        });
+      }
+
+      test('a call that fits says nothing of the kind', () async {
+        h.llm
+          ..enqueueToolCalls([
+            {'name': 'get_call', 'args': {'call_id': h.demo.rameshCall1}},
+            {'name': 'get_last_calls', 'args': {'person_id': h.demo.ramesh}},
+          ])
+          ..enqueueText('ok');
+        await h.service.ask('Show me that call').answer;
+        expect(jsonEncode(results()), isNot(contains('"cut"')));
+      });
+    });
+
+    for (final (more, left) in [(45, 15), (30, 0)]) {
+      test('$more open Promises: $left are left out, and the model is told', () async {
+        final s = AskSeed(h.mdb);
+        final person = s.person(name: 'Mehta');
+        final call = s.call(personId: person, startedAt: AskSeed.at(12, 8));
+        for (var i = 0; i < more; i++) {
+          s.promise(callId: call, personId: person, owedBy: 'other', what: 'Send item $i');
+        }
+        h.llm
+          ..enqueueToolCalls([
+            {'name': 'get_promises', 'args': {'person_id': person}},
+          ])
+          ..enqueueText('ok');
+        final run = h.service.ask('What does Mehta owe me?');
+        final steps = run.steps.toList();
+        await run.answer;
+        final out = results().single;
+        expect(out['promises'], hasLength(30));
+        expect(out['cut'], left == 0 ? isNull : startsWith('$left more Promises are not shown'));
+        expect((await steps).map((x) => x.label).join(' '), contains(left == 0 ? '30 found' : '30 of 45 found'));
+      });
+    }
 
     test('a made-up tool name is not repeated at any length', () async {
       h.llm

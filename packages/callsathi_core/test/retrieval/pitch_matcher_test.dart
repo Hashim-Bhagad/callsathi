@@ -66,6 +66,32 @@ void _runPitchMatcherTests({required bool fts5}) {
     expect(after, same(before));
   });
 
+  test('a bare reply moves nothing; one real word still does', () async {
+    void section(int i, String heading, String body) {
+      final id = demo.noteSections[i];
+      mdb.db.execute('UPDATE note_section SET heading = ?, body = ? WHERE id = ?', [heading, body, id]);
+      mdb.db.execute('DELETE FROM note_fts WHERE rowid = ?', [id]);
+      mdb.db.execute('INSERT INTO note_fts(rowid, heading, body) VALUES (?, ?, ?)', [id, heading, body]);
+    }
+
+    section(0, 'Discount', 'Bulk discount on delivery. डिस्काउंट');
+    section(1, 'Warranty', 'No extra charge, okay. Yes, sure, right. Haan theek hai, hoga. नहीं ठीक जी. '
+        'Installation, EMI, colours, price, GST, guarantee, samples');
+    final m = matcher(embeddings: emb);
+    for (final reply in ['No.', 'Okay', 'Yes', 'Haan', 'Theek hai', 'Ok sir', 'Sure', 'नहीं', 'जी', 'ठीक है', 'Nahi nahi']) {
+      expect(await m.onFinalSegment(reply, remember: false), isNull, reason: reply);
+    }
+    expect(emb.calls, 0);
+    final words = matcher();
+    expect(await words.onFinalSegment('Hoga?', remember: false), isNull);
+    for (final (said, section) in [
+      ('Discount?', 0), ('Delivery?', 0), ('डिस्काउंट?', 0), ('Aur discount?', 0), ('Installation?', 1), ('EMI?', 1), ('Colours?', 1),
+      ('Price kya hai?', 1), ('GST?', 1), ('Guarantee hai?', 1), ('Samples?', 1), ('Warranty', 1), //
+    ]) {
+      expect((await words.onFinalSegment(said, remember: false))?.section.id, demo.noteSections[section], reason: said);
+    }
+  });
+
   test('meaning match runs at most every 3 s and keeps the last highlight between', () async {
     final m = matcher(embeddings: emb);
     // One shared word: not enough for keywords, close enough in meaning.

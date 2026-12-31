@@ -63,6 +63,13 @@ DateTime istDate(int ms) {
 int endOfIstDayMs(DateTime date) =>
     DateTime.utc(date.year, date.month, date.day, 23, 59, 59, 999).subtract(istOffset).millisecondsSinceEpoch;
 
+/// True for a due time stored as the end of an IST calendar day
+/// (23:59:59.999 IST, from [endOfIstDayMs]): no clock time was said.
+bool isDateOnlyIst(int ms) {
+  final w = istWallClock(ms);
+  return w.hour == 23 && w.minute == 59 && w.second == 59 && w.millisecond == 999;
+}
+
 /// "3 Dec": day first, as Indian users write it and as the app's screens show it.
 String formatDay(int ms) => DateFormat('d MMM', 'en_US').format(istWallClock(ms));
 
@@ -798,7 +805,9 @@ int? resolveDueAtMs(String? phrase, String? modelDate, int callStartMs) {
 /// negated phrase.
 int? dueTimeOfDayMinutes(String? phrase) {
   if (phrase == null) return null;
-  final p = ' ${_romanDates(phrase).replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}: ]', unicode: true), ' ')} ';
+  // "4.10 pm" is 4:10 pm, not 10 pm.
+  final said = _romanDates(phrase).replaceAllMapped(RegExp(r'(\d)\.(?=\d)'), (m) => '${m[1]}:');
+  final p = ' ${said.replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}: ]', unicode: true), ' ')} ';
   bool has(String w) => p.contains(' $w ');
   if (has('nahi') || has('nahin') || has('not') || has('mat')) return null;
   // An hour in digits may touch its unit ("5pm"); a word needs a space
@@ -841,7 +850,7 @@ int? dueTimeOfDayMinutes(String? phrase) {
     if (h == 12) return null;
     // "subah 10 se 2 baje": two in the afternoon.
     final from = RegExp(r' (\S+) (?:se|to) $').firstMatch(p.substring(0, m.start + 1))?[1];
-    if (from != null && (double.tryParse(from) ?? _numberWords[from] ?? 0) > h) return null;
+    if (from != null && (double.tryParse(from.split(':').first) ?? _numberWords[from] ?? 0) > h) return null;
   } else if (h != 12) {
     return null;
   }
