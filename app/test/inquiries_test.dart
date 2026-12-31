@@ -2,8 +2,11 @@ import 'dart:convert';
 
 import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/features/calls/call_detail_screen.dart';
+import 'package:callsathi/features/home/home_screen.dart';
 import 'package:callsathi/features/inquiries/inquiries_screen.dart';
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart' show InquiryState;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -79,5 +82,22 @@ void main() {
     expect(find.text('Interior work for a 2BHK flat'), findsOneWidget);
     expect(find.text('Wants'), findsOneWidget);
     expectNoFakeWord(tester);
+  });
+
+  testWidgets('the Home tile names the newest inquiry that is still New', (tester) async {
+    final db = _memoryWithInquiries();
+    addTearDown(db.close);
+    await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+    final entry = find.byKey(const Key('homeInquiries'));
+    expect(find.descendant(of: entry, matching: find.text('2 new · A quote for a kitchen')), findsOneWidget);
+
+    final c = ProviderScope.containerOf(tester.element(find.byType(HomeScreen)));
+    c.read(memoryActionsProvider).run((r) => r.setInquiryState(2, InquiryState.followedUp));
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: entry, matching: find.text('1 new · Interior work for a 2BHK flat')), findsOneWidget);
+
+    c.read(memoryActionsProvider).run((r) => r.setInquiryState(1, InquiryState.followedUp));
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: entry, matching: find.text('No new ones')), findsOneWidget);
   });
 }

@@ -375,4 +375,19 @@ void main() {
     await settle(tester);
     expect(find.text('Check a rate'), findsOneWidget);
   });
+
+  testWidgets('the Today row says Searching while a search waits, and never Result ready once it failed', (tester) async {
+    final ui = Ui();
+    final job = await ui.h.queue.approve(tmt);
+    await ui.pump(tester, const ResearchAction.row());
+    expect(find.text('Searching'), findsOneWidget);
+
+    ui.h.client.answers.add(ResearchException(ResearchProblem.quota));
+    await ui.h.queue.run(job.id);
+    ProviderScope.containerOf(tester.element(find.byType(ResearchAction))).invalidate(researchJobsProvider);
+    await settle(tester);
+    expect(find.text('1'), findsOneWidget);
+    expect(find.text('Search did not finish'), findsOneWidget);
+    expect(find.text('Result ready'), findsNothing);
+  });
 }

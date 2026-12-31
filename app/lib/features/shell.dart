@@ -187,7 +187,7 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
 
   Future<void> _showPermissions() async {
     if (!mounted) return;
-    final hasEmergencyContact = ref.read(profileProvider).emergencyE164 != null;
+    final profile = ref.read(profileProvider);
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -199,7 +199,13 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
           children: [
             Text('Permissions', style: Theme.of(ctx).textTheme.titleLarge),
             const SizedBox(height: Space.md),
-            PermissionsList(exclude: hasEmergencyContact ? const {} : const {PermissionItem.smsSend}),
+            PermissionsList(
+              exclude: {
+                if (profile.emergencyE164 == null) PermissionItem.smsSend,
+                // The Microphone stays: call protection cannot start without it.
+                if (!profile.recordingOptIn) ...{PermissionItem.accessibility, PermissionItem.audioFiles},
+              },
+            ),
           ],
         ),
       ),

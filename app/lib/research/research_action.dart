@@ -13,6 +13,7 @@ import 'providers.dart';
 import 'query.dart';
 import 'research_form.dart';
 import 'research_screen.dart';
+import 'store.dart';
 
 /// go_router location of [ResearchScreen] (deep links, notifications).
 const researchRoute = '/research';
@@ -51,6 +52,14 @@ Future<void> reviewSuggestion(BuildContext context, ResearchPrefill suggestion, 
   }
 }
 
+/// One line for all the stored searches, under "Research" on Home. A search
+/// that stopped for good is never a result.
+String researchSummary(List<ResearchJob> jobs) {
+  if (jobs.isEmpty) return 'Check a public rate before you reply';
+  if (jobs.any((j) => j.state == ResearchJobState.ready)) return 'Result ready';
+  return jobs.any((j) => j.active) ? 'Searching' : 'Search did not finish';
+}
+
 /// One widget for every host.
 ///
 /// - `ResearchAction()` an icon button (an app bar or beside Ask's composer).
@@ -82,17 +91,10 @@ class ResearchAction extends ConsumerWidget {
         );
       case _Kind.row:
         final jobs = ref.watch(researchJobsProvider).value ?? const [];
-        final pending = jobs.where((j) => j.active).length;
-        final ready = jobs.length - pending;
-        final sub = switch ((pending, ready)) {
-          (0, 0) => 'Check a public rate before you reply',
-          (_, 0) => 'Searching',
-          _ => 'Result ready',
-        };
         return ListTile(
           leading: const Icon(Icons.travel_explore, color: Palette.grey500),
           title: const Text('Research'),
-          subtitle: Text(sub),
+          subtitle: Text(researchSummary(jobs)),
           onTap: () => openResearch(context),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,

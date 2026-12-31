@@ -202,6 +202,21 @@ void main() {
       expect(find.byType(ResearchFormScreen), findsOneWidget);
     });
 
+    testWidgets('the Research tile says a failed search did not finish, not that a result is ready', (tester) async {
+      final (h, _) = await pumpWithResearch(tester);
+      final job = await h.queue.approve(tmt);
+      h.client.answers.add(ResearchException(ResearchProblem.quota));
+      await h.queue.run(job.id);
+      ProviderScope.containerOf(tester.element(find.byType(MaterialApp).first)).invalidate(researchJobsProvider);
+      await frames(tester);
+
+      final tile = find.byKey(const Key('homeResearch'));
+      await tester.ensureVisible(tile);
+      await frames(tester);
+      expect(find.descendant(of: tile, matching: find.text('Search did not finish')), findsOneWidget);
+      expect(find.text('Result ready'), findsNothing);
+    });
+
     testWidgets('a suggestion from a call waits on Home; a replay never does', (tester) async {
       final (h, api) = await pumpWithResearch(tester);
       await guardSays(tester, api, ResearchSuggestion.messageType, said(id: 'live1'));

@@ -503,7 +503,11 @@ class _ProtectionTileState extends ConsumerState<_ProtectionTile> {
         duration: const Duration(seconds: 4),
         content: Text(switch ((on, ok)) {
           (true, true) => '',
-          (true, false) => "Call protection didn't start. Allow the Microphone in Permissions, then try again.",
+          // Without call audio, Permissions has no Microphone row.
+          (true, false) =>
+            widget.recordingOptIn
+                ? "Call protection didn't start. Allow the Microphone in Permissions, then try again."
+                : "Call protection didn't start. It needs the Microphone. Tap Turn on call audio to allow it.",
           (false, true) => 'Call protection is off. It stays off until you turn it on here.',
           (false, false) => "Couldn't turn off call protection. Try again.",
         }),

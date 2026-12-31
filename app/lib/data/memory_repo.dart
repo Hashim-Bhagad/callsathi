@@ -224,6 +224,17 @@ class MemoryRepo {
       r['person_id'] as int,
   };
 
+  /// Calls rated Likely scam that started at [sinceMs] or later, newest
+  /// first, without those the User marked a mistake.
+  List<CallRow> likelyScamsSince(int sinceMs) => [
+    for (final r in memory.db.select(
+      "$_callSelect WHERE c.trust_level = 'likely_scam' AND c.trust_mistake = 0 AND c.started_at >= ? "
+      'ORDER BY c.started_at DESC, c.id DESC',
+      [sinceMs],
+    ))
+      _call(r),
+  ];
+
   /// True totals for Settings, Storage: every call in this store, those that
   /// still keep audio, and the pinned ones. Not limited to a page.
   ({int calls, int withAudio, int pinned}) storageCounts() {
@@ -238,7 +249,8 @@ class MemoryRepo {
   /// The Calls feed status, counted over all of Memory. A call still under
   /// way (a `live:` row the Guard has not closed, under 3 hours old) is left
   /// out: it has no after-call state yet. [riskySinceMs] bounds the risky
-  /// count. [firstPick] and [firstFailed] are the newest such calls, to open.
+  /// count, which leaves out calls the User marked a mistake. [firstPick] and
+  /// [firstFailed] are the newest such calls, to open.
   ({
     Map<IngestState, int> byState,
     int risky,
@@ -254,7 +266,7 @@ class MemoryRepo {
     };
     final risky =
         memory.db.select(
-              'SELECT COUNT(*) AS n FROM call c WHERE NOT $live AND c.started_at >= ? AND '
+              'SELECT COUNT(*) AS n FROM call c WHERE NOT $live AND c.started_at >= ? AND c.trust_mistake = 0 AND '
               "(c.trust_level IN ('be_careful','likely_scam') OR "
               "(c.trust_level NOT IN ('looks_real','be_careful','likely_scam') AND COALESCE(c.scam_signals_json, '[]') <> '[]'))",
               [riskySinceMs],

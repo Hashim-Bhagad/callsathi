@@ -5,6 +5,7 @@ library;
 import 'dart:async';
 
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
+import 'package:callsathi_core/memory.dart' show InquiryState;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -16,7 +17,7 @@ import '../../data/providers.dart';
 import '../../platform/providers.dart' show widgetRefresherProvider;
 import '../../research/handoff.dart' show ResearchSuggestionsList;
 import '../../research/providers.dart' show researchJobsProvider;
-import '../../research/research_action.dart' show openResearch, openResearchForm;
+import '../../research/research_action.dart' show openResearch, openResearchForm, researchSummary;
 import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -155,9 +156,10 @@ class _Lists extends ConsumerWidget {
     final owed = open - owe;
     final inquiries = ref.watch(inquiriesProvider);
     final fresh = ref.watch(newInquiryCountProvider);
+    // The list is newest first, whatever its state: the tile names a New one.
+    final newest = inquiries.where((i) => i.state == InquiryState.newLead).firstOrNull;
     final notes = ref.watch(userNotesProvider).length;
     final jobs = ref.watch(researchJobsProvider).value ?? const [];
-    final pending = jobs.where((j) => j.active).length;
     final tiles = [
       _ListTileCard(
         key: const Key('homePromises'),
@@ -174,7 +176,7 @@ class _Lists extends ConsumerWidget {
         count: inquiries.length,
         fresh: fresh > 0,
         subtitle: fresh > 0
-            ? '$fresh new · ${inquiries.first.brief.want.text}'
+            ? ['$fresh new', ?newest?.brief.want.text].join(' · ')
             : inquiries.isEmpty
             ? 'People who call to ask about your work'
             : 'No new ones',
@@ -193,11 +195,7 @@ class _Lists extends ConsumerWidget {
         icon: Icons.travel_explore,
         title: 'Research',
         count: jobs.length,
-        subtitle: jobs.isEmpty
-            ? 'Check a public rate before you reply'
-            : pending == jobs.length
-            ? 'Searching'
-            : 'Result ready',
+        subtitle: researchSummary(jobs),
         onTap: () => openResearch(context),
         corner: IconButton(
           tooltip: 'New search',
