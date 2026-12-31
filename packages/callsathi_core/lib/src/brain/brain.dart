@@ -114,6 +114,7 @@ final class CallBrain {
   String? get token=>_current?.live?.ref.token;
   int? get audioEpoch=>token==null ? null : _current!.epoch;
   int? get challengeId=>_current?.live?.challengeId;
+  bool get voiceOnly=>_current?.live?.voiceOnly ?? false;
 
   int _generation=0;
   int? _lastEnd;
@@ -285,6 +286,13 @@ final class CallBrain {
     final person=_store.memory.calls.byId(live.ref.call.id)?.personId;
     if(person==null) return null;
     return (personId:person,question:question);
+  }
+
+  /// Whether [token] names the active, non-replayed call (including a Private
+  /// person's voice-only session).
+  bool isLiveCall(String token) {
+    final a=_current;
+    return a!=null && !a.replay && a.live?.ref.token==token && _active(a);
   }
 
   /// The real (not replayed) call behind [token] and its Person: where a

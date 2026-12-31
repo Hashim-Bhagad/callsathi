@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:callsathi/guard/call_audio.dart';
+import 'package:callsathi/guard/call_back.dart';
 import 'package:callsathi/guard/guard_brain.dart';
 import 'package:callsathi/guard/guard_protocol.dart';
 import 'package:callsathi/guard/mic_capture.dart';
@@ -199,6 +200,69 @@ void main() {
       expect(h.sockets, isEmpty);
       expect(h.overlay.shows, isEmpty);
       expect(h.db.db.select('SELECT id FROM call'), isEmpty);
+    });
+
+    test('call back on a trusted number works on a Private call, never on a replay or stale token', () async {
+      // Private by number (not in Contacts): schedules the contact picker.
+      h.gate.addNumbers([number]);
+      h.ring();
+      h.off();
+      await h.flush();
+      final privateToken = h.guard.token!;
+      expect(h.guard.voiceOnly, isTrue);
+      h.guard.onAction({'action': OverlayActions.callBackTrusted, 'token': 'previous'});
+      await h.flush();
+      expect(h.guard.callBack.pending, isNull, reason: 'a stale token does nothing');
+      h.guard.onAction({'action': OverlayActions.callBackTrusted, 'token': privateToken});
+      await h.flush();
+      expect(h.guard.callBack.pending, const PickTrusted());
+      // Chips still never write to Memory on a Private call.
+      h.guard.onAction({
+        'action': OverlayActions.saveChip,
+        'token': privateToken,
+        'data': {'kind': 'amount', 'rawText': '₹12,000'},
+      });
+      expect(h.db.db.select('SELECT id FROM note'), isEmpty);
+      h.idle();
+      await h.flush(10);
+
+      // Private Saved contact (lookupKey in private_contact): schedules the saved number.
+      const raju = SavedContactInfo(lookupKey: 'raju', displayName: 'Raju', numbersE164: ['+919800000099']);
+      h.contacts.contacts.add(raju);
+      h.db.db.execute('INSERT INTO private_contact(lookup_key) VALUES (?)', [raju.lookupKey]);
+      h.guard.onCallEvent(CallEvent.detected(e164: raju.numbersE164.single, direction: CallDirection.incoming, tsMs: h.now));
+      h.off();
+      await h.flush();
+      expect(h.guard.voiceOnly, isTrue);
+      h.guard.onAction({'action': OverlayActions.callBackTrusted, 'token': h.guard.token!});
+      await h.flush();
+      expect(h.guard.callBack.pending, DialSaved(raju.numbersE164.single));
+      h.idle();
+      await h.flush(10);
+
+      // Non-Private Saved contact: still works, and voiceOnly is false.
+      const ramesh = SavedContactInfo(lookupKey: 'ramesh', displayName: 'Ramesh', numbersE164: ['+919800000088']);
+      h.contacts.contacts.add(ramesh);
+      h.guard.onCallEvent(CallEvent.detected(e164: ramesh.numbersE164.single, direction: CallDirection.incoming, tsMs: h.now));
+      h.off();
+      await h.flush();
+      expect(h.guard.voiceOnly, isFalse);
+      h.guard.onAction({'action': OverlayActions.callBackTrusted, 'token': h.guard.token!});
+      await h.flush();
+      expect(h.guard.callBack.pending, DialSaved(ramesh.numbersE164.single));
+      h.idle();
+      await h.flush(10);
+
+      // Replay call: callBackTrusted is ignored.
+      final dir = await Directory.systemTemp.createTemp('guard-replay-callback');
+      addTearDown(() => dir.delete(recursive: true));
+      final wav = File('${dir.path}/sample.wav');
+      await wav.writeAsBytes([...IoCaptureFiles.wavHeader(6400), ...Uint8List(6400)]);
+      await h.guard.onAppMessage({GuardMsg.type: GuardMsg.replay, GuardMsg.replayPath: wav.path});
+      await h.flush();
+      h.guard.onAction({'action': OverlayActions.callBackTrusted, 'token': h.guard.token!});
+      await h.flush();
+      expect(h.guard.callBack.pending, isNull);
     });
 
     test('one tagged stream, route gating, hang-up and stale callbacks', () async {

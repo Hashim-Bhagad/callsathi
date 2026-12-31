@@ -16,7 +16,7 @@ abstract final class OverlayMsg {
   static const type = 'type';
 
   /// `{type: 'view', view: LiveCallView.toJson(), token, challengeId,
-  /// pitchMode, helpOffer}`
+  /// pitchMode, helpOffer, voiceOnly}`
   static const view = 'view';
 
   /// `{type: 'otpShield', shieldId: int}`: full screen "Do not read this

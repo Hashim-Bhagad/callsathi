@@ -140,6 +140,9 @@ class GuardBrain implements CaptureControl {
     return token != null && _brain.canOfferHelp(token);
   }
 
+  /// This call is a Private person's voice-only session: never stream its words.
+  bool get voiceOnly => _brain.voiceOnly;
+
   /// Ask over the Guard's own Memory connection, with the 5 s Quick answer
   /// budget. Built on first use.
   AskService get _quickAsk => _ask ??= AskService(
@@ -521,7 +524,7 @@ class GuardBrain implements CaptureControl {
         _brain.onCommand(HelpOnEveryCall(token));
       case OverlayActions.callBackTrusted:
         // Only for the live call it was tapped on, never a replay.
-        if (_brain.token == token && _brain.liveCallFor(token) != null) unawaited(callBack.request());
+        if (_brain.isLiveCall(token)) unawaited(callBack.request());
       case OverlayActions.quickAnswer:
         unawaited(quickAnswer(token));
       case OverlayActions.research:
