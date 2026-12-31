@@ -34,6 +34,7 @@ class AudioVault implements AudioFiles {
   final Future<Directory> Function() directory;
   final Future<Directory> Function() cache;
   final _cipher = AesGcm.with256bits();
+  final _shareTimers = <String, Timer>{};
 
   static const chunkSize = 64 * 1024;
   static const _headerSize = 21;
@@ -389,9 +390,20 @@ class AudioVault implements AudioFiles {
 
   /// share_plus makes its own FileProvider copy. The chooser returns
   /// before the receiver opens it, so allow a short handoff interval.
-  Future<void> expireShare(String path) async {
+  /// Sharing the same file again cancels the earlier timer and also leaves a
+  /// freshly overwritten copy to the later share's own interval.
+  Future<void> expireShare(String path, {Duration handoff = const Duration(minutes: 5)}) async {
     final copy = File('${(await cache()).path}/share_plus/${File(path).uri.pathSegments.last}');
-    Timer(const Duration(minutes: 5), () => unawaited(_remove(copy)));
+    _shareTimers.remove(copy.path)?.cancel();
+    final stat = await copy.stat();
+    final before = stat.type == FileSystemEntityType.notFound ? DateTime.now() : stat.modified;
+    late final Timer timer;
+    timer = Timer(handoff, () async {
+      if (identical(_shareTimers[copy.path], timer)) _shareTimers.remove(copy.path);
+      if ((await copy.stat()).modified.isAfter(before)) return;
+      await _remove(copy);
+    });
+    _shareTimers[copy.path] = timer;
   }
 
   Future<void> sweep() async {

@@ -21,6 +21,42 @@ void main() {
     expect(formatWhen(at(3, 18), now: now), '3 Dec 18:00');
   });
 
+  test('a day of calls is headed Today, Yesterday, then its date', () {
+    expect(formatDayHeading(at(15, 9), now: now), 'Today');
+    expect(formatDayHeading(at(14, 23), now: now), 'Yesterday');
+    expect(formatDayHeading(at(12), now: now), 'Sat 12 Dec');
+    expect(formatDayHeading(DateTime(2025, 12, 31, 18).millisecondsSinceEpoch, now: now), 'Wed 31 Dec 2025');
+  });
+
+  // The days of this year whose local midnights are not 24 hours apart: none
+  // on Indian time, so this runs only where clocks go forward and back.
+  final changeDays = [
+    for (var d = DateTime(2026); d.year == 2026; d = DateTime(d.year, d.month, d.day + 1))
+      if (DateTime(d.year, d.month, d.day + 1).difference(d) != const Duration(hours: 24)) d,
+  ];
+
+  test(
+    'day labels count calendar days when clocks go forward or back',
+    skip: changeDays.isEmpty ? 'clocks never change in this time zone' : false,
+    () {
+      for (final change in changeDays) {
+        int on(int days, int hour) => DateTime(change.year, change.month, change.day + days, hour).millisecondsSinceEpoch;
+        final next = DateTime(change.year, change.month, change.day + 1, 12);
+        expect(formatWhen(on(1, 9), now: next), 'Today 09:00', reason: '$change');
+        expect(formatWhen(on(0, 18), now: next), 'Yesterday 18:00', reason: '$change');
+        expect(formatWhen(on(-1, 18), now: next), '${formatDayMonth(on(-1, 18))} 18:00', reason: '$change');
+        expect(formatDayHeading(on(0, 18), now: next), 'Yesterday', reason: '$change');
+        expect(formatDayHeading(on(-1, 18), now: next), formatWeekday(on(-1, 18)), reason: '$change');
+
+        final noon = DateTime(change.year, change.month, change.day, 12);
+        expect(formatDueDay(on(0, 18), now: noon), 'today', reason: '$change');
+        expect(formatDueDay(on(1, 9), now: noon), 'tomorrow', reason: '$change');
+        expect(formatDueDay(on(0, 18), now: next), 'yesterday', reason: '$change');
+        expect(formatDueDay(on(2, 9), now: noon), formatWeekday(on(2, 9)), reason: '$change');
+      }
+    },
+  );
+
   test('offsets, durations and numbers', () {
     expect(formatOffset(134000), '02:14');
     expect(formatOffset(3734000), '1:02:14');

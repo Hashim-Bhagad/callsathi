@@ -586,12 +586,14 @@ class _PrivatePeoplePickerState extends ConsumerState<PrivatePeoplePicker> with 
     super.dispose();
   }
 
-  /// Back from system Settings, where a refused Contacts is turned on.
+  /// Back from system Settings, where a refused Contacts is turned on. A
+  /// read that failed is tried again too.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
-    _contacts.then((list) {
-      if (list == null && mounted) setState(_reload);
+    final current = _contacts;
+    current.catchError((Object _) => null).then((list) {
+      if (list == null && mounted && identical(_contacts, current)) setState(_reload);
     });
   }
 
@@ -624,7 +626,9 @@ class _PrivatePeoplePickerState extends ConsumerState<PrivatePeoplePicker> with 
   }
 
   void _reload() {
-    _contacts = _load();
+    // A read that fails can do so before the list is rebuilt to listen to
+    // it. The list still shows the failure.
+    _contacts = _load()..ignore();
   }
 
   Future<bool> _save() async {
@@ -943,7 +947,7 @@ class _EmergencyContactPickerState extends ConsumerState<EmergencyContactPicker>
   /// so the list asks for it instead of saying there are none.
   late Future<List<SavedContactInfo>?> _contacts = _load();
   late String? _e164 = ref.read(profileProvider).emergencyE164;
-  String? _name;
+  late String? _name = ref.read(profileProvider).emergencyName;
 
   @override
   void initState() {
@@ -957,13 +961,15 @@ class _EmergencyContactPickerState extends ConsumerState<EmergencyContactPicker>
     super.dispose();
   }
 
-  /// Back from system Settings, where Contacts may have been turned on.
+  /// Back from system Settings, where Contacts may have been turned on. A
+  /// read that failed is tried again too.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
-    _contacts.then((list) {
-      if (list == null && mounted) setState(_reload);
-    }, onError: (Object _) {});
+    final current = _contacts;
+    current.catchError((Object _) => null).then((list) {
+      if (list == null && mounted && identical(_contacts, current)) setState(_reload);
+    });
   }
 
   Future<List<SavedContactInfo>?> _load() async {
@@ -979,7 +985,9 @@ class _EmergencyContactPickerState extends ConsumerState<EmergencyContactPicker>
   }
 
   void _reload() {
-    _contacts = _load();
+    // A read that fails can do so before the list is rebuilt to listen to
+    // it. The list still shows the failure.
+    _contacts = _load()..ignore();
   }
 
   /// Saves the choice and asks to send SMS (only here). Returns false if sending was refused.
@@ -987,7 +995,7 @@ class _EmergencyContactPickerState extends ConsumerState<EmergencyContactPicker>
     if (_e164 == null) return true;
     final api = ref.read(platformApiProvider);
     final profile = ref.read(profileProvider.notifier);
-    final name = _name ?? ref.read(profileProvider).emergencyName;
+    final name = _name;
     final e164 = _e164;
     final status = await api.request(PermissionItem.smsSend);
     await profile.setEmergencyContact(name, e164);
@@ -1021,10 +1029,12 @@ class _EmergencyContactPickerState extends ConsumerState<EmergencyContactPicker>
             ),
           );
         }
-        final options = [
+        // Two Saved contacts can share a number, so a row is its name and
+        // number: each is listed once.
+        final options = {
           for (final c in snap.data!)
             for (final n in c.numbersE164.take(1)) (c.displayName, n),
-        ];
+        };
         if (options.isEmpty) {
           return const EmptyState(
             icon: Icons.contacts_outlined,
@@ -1032,21 +1042,23 @@ class _EmergencyContactPickerState extends ConsumerState<EmergencyContactPicker>
             body: 'Save the person in your phone\'s Contacts with their number, then come back.',
           );
         }
+        // A contact renamed since it was saved is found by its number.
+        final sameNumber = options.where((o) => o.$2 == _e164);
         return Card(
-          child: RadioGroup<String>(
-            groupValue: _e164,
+          child: RadioGroup<(String, String)>(
+            groupValue: sameNumber.where((o) => o.$1 == _name).firstOrNull ?? sameNumber.firstOrNull,
             onChanged: (v) => setState(() {
-              _e164 = v;
-              _name = options.firstWhere((o) => o.$2 == v).$1;
+              _name = v?.$1;
+              _e164 = v?.$2;
             }),
             child: Column(
               children: [
-                for (final (name, e164) in options)
-                  RadioListTile<String>(
-                    value: e164,
-                    title: Text(name),
+                for (final option in options)
+                  RadioListTile<(String, String)>(
+                    value: option,
+                    title: Text(option.$1),
                     subtitle: Text(
-                      formatPhone(e164),
+                      formatPhone(option.$2),
                       style: CsType.of(context).mono.copyWith(color: Palette.grey500, fontSize: 12),
                     ),
                   ),
@@ -1232,6 +1244,11 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
     final r = _result;
     final t = Theme.of(context).textTheme;
     final optIn = ref.watch(profileProvider).recordingOptIn;
+    // Call audio turned on after this step ran its check (Back to the first
+    // step, the other choice): the bigger model is wanted after all.
+    ref.listen(profileProvider.select((p) => p.recordingOptIn), (_, on) {
+      if (on) ref.read(voiceModelDownloadProvider.notifier).start();
+    });
     return _StepScaffold(
       title: 'Voice check',
       intro: optIn

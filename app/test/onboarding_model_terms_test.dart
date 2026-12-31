@@ -235,6 +235,42 @@ void main() {
     expect(find.byKey(const Key('voiceModelDownload')), findsNothing);
   });
 
+  testWidgets('Call audio turned on after the voice check step was seen still gets the bigger model, once', (
+    tester,
+  ) async {
+    final api = _MobileDataApi();
+    await pumpApp(tester, onboarded: false, platform: api);
+    Future<void> backToFirstStep() async {
+      while (find.byTooltip('Back').evaluate().isNotEmpty) {
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+      }
+    }
+
+    Future<void> withoutCallAudioToModelStep() async {
+      final skip = find.byKey(const Key('consentNoAudio'));
+      await tester.ensureVisible(skip);
+      await tester.tap(skip);
+      await tester.pumpAndSettle();
+      await _tapAction(tester, 'Continue');
+      await _tapAction(tester, 'Continue');
+      await _tapAction(tester, 'Continue');
+      expect(find.text('Voice check'), findsOneWidget);
+    }
+
+    // The same choice again changes nothing.
+    await withoutCallAudioToModelStep();
+    await backToFirstStep();
+    await withoutCallAudioToModelStep();
+    expect(api.downloads, isEmpty);
+
+    await backToFirstStep();
+    await _toModelStep(tester);
+    expect(api.quickChecks, 1, reason: 'the check on this step already ran');
+    expect(api.downloads, [false]);
+    expect(find.byKey(const Key('voiceModelDownload')), findsOneWidget);
+  });
+
   testWidgets('On a phone that gets the NPU model, the check card Wi-Fi copy shows its 645 MB', (tester) async {
     final api = _DownloadingApi(
       const ModelCheckResult(

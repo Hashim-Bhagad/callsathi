@@ -397,6 +397,30 @@ void main() {
     expect(cache.listSync(), isEmpty);
   });
 
+  test('a file shared again keeps its new share copy until its own handoff is over', () async {
+    const handoff = Duration(milliseconds: 300);
+    final copy = await File('${cache.path}/share_plus/clip.m4a').create(recursive: true);
+    await vault.expireShare('${cache.path}/clip.m4a', handoff: handoff);
+    // The second share: share_plus writes its copy again under the same name.
+    await Future<void>.delayed(handoff ~/ 2);
+    await copy.writeAsBytes(bytes(4));
+    await Future<void>.delayed(handoff);
+    expect(await copy.exists(), isTrue, reason: "the first share's handoff is over, the second's is not");
+    await vault.expireShare('${cache.path}/clip.m4a', handoff: handoff);
+    await Future<void>.delayed(handoff * 2);
+    expect(await copy.exists(), isFalse);
+
+    // Calling expireShare again before the first handoff finishes replaces the
+    // earlier timer even if the filesystem timestamp did not advance.
+    await copy.writeAsBytes(bytes(4));
+    await vault.expireShare('${cache.path}/clip.m4a', handoff: const Duration(milliseconds: 120));
+    await vault.expireShare('${cache.path}/clip.m4a', handoff: const Duration(milliseconds: 450));
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    expect(await copy.exists(), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+    expect(await copy.exists(), isFalse);
+  });
+
   test('erase removes call, clip, pending capture and share copy, never dialer files', () async {
     final db = MemoryDatabase.inMemory();
     addTearDown(db.close);
