@@ -244,11 +244,12 @@ class SampleAskBackend implements AskBackend {
         quote: h.quote,
       );
 
-  Citation? _cite(String sourceKey, int turnIdx) {
+  /// A canned moment. Null when Ask is bound to someone else ([personId]).
+  Citation? _cite(String sourceKey, int turnIdx, int? personId) {
     final rows = repo.memory.db.select('''
       SELECT c.id, c.started_at, p.display_name, t.t_start_ms, t.text_original
       FROM call c JOIN person p ON p.id = c.person_id JOIN turn t ON t.call_id = c.id AND t.idx = ?
-      WHERE c.source_key = ?''', [turnIdx, sourceKey]);
+      WHERE c.source_key = ? AND c.person_id = COALESCE(?, c.person_id)''', [turnIdx, sourceKey, personId]);
     if (rows.isEmpty) return null;
     final r = rows.first;
     return Citation(
@@ -290,7 +291,8 @@ class SampleAskBackend implements AskBackend {
     }
 
     // Fast path: one or two words that name a Person or role. No model call.
-    if (words <= 2) {
+    // Not when the question is about one Person already.
+    if (words <= 2 && personId == null) {
       final people = repo.searchPeople(q);
       if (people.isNotEmpty) {
         yield AskStepEvent(step(AgentStepKind.toolCall, "Searching People: '$question', ${people.length} found",
@@ -305,7 +307,7 @@ class SampleAskBackend implements AskBackend {
     await wait();
 
     if (offline) {
-      final hits = repo.searchPassages(q);
+      final hits = repo.searchPassages(q, personId: personId);
       yield AskStepEvent(step(AgentStepKind.toolCall, "Keyword search: '$question', ${hits.length} found", tool: 'search_calls'));
       yield AskAnswerEvent(AskAnswer(
         text: hits.isEmpty ? "I couldn't find that in your calls." : 'These calls match your words.',
@@ -317,7 +319,7 @@ class SampleAskBackend implements AskBackend {
     }
 
     if (q.contains('owe') || q.contains('due') || q.contains('this week')) {
-      final open = repo.promises().where((p) => !p.isPossible).toList();
+      final open = repo.promises(personId: personId).where((p) => !p.isPossible).toList();
       final mine = open.where((p) => p.owedBy == OwedBy.user).toList();
       final theirs = open.where((p) => p.owedBy == OwedBy.other).toList();
       yield AskStepEvent(step(AgentStepKind.toolCall, 'Reading Promises: ${open.length} open', tool: 'list_promises'));
@@ -346,11 +348,11 @@ class SampleAskBackend implements AskBackend {
     }
 
     if (q.contains('tile') || q.contains('ramesh')) {
-      yield AskStepEvent(step(AgentStepKind.toolCall, "Searching calls: 'tile quote', 2 found", tool: 'search_calls'));
-      await wait();
-      final quote = _cite(SampleKeys.ramesh, 2);
-      final delivery = _cite(SampleKeys.ramesh, 4);
+      final quote = _cite(SampleKeys.ramesh, 2, personId);
+      final delivery = _cite(SampleKeys.ramesh, 4, personId);
       if (quote != null) {
+        yield AskStepEvent(step(AgentStepKind.toolCall, "Searching calls: 'tile quote', 2 found", tool: 'search_calls'));
+        await wait();
         yield AskStepEvent(step(AgentStepKind.toolResult, 'Reading the call with Ramesh', tool: 'get_call'));
         await wait();
         final wantsDraft = q.contains('remind') || q.contains('message') || q.contains('whatsapp') || q.contains('send');
@@ -374,10 +376,10 @@ class SampleAskBackend implements AskBackend {
     }
 
     if (q.contains('mehta')) {
-      yield AskStepEvent(step(AgentStepKind.toolCall, "Searching calls: 'Mehta ji payment', 1 found", tool: 'search_calls'));
-      await wait();
-      final pay = _cite(SampleKeys.mehta, 3);
+      final pay = _cite(SampleKeys.mehta, 3, personId);
       if (pay != null) {
+        yield AskStepEvent(step(AgentStepKind.toolCall, "Searching calls: 'Mehta ji payment', 1 found", tool: 'search_calls'));
+        await wait();
         yield AskStepEvent(step(AgentStepKind.answer, 'Answer with 1 citation'));
         yield AskAnswerEvent(AskAnswer(
           text: 'Mehta ji said he will pay ₹8,000 on Saturday, and ₹2,000 more after the fitting.',
@@ -393,11 +395,11 @@ class SampleAskBackend implements AskBackend {
     }
 
     if (q.contains('dakiya') || q.contains('courier') || q.contains('mailman') || q.contains('postman') || q.contains('parcel')) {
-      yield AskStepEvent(step(AgentStepKind.toolCall, "Searching calls: 'courier parcel', 2 found", tool: 'search_calls'));
-      await wait();
-      final today = _cite(SampleKeys.raju, 2);
-      final old = _cite(SampleKeys.rajuOld, 0);
+      final today = _cite(SampleKeys.raju, 2, personId);
+      final old = _cite(SampleKeys.rajuOld, 0, personId);
       if (today != null) {
+        yield AskStepEvent(step(AgentStepKind.toolCall, "Searching calls: 'courier parcel', 2 found", tool: 'search_calls'));
+        await wait();
         yield AskStepEvent(step(AgentStepKind.answer, 'Two calls fit'));
         _lastOptions = [today, ?old];
         yield AskAnswerEvent(AskAnswer(
@@ -408,7 +410,7 @@ class SampleAskBackend implements AskBackend {
       }
     }
 
-    final hits = repo.searchPassages(q, limit: 3);
+    final hits = repo.searchPassages(q, limit: 3, personId: personId);
     yield AskStepEvent(step(AgentStepKind.toolCall, "Searching calls: '$question', ${hits.length} found", tool: 'search_calls'));
     await wait();
     yield AskStepEvent(step(AgentStepKind.answer, 'Nothing supports an answer'));

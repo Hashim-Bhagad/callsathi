@@ -344,6 +344,10 @@ void main() {
     expect(api.calendarDrafts, isEmpty);
     final t = seed.db.db.select('SELECT target FROM task WHERE id = ?', [task]).single;
     expect(t['target'], 'calendar');
+    // No other app opened, so the card does not send the User to one.
+    expect(find.text('On your calendar'), findsOneWidget);
+    expect(find.text('Opened. Finish it there.'), findsNothing);
+    expect(find.widgetWithText(OutlinedButton, 'Confirm'), findsNothing);
   });
 
   testWidgets('erasing a Person takes their call-back and meeting events off the calendar, and the links with the name', (

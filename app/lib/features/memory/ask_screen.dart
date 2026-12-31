@@ -985,6 +985,9 @@ class DraftCard extends ConsumerStatefulWidget {
 class _DraftCardState extends ConsumerState<DraftCard> {
   bool _done = false;
 
+  /// The event was written to the calendar here: no other app opened.
+  bool _onCalendar = false;
+
   /// The message as the User left it (FINAL_PLAN 5.6: an editable card).
   late String? _body = widget.draft.body;
 
@@ -1070,7 +1073,9 @@ class _DraftCardState extends ConsumerState<DraftCard> {
       fallbackDraft: _confirmDraft,
     );
     if (!mounted) return;
-    if (status == CalendarAddStatus.added || status == CalendarAddStatus.alreadyAdded) setState(() => _done = true);
+    if (status == CalendarAddStatus.added || status == CalendarAddStatus.alreadyAdded) {
+      setState(() => _done = _onCalendar = true);
+    }
   }
 
   Future<void> _confirmDraft() async {
@@ -1213,7 +1218,11 @@ class _DraftCardState extends ConsumerState<DraftCard> {
                 const SizedBox(width: 6),
                 Flexible(
                   child: Text(
-                    d.kind == DraftKind.task ? 'Task added' : 'Opened. Finish it there.',
+                    d.kind == DraftKind.task
+                        ? 'Task added'
+                        : _onCalendar
+                        ? 'On your calendar'
+                        : 'Opened. Finish it there.',
                     style: t.bodyMedium,
                   ),
                 ),
@@ -1255,6 +1264,7 @@ class _VoiceButton extends ConsumerStatefulWidget {
 
 class _VoiceButtonState extends ConsumerState<_VoiceButton> {
   StreamSubscription<void>? _auto;
+  bool _started = false;
 
   // Kept in a field: dispose() must not touch ref (Riverpod throws there).
   late final VoiceAsk _voice;
@@ -1263,11 +1273,16 @@ class _VoiceButtonState extends ConsumerState<_VoiceButton> {
   void initState() {
     super.initState();
     _voice = ref.read(voiceAskProvider);
-    _auto = _voice.autoStopped.listen((_) => _send());
+    // The Ask tab's mic may be mounted under this screen and hears the limit
+    // too: only the button that started listening sends the clip.
+    _auto = _voice.autoStopped.listen((_) {
+      if (_started && _voice.state == VoiceAskState.listening) _send();
+    });
   }
 
   @override
   void dispose() {
+    _started = false;
     _auto?.cancel();
     unawaited(_voice.cancel());
     super.dispose();
@@ -1281,12 +1296,19 @@ class _VoiceButtonState extends ConsumerState<_VoiceButton> {
   Future<void> _tap() async {
     switch (_voice.state) {
       case VoiceAskState.idle:
+        _started = true;
         try {
           await _voice.start();
-          unawaited(HapticFeedback.lightImpact());
+          if (mounted && _voice.state == VoiceAskState.listening) {
+            unawaited(HapticFeedback.lightImpact());
+          } else {
+            _started = false;
+          }
         } on VoiceAskProblem catch (e) {
+          _started = false;
           _say(e.message);
         } on Object {
+          _started = false;
           _say("The microphone didn't start. Try again.");
         }
       case VoiceAskState.listening:
@@ -1301,8 +1323,10 @@ class _VoiceButtonState extends ConsumerState<_VoiceButton> {
   }
 
   Future<void> _send() async {
+    _started = false;
     try {
       final q = await _voice.finish();
+      if (!mounted) return;
       if (q.isEmpty) {
         _say("I didn't catch that. Tap the mic and try again.");
         return;

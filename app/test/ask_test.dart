@@ -287,6 +287,82 @@ void main() {
     await tester.pump(const Duration(seconds: 61)); // Let the loader finish.
   });
 
+  testWidgets('a stopped question and its source cards leave the screen when a quoted Person is deleted', (
+    tester,
+  ) async {
+    await pumpApp(
+      tester,
+      overrides: [
+        askTimeoutProvider.overrideWithValue(const Duration(seconds: 6)),
+        askBackendProvider.overrideWith((ref) => _SlowBackend(SampleAskBackend(ref.watch(memoryRepoProvider)))),
+      ],
+    );
+    await openMemory(tester);
+    await tester.enterText(find.byKey(const Key('askField')), 'tile delivery friday');
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('askSend')));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('askStop')));
+    await tester.pump();
+    expect(find.byKey(const Key('askStopped')), findsOneWidget);
+    expect(find.textContaining('Call with Ramesh ·'), findsWidgets);
+
+    // A refresh with nobody erased keeps the stopped turn as it is.
+    final c = ProviderScope.containerOf(tester.element(find.byKey(const Key('askField'))));
+    c.read(memoryActionsProvider).refresh();
+    await tester.pump();
+    expect(find.textContaining('Call with Ramesh ·'), findsWidgets);
+    expect(find.text('tile delivery friday'), findsOneWidget);
+
+    final ramesh = c.read(peopleProvider).firstWhere((p) => p.title.startsWith('Ramesh')).id;
+    await c.read(memoryActionsProvider).runAsync((r) => r.deletePerson(ramesh));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.textContaining('Ramesh'), findsNothing);
+    expect(find.text('tile delivery friday'), findsNothing);
+    expect(find.byKey(const Key('askStopped')), findsNothing);
+    expect(find.text(askMemoryChangedText), findsOneWidget);
+  });
+
+  testWidgets('Ask about one Person answers from their calls only, in the Sample too', (tester) async {
+    await pumpApp(tester, overrides: instant);
+    await openMemory(tester);
+    final c = ProviderScope.containerOf(tester.element(find.byKey(const Key('askField'))));
+    final repo = c.read(memoryRepoProvider);
+    int named(String name) => c.read(peopleProvider).firstWhere((p) => p.title.contains(name)).id;
+    final ramesh = named('Ramesh'), raju = named('Raju');
+    int? owner(Citation cite) => repo.callDetail(cite.callId)?.call.person.id;
+    Future<AskEvent> result(String q, {int? personId, bool offline = false}) async =>
+        (await SampleAskBackend(repo, stepDelay: Duration.zero, offline: offline).ask(q, personId: personId).toList())
+            .last;
+
+    // The parcel is Raju's: asked about Ramesh, nothing of Raju's is shown.
+    final parcel = (await result('Where is my parcel?', personId: ramesh) as AskAnswerEvent).answer;
+    expect(parcel.options, isEmpty);
+    expect(parcel.notFound, isTrue);
+    expect(parcel.citations.map(owner), everyElement(ramesh));
+    final offline = (await result('parcel from jaipur', personId: ramesh, offline: true) as AskAnswerEvent).answer;
+    expect(offline.citations.map(owner), everyElement(ramesh));
+    // A role is not looked up among everyone, and Promises are Ramesh's own.
+    expect(await result('courier', personId: ramesh), isA<AskAnswerEvent>());
+    final owed = (await result('What do I owe this week?', personId: ramesh) as AskAnswerEvent).answer;
+    expect(owed.text, allOf(contains('advance to Ramesh'), isNot(contains('Mehta'))));
+    expect(owed.citations.map(owner), everyElement(ramesh));
+
+    // The Person's own calls still answer, and so does Ask about everyone.
+    final quote = (await result('What did the tile guy quote?', personId: ramesh) as AskAnswerEvent).answer;
+    expect(quote.text, contains('Ramesh quoted ₹12,000'));
+    expect(quote.citations.map(owner), everyElement(ramesh));
+    final mine = (await result('Where is my parcel?', personId: raju) as AskAnswerEvent).answer;
+    expect(mine.options.map(owner), everyElement(raju));
+    expect(mine.options, isNotEmpty);
+    final everyone = (await result('Where is my parcel?') as AskAnswerEvent).answer;
+    expect(everyone.options, isNotEmpty);
+    expect(await result('courier'), isA<AskPeopleEvent>());
+  });
+
   testWidgets('the field hint follows the main language on calls; English for an English speaker', (tester) async {
     final (prefs, _) = await pumpApp(tester, overrides: [usingSampleProvider.overrideWithValue(false)]);
     await prefs.setString(ProfileKeys.language, 'English');

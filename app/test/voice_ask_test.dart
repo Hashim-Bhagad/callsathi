@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:callsathi/data/ask_backend.dart';
@@ -6,6 +7,7 @@ import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/features/memory/ask_controller.dart';
 import 'package:callsathi/platform/voice_ask.dart';
 import 'package:callsathi_core/ask.dart' show SpeechToEnglish, VoiceQuestion;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_tts/flutter_tts.dart';
@@ -50,11 +52,13 @@ class _ScriptedVoice extends VoiceAsk {
     _set(VoiceAskState.listening);
   }
 
+  Future<void>? finishGate;
+
   @override
   Future<VoiceQuestion> finish() async {
     if (_now != VoiceAskState.listening) return const VoiceQuestion(english: '');
     _set(VoiceAskState.translating);
-    await Future<void>.delayed(Duration.zero);
+    await (finishGate ?? Future<void>.delayed(Duration.zero));
     _set(VoiceAskState.idle);
     return heard;
   }
@@ -90,6 +94,32 @@ class _NoRecorder implements AudioRecorder {
 }
 
 class _NoTts implements FlutterTts {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A microphone that takes until [open] to start recording.
+class _SlowMic implements AudioRecorder {
+  final open = Completer<void>();
+  final asked = Completer<void>();
+  Future<bool>? permission;
+  var starts = 0;
+  var recording = false;
+
+  @override
+  Future<bool> hasPermission({bool request = true}) => permission ?? Future.value(true);
+
+  @override
+  Future<void> start(RecordConfig config, {required String path}) async {
+    starts++;
+    if (!asked.isCompleted) asked.complete();
+    await open.future;
+    recording = true;
+  }
+
+  @override
+  Future<void> cancel() async => recording = false;
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -179,5 +209,120 @@ void main() {
     voice.hitTimeLimit();
     await tester.pumpAndSettle();
     expect(container.read(askControllerProvider).map((t) => t.question), ['When is Mehta ji paying?']);
+  });
+
+  testWidgets('the 30 second limit on "Ask about this Person" sends the clip once, with the Ask tab open under it', (
+    tester,
+  ) async {
+    final container = await openAsk(tester);
+    await openTab(tester, 'People');
+    await tester.tap(find.text('Ramesh, tile supplier'));
+    await tester.pumpAndSettle();
+    final askAbout = find.byKey(const Key('askAboutPerson'));
+    await tester.ensureVisible(askAbout);
+    await tester.pumpAndSettle();
+    await tester.tap(askAbout);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('askVoice'), skipOffstage: false), findsNWidgets(2));
+
+    await tester.tap(find.byKey(const Key('askVoice')));
+    await tester.pumpAndSettle();
+    expect(voice.state, VoiceAskState.listening);
+    voice.heard = const VoiceQuestion(english: 'What did the tile guy quote?');
+    voice.hitTimeLimit();
+    await tester.pumpAndSettle();
+    expect(container.read(askControllerProvider).map((t) => t.question), ['What did the tile guy quote?']);
+    expect(find.text("I didn't catch that. Tap the mic and try again."), findsNothing);
+    expect(find.textContaining('Ramesh quoted ₹12,000'), findsOneWidget);
+  });
+
+  testWidgets('leaving "Ask about this Person" while the 30 second clip is translating does not ask on the tab under it', (
+    tester,
+  ) async {
+    final container = await openAsk(tester);
+    await openTab(tester, 'People');
+    await tester.tap(find.text('Ramesh, tile supplier'));
+    await tester.pumpAndSettle();
+    final askAbout = find.byKey(const Key('askAboutPerson'));
+    await tester.ensureVisible(askAbout);
+    await tester.pumpAndSettle();
+    await tester.tap(askAbout);
+    await tester.pumpAndSettle();
+
+    final translating = Completer<void>();
+    voice.finishGate = translating.future;
+    voice.heard = const VoiceQuestion(english: 'What did the tile guy quote?');
+    await tester.tap(find.byKey(const Key('askVoice')));
+    await tester.pumpAndSettle();
+    voice.hitTimeLimit();
+    await tester.pump();
+    expect(voice.state, VoiceAskState.translating);
+
+    // Go Back while Sarvam is still translating: the pushed Ask screen leaves.
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    translating.complete();
+    await tester.pumpAndSettle();
+    expect(container.read(askControllerProvider), isEmpty);
+    expect(voice.spoken, isEmpty);
+  });
+
+  group('the microphone', () {
+    setUp(() {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const paths = MethodChannel('plugins.flutter.io/path_provider');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(paths, (_) async => Directory.systemTemp.path);
+      addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
+    });
+
+    test('leaving Ask while the microphone is still opening closes it again', () async {
+      final mic = _SlowMic();
+      final v = VoiceAsk(stt: _NoStt(), recorder: mic, tts: _NoTts());
+      final starting = v.start();
+      await mic.asked.future;
+      // The mic button left the screen: Back, or a typed letter.
+      await v.cancel();
+      mic.open.complete();
+      await starting;
+      expect(mic.recording, isFalse);
+      expect(v.state, VoiceAskState.idle);
+
+      // The next tap listens as before, and leaving then stops it.
+      await v.start();
+      expect(mic.recording, isTrue);
+      expect(v.state, VoiceAskState.listening);
+      await v.cancel();
+      expect(mic.recording, isFalse);
+      expect(v.state, VoiceAskState.idle);
+    });
+
+    test('a tap while the microphone is opening does not open it twice, and listens', () async {
+      final mic = _SlowMic();
+      final v = VoiceAsk(stt: _NoStt(), recorder: mic, tts: _NoTts());
+      final starting = v.start();
+      await mic.asked.future;
+      await v.cancel();
+      final again = v.start();
+      mic.open.complete();
+      await Future.wait([starting, again]);
+      expect(mic.starts, 1);
+      expect(mic.recording, isTrue);
+      expect(v.state, VoiceAskState.listening);
+      await v.cancel();
+    });
+
+    test('leaving before the permission check returns never starts the recorder', () async {
+      final gate = Completer<bool>();
+      final mic = _SlowMic()..permission = gate.future;
+      final v = VoiceAsk(stt: _NoStt(), recorder: mic, tts: _NoTts());
+      final starting = v.start();
+      await v.cancel();
+      gate.complete(true);
+      await starting;
+      expect(mic.starts, 0);
+      expect(mic.recording, isFalse);
+      expect(v.state, VoiceAskState.idle);
+    });
   });
 }
