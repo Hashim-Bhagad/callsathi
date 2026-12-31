@@ -66,6 +66,7 @@ void main() {
     expect(find.text('Unsaved number'), findsOneWidget);
     expect(find.text('Probably: Priya'), findsOneWidget);
     expect(find.text('Next: Site visit tomorrow'), findsOneWidget);
+    expect(find.byKey(const ValueKey('inquiryCall-1')), findsOneWidget);
     expectNoFakeWord(tester);
 
     await tester.tap(find.byKey(const ValueKey('inquiryState-2')));
@@ -99,5 +100,22 @@ void main() {
     c.read(memoryActionsProvider).run((r) => r.setInquiryState(1, InquiryState.followedUp));
     await tester.pumpAndSettle();
     expect(find.descendant(of: entry, matching: find.text('No new ones')), findsOneWidget);
+  });
+
+  testWidgets('a later scam call removes the inquiry callback shortcut', (tester) async {
+    final db = _memoryWithInquiries();
+    addTearDown(db.close);
+    db.db.execute(
+      'INSERT INTO call(person_id, source_key, e164, direction, started_at, ended_at, ingest_state, trust_level) '
+      "VALUES (1, 'later-scam', '+919800000002', 'in', ?, ?, 'indexed', 'likely_scam')",
+      [_now - 120000, _now - 60000],
+    );
+    await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+    await tester.tap(find.byKey(const Key('homeInquiries')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('inquiry-1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('inquiryCall-1')), findsNothing);
+    expect(find.byKey(const ValueKey('inquiryCall-2')), findsNothing);
   });
 }

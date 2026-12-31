@@ -58,8 +58,9 @@ class _PickQuotesScreenState extends ConsumerState<PickQuotesScreen> {
       for (final c in repo.calls(limit: 150))
         if (c.direction != CallDirection.missed && !c.inProgress) c,
     ];
-    final first = calls.where((c) => c.id == widget.withCallId).toList();
-    final ordered = [...first, ...calls.where((c) => c.id != widget.withCallId)];
+    // The call this was opened from leads, however old it is.
+    final from = widget.withCallId == null ? null : repo.call(widget.withCallId!);
+    final ordered = [?from, ...calls.where((c) => c.id != widget.withCallId)];
     final n = _picked.length;
     final ready = n >= QuoteComparison.minCalls;
 

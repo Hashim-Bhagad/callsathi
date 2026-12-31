@@ -36,7 +36,7 @@ import '../calendar/meeting_times_card.dart';
 import '../chats/chat_cards.dart' show sourceIcon;
 import '../inquiries/inquiries_screen.dart' show InquiryCard;
 import '../live_help/live_help_ui.dart' show LiveHelpAskCard;
-import '../today/today_screen.dart' show callbacksOf;
+import '../today/today_screen.dart' show callbacksOf, nextTimeAt;
 import '../promises/promise_tile.dart';
 import '../settings/voice_models.dart' show voiceModelName;
 import 'calls_screen.dart' show IngestLabel;
@@ -71,6 +71,10 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
   @override
   void initState() {
     super.initState();
+    final initial = ref.read(callDetailProvider(widget.callId))?.call;
+    if (initial != null && initial.hasAudio) {
+      _player.open(initial.audioPath!, seekToMs: widget.seekToMs, autoplay: widget.autoplay);
+    }
     if (widget.seekToMs != null) _revealFocus();
     // What they wrote before this call is read now, so the page can say what
     // the call changed.
@@ -83,6 +87,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
 
   @override
   void dispose() {
+    _player.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -192,6 +197,16 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<String?>(
+      callDetailProvider(widget.callId).select((d) => d != null && d.call.hasAudio ? d.call.audioPath : null),
+      (prev, next) {
+        if (next == null) {
+          _player.close();
+        } else {
+          _player.open(next, seekToMs: prev == null ? widget.seekToMs : null, autoplay: widget.autoplay);
+        }
+      },
+    );
     final detail = ref.watch(callDetailProvider(widget.callId));
     if (detail == null) {
       return Scaffold(
@@ -416,13 +431,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
                     : null,
               ),
               if (c.hasAudio)
-                CallAudioPlayer(
-                  key: ValueKey(c.audioPath),
-                  source: c.audioPath!,
-                  seekToMs: widget.seekToMs,
-                  autoplay: widget.autoplay,
-                  controller: _player,
-                )
+                CallAudioPlayer(key: ValueKey(c.audioPath), controller: _player)
               else
                 Text(
                   c.isSample ? 'Sample calls have no audio.' : 'No audio kept for this call.',
@@ -996,8 +1005,9 @@ class _CallActions extends ConsumerWidget {
     );
   }
 
-  /// Puts this Person on the To do list with this Call as the reason, at a
-  /// time today (an hour from now, on the next half hour, to start with).
+  /// Puts this Person on the To do list with this Call as the reason, at the
+  /// next time the clock shows what is picked (an hour from now, on the next
+  /// half hour, to start with).
   Future<void> _pickCallBack(BuildContext context, WidgetRef ref) async {
     final soon = appNow().add(const Duration(hours: 1));
     final start = DateTime(
@@ -1009,20 +1019,24 @@ class _CallActions extends ConsumerWidget {
     final time = await showTimePicker(
       context: context,
       initialTime: TimeOfDay(hour: start.hour, minute: start.minute),
-      helpText: 'Call back today at',
+      helpText: 'Call back at',
     );
     if (time == null || !context.mounted) return;
-    final n = appNow();
-    final due = DateTime(n.year, n.month, n.day, time.hour, time.minute).millisecondsSinceEpoch;
+    final due = nextTimeAt(time);
     final actions = ref.read(memoryActionsProvider);
     final ok = actions.run((r) => callbacksOf(r).schedule(call.id, due));
     if (!ok || !context.mounted) return;
+    final today = formatDueDay(due) == 'today';
     ScaffoldMessenger.maybeOf(context)
       ?..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          content: Text('Added to To do: call back at ${formatClock(due)}'),
-          action: SnackBarAction(label: 'Open To do', onPressed: () => context.push(Routes.toDo)),
+          content: Text(
+            today
+                ? 'Added to To do: call back today at ${formatClock(due)}'
+                : 'Call back ${formatDueDay(due)} at ${formatClock(due)}',
+          ),
+          action: today ? SnackBarAction(label: 'Open To do', onPressed: () => context.push(Routes.toDo)) : null,
         ),
       );
   }

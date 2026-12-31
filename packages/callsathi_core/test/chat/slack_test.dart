@@ -195,6 +195,8 @@ void main() {
       final x = r.store.newTerms().single;
       expect((x.amountPaise, x.fact.amountPaise), (45 * lakh ~/ 10, 52 * lakh ~/ 10));
       expect((x.difference.amount, x.difference.due), (true, false), reason: 'the date is not a question any more');
+      expect(x.amountMovedAt, isNull, reason: 'the amount is still what the call said');
+      expect(x.dueMovedAt, istMs(2026, 12, 17, 10), reason: 'the message moved the date');
       expect(x.quote, 'saadhe chaar lakh de dunga kal tak');
       expect(x.fact.quote, 'Final is 5.2L, will pay tomorrow');
       expect(x.fact.permalink, 'https://demo.slack.com/archives/DAMIT/p${msToSlackTs(istMs(2026, 12, 17, 10)).replaceAll('.', '')}');
@@ -354,6 +356,34 @@ void main() {
       await r.sync.run();
       expect(r.store.newTerms(), isEmpty);
       expect(terms(), '₹4,50,000 by 21 Dec');
+    });
+
+    test('New terms track when a message last moved each detail separately', () async {
+      r.m.db.execute("UPDATE promise SET owed_by = 'user'");
+      r.slack.post('DAMIT', 'UAMIT', 'ok take till Monday', istMs(2026, 12, 17, 9));
+      r.answer([r.fact(0, owedBy: 'user', due: 'Monday', date: '2026-12-21', about: amit.promise)]);
+      await r.sync.run();
+      expect(terms(), '₹4,50,000 by 21 Dec');
+      r.clock.advance(const Duration(hours: 1));
+      r.slack.post('DAMIT', 'UAMIT', 'need 5.2L by Saturday', r.clock.nowMs() - 1000);
+      r.answer([
+        r.fact(
+          1,
+          owedBy: 'user',
+          quote: 'need 5.2L by Saturday',
+          amount: '5.2L',
+          paise: 52 * lakh ~/ 10,
+          due: 'Saturday',
+          date: '2026-12-19',
+          about: amit.promise,
+        ),
+      ]);
+      await r.sync.run();
+      final x = r.store.newTerms().single;
+      expect((x.difference.amount, x.difference.due), (true, true));
+      expect((formatDay(x.dueAt!), formatDay(x.fact.dueAt!)), ('21 Dec', '19 Dec'));
+      expect(x.amountMovedAt, isNull, reason: 'the amount is still from the call');
+      expect(x.dueMovedAt, istMs(2026, 12, 17, 9), reason: 'the 21st is from that message, not from the call');
     });
 
     test('an unsure answer, an invented amount and another side are dropped', () async {

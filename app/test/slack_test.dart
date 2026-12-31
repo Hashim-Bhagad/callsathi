@@ -302,6 +302,110 @@ void main() {
     expect(r.opened, hasLength(1));
   });
 
+  testWidgets('the draft does not put a date from a later message on the call', (tester) async {
+    // The User owes it by the 17th. Amit gives till Monday the 21st, then
+    // asks for Saturday the 19th.
+    final r = _Rig();
+    r.db.db.execute("UPDATE promise SET owed_by = 'user'");
+    r.slack
+      ..post('DAMIT', 'UAMIT', 'ok take till Monday', _ms(16, 9))
+      ..post('DAMIT', 'UAMIT', 'need it by Saturday', _ms(17, 11));
+    Map<String, Object?> fact(int m, String quote, String phrase, String date) => {
+      'm': m, 'kind': 'change', 'owed_by': 'user', 'with': 'P1', 'what': 'Pay for the website', 'quote': quote, //
+      'amount_text': null, 'amount_paise': null, 'due_phrase': phrase, 'due_date': date, //
+      'confidence': 0.9, 'about': 1, 'about_confidence': 0.9,
+    };
+    r.llm.enqueueJson({
+      'facts': [fact(0, 'ok take till Monday', 'Monday', '2026-12-21'), fact(2, 'need it by Saturday', 'Saturday', '2026-12-19')],
+    });
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
+      return null;
+    });
+    final c = await r.connected(tester);
+    c.read(routerProvider).go(Routes.promises);
+    await tester.pumpAndSettle();
+    expect(find.text('Now, from Slack on 16 Dec'), findsOneWidget);
+    await r.tap(tester, find.text('Message'));
+    await r.tap(tester, find.text('Copy and open Slack'));
+    expect(
+      copied,
+      'Hi Amit, in our chat on 16 Dec it was by 21 Dec. Your Slack message on 17 Dec says by 19 Dec. Which one is right?',
+    );
+    expectNoFakeWord(tester);
+  });
+
+  testWidgets('the draft does not name one source when amount is from the call and date is from a message', (tester) async {
+    final r = _Rig();
+    r.db.db.execute("UPDATE promise SET owed_by = 'user'");
+    r.slack
+      ..post('DAMIT', 'UAMIT', 'ok take till Monday', _ms(16, 9))
+      ..post('DAMIT', 'UAMIT', 'need 5.2L by Saturday', _ms(17, 11));
+    r.llm.enqueueJson({
+      'facts': [
+        {
+          'm': 0, 'kind': 'change', 'owed_by': 'user', 'with': 'P1', 'what': 'Pay for the website',
+          'quote': 'ok take till Monday', 'amount_text': null, 'amount_paise': null,
+          'due_phrase': 'Monday', 'due_date': '2026-12-21', 'confidence': 0.9, 'about': 1, 'about_confidence': 0.9,
+        },
+        {
+          'm': 2, 'kind': 'change', 'owed_by': 'user', 'with': 'P1', 'what': 'Pay for the website',
+          'quote': 'need 5.2L by Saturday', 'amount_text': '5.2L', 'amount_paise': 52 * _lakh ~/ 10,
+          'due_phrase': 'Saturday', 'due_date': '2026-12-19', 'confidence': 0.9, 'about': 1, 'about_confidence': 0.9,
+        },
+      ],
+    });
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
+      return null;
+    });
+    final c = await r.connected(tester);
+    c.read(routerProvider).go(Routes.promises);
+    await tester.pumpAndSettle();
+    await r.tap(tester, find.text('Message'));
+    await r.tap(tester, find.text('Copy and open Slack'));
+    expect(
+      copied,
+      'Hi Amit, earlier we had ₹4,50,000 by 21 Dec. Your Slack message on 17 Dec says ₹5,20,000 by 19 Dec. Which one is right?',
+    );
+    expectNoFakeWord(tester);
+  });
+
+  testWidgets('the draft keeps the call wording when both waiting details are still from the call', (tester) async {
+    final r = _Rig();
+    r.db.db.execute(
+      "UPDATE promise SET owed_by = 'user', due_at = ?",
+      [endOfIstDayMs(DateTime.utc(2026, 12, 21))],
+    );
+    r.slack.post('DAMIT', 'UAMIT', 'need 5.2L by Saturday', _ms(17, 11));
+    r.llm.enqueueJson({
+      'facts': [
+        {
+          'm': 1, 'kind': 'change', 'owed_by': 'user', 'with': 'P1', 'what': 'Pay for the website',
+          'quote': 'need 5.2L by Saturday', 'amount_text': '5.2L', 'amount_paise': 52 * _lakh ~/ 10,
+          'due_phrase': 'Saturday', 'due_date': '2026-12-19', 'confidence': 0.9, 'about': 1, 'about_confidence': 0.9,
+        },
+      ],
+    });
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
+      return null;
+    });
+    final c = await r.connected(tester);
+    c.read(routerProvider).go(Routes.promises);
+    await tester.pumpAndSettle();
+    await r.tap(tester, find.text('Message'));
+    await r.tap(tester, find.text('Copy and open Slack'));
+    expect(
+      copied,
+      'Hi Amit, on our call on 15 Dec we said ₹4,50,000 by 21 Dec. Your Slack message on 17 Dec says ₹5,20,000 by 19 Dec. Which one is right?',
+    );
+    expectNoFakeWord(tester);
+  });
+
   testWidgets('a Slack promise has its own group and counts with the calls', (tester) async {
     final r = _Rig()..answer(about: null, kind: 'promise', owedBy: 'user');
     final c = await r.connected(tester);

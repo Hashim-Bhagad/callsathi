@@ -170,6 +170,7 @@ final routerProvider = Provider<GoRouter>((ref) {
                   path: ':id',
                   parentNavigatorKey: _rootKey,
                   builder: (_, s) => CallDetailScreen(
+                    key: ValueKey(s.uri),
                     // A bad id shows the "no longer in Memory" state instead of crashing.
                     callId: int.tryParse(s.pathParameters['id']!) ?? -1,
                     // `t` plays from that moment; `at` only shows it.

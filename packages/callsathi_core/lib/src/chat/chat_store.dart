@@ -214,6 +214,8 @@ class NewTerms {
     required this.quote,
     required this.quoteAtMs,
     required this.difference,
+    required this.amountMovedAt,
+    required this.dueMovedAt,
   });
 
   /// The message, with the terms it states.
@@ -238,6 +240,14 @@ class NewTerms {
 
   /// The details that wait.
   final FactDifference difference;
+
+  /// When a message last changed the amount of the Promise; null while it is
+  /// as first said.
+  final int? amountMovedAt;
+
+  /// When a message last changed the due date of the Promise; null while it
+  /// is as first said.
+  final int? dueMovedAt;
 }
 
 /// What a version did to the Promise.
@@ -1010,7 +1020,10 @@ class ChatStore {
     };
     final out = <NewTerms>[];
     for (final deal in deals) {
-      for (final s in stepsOf(m, deal)) {
+      final steps = stepsOf(m, deal);
+      final amountMovedAt = steps.where((o) => o.amountApplied).lastOrNull?.sentAtMs;
+      final dueMovedAt = steps.where((o) => o.dueApplied).lastOrNull?.sentAtMs;
+      for (final s in steps) {
         if (!s.waits) continue;
         final f = fact(s.factId)!;
         if (personId != null && f.personId != personId) continue;
@@ -1034,6 +1047,8 @@ class ChatStore {
             quote: root != null ? (root.messageDeleted ? null : root.quote) : c!['text_original'] as String?,
             quoteAtMs: c?['t_start_ms'] as int?,
             difference: FactDifference(amount: s.amountWaits, due: s.dueWaits),
+            amountMovedAt: amountMovedAt,
+            dueMovedAt: dueMovedAt,
           ),
         );
       }
