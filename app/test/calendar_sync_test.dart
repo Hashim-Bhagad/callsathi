@@ -6,6 +6,7 @@ import 'package:callsathi/data/clock.dart';
 import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/features/calendar/calendar_flow.dart';
 import 'package:callsathi/features/calendar/calendar_import_screen.dart';
+import 'package:callsathi/features/calendar/meeting_times_card.dart';
 import 'package:callsathi/features/memory/ask_screen.dart' show DraftCard;
 import 'package:callsathi/features/promises/promise_tile.dart';
 import 'package:callsathi/platform/platform_api.dart';
@@ -64,11 +65,31 @@ class _Seed {
   }
 }
 
-Future<(_Seed, FakePlatformApi)> _pump(WidgetTester tester, {CalendarAccess access = CalendarAccess.granted}) async {
+/// A phone with its own set of calendars, which keeps each draft's text.
+class _Phone extends FakePlatformApi {
+  _Phone([this._calendar]);
+  final InMemoryCalendar? _calendar;
+  final draftTexts = <String?>[];
+
+  @override
+  InMemoryCalendar get calendar => _calendar ?? super.calendar;
+
+  @override
+  Future<bool> openCalendarDraft({required String title, required DateTime start, DateTime? end, String? description}) {
+    if (calendarOpens) draftTexts.add(description);
+    return super.openCalendarDraft(title: title, start: start, end: end, description: description);
+  }
+}
+
+Future<(_Seed, FakePlatformApi)> _pump(
+  WidgetTester tester, {
+  CalendarAccess access = CalendarAccess.granted,
+  FakePlatformApi? phone,
+}) async {
   pinAppClock(() => DateTime.fromMillisecondsSinceEpoch(_Seed.at(0, 10)));
   addTearDown(() => pinAppClock(null));
   final seed = _Seed();
-  final api = FakePlatformApi();
+  final api = phone ?? FakePlatformApi();
   api.calendar.state = access;
   await pumpApp(tester, platform: api, overrides: [memoryDatabaseProvider.overrideWithValue(seed.db)]);
   await openList(tester, 'Promises');
@@ -97,6 +118,15 @@ class _AskBackend implements AskBackend {
 ProviderContainer _container(WidgetTester tester) => ProviderScope.containerOf(tester.element(find.byType(Scaffold).first));
 
 Finder _tileOf(String what) => find.ancestor(of: find.text(what), matching: find.byType(PromiseTile));
+
+Finder _addChip(String what) =>
+    find.descendant(of: _tileOf(what), matching: find.widgetWithText(ActionChip, 'Add to calendar'));
+
+void _clearSnackBars(WidgetTester tester) =>
+    tester.state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger).first).clearSnackBars();
+
+const _phoneNote =
+    'This event is saved on this phone, not to a Google account. CallSathi adds no call words or quotes.';
 
 void main() {
   testWidgets('bulk import: a preview with tick boxes, then each chosen one added once', (tester) async {
@@ -331,5 +361,188 @@ void main() {
 
     expect(api.calendar.events, isEmpty);
     expect(seed.db.db.select("SELECT key FROM meta WHERE key LIKE 'calendar_link:%'"), isEmpty);
+  });
+
+  testWidgets('a calendar that is not a Google one: the card, the bulk list and the notes do not say Google', (
+    tester,
+  ) async {
+    final (_, api) = await _pump(tester);
+    _container(tester).read(calendarSyncProvider).saveSettings(const CalendarSettings(calendarId: '2'));
+
+    await tester.tap(_addChip('Deliver 200 bags'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add to your calendar?'), findsOneWidget);
+    expect(find.text('Add to Google Calendar?'), findsNothing);
+    expect(find.text('Goes to Phone'), findsOneWidget);
+    expect(find.text(_phoneNote), findsOneWidget);
+    expect(find.text(calendarCloudNote), findsNothing);
+    expectNoFakeWord(tester);
+    await tester.tap(find.byKey(const Key('calendarConfirm')));
+    await tester.pumpAndSettle();
+    expect(api.calendar.events.values.single.calendarId, '2');
+    expect(find.text('Added to your calendar.'), findsOneWidget);
+    expect(find.text('Added to Google Calendar.'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('addUpcomingToCalendar')));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, 'Add to your calendar'), findsOneWidget);
+    expect(find.text('Goes to Phone'), findsOneWidget);
+    expect(find.text(_phoneNote), findsOneWidget);
+    expect(find.text(calendarCloudNote), findsNothing);
+    await tester.tap(find.byKey(const Key('importAdd')));
+    await tester.pumpAndSettle();
+    expect(api.calendar.events.values.map((e) => e.calendarId), ['2', '2']);
+    expect(find.text('Added 1 to your calendar.'), findsOneWidget);
+  });
+
+  testWidgets('bulk add with Calendar allowed but no calendar that takes events says so, not "Allow Calendar"', (
+    tester,
+  ) async {
+    final phone = _Phone(
+      InMemoryCalendar(
+        grantOnRequest: false,
+        calendars: const [
+          DeviceCalendarInfo(
+            id: '9',
+            name: 'Holidays in India',
+            accountName: 'you@gmail.com',
+            accountType: DeviceCalendarInfo.googleAccountType,
+            writable: false,
+          ),
+        ],
+      ),
+    );
+    // Calendar refused: the advice is to allow it, as before.
+    await _pump(tester, access: CalendarAccess.denied, phone: phone);
+    await tester.tap(find.byKey(const Key('addUpcomingToCalendar')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('calendarAllow')));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Allow Calendar to add them all at once. You can still add each one from its Promise.'),
+      findsOneWidget,
+    );
+
+    // Allowed, but the only calendar is read-only.
+    phone.calendar.state = CalendarAccess.granted;
+    _clearSnackBars(tester);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('addUpcomingToCalendar')));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('No calendar on this phone takes new events. Add your Google account in Android settings.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Allow Calendar'), findsNothing);
+    expect(find.byType(CalendarImportScreen), findsNothing);
+    expectNoFakeWord(tester);
+
+    // One Promise still goes to the calendar app's draft, and its card names no calendar.
+    _clearSnackBars(tester);
+    await tester.pumpAndSettle();
+    await tester.tap(_addChip('Deliver 200 bags'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add to your calendar?'), findsOneWidget);
+    expect(find.text('CallSathi adds no call words or quotes.'), findsOneWidget);
+    expect(find.textContaining('Goes to'), findsNothing);
+    await tester.tap(find.byKey(const Key('calendarConfirm')));
+    await tester.pumpAndSettle();
+    expect(phone.calendarDrafts.map((d) => d.title), ['Deliver 200 bags · Sharma ji']);
+    expect(phone.calendar.events, isEmpty);
+    expect(find.textContaining('Added to'), findsNothing);
+  });
+
+  testWidgets('a meeting time with no calendar and no calendar app: says the calendar could not open', (tester) async {
+    final (seed, api) = await _pump(tester, access: CalendarAccess.unavailable);
+    final at = _Seed.at(0, 16);
+    _container(tester).read(routerProvider).go(Routes.call(seed.call));
+    await tester.pumpAndSettle();
+    final add = find.byKey(ValueKey('meetingAdd-$at'));
+    await tester.scrollUntilVisible(add, 200, scrollable: find.byType(Scrollable).first);
+    // Built already, but still under the fold.
+    await tester.ensureVisible(add);
+    await tester.pumpAndSettle();
+
+    api.calendarOpens = false;
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    expect(find.text("Couldn't open your calendar."), findsOneWidget);
+    expect(api.calendarDrafts, isEmpty);
+
+    // With a calendar app the draft opens and nothing is said.
+    _clearSnackBars(tester);
+    await tester.pumpAndSettle();
+    api.calendarOpens = true;
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    expect(api.calendarDrafts.map((d) => d.title), ['Meet Sharma ji']);
+    expect(find.text("Couldn't open your calendar."), findsNothing);
+    expect(api.calendar.events, isEmpty);
+  });
+
+  testWidgets('a later meeting time keeps its own Free or Busy once an earlier one has passed', (tester) async {
+    pinAppClock(() => DateTime.fromMillisecondsSinceEpoch(_Seed.at(0, 10)));
+    addTearDown(() => pinAppClock(null));
+    await usePhone(tester);
+    final seed = _Seed();
+    final api = FakePlatformApi()..calendar.state = CalendarAccess.granted;
+    final first = MeetingTime(startMs: _Seed.at(0, 16), phrase: 'kal 4 baje');
+    final later = MeetingTime(startMs: _Seed.at(1, 11), phrase: 'parson 11 baje');
+    api.calendar.others.add(BusyBlock(startMs: first.startMs, endMs: first.startMs + 3600000, title: 'Site visit'));
+    final times = ValueNotifier([first, later]);
+    addTearDown(times.dispose);
+    String label(MeetingTime m) => tester.widget<Text>(find.byKey(ValueKey('meetingFreeBusy-${m.startMs}'))).data!;
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [platformApiProvider.overrideWithValue(api), memoryDatabaseProvider.overrideWithValue(seed.db)],
+        child: themed(
+          ValueListenableBuilder(
+            valueListenable: times,
+            builder: (_, shown, _) => MeetingTimesCard(callId: seed.call, times: shown),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(label(first), 'Busy: Site visit');
+    expect(label(later), 'Free');
+
+    // The page redraws after the first time has passed; Memory did not change.
+    times.value = [later];
+    await tester.pumpAndSettle();
+    expect(label(later), 'Free');
+    expect(find.text('Busy: Site visit'), findsNothing);
+  });
+
+  testWidgets('the calendar app draft for a Promise says who made it, either way round', (tester) async {
+    final phone = _Phone();
+    final (seed, _) = await _pump(tester, access: CalendarAccess.unavailable, phone: phone);
+    Future<void> draft(String what) async {
+      _clearSnackBars(tester);
+      await tester.pumpAndSettle();
+      await tester.tap(_addChip(what));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, 'Open calendar'));
+      await tester.pumpAndSettle();
+    }
+
+    await draft('Deliver 200 bags');
+    expect(phone.calendarDrafts.last.title, 'Deliver 200 bags');
+    expect(phone.draftTexts.last, 'Promised to Sharma ji on a call on 15 Dec.');
+
+    await tester.tap(find.text('Owed to you (1)'));
+    await tester.pumpAndSettle();
+    await draft('Pay ₹8,000');
+    expect(phone.draftTexts.last, 'Promised by Sharma ji on a call on 15 Dec.');
+    expect(phone.calendarDrafts.last.title, 'Follow up: Pay ₹8,000');
+
+    // No calendar app: one owed to the User has no Task to speak of.
+    phone.calendarOpens = false;
+    await draft('Pay ₹8,000');
+    expect(find.text("Couldn't open your calendar."), findsOneWidget);
+    expect(find.textContaining('Task is still saved'), findsNothing);
+    expect(seed.db.db.select('SELECT 1 FROM task WHERE promise_id = ?', [seed.owed]), isEmpty);
+    expect(phone.calendarDrafts, hasLength(2));
   });
 }

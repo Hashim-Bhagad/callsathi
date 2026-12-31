@@ -1,4 +1,4 @@
-import 'package:callsathi_core/calendar.dart' show CalendarChangeKind;
+import 'package:callsathi_core/calendar.dart' show CalendarChangeKind, CalendarSync;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/chat.dart' show DealRef;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -67,15 +67,19 @@ bool isDateOnlyDue(int dueAtMs) {
   return (start: start, end: start.add(const Duration(minutes: 30)));
 }
 
-/// The calendar entry's text. A name inferred from the call is not stated
-/// as fact, and the "Probably: " label never lands mid-sentence:
+/// The calendar entry's text, the right way round for who owes it. A name
+/// inferred from the call is not stated as fact, and the "Probably: " label
+/// never lands mid-sentence:
 /// "Promised on a call with Raju (not confirmed) on 3 Dec."
-String calendarDescription(String personName, int callStartedAtMs) {
+String calendarDescription(String personName, int callStartedAtMs, {required OwedBy owedBy}) {
   const probably = 'Probably: ';
   final day = formatDayMonth(callStartedAtMs);
-  return personName.startsWith(probably)
-      ? 'Promised on a call with ${personName.substring(probably.length)} (not confirmed) on $day.'
-      : 'Promised to $personName on a call on $day.';
+  if (personName.startsWith(probably)) {
+    return 'Promised on a call with ${personName.substring(probably.length)} (not confirmed) on $day.';
+  }
+  return owedBy == OwedBy.user
+      ? 'Promised to $personName on a call on $day.'
+      : 'Promised by $personName on a call on $day.';
 }
 
 /// "Due 16 Dec", "Due 16 Dec 12:00" or "Was due 16 Dec", with the words
@@ -166,21 +170,29 @@ class PromiseTile extends ConsumerWidget {
       ),
     );
     if (ok != true) return;
+    // One owed to the User has no Task: it goes on the calendar as a
+    // follow-up, as the direct add writes it.
+    final userOwes = p.owedBy == OwedBy.user;
     // The Task is saved here first; it counts as on the calendar only once
     // the calendar actually opened with it.
     actions.run((r) => r.confirmTask(p.id, toCalendar: false));
     final slot = calendarSlot(p.dueAt!);
     final opened = await api.openCalendarDraft(
-      title: p.what,
+      title: userOwes ? p.what : CalendarSync.eventTitle(p.what, null, userOwes: false),
       start: slot.start,
       end: slot.end,
-      description: calendarDescription(p.personName, p.callStartedAt),
+      description: calendarDescription(p.personName, p.callStartedAt, owedBy: p.owedBy),
     );
     if (opened) {
       actions.run((r) => r.confirmTask(p.id, toCalendar: true));
     } else if (context.mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text("Couldn't open your calendar. The Task is still saved here.")));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            userOwes ? "Couldn't open your calendar. The Task is still saved here." : "Couldn't open your calendar.",
+          ),
+        ),
+      );
     }
   }
 

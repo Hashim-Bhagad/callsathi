@@ -90,8 +90,17 @@ void main() {
 
   test('Feat L7: the calendar text never puts "Probably:" mid-sentence', () {
     final call = DateTime(2026, 12, 3, 10).millisecondsSinceEpoch;
-    expect(calendarDescription('Probably: Raju', call), 'Promised on a call with Raju (not confirmed) on 3 Dec.');
-    expect(calendarDescription('Mehta ji', call), 'Promised to Mehta ji on a call on 3 Dec.');
+    expect(
+      calendarDescription('Probably: Raju', call, owedBy: OwedBy.user),
+      'Promised on a call with Raju (not confirmed) on 3 Dec.',
+    );
+    expect(calendarDescription('Mehta ji', call, owedBy: OwedBy.user), 'Promised to Mehta ji on a call on 3 Dec.');
+    // One the Other party made is never worded as the User's.
+    expect(calendarDescription('Mehta ji', call, owedBy: OwedBy.other), 'Promised by Mehta ji on a call on 3 Dec.');
+    expect(
+      calendarDescription('Probably: Raju', call, owedBy: OwedBy.other),
+      'Promised on a call with Raju (not confirmed) on 3 Dec.',
+    );
   });
 
   test('Feat L3: the tile shows the words said next to the date, and a time only when one was said', () {

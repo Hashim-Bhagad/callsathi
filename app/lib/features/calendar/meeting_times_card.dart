@@ -42,7 +42,8 @@ class MeetingTimesCard extends ConsumerWidget {
             children: [
               for (final (i, m) in times.indexed) ...[
                 if (i > 0) const Divider(height: 1),
-                _MeetingRow(callId: callId, time: m),
+                // Its Free or Busy belongs to this time, not to the row's place.
+                _MeetingRow(key: ValueKey(m.startMs), callId: callId, time: m),
               ],
             ],
           ),
@@ -55,7 +56,7 @@ class MeetingTimesCard extends ConsumerWidget {
 }
 
 class _MeetingRow extends ConsumerStatefulWidget {
-  const _MeetingRow({required this.callId, required this.time});
+  const _MeetingRow({super.key, required this.callId, required this.time});
   final int callId;
   final MeetingTime time;
 
@@ -86,7 +87,7 @@ class _MeetingRowState extends ConsumerState<_MeetingRow> {
       hint: _hint,
       write: (c) =>
           sync.addMeeting(callId: widget.callId, time: widget.time, title: c.title, startMs: c.startMs, endMs: c.endMs),
-      fallbackDraft: () => openDraftFor(ref, spec),
+      fallbackDraft: () => openDraftFor(context, ref, spec),
     );
   }
 

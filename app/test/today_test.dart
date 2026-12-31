@@ -156,4 +156,58 @@ void main() {
     expect(api.calendar.events, hasLength(1));
     expectNoFakeWord(tester);
   });
+
+  testWidgets('a call back is still added when its To do row went away while the confirm card was open', (tester) async {
+    final db = _memory();
+    addTearDown(db.close);
+    // The only row on the list, so nothing takes its place when it goes.
+    db.db.execute('DELETE FROM inquiry');
+    final api = FakePlatformApi()..calendar.state = CalendarAccess.granted;
+    await pumpApp(tester, platform: api, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+    final container = ProviderScope.containerOf(tester.element(find.byType(MaterialApp).first));
+    final actions = container.read(memoryActionsProvider);
+    actions.run((r) => callbacksOf(r).schedule(2, _nowMs + 3600000));
+    container.read(routerProvider).push(Routes.toDo);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('todayCalendar-2')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('calendarConfirm')), findsOneWidget);
+
+    // Memory changes under the card (the call back was done): the row leaves.
+    actions.run((r) => callbacksOf(r).done(2, callId: 2));
+    await tester.pumpAndSettle();
+    expect(find.byType(TodayRowTile), findsNothing);
+
+    await tester.tap(find.byKey(const Key('calendarConfirm')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(api.calendar.events.values.single.spec.title, 'Call back Ramesh Tiles');
+    expect(find.text('Added to Google Calendar.'), findsOneWidget);
+  });
+
+  testWidgets('"Add call back to calendar" with no calendar and no calendar app says it could not open', (tester) async {
+    final db = _memory();
+    addTearDown(db.close);
+    // No calendar on the phone (the default), so the calendar app's draft is the only way.
+    final api = FakePlatformApi()..calendarOpens = false;
+    await pumpApp(tester, platform: api, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+    final container = ProviderScope.containerOf(tester.element(find.byType(MaterialApp).first));
+    container.read(memoryActionsProvider).run((r) => callbacksOf(r).schedule(2, _nowMs + 3600000));
+    container.read(routerProvider).push('/calls/2');
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('callBackCalendar')));
+    await tester.pumpAndSettle();
+    expect(find.text("Couldn't open your calendar."), findsOneWidget);
+    expect(api.calendarDrafts, isEmpty);
+
+    // With a calendar app the draft opens and nothing is said.
+    tester.state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger).first).clearSnackBars();
+    await tester.pumpAndSettle();
+    api.calendarOpens = true;
+    await tester.tap(find.byKey(const Key('callBackCalendar')));
+    await tester.pumpAndSettle();
+    expect(api.calendarDrafts.map((d) => d.title), ['Call back Ramesh Tiles']);
+    expect(find.text("Couldn't open your calendar."), findsNothing);
+  });
 }
