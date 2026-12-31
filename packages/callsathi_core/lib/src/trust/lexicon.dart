@@ -569,8 +569,32 @@ abstract final class ScamLexicon {
   static const _changeNegations = <String>{'nahi', 'nahin', 'nhi', 'never', 'na', 'नहीं', 'नही'};
   static const _sameWords = <String>{'same', 'wahi', 'vahi', 'unchanged', 'वही'};
 
-  /// "open a new account" is a bank's sales call, not a change.
+  /// "open a new account" is a bank's sales call, not a change. Opening a
+  /// payment app ([paymentAppTerms]) is not opening an account.
   static const accountOpeningTerms = <String>['open', 'opening', 'khol', 'kholiye', 'kholna', 'kholo', 'खोल'];
+
+  static const paymentAppTerms = <String>[
+    'app',
+    'phonepe',
+    'phone pe',
+    'gpay',
+    'g pay',
+    'google pay',
+    'googlepay',
+    'paytm',
+    'bhim',
+    'ऐप',
+    'एप',
+    'फोनपे',
+    'फोन पे',
+    'फ़ोनपे',
+    'फ़ोन पे',
+    'गूगल पे',
+    'गूगलपे',
+    'जीपे',
+    'पेटीएम',
+    'भीम',
+  ];
 
   /// "I paid you extra by mistake, send it back".
   static const overpaymentTerms = <String>[
@@ -890,6 +914,16 @@ abstract final class ScamLexicon {
   static final _compiledChangeVerbs = _CompiledTerms(paymentChangeVerbs);
   static final _compiledPaymentDetails = _CompiledTerms(paymentDetailTerms);
   static final _compiledAccountOpening = _CompiledTerms(accountOpeningTerms);
+  static final _compiledPaymentApps = _CompiledTerms(paymentAppTerms);
+  static final _clauseBreak = RegExp(r'[,.;।?!]');
+
+  /// Between an app and an open word, these mean something else is opened
+  /// through the app: "PhonePe se khol lijiye".
+  static const _linkBreak = <String>{
+    ...{'to', 'and', 'aur', 'or', 'ya', 'और', 'या'},
+    ...{'in', 'on', 'through', 'using', 'via', 'se', 'mein', 'pe', 'par', 'से', 'में', 'पे', 'पर'},
+  };
+  static const _accountWords = <String>{'account', 'khata', 'khaata', 'खाता', 'अकाउंट'};
   static final _compiledOverpayment = _CompiledTerms(overpaymentTerms);
   static final _compiledSendBack = _CompiledTerms(sendBackTerms);
   static final List<(ScamCategory, _CompiledTerms)> _compiledWeak = [
@@ -1005,7 +1039,7 @@ abstract final class ScamLexicon {
     _pair(text, textAscii, _compiledPowerThreats, _compiledPowerActions, (a, b) => add(ScamCategory.powerCut, a, b));
 
     // A bank's "open a new account" is not a change of payment details.
-    if (_compiledAccountOpening.find(text, textAscii).isEmpty) {
+    if (!_hasAccountOpening(text, textAscii, tokens)) {
       final phrase = _compiledPaymentChange.find(text, textAscii);
       if (phrase.isNotEmpty) {
         add(ScamCategory.paymentChange, phrase.first);
@@ -1078,6 +1112,30 @@ abstract final class ScamLexicon {
         return;
       }
     }
+  }
+
+  /// True when the line has an open/kholo word not standing next to a payment
+  /// app ("Open PhonePe", "GPay open karo", "फोनपे खोलो"). "Open a Paytm
+  /// account" and "Paytm account kholiye" do open an account.
+  static bool _hasAccountOpening(String text, bool textAscii, List<_Token> tokens) {
+    final openings = _compiledAccountOpening.find(text, textAscii);
+    if (openings.isEmpty) return false;
+    final apps = _compiledPaymentApps.find(text, textAscii);
+    int first(_Span s) => tokens.indexWhere((t) => t.end > s.start);
+    int last(_Span s) => tokens.lastIndexWhere((t) => t.start < s.end);
+    bool opens(_Span app, _Span open) {
+      final after = app.start >= open.end;
+      final (a, b) = after ? (open, app) : (app, open);
+      final from = last(a), to = first(b);
+      if (to - from > (after ? 3 : 2) || _clauseBreak.hasMatch(text.substring(a.end, b.start))) return false;
+      final next = last(app) + 1;
+      return !tokens
+              .getRange(from + 1, to)
+              .any((t) => _linkBreak.contains(t.lower) || _accountWords.contains(t.lower)) &&
+          !(after && next < tokens.length && _accountWords.contains(tokens[next].lower));
+    }
+
+    return openings.any((o) => !apps.any((a) => opens(a, o)));
   }
 
   /// A token of [words] within [before] tokens before [s] or [after]

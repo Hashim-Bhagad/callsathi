@@ -259,6 +259,28 @@ void main() {
       expect(h.level, TrustLevel.beCareful);
     });
 
+    test('the User reading it twice is not the Other party repeating it', () {
+      final h = Harness();
+      h.windows(aiLogit, 3);
+      final v = h.session.startLiveness();
+      final right = '${v.digits.join(' ')} ${v.colourWord}';
+      h.say(right, fromUser: true);
+      h.say(right, fromUser: true);
+      h.say([for (final d in v.digits) (d % 9) + 1].join(' '), fromUser: true);
+      expect(h.session.liveness!.status, LivenessStatus.pending);
+      expect(h.level, TrustLevel.beCareful);
+      h.say(right); // now they repeat it
+      expect(h.session.liveness!.status, LivenessStatus.passed);
+    });
+
+    test('a wrong answer that is not known to be the User still fails it', () {
+      final h = Harness();
+      final v = h.session.startLiveness();
+      h.say('${v.digits.join(' ')} ${v.colourWord}', fromUser: true);
+      h.say([for (final d in v.digits) (d % 9) + 1].join(' '));
+      expect(h.session.liveness!.status, LivenessStatus.failed);
+    });
+
     test('one challenge at a time; events are recorded', () {
       final h = Harness();
       final a = h.session.startLiveness();

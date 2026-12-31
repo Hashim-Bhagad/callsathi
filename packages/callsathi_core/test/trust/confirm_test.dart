@@ -76,4 +76,45 @@ void main() {
     final signal = ((s['properties'] as Map)['signals'] as Map)['items'] as Map;
     expect(signal['required'], ['category', 'quote', 'said_by_other_party']);
   });
+
+  test('saidByUser matches only the hit whose quote or segment was quoted and found', () {
+    final callerHit = ScamLexicon.scan('OTP bata dijiye').single;
+    final userHit = ScamLexicon.scan('main OTP share nahi karungi').single;
+    const transcript = 'OTP bata dijiye\nmain OTP share nahi karungi';
+
+    final bySignal = ScamConfirmer.parse(
+      Harness.answer(signals: [Harness.signal('credential_request', 'main OTP share nahi karungi', byOther: false)]),
+      transcript: transcript,
+    );
+    expect(bySignal.saidByUser(userHit, segmentText: 'main OTP share nahi karungi'), isTrue);
+    expect(bySignal.saidByUser(callerHit, segmentText: 'OTP bata dijiye'), isFalse);
+
+    // An unverified quote never cancels even its own category.
+    final unverified = ScamConfirmer.parse(
+      Harness.answer(signals: [Harness.signal('credential_request', 'made up line', byOther: false)]),
+      transcript: transcript,
+    );
+    expect(unverified.saidByUser(userHit, segmentText: 'main OTP share nahi karungi'), isFalse);
+
+    // The ask branch also matches only the quoted line.
+    final byAsk = ScamConfirmer.parse(
+      {
+        ...Harness.answer(),
+        'ask': {'code': 'share_credential', 'quote': 'main OTP share nahi karungi', 'said_by_other_party': false},
+      },
+      transcript: transcript,
+    );
+    expect(byAsk.saidByUser(userHit, segmentText: 'main OTP share nahi karungi'), isTrue);
+    expect(byAsk.saidByUser(callerHit, segmentText: 'OTP bata dijiye'), isFalse);
+
+    // A masked number in the User's line still matches the User's hit.
+    const maskedLine = 'mera 123456 OTP main share nahi karungi';
+    final maskedHit = ScamLexicon.scan(maskedLine).single;
+    final maskedConfirm = ScamConfirmer.parse(
+      Harness.answer(signals: [Harness.signal('credential_request', 'mera ###### OTP main share nahi karungi', byOther: false)]),
+      transcript: DigitMask.apply(maskedLine),
+    );
+    expect(maskedConfirm.saidByUser(maskedHit, segmentText: maskedLine), isTrue);
+    expect(maskedConfirm.saidByUser(callerHit, segmentText: 'OTP bata dijiye'), isFalse);
+  });
 }

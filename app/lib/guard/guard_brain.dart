@@ -269,7 +269,7 @@ class GuardBrain implements CaptureControl {
                 if (_capture == id && current()) _reportMic();
               },
             )
-          : (await source.start()).map<PcmFrame>((bytes) => (mix: bytes, caller: null));
+          : (await source.start()).map<PcmFrame>((bytes) => (mix: bytes, caller: null, sidesKnown: null));
       _capture = id;
       if (!_settings.recordingAllowed) throw const CaptureDeclined();
       if (!current()) {
@@ -306,7 +306,7 @@ class GuardBrain implements CaptureControl {
           _brain.onPcm(
             frame.mix,
             caller: frame.caller,
-            sidesKnown: source is GuardPcmSource && source.sidesKnown,
+            sidesKnown: frame.sidesKnown,
             token: token,
             audioEpoch: audioEpoch,
             capturedAtMs: at,

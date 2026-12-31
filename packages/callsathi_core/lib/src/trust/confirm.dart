@@ -104,21 +104,44 @@ class ScamConfirmation {
   /// A hit is also confirmed by a matching ask the Other party made with
   /// medium or high confidence ([ScamTaxonomy.lexiconAsks]), by string code,
   /// so newer lexicon categories need no entry in [categories].
-  bool confirms(LexiconHit hit) {
+  bool confirms(LexiconHit hit, {String? segmentText}) {
     if (byOtherParty.any((s) => s.categoryCode == hit.category.code)) return true;
     final a = ask;
     final asks = ScamTaxonomy.lexiconAsks[hit.category.code];
     if (a != null && asks != null && asks.contains(a.ask) && a.attributed && a.confidence.atLeastMedium) return true;
-    return hit.category == ScamCategory.credentialRequest && credentialRequest && !saidByUser(hit);
+    return hit.category == ScamCategory.credentialRequest &&
+        credentialRequest &&
+        !saidByUser(hit, segmentText: segmentText);
   }
 
-  /// Tier 2 explicitly said the User spoke this hit's category (or made its
-  /// ask). The only answer that cancels a hit (FINAL_PLAN 6.3).
-  bool saidByUser(LexiconHit hit) {
-    if (signals.any((s) => s.categoryCode == hit.category.code && !s.saidByOtherParty)) return true;
+  /// Tier 2 explicitly said the User spoke this hit, with a quote from its
+  /// line, [segmentText]. The only answer that cancels a hit (FINAL_PLAN 6.3).
+  /// A quote that is also in one of [otherSegments] does not say which line it
+  /// means, and one that leaves another ask in the line does not cover the hit.
+  bool saidByUser(LexiconHit hit, {String? segmentText, Iterable<String> otherSegments = const []}) {
+    String words(String s) => ScamConfirmer._norm(DigitMask.apply(s));
+    final line = words(segmentText ?? hit.quote);
+    bool covers(String quote) {
+      final q = words(quote);
+      if (q != line && !(q.contains(' ') && ' $line '.contains(' $q '))) return false;
+      if (otherSegments.any((s) => ' ${words(s)} '.contains(' $q '))) return false;
+      final rest = ' $line '.replaceFirst(' $q ', ' ');
+      return !ScamLexicon.scan(rest).any((h) => h.category == hit.category);
+    }
+
+    if (signals.any(
+      (s) => s.categoryCode == hit.category.code && !s.saidByOtherParty && s.quoteFound && covers(s.quote),
+    )) {
+      return true;
+    }
     final a = ask;
     final asks = ScamTaxonomy.lexiconAsks[hit.category.code];
-    return a != null && asks != null && asks.contains(a.ask) && !a.saidByOtherParty && a.quoteFound;
+    return a != null &&
+        asks != null &&
+        asks.contains(a.ask) &&
+        !a.saidByOtherParty &&
+        a.quoteFound &&
+        covers(a.quote);
   }
 
   Map<String, Object?> toJson() => {

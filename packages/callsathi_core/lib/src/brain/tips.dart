@@ -306,7 +306,7 @@ class InCallTips {
       callId: best.callId,
       atMs: best.atMs,
       // In the ear only when it helps right now: someone is cheaper.
-      spoken: lower ? spokenLine('$who quoted $price on ${formatDay(best.calledAtMs)}. That is less.') : null,
+      spoken: lower ? spokenLine('$who quoted $price on ${AssistAnswer.dayOf(best.calledAtMs)}. That is less.') : null,
     );
   }
 

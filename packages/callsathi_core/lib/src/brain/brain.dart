@@ -279,8 +279,7 @@ final class CallBrain {
     final a=_current;
     if(a==null || a.replay || !_settings.pitchMode || a.live?.ref.token!=token || a.live!.voiceOnly || !_active(a)) return null;
     final live=a.live!;
-    final recent=live.liveText.length<=2 ? live.liveText : live.liveText.sublist(live.liveText.length-2);
-    var question=recent.join(' ').trim();
+    var question=live.latestText.join(' ');
     if(question.isEmpty) return null;
     if(question.length>quickAnswerMaxChars) question=question.substring(question.length-quickAnswerMaxChars);
     final person=_store.memory.calls.byId(live.ref.call.id)?.personId;
@@ -622,12 +621,11 @@ final class CallBrain {
     return off==null || elapsed==null ? null : off-elapsed;
   }
 
-  /// [caller] is the Other party's voice alone, when the phone gives it: the
-  /// Trust check then judges only them. The file and live text get [pcm16le].
-  /// [sidesKnown]: this phone's sides are known for certain, not guessed from
-  /// who talks more, so a live line may be put down to one of the two.
+  /// [caller] is the Other party's voice alone when [sidesKnown] is true.
+  /// An unverified call-audio side can warn from the mix [pcm16le], but
+  /// cannot reassure or label recording speakers. The mic omits [sidesKnown].
   void onPcm(Uint8List pcm16le,{required String token,required int audioEpoch,required int capturedAtMs,
-      Uint8List? caller,bool sidesKnown=false}) =>
+      Uint8List? caller,bool? sidesKnown}) =>
       _dispatch(()=>_pcm(pcm16le,token,audioEpoch,capturedAtMs,caller,sidesKnown));
   /// The sound ended during the call and nothing can replace it. [declined]:
   /// the User turned call audio off, so the part heard so far goes too.

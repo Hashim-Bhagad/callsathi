@@ -86,6 +86,7 @@ class _Rig {
   final sms = FakeSmsGateway();
   final stt = FakeSttBatch();
   final llm = FakeLlmClient();
+  final voiceGuard = FakeVoiceGuardEngine();
   final overlayMessages = <Map<String, Object?>>[];
   late final PrivateGate gate;
   late final GuardBrain guard;
@@ -115,7 +116,7 @@ class _Rig {
       contacts: contacts,
       callLog: callLog,
       files: files,
-      voiceGuard: FakeVoiceGuardEngine(),
+      voiceGuard: voiceGuard,
       realtimeFactory: () {
         final socket = FakeRealtimeTranscriber(clock: clock);
         sockets.add(socket);
@@ -725,6 +726,44 @@ void main() {
       expect(views().last.trust.reasons.map((r) => r.code), contains('mic_unavailable'));
       expect(rig.files.paths.values.single, 1600);
       expect(rig.messages.last['source'], isNull);
+    });
+
+    test('moving the chosen side mid-call drops Looks real and recording sides', () async {
+      await source.prefs.setInt(CallAudio.sideVotesPrefKey, -2);
+      rig.voiceGuard.defaultLogit = -3.0;
+      await call();
+      int talk(int i, int j) => (i * 1600 + j) % 3840 < 2560 ? ((j % 73) - 36) * 90 : (j % 9) - 4;
+      int quiet(int j) => (j % 9) - 4;
+      Uint8List stereoChunk(int i, {required bool onRight}) => Uint8List.sublistView(
+        Int16List.fromList([
+          for (var j = 0; j < 1600; j++) ...[onRight ? quiet(j) : talk(i, j), onRight ? talk(i, j) : quiet(j)],
+        ]),
+      );
+
+      // Left talks first (learned side = left -> sidesKnown is true): earns Looks real.
+      for (var i = 0; i < 100; i++) {
+        sink.success(stereoChunk(i, onRight: false));
+        await rig.flush(100);
+      }
+      await rig.flush(300);
+      expect(views().last.trust.level, TrustLevel.looksReal);
+
+      // Right then talks until auto moves from left to right; stop right on the move.
+      var moved = false;
+      for (var i = 0; i < 250 && !moved; i++) {
+        sink.success(stereoChunk(i, onRight: true));
+        await rig.flush(100);
+        if (source.activeLabel?.contains('right') == true) moved = true;
+      }
+      expect(moved, isTrue);
+      await rig.flush(300);
+      expect(views().last.trust.level, TrustLevel.checking);
+
+      rig.idle();
+      await rig.flush(100);
+      final callRow = rig.db.db.select('SELECT id, trust_level FROM call ORDER BY id DESC LIMIT 1').single;
+      expect(callRow['trust_level'], TrustLevel.notChecked.dbValue);
+      expect(rig.db.getMeta(callSidesKey(callRow['id'] as int)), isNull);
     });
 
     test('not ready: the mic and the real speaker, as without it', () async {

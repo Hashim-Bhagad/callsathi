@@ -46,16 +46,14 @@ library;
 
 import 'dart:math' show Random, min;
 
-import '../dto/enums.dart' show EntityKind;
 import '../dto/live.dart' show LastQuote;
 import '../memory/database.dart';
 import '../memory/models.dart' show PersonRow;
 import '../memory/topics.dart' show shownPersonName;
-import '../memory/values.dart' show formatDay, formatRupees;
+import '../memory/values.dart' show formatRupees;
 import '../retrieval/pitch_matcher.dart' show PitchSection;
-import '../retrieval/quote_matcher.dart' show othersCalls;
+import '../retrieval/quote_matcher.dart' show QuoteMatcher, othersCalls;
 import '../retrieval/quote_words.dart';
-import '../trust/chips.dart';
 
 // ---------------------------------------------------------------------------
 // Research suggestion contract
@@ -320,10 +318,13 @@ class AssistAnswer {
   };
 
   static const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  static String _day(int? ms) {
-    if (ms == null) return '';
+  static String _day(int? ms) => ms == null ? '' : ' · ${dayOf(ms)}';
+
+  /// "12 Dec" in the phone's zone, as the app's screens date a Call. The
+  /// label and the spoken line give the same day.
+  static String dayOf(int ms) {
     final d = DateTime.fromMillisecondsSinceEpoch(ms);
-    return ' · ${d.day} ${_months[d.month - 1]}';
+    return '${d.day} ${_months[d.month - 1]}';
   }
 
   AssistAnswer _spoken(String line) => AssistAnswer(
@@ -770,24 +771,17 @@ QuoteChangeKind quoteChange(LastQuote quote, String text, {List<String> earlier 
   return QuoteChangeKind.priorOnly;
 }
 
-/// The "per X" unit key of the last price said in [text], or null.
+/// The "per X" unit key of the last price said in [text], or null. The same
+/// price said twice ("62 rupaye, haan 62 rupaye kilo") has the unit of either.
 String? liveUnit(String text) {
-  final said = cleanText(text);
-  final chips = [
-    for (final c in ChipExtractor.extract(said, nowMs: 0))
-      if (c.kind == EntityKind.amount && c.valueNum != null) c,
-  ];
-  if (chips.isEmpty) return null;
-  final spans = <AmountSpan>[];
-  for (final c in chips) {
-    final at = said.indexOf(c.rawText);
-    if (at >= 0) spans.add(AmountSpan(at, at + c.rawText.length, (c.valueNum! * 100).round()));
-  }
-  if (spans.isEmpty) return null;
-  final talk = Talk(said, spans);
+  final talk = QuoteMatcher.talkOf(text);
   if (talk.amounts.isEmpty) return null;
   final last = talk.amounts.last;
-  return talk.basis(last, talk.ownWords(last)).perUnit;
+  for (final a in talk.amounts.reversed) {
+    if (a.paise != last.paise) continue;
+    if (talk.basis(a, talk.ownWords(a)).perUnit case final unit?) return unit;
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -839,7 +833,7 @@ class AssistLookup {
       // The User's own notes are read, never spoken.
       return a == null || a.source == AssistSource.pitch
           ? a
-          : a._spoken(spokenLine('On ${formatDay(a.sourceAtMs!)}: ${a.text}'));
+          : a._spoken(spokenLine('On ${AssistAnswer.dayOf(a.sourceAtMs!)}: ${a.text}'));
     }
     final found = (q.length < 2 ? null : _promise(q)) ?? quote ?? (q.length < 2 ? null : _passage(q, grades));
     return found == null ? null : _named(found);
@@ -858,7 +852,7 @@ class AssistLookup {
       atMs: a.atMs,
       passageId: a.passageId,
       promiseId: a.promiseId,
-      spoken: spokenLine('$who, on ${formatDay(a.sourceAtMs!)}: ${a.text}'),
+      spoken: spokenLine('$who, on ${AssistAnswer.dayOf(a.sourceAtMs!)}: ${a.text}'),
     );
   }
 
