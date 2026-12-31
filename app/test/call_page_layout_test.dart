@@ -2,6 +2,7 @@
 // a safe call folds its Trust check into one quiet row, the actions sit in
 // one row, and "Swap speakers" is beside the transcript. Compare quotes fits
 // a phone without sideways scrolling.
+import 'package:callsathi/data/clock.dart' show pinAppClock;
 import 'package:callsathi/data/memory_repo.dart' show CallFilter;
 import 'package:callsathi/data/models.dart' show PromiseRow;
 import 'package:callsathi/data/providers.dart';
@@ -84,6 +85,10 @@ void main() {
   });
 
   testWidgets('the actions are one row; Remind me sets a call back today', (tester) async {
+    // Late in the evening an hour from now is tomorrow.
+    final day = DateTime.now();
+    pinAppClock(() => DateTime(day.year, day.month, day.day, 12));
+    addTearDown(() => pinAppClock(null));
     await pumpApp(tester);
     final c = _container(tester);
     await _open(tester, c, _callId(c, SampleKeys.inquiry));
