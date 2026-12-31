@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:callsathi_core/memory.dart'
-    show CallBackWidget, PromiseRowsWidget, PromiseUndoWidget, WidgetCallBack, WidgetPromise;
+    show CallBackWidget, PromiseDueWidget, PromiseRowsWidget, PromiseUndoWidget, WidgetCallBack, WidgetDue, WidgetPromise;
 import 'package:home_widget/home_widget.dart';
 
 import '../../features/promises/promise_tile.dart' show isDateOnlyDue;
@@ -20,7 +20,7 @@ import '../../features/promises/promise_tile.dart' show isDateOnlyDue;
 /// The rows carry their due time, not a "Today" label: the widget works out
 /// Today, Tomorrow and Late itself at each redraw, so the midnight redraw
 /// moves them on without the app.
-class HomeScreenWidgetRefresher implements CallBackWidget, PromiseRowsWidget, PromiseUndoWidget {
+class HomeScreenWidgetRefresher implements CallBackWidget, PromiseRowsWidget, PromiseDueWidget, PromiseUndoWidget {
   HomeScreenWidgetRefresher({DateTime Function()? now}) : _now = now ?? DateTime.now;
   final DateTime Function() _now;
   static const qualifiedAndroidName = 'com.callsathi.app.widget.PromisesWidgetProvider';
@@ -34,6 +34,10 @@ class HomeScreenWidgetRefresher implements CallBackWidget, PromiseRowsWidget, Pr
 
   /// JSON list of the open Promises, soonest first (see [encodeRows]).
   static const rowsKey = 'cs_widget_rows';
+
+  /// JSON list of every open dated Promise's id, due time and date-only flag,
+  /// so the header counts all late and due-today Promises past [PromiseRowsWidget.maxRows].
+  static const dueKey = 'cs_widget_due';
 
   /// How many inquiries from Unsaved people are New.
   static const newInquiriesKey = 'cs_widget_new_inquiries';
@@ -62,6 +66,11 @@ class HomeScreenWidgetRefresher implements CallBackWidget, PromiseRowsWidget, Pr
   Future<void> setRows(List<WidgetPromise> rows, {required int newInquiries}) async {
     await HomeWidget.saveWidgetData<String>(rowsKey, encodeRows(rows));
     await HomeWidget.saveWidgetData<String>(newInquiriesKey, '$newInquiries');
+  }
+
+  @override
+  Future<void> setDueTimes(List<WidgetDue> dueTimes) async {
+    await HomeWidget.saveWidgetData<String>(dueKey, encodeDueTimes(dueTimes));
   }
 
   @override
@@ -125,6 +134,16 @@ class HomeScreenWidgetRefresher implements CallBackWidget, PromiseRowsWidget, Pr
         'what': r.what,
         'due': r.dueAt,
         'dateOnly': r.dueAt != null && isDateOnlyDue(r.dueAt!),
+      },
+  ]);
+
+  /// All open dated Promises as the widget counts late and due-today totals.
+  static String encodeDueTimes(List<WidgetDue> dueTimes) => jsonEncode([
+    for (final d in dueTimes)
+      {
+        'id': d.id,
+        'due': d.dueAt,
+        'dateOnly': isDateOnlyDue(d.dueAt),
       },
   ]);
 

@@ -205,11 +205,19 @@ List<CallbackMark> callbackMarks(MemoryDatabase m) {
   return out;
 }
 
-/// Today's list for the IST day that holds [nowMs], most pressing first.
-/// Sample rows only when [includeSample] (the sample-only demo database).
-List<CallbackRow> callbacksToday(MemoryDatabase m, {required int nowMs, bool includeSample = false}) {
-  final dayEnd = endOfIstDayMs(istDate(nowMs));
-  final dayStart = dayEnd + 1 - Duration.millisecondsPerDay;
+/// Today's list for the calendar day that holds [nowMs] in [utcOffset] (IST
+/// by default), most pressing first. Sample rows only when [includeSample]
+/// (the sample-only demo database).
+List<CallbackRow> callbacksToday(
+  MemoryDatabase m, {
+  required int nowMs,
+  bool includeSample = false,
+  Duration utcOffset = istOffset,
+}) {
+  final nowWall = _wallClock(nowMs, utcOffset);
+  final localDate = DateTime.utc(nowWall.year, nowWall.month, nowWall.day);
+  final dayStart = localDate.subtract(utcOffset).millisecondsSinceEpoch;
+  final dayEnd = dayStart + Duration.millisecondsPerDay - 1;
   final sample = includeSample ? '1' : '0';
 
   // The latest open mark per Person, and when each Person's latest mark of
@@ -240,7 +248,7 @@ List<CallbackRow> callbacksToday(MemoryDatabase m, {required int nowMs, bool inc
       ? null
       : m.db.select('SELECT t_start_ms FROM turn WHERE call_id = ? AND idx = ?', [callId, turnIdx]).firstOrNull?['t_start_ms']
             as int?;
-  String asked(InquiryBrief b, int startedAt) => 'Asked about ${_lcFirst(b.want.text)} ${_onDay(startedAt, dayStart)}';
+  String asked(InquiryBrief b, int startedAt) => 'Asked about ${_lcFirst(b.want.text)} ${_onDay(startedAt, dayStart, utcOffset)}';
 
   final items = <int, List<CallbackItem>>{};
   void add(int personId, CallbackItem it) => (items[personId] ??= []).add(it);
@@ -252,8 +260,8 @@ List<CallbackRow> callbacksToday(MemoryDatabase m, {required int nowMs, bool inc
     final lead = brief != null
         ? asked(brief, k.callStartedAt)
         : k.direction == 'missed'
-            ? 'Missed call ${_onDay(k.callStartedAt, dayStart)}'
-            : 'Call ${_onDay(k.callStartedAt, dayStart)}';
+            ? 'Missed call ${_onDay(k.callStartedAt, dayStart, utcOffset)}'
+            : 'Call ${_onDay(k.callStartedAt, dayStart, utcOffset)}';
     final overdue = k.dueAt < nowMs;
     add(k.personId, CallbackItem(
       kind: CallbackKind.callback,
@@ -261,7 +269,7 @@ List<CallbackRow> callbacksToday(MemoryDatabase m, {required int nowMs, bool inc
       tStartMs: brief == null ? null : lineStart(k.callId, (brief.nextStep ?? brief.want).turnIdx),
       dueAt: k.dueAt,
       isReplay: k.isReplay,
-      reason: "$lead, you said you'd call back ${_dueWhen(k.dueAt, dayStart, dayEnd)}",
+      reason: "$lead, you said you'd call back ${_dueWhen(k.dueAt, dayStart, dayEnd, utcOffset)}",
       group: overdue ? 0 : 1,
       order: k.dueAt,
     ));
@@ -269,18 +277,37 @@ List<CallbackRow> callbacksToday(MemoryDatabase m, {required int nowMs, bool inc
 
   // 2. Promises the User owes, due by the end of today. Firm and with a
   // known direction only, as on the widget and the daily digest.
+  // Date-only Promises are stored at 23:59:59.999 IST, which falls past local
+  // midnight east of India, so fetch up to whichever end-of-day is later.
+  final istDayEnd = endOfIstDayMs(localDate);
+  final promiseFetchEnd = istDayEnd > dayEnd ? istDayEnd : dayEnd;
   for (final r in m.db.select(
     'SELECT pr.*, c.started_at AS call_started_at FROM promise pr JOIN call c ON c.id = pr.call_id '
     "WHERE pr.status = 'open' AND pr.owed_by = 'user' "
     'AND (pr.user_confirmed = 1 OR (pr.confidence >= ? AND pr.needs_review = 0)) '
     'AND pr.due_at IS NOT NULL AND pr.due_at <= ? AND (c.is_sample = 0 OR $sample) AND c.is_replay = 0 '
     'ORDER BY pr.due_at, pr.id',
-    [firmPromiseConfidence, dayEnd],
+    [firmPromiseConfidence, promiseFetchEnd],
   )) {
     final p = PromiseRow.fromRow(r);
+    final wIst = istWallClock(p.dueAt!);
+    final dayOnly = wIst.hour == 23 && wIst.minute == 59;
+    final String due;
+    final bool overdue;
+    if (dayOnly) {
+      final dueDay = DateTime.utc(wIst.year, wIst.month, wIst.day);
+      if (dueDay.isAfter(localDate)) continue;
+      overdue = dueDay.isBefore(localDate);
+      due = overdue ? 'overdue since ${formatDay(p.dueAt!)}' : 'due today';
+    } else {
+      if (p.dueAt! > dayEnd) continue;
+      overdue = p.dueAt! < nowMs;
+      due = p.dueAt! < dayStart
+          ? 'overdue since ${_formatDayIn(p.dueAt!, utcOffset)}'
+          : 'due ${_dueWhen(p.dueAt!, dayStart, dayEnd, utcOffset)}';
+    }
     final brief = briefOf(p.callId);
     final what = p.amountPaise != null ? 'You owe ${formatRupees(p.amountPaise!)}' : 'You promised: ${p.what}';
-    final due = p.dueAt! < dayStart ? 'overdue since ${formatDay(p.dueAt!)}' : 'due ${_dueWhen(p.dueAt!, dayStart, dayEnd)}';
     add(p.personId, CallbackItem(
       kind: CallbackKind.promise,
       callId: p.callId,
@@ -288,7 +315,7 @@ List<CallbackRow> callbacksToday(MemoryDatabase m, {required int nowMs, bool inc
       tStartMs: lineStart(p.callId, p.turnIdx),
       dueAt: p.dueAt,
       reason: '${brief == null ? '' : '${asked(brief, r['call_started_at'] as int)}. '}$what, $due',
-      group: p.dueAt! < nowMs ? 0 : 1,
+      group: overdue ? 0 : 1,
       order: p.dueAt!,
     ));
   }
@@ -403,32 +430,50 @@ Object? _decode(String s) {
   }
 }
 
+DateTime _wallClock(int ms, Duration utcOffset) =>
+    DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true).add(utcOffset);
+
+String _formatDayIn(int ms, Duration utcOffset) => DateFormat('d MMM', 'en_US').format(_wallClock(ms, utcOffset));
+
+String _formatClockIn(int ms, Duration utcOffset) => DateFormat('HH:mm', 'en_US').format(_wallClock(ms, utcOffset));
+
 /// "today", "yesterday" or "on 17 Dec".
-String _onDay(int ms, int dayStart) {
+String _onDay(int ms, int dayStart, Duration utcOffset) {
   if (ms >= dayStart) return 'today';
   if (ms >= dayStart - Duration.millisecondsPerDay) return 'yesterday';
-  return 'on ${formatDay(ms)}';
+  return 'on ${_formatDayIn(ms, utcOffset)}';
 }
 
-/// "today", "today at 16:00", "yesterday" or "on 17 Dec". A time at the
-/// very end of the day is a Promise with only a day: no time is said.
-String _dueWhen(int due, int dayStart, int dayEnd) {
-  if (due < dayStart) return _onDay(due, dayStart);
-  final w = istWallClock(due);
-  final dayOnly = w.hour == 23 && w.minute == 59;
-  final day = due > dayEnd ? 'on ${formatDayWithWeekday(due)}' : 'today';
-  return dayOnly ? day : '$day at ${formatIstClock(due)}';
+/// "today at 16:00", "yesterday" or "on Fri 18 Dec at 16:00".
+String _dueWhen(int due, int dayStart, int dayEnd, Duration utcOffset) {
+  if (due < dayStart) return _onDay(due, dayStart, utcOffset);
+  final day = due > dayEnd ? 'on ${DateFormat('EEE d MMM', 'en_US').format(_wallClock(due, utcOffset))}' : 'today';
+  return '$day at ${_formatClockIn(due, utcOffset)}';
 }
 
 /// "16:00", in IST: the 24-hour clock the app's screens use.
 String formatIstClock(int ms) => DateFormat('HH:mm', 'en_US').format(istWallClock(ms));
 
-/// Lower-cases the first letter of an ordinary word ("A quote" -> "a quote"),
+/// Ordinary leading words that read better in lower case after "Asked about".
+/// Anything else (a brand, company or person name, or an acronym) keeps its case.
+const Set<String> _lcLeadWords = {
+  'A', 'An', 'The', 'Some', 'New', 'Bulk', 'Urgent', 'Full', 'Complete', 'Custom',
+  'Quote', 'Quotes', 'Price', 'Prices', 'Pricing', 'Rate', 'Rates', 'Estimate', 'Cost', 'Charges',
+  'Information', 'Details', 'Availability', 'Stock', 'Delivery', 'Order', 'Booking', 'Supply',
+  'Sample', 'Samples', 'Catalogue', 'Catalog', 'Brochure', 'Discount', 'Offer',
+  'Service', 'Repair', 'Installation', 'Fitting', 'Work', 'Interior', 'Floor', 'Flooring',
+  'Wall', 'Kitchen', 'Bathroom', 'Roof', 'Tile', 'Tiles', 'Cement', 'Steel', 'Paint', 'Plumbing',
+  'Site', 'Visit', 'Inspection', 'Demo', 'Trial', 'Help', 'Support', 'Status', 'Update',
+  'Buying', 'Ordering', 'Getting', 'Renting', 'Hiring', 'Checking', 'Confirming', 'Whether',
+};
+
+/// Lower-cases the first letter of an ordinary leading word ("A quote" -> "a quote"),
 /// never of a name or an acronym ("GST bill", "iPhone" stay).
 String _lcFirst(String s) {
   if (s.length < 2) return s;
-  final word = RegExp(r'^[A-Z][a-z]').hasMatch(s) || s.startsWith('A ');
-  return word ? s[0].toLowerCase() + s.substring(1) : s;
+  final m = RegExp(r'^([A-Z][a-z]*)(?:\s|$)').firstMatch(s);
+  if (m == null || !_lcLeadWords.contains(m[1])) return s;
+  return s[0].toLowerCase() + s.substring(1);
 }
 
 /// The User's choices on Today and on a Call: set a callback time, close it,

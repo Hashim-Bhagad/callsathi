@@ -3,6 +3,7 @@
 library;
 
 import 'package:callsathi_core/callsathi_core.dart' show DetailChip, EntityKind, LastQuote, LiveStats;
+import 'package:callsathi_core/memory.dart' show isDateOnlyIst, istWallClock;
 import 'package:intl/intl.dart';
 
 import '../data/clock.dart';
@@ -88,9 +89,12 @@ String formatDayHeading(int ms, {DateTime? now}) {
 
 /// A due day as people say it: "today", "tomorrow", "yesterday", else
 /// "Fri 18 Dec". Lower case: it follows "Due" or "Was due".
+///
+/// Date-only due times are stored as the end of an IST day, so their calendar
+/// day is read in IST rather than the phone's zone.
 String formatDueDay(int ms, {DateTime? now}) {
   final n = now ?? appNow();
-  final d = DateTime.fromMillisecondsSinceEpoch(ms);
+  final d = isDateOnlyIst(ms) ? istWallClock(ms) : DateTime.fromMillisecondsSinceEpoch(ms);
   return switch (_daysBetween(n, d)) {
     0 => 'today',
     1 => 'tomorrow',

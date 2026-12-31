@@ -444,6 +444,32 @@ void main() {
       expect(widget.rows.map((r) => r.who).toSet(), {'Probably: Raju'});
     });
 
+    test('refreshWidget sends all dated due times past maxRows while capping drawn rows at 12', () async {
+      final h = Harness();
+      await h.ingest();
+      final callId = h.m.db.select('SELECT id FROM call LIMIT 1').single['id'] as int;
+      final personId = h.m.db.select('SELECT person_id FROM call WHERE id = ?', [callId]).single['person_id'] as int;
+      h.m.db.execute('DELETE FROM promise');
+      for (var i = 0; i < 15; i++) {
+        h.m.db.execute(
+          "INSERT INTO promise(call_id, person_id, owed_by, what, due_at, status, confidence, needs_review, extraction_key) "
+          "VALUES (?, ?, 'user', ?, ?, 'open', 0.9, 0, ?)",
+          [callId, personId, 'Late item $i', h.now - (i + 1) * 3600000, 'late:$i'],
+        );
+      }
+      // An undated Promise counts in totals, not in dueTimes.
+      h.m.db.execute(
+        "INSERT INTO promise(call_id, person_id, owed_by, what, due_at, status, confidence, needs_review, extraction_key) "
+        "VALUES (?, ?, 'user', 'Undated item', NULL, 'open', 0.9, 0, 'undated:1')",
+        [callId, personId],
+      );
+      final widget = _RowsRecorder();
+      await h.store.promises.refreshWidget(widget);
+      expect(widget.rows, hasLength(PromiseRowsWidget.maxRows));
+      expect(widget.dueTimes, hasLength(15));
+      expect(widget.log.last, 'draw 16');
+    });
+
     test('Notes are split into sections and searchable', () {
       final h = Harness();
       final id = h.store.notes.create(
@@ -523,9 +549,10 @@ class _CallBackRecorder implements CallBackWidget {
       log.add('draw ${youOwe + owedToYou}');
 }
 
-class _RowsRecorder implements PromiseRowsWidget {
+class _RowsRecorder implements PromiseRowsWidget, PromiseDueWidget {
   final List<String> log = [];
   List<WidgetPromise> rows = const [];
+  List<WidgetDue> dueTimes = const [];
   int newInquiries = -1;
 
   @override
@@ -533,6 +560,11 @@ class _RowsRecorder implements PromiseRowsWidget {
     this.rows = rows;
     this.newInquiries = newInquiries;
     log.add('rows ${rows.length}');
+  }
+
+  @override
+  Future<void> setDueTimes(List<WidgetDue> dueTimes) async {
+    this.dueTimes = dueTimes;
   }
 
   @override

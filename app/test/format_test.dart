@@ -1,5 +1,6 @@
 import 'package:callsathi/ui/format.dart';
 import 'package:callsathi_core/callsathi_core.dart' show DetailChip, EntityKind;
+import 'package:callsathi_core/memory.dart' show endOfIstDayMs;
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -13,6 +14,15 @@ void main() {
     expect(formatDueDay(at(14), now: now), 'yesterday');
     expect(formatDueDay(at(18), now: now), 'Fri 18 Dec');
     expect(formatDueDay(at(1), now: now), 'Tue 1 Dec');
+  });
+
+  test('date-only IST due days keep their IST calendar day in every phone time zone', () {
+    final dec30 = DateTime(2026, 12, 30, 20);
+    final dec31 = endOfIstDayMs(DateTime.utc(2026, 12, 31));
+    final jan2 = endOfIstDayMs(DateTime.utc(2027, 1, 2));
+    expect(formatDueDay(dec31, now: dec30), 'tomorrow');
+    expect(formatDueDay(dec31, now: DateTime(2026, 12, 31, 10)), 'today');
+    expect(formatDueDay(jan2, now: dec30), 'Sat 2 Jan');
   });
 
   test('call times: today, yesterday, then the date', () {

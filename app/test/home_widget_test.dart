@@ -101,6 +101,29 @@ void main() {
       expect(saved[HomeScreenWidgetRefresher.newInquiriesKey], '0');
       expect(saved['cs_widget_you_owe'], '2');
       expect(saved['cs_widget_owed_to_you'], '1');
+      final due = (jsonDecode(saved[HomeScreenWidgetRefresher.dueKey]! as String) as List).cast<Map<String, Object?>>();
+      expect(due, [
+        {'id': b, 'due': _now + 3 * 3600000, 'dateOnly': false},
+        {'id': a, 'due': dateOnly, 'dateOnly': true},
+      ]);
+    });
+
+    test('more than 12 dated Promises still save every due time for the header count', () async {
+      final saved = _mockHomeWidget();
+      final db = _memory();
+      addTearDown(db.close);
+      for (var i = 0; i < 15; i++) {
+        _promise(db, what: 'Overdue $i', dueAt: _now - (i + 1) * 3600000);
+      }
+      _promise(db, what: 'No date');
+      await MemoryRepo(db).refreshWidget(HomeScreenWidgetRefresher());
+
+      expect(_rows(saved), hasLength(12));
+      final due = (jsonDecode(saved[HomeScreenWidgetRefresher.dueKey]! as String) as List).cast<Map<String, Object?>>();
+      expect(due, hasLength(15));
+      expect(saved['cs_widget_you_owe'], '16');
+      expect(_kotlin, contains('KEY_DUE = "${HomeScreenWidgetRefresher.dueKey}"'));
+      expect(_kotlin, contains('ZoneOffset.ofHoursMinutes(5, 30)'));
     });
 
     test('the widget reads every key the app saves, and the same Undo window', () async {

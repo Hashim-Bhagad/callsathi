@@ -520,6 +520,16 @@ abstract interface class PromiseRowsWidget implements WidgetRefresher {
   Future<void> setRows(List<WidgetPromise> rows, {required int newInquiries});
 }
 
+/// One open dated Promise's due time, so the widget header counts every late
+/// and due-today Promise even when more than [PromiseRowsWidget.maxRows] are open.
+typedef WidgetDue = ({int id, int dueAt});
+
+/// A widget that counts late and due-today Promises from every open dated
+/// Promise, not only the rows it draws.
+abstract interface class PromiseDueWidget implements WidgetRefresher {
+  Future<void> setDueTimes(List<WidgetDue> dueTimes);
+}
+
 /// A widget that offers "Undo" after a tick, with the Promise's words. They
 /// go when that Promise is no longer done: opened again, or erased.
 abstract interface class PromiseUndoWidget implements WidgetRefresher {
@@ -651,6 +661,9 @@ class PromiseRepository {
     if (widget case final CallBackWidget w) await w.setCallBack(_widgetCallBack(rows));
     if (widget case final PromiseRowsWidget w) {
       await w.setRows(_widgetRows(rows.take(PromiseRowsWidget.maxRows)), newInquiries: _s.inquiries.countNew());
+    }
+    if (widget case final PromiseDueWidget w) {
+      await w.setDueTimes([for (final p in rows) if (p.dueAt != null) (id: p.id, dueAt: p.dueAt!)]);
     }
     if (widget case final PromiseUndoWidget w) await w.syncUndo((id) => byId(id)?.status == 'done');
     await widget.refresh(youOwe: mine, owedToYou: rows.length - mine, nextThree: _widgetLines(rows));

@@ -146,7 +146,8 @@ void main() {
     final dateOnly = endOfIstDayMs(DateTime.utc(2026, 12, 18));
     final timed = istDayTimeMs(DateTime.utc(2026, 12, 18), 12 * 60);
     expect(calendarSlot(timed).start.millisecondsSinceEpoch, timed);
-    expect(calendarSlot(dateOnly).start.hour, 9);
+    expect(calendarSlot(dateOnly).start, DateTime(2026, 12, 18, 9));
+    expect(calendarSlot(dateOnly).end, DateTime(2026, 12, 18, 9, 30));
     final clock = RegExp(r'\d\d:\d\d');
     final a = dueLabel(dateOnly, 'kal tak', overdue: false);
     expect(a, startsWith('Due '));

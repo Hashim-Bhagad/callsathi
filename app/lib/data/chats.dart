@@ -23,12 +23,18 @@ final chatStoreProvider = Provider<ChatStore>((ref) {
   return ChatStore(ref.watch(memoryDatabaseProvider), clock: const AppClock());
 });
 
-final newTermsProvider = Provider<List<NewTerms>>((ref) => ref.watch(chatStoreProvider).newTerms());
-final chatPromisesProvider = Provider<List<ChatFactRow>>((ref) => ref.watch(chatStoreProvider).openPromises());
+final newTermsProvider = Provider<List<NewTerms>>(
+  (ref) => ref.watch(usingSampleProvider) ? const [] : ref.watch(chatStoreProvider).newTerms(),
+);
+final chatPromisesProvider = Provider<List<ChatFactRow>>(
+  (ref) => ref.watch(usingSampleProvider) ? const [] : ref.watch(chatStoreProvider).openPromises(),
+);
 
 /// Things the User and a Person will do together. Nobody owes them, so no
 /// count has them.
-final chatPlansProvider = Provider<List<ChatFactRow>>((ref) => ref.watch(chatStoreProvider).openPlans());
+final chatPlansProvider = Provider<List<ChatFactRow>>(
+  (ref) => ref.watch(usingSampleProvider) ? const [] : ref.watch(chatStoreProvider).openPlans(),
+);
 
 /// Call Promises a message, or a later call, touched. Promise ids of the
 /// sample are another database's, so it is empty while the sample shows.

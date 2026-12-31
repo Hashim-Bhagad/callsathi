@@ -1,4 +1,5 @@
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart' show istWallClock;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -30,7 +31,7 @@ Map<int, List<String>> findClashes(List<PromiseRow> promises, {DateTime? now}) {
   final byDay = <int, Map<int, String>>{};
   for (final p in promises) {
     if (p.owedBy != OwedBy.user || !p.isOpen || p.due == null || !p.isFirm) continue;
-    final d = DateTime.fromMillisecondsSinceEpoch(p.due!);
+    final d = isDateOnlyDue(p.due!) ? istWallClock(p.due!) : DateTime.fromMillisecondsSinceEpoch(p.due!);
     final day = DateTime(d.year, d.month, d.day).millisecondsSinceEpoch;
     if (day < today) continue;
     (byDay[day] ??= {})[p.personId] = p.personName;

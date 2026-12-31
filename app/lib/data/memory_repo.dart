@@ -862,6 +862,10 @@ class MemoryRepo {
     final p = memory.db.select('SELECT status, user_confirmed, needs_review FROM promise WHERE id = ?', [promiseId]);
     if (p.isEmpty) return null;
     final t = memory.db.select('SELECT state, target, external_ref FROM task WHERE promise_id = ?', [promiseId]);
+    final o = memory.db.select(
+      'SELECT days_late, source, decided_at FROM promise_outcome WHERE promise_id = ?',
+      [promiseId],
+    );
     return PromiseUndo._(
       promiseId,
       status: p.first['status'] as String,
@@ -874,11 +878,18 @@ class MemoryRepo {
               target: t.first['target'] as String,
               externalRef: t.first['external_ref'] as String?,
             ),
+      outcome: o.isEmpty
+          ? null
+          : (
+              daysLate: o.first['days_late'] as int,
+              source: o.first['source'] as String,
+              decidedAt: o.first['decided_at'] as int,
+            ),
     );
   }
 
-  /// Undo for [promiseUndo]: the Promise and its Task as they were, and the
-  /// Caller brief rebuilt.
+  /// Undo for [promiseUndo]: the Promise, its Task and its on-time outcome as
+  /// they were, and the Caller brief rebuilt.
   void undoPromise(PromiseUndo u) {
     memory.transaction(() {
       final owner = memory.db.select('SELECT person_id, what, due_at FROM promise WHERE id = ?', [u.promiseId]);
@@ -887,6 +898,17 @@ class MemoryRepo {
         'UPDATE promise SET status = ?, user_confirmed = ?, needs_review = ? WHERE id = ?',
         [u.status, u.userConfirmed, u.needsReview, u.promiseId],
       );
+      final outcome = u.outcome;
+      if (outcome != null && u.status == 'done') {
+        memory.db.execute(
+          'INSERT INTO promise_outcome(promise_id, days_late, source, decided_at) VALUES (?, ?, ?, ?) '
+          'ON CONFLICT(promise_id) DO UPDATE SET days_late = excluded.days_late, source = excluded.source, '
+          'decided_at = excluded.decided_at',
+          [u.promiseId, outcome.daysLate, outcome.source, outcome.decidedAt],
+        );
+      } else if (u.status == 'done') {
+        memory.db.execute('DELETE FROM promise_outcome WHERE promise_id = ?', [u.promiseId]);
+      }
       _taskStateBeforeDone.remove(u.promiseId);
       final task = u.task;
       if (task == null) {
@@ -1076,10 +1098,12 @@ class PromiseUndo {
     required this.userConfirmed,
     required this.needsReview,
     required this.task,
+    this.outcome,
   });
   final int promiseId;
   final String status;
   final int userConfirmed;
   final int needsReview;
   final ({String state, String target, String? externalRef})? task;
+  final ({int daysLate, String source, int decidedAt})? outcome;
 }

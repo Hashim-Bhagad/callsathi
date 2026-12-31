@@ -63,6 +63,13 @@ DateTime istDate(int ms) {
 int endOfIstDayMs(DateTime date) =>
     DateTime.utc(date.year, date.month, date.day, 23, 59, 59, 999).subtract(istOffset).millisecondsSinceEpoch;
 
+/// True for a due time stored as the end of an IST calendar day
+/// (23:59:59.999 IST, from [endOfIstDayMs]): no clock time was said.
+bool isDateOnlyIst(int ms) {
+  final w = istWallClock(ms);
+  return w.hour == 23 && w.minute == 59 && w.second == 59 && w.millisecond == 999;
+}
+
 /// "3 Dec": day first, as Indian users write it and as the app's screens show it.
 String formatDay(int ms) => DateFormat('d MMM', 'en_US').format(istWallClock(ms));
 

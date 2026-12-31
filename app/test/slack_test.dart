@@ -509,4 +509,61 @@ void main() {
     expect(slackManifest, isNot(contains(':write')));
     expect(jsonEncode(slackManifest), isNot(contains('secret')));
   });
+
+  testWidgets('before the first call, real Slack Promises do not mix into Sample counts or the Sample page', (tester) async {
+    final db = MemoryDatabase.inMemory();
+    addTearDown(db.close);
+    // Real Memory has no calls (Sample is showing), but Slack already found a Promise and a Plan.
+    db.db.execute("INSERT INTO chat_source(kind, account_id, external_id, name, type, created_at) VALUES ('slack', 'T1', 'D1', 'Priya', 'dm', 0)");
+    final src = db.db.lastInsertRowId;
+    db.db.execute("INSERT INTO chat_person(kind, account_id, external_id, display_name, updated_at) VALUES ('slack', 'T1', 'U1', 'Priya', 0)");
+    final cp = db.db.lastInsertRowId;
+    db.db.execute(
+      "INSERT INTO chat_fact(source_id, chat_person_id, message_id, sent_at, by_user, kind, owed_by, what, quote, confidence, status, extraction_key) "
+      "VALUES (?, ?, 'm1', ?, 1, 'promise', 'user', 'Send the invoice on Friday', 'I will send the invoice on Friday', 0.9, 'open', 'slack:m1')",
+      [src, cp, _ms(17, 10)],
+    );
+    final futureDue = DateTime.now().add(const Duration(days: 2)).millisecondsSinceEpoch;
+    db.db.execute(
+      "INSERT INTO chat_fact(source_id, chat_person_id, message_id, sent_at, by_user, kind, owed_by, what, due_at, quote, confidence, status, extraction_key) "
+      "VALUES (?, ?, 'm2', ?, 0, 'promise', 'other', 'Meet at site', ?, 'Let us meet at site', 0.9, 'open', 'slack:m2')",
+      [src, cp, _ms(17, 11), futureDue],
+    );
+    db.db.execute('INSERT INTO chat_plan(fact_id) VALUES (?)', [db.db.lastInsertRowId]);
+
+    await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+    final c = ProviderScope.containerOf(tester.element(find.byType(Scaffold).first));
+    expect(c.read(usingSampleProvider), isTrue);
+    expect(c.read(chatPromisesProvider), isEmpty);
+    expect(c.read(chatPlansProvider), isEmpty);
+    expect(c.read(newTermsProvider), isEmpty);
+
+    final sampleFirm = c.read(openPromisesProvider).where((p) => p.isFirm).toList();
+    final sampleOwe = sampleFirm.where((p) => p.owedBy == OwedBy.user).length;
+    final sampleOwed = sampleFirm.length - sampleOwe;
+    expect(find.text('You owe $sampleOwe · Owed to you $sampleOwed'), findsOneWidget);
+
+    c.read(routerProvider).go(Routes.promises);
+    await tester.pumpAndSettle();
+    expect(find.text('You owe ($sampleOwe)'), findsOneWidget);
+    expect(find.text('Owed to you ($sampleOwed)'), findsOneWidget);
+    expect(find.byKey(const Key('fromMessages')), findsNothing);
+    expect(find.byKey(const Key('plans')), findsNothing);
+
+    // Once a real call exists, the real Slack Promise and Plan appear.
+    db.db.execute("INSERT INTO person(display_name, name_source, updated_at) VALUES ('Priya', 'saved', 0)");
+    final pid = db.db.lastInsertRowId;
+    db.db.execute(
+      "INSERT INTO call(person_id, source_key, e164, direction, started_at, ingest_state) VALUES (?, 'k1', '+919800000001', 'in', ?, 'indexed')",
+      [pid, _ms(17, 12)],
+    );
+    c.read(memoryActionsProvider).refresh();
+    await tester.pumpAndSettle();
+    expect(c.read(usingSampleProvider), isFalse);
+    expect(c.read(chatPromisesProvider), hasLength(1));
+    expect(c.read(chatPlansProvider), hasLength(1));
+    expect(find.text('You owe (1)'), findsOneWidget);
+    expect(find.byKey(const Key('fromMessages')), findsOneWidget);
+    expect(find.byKey(const Key('plans')), findsOneWidget);
+  });
 }

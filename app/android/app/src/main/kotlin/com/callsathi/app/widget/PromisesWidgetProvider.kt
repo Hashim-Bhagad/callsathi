@@ -23,6 +23,7 @@ import es.antonborri.home_widget.HomeWidgetPlugin
 import es.antonborri.home_widget.HomeWidgetProvider
 import java.time.Instant
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.max
@@ -78,6 +79,7 @@ class PromisesWidgetProvider : HomeWidgetProvider() {
         const val KEY_CALL_NUMBER = "cs_widget_call_number"
         const val KEY_CALL_NAME = "cs_widget_call_name"
         const val KEY_ROWS = "cs_widget_rows"
+        const val KEY_DUE = "cs_widget_due"
         const val KEY_NEW_INQUIRIES = "cs_widget_new_inquiries"
         const val KEY_PENDING_DONE = "cs_widget_pending_done"
         const val KEY_UNDO_ID = "cs_widget_undo_id"
@@ -392,15 +394,20 @@ class PromisesWidgetProvider : HomeWidgetProvider() {
 
         private enum class Due { NONE, LATE, TODAY, TOMORROW, LATER }
 
-        private fun classify(row: Row, now: Long): Due {
-            val at = row.due ?: return Due.NONE
+        private val IST: ZoneId = ZoneOffset.ofHoursMinutes(5, 30)
+
+        private fun classify(row: Row, now: Long): Due = classify(row.due, row.dateOnly, now)
+
+        private fun classify(at: Long?, dateOnly: Boolean, now: Long): Due {
+            if (at == null) return Due.NONE
             if (at < now) return Due.LATE
             val zone = ZoneId.systemDefault()
-            val day = Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
+            val day = Instant.ofEpochMilli(at).atZone(if (dateOnly) IST else zone).toLocalDate()
             val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-            return when (day) {
-                today -> Due.TODAY
-                today.plusDays(1) -> Due.TOMORROW
+            return when {
+                day.isBefore(today) -> Due.LATE
+                day == today -> Due.TODAY
+                day == today.plusDays(1) -> Due.TOMORROW
                 else -> Due.LATER
             }
         }
@@ -408,7 +415,8 @@ class PromisesWidgetProvider : HomeWidgetProvider() {
         private val DAY = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
         private val CLOCK = DateTimeFormatter.ofPattern("HH:mm", Locale.ENGLISH)
 
-        private fun day(at: Long) = DAY.format(Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()))
+        private fun day(at: Long, dateOnly: Boolean) =
+            DAY.format(Instant.ofEpochMilli(at).atZone(if (dateOnly) IST else ZoneId.systemDefault()))
         private fun clock(at: Long) = CLOCK.format(Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()))
 
         /** "Late", "Today", "Today 14:00", "Tomorrow" or "16 Dec". */
@@ -423,7 +431,7 @@ class PromisesWidgetProvider : HomeWidgetProvider() {
                     context.getString(R.string.widget_due_today_at, clock(at))
                 }
                 Due.TOMORROW -> context.getString(R.string.widget_due_tomorrow)
-                Due.LATER -> day(at)
+                Due.LATER -> day(at, row.dateOnly)
             }
         }
 
@@ -432,10 +440,10 @@ class PromisesWidgetProvider : HomeWidgetProvider() {
             val at = row.due ?: return ""
             return when (due) {
                 Due.NONE -> ""
-                Due.LATE -> context.getString(R.string.widget_due_spoken_late, day(at))
+                Due.LATE -> context.getString(R.string.widget_due_spoken_late, day(at, row.dateOnly))
                 Due.TODAY, Due.TOMORROW ->
                     context.getString(R.string.widget_due_spoken, dueLabel(context, due, row).lowercase(Locale.ENGLISH))
-                Due.LATER -> context.getString(R.string.widget_due_spoken, day(at))
+                Due.LATER -> context.getString(R.string.widget_due_spoken, day(at, row.dateOnly))
             }
         }
 
@@ -482,6 +490,12 @@ class PromisesWidgetProvider : HomeWidgetProvider() {
             val dateOnly: Boolean,
         )
 
+        private data class DueItem(
+            val id: Long,
+            val due: Long,
+            val dateOnly: Boolean,
+        )
+
         /** What the app saved, with ticks still being saved taken off already. */
         private class WidgetData(
             val loaded: Boolean,
@@ -507,13 +521,25 @@ class PromisesWidgetProvider : HomeWidgetProvider() {
                     val pending = pendingIds(prefs.getString(KEY_PENDING_DONE, null).orEmpty(), now)
                     val ticked = rows.filter { it.id != null && it.id in pending }
                     val open = rows.filter { it.id == null || it.id !in pending }
+                    val dueItems = readDueItems(prefs)
                     var late = 0
                     var today = 0
-                    for (r in open) {
-                        when (classify(r, now)) {
-                            Due.LATE -> late++
-                            Due.TODAY -> today++
-                            else -> {}
+                    if (dueItems != null) {
+                        for (d in dueItems) {
+                            if (d.id in pending) continue
+                            when (classify(d.due, d.dateOnly, now)) {
+                                Due.LATE -> late++
+                                Due.TODAY -> today++
+                                else -> {}
+                            }
+                        }
+                    } else {
+                        for (r in open) {
+                            when (classify(r, now)) {
+                                Due.LATE -> late++
+                                Due.TODAY -> today++
+                                else -> {}
+                            }
                         }
                     }
                     val undoAt = prefs.getString(KEY_UNDO_AT, null)?.toLongOrNull() ?: 0L
@@ -565,6 +591,23 @@ class PromisesWidgetProvider : HomeWidgetProvider() {
                         }
                     } catch (e: JSONException) {
                         emptyList()
+                    }
+                }
+
+                private fun readDueItems(prefs: SharedPreferences): List<DueItem>? {
+                    val raw = prefs.getString(KEY_DUE, null) ?: return null
+                    return try {
+                        val list = JSONArray(raw)
+                        (0 until list.length()).map { i ->
+                            val o = list.getJSONObject(i)
+                            DueItem(
+                                id = o.getLong("id"),
+                                due = o.getLong("due"),
+                                dateOnly = o.optBoolean("dateOnly", false),
+                            )
+                        }
+                    } catch (e: JSONException) {
+                        null
                     }
                 }
 
