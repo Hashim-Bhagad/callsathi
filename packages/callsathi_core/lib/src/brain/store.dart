@@ -60,6 +60,16 @@ class BrainStore {
     return rows.isNotEmpty && !isPrivate(rows.single['e164'] as String);
   }
 
+  /// An after-call shield window survives a recording pick (which moves
+  /// `ingest_rev` on), but never an erase, Private mark, or reused id.
+  bool validWindow(ShieldWindow w) {
+    final rows = m.db.select(
+      'SELECT e164 FROM call WHERE id=? AND started_at=? AND is_replay=0',
+      [w.call.id, w.callStartedAtMs],
+    );
+    return rows.isNotEmpty && !isPrivate(rows.single['e164'] as String);
+  }
+
   /// The live-text draft summary (SPEC story 63), only for the surviving,
   /// non-Private call at the same revision, and never over a real summary.
   bool draftSummary(CallRef ref, List<String> lines) => memory.tx(() => valid(ref) && writeDraftSummary(m, ref.id, lines));
@@ -94,14 +104,14 @@ class BrainStore {
   });
 
   /// The id of the stored event, or null when the Call is gone.
-  int? otp(CallRef ref, TrustEventInput event) => memory.tx(() {
-    if(!valid(ref)) return null;
+  int? otp(CallRef ref, TrustEventInput event, {ShieldWindow? window}) => memory.tx(() {
+    if(!(window != null ? validWindow(window) : valid(ref))) return null;
     memory.trustEvents.insertAll(ref.id,[event]);
     return m.db.lastInsertRowId;
   });
 
-  void otpNotShown(CallRef ref, int eventId) => memory.tx(() {
-    if(!valid(ref)) return;
+  void otpNotShown(CallRef ref, int eventId, {ShieldWindow? window}) => memory.tx(() {
+    if(!(window != null ? validWindow(window) : valid(ref))) return;
     m.db.execute("UPDATE trust_event SET value='not_shown' WHERE id=? AND call_id=?",[eventId,ref.id]);
   });
 
@@ -174,13 +184,13 @@ class BrainStore {
 
   Iterable<ShieldWindow> windows(int now, int elapsed) sync* {
     for(final row in m.db.select(
-        "SELECT c.id,c.ingest_rev,c.ended_at,t.detail_json FROM call c JOIN trust_event t ON t.call_id=c.id "
+        "SELECT c.id,c.ingest_rev,c.started_at,c.ended_at,t.detail_json FROM call c JOIN trust_event t ON t.call_id=c.id "
         "WHERE c.ended_at>? AND c.ended_at<=? AND c.is_replay=0 AND t.kind='level' AND json_extract(t.detail_json,'\$.shield')=1",
         [now-120000,now])) {
       final d = jsonDecode(row['detail_json'] as String) as Map;
       final end = row['ended_at'] as int;
-      yield ShieldWindow(call:(id:row['id'] as int,rev:row['ingest_rev'] as int),startedAtMs:d['offHook'] as int,
-          endedAtMs:end,endedElapsed:elapsed-(now-end),unsaved:d['unsaved']==true,risky:d['risky']==true);
+      yield ShieldWindow(call:(id:row['id'] as int,rev:row['ingest_rev'] as int),callStartedAtMs:row['started_at'] as int,
+          startedAtMs:d['offHook'] as int,endedAtMs:end,endedElapsed:elapsed-(now-end),unsaved:d['unsaved']==true,risky:d['risky']==true);
     }
   }
 

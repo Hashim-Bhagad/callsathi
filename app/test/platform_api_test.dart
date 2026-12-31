@@ -218,6 +218,7 @@ void main() {
     expect(c.uri, 'file:/no/such/Call recording Raju.m4a');
     expect(c.displayName, 'Call recording Raju.m4a');
     expect(c.sizeBytes, 0);
+    expect(pickedFileCandidate('/cache/cs_pick_1765000000000_rec_7.m4a').displayName, 'rec_7.m4a');
   });
 
   testWidgets('a memoryChanged message from the Guard makes the screens re-read Memory', (tester) async {

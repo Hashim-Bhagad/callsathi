@@ -388,7 +388,8 @@ RecordingCandidate pickedFileCandidate(String path) {
   }
   return RecordingCandidate(
     uri: 'file:$path',
-    displayName: path.split('/').last,
+    // Without the prefix a copied pick gets, so its own name is compared.
+    displayName: path.split('/').last.replaceFirst(RegExp(r'^cs_pick_\d+_'), ''),
     durationMs: 0,
     sizeBytes: size,
     createdAtMs: modified,

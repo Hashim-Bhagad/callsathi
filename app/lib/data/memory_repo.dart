@@ -22,6 +22,7 @@ import 'package:callsathi_core/memory.dart'
         MemoryStore,
         PersonLifecycle,
         PrivateGate,
+        noteSettled,
         privatePersonCandidates,
         readLiveTranscript,
         recordOutcome,
@@ -420,8 +421,9 @@ class MemoryRepo {
       promises: promises(callId: id, includeClosed: true),
       events: events,
       proofClips: clips,
-      // Only until the batch transcript is in.
-      liveLines: turns.isNotEmpty
+      // Only until the batch transcript is in, and never on a Call that says
+      // only its details are kept.
+      liveLines: turns.isNotEmpty || c.ingestState == IngestState.metadataOnly
           ? const []
           : [for (final l in readLiveTranscript(memory, id)) LiveTextLine(startMs: l.startMs, text: l.text)],
       retry: waiting.isEmpty
@@ -830,7 +832,11 @@ class MemoryRepo {
         "UPDATE promise SET status = ?, user_confirmed = CASE WHEN ? = 'done' THEN 1 ELSE user_confirmed END WHERE id = ?",
         [status, status, promiseId],
       );
-      if (status == 'done') overdue = settleOutcome(memory, promiseId, appNow().millisecondsSinceEpoch);
+      if (status == 'done') {
+        final now = appNow().millisecondsSinceEpoch;
+        noteSettled(memory, promiseId, now);
+        overdue = settleOutcome(memory, promiseId, now);
+      }
       // The Caller brief lists open Promises: rebuild it either way.
       final owner = memory.db.select('SELECT person_id FROM promise WHERE id = ?', [promiseId]);
       if (owner.isNotEmpty) _core.refresher.refresh(owner.first['person_id'] as int);

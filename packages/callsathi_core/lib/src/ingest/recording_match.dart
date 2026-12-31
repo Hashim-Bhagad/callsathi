@@ -70,10 +70,15 @@ final _digitPart = RegExp(r'\+?\d+');
 /// A run joined by spaces or dashes can hold a number and a date
 /// ("9812345678-20261215100116", "+91 98123 45678 2026-12-15 10-01-16"):
 /// when the whole run is not a number, its parts are read from the left,
-/// taking the longest group of parts that is one.
+/// taking the longest group of parts that is one, up to where a date starts.
 List<String> filenamePhones(String displayName) => [
       for (final m in _digitRun.allMatches(displayName)) ..._phonesIn(m[0]!),
     ];
+
+/// A date with its four-digit year, in parts ("2026 12 15", "15 12 2026").
+final _dateParts = RegExp(
+  r'^(?:20\d\d (?:0[1-9]|1[0-2]) (?:0[1-9]|[12]\d|3[01])|(?:0[1-9]|[12]\d|3[01]) (?:0[1-9]|1[0-2]) 20\d\d)(?: |$)',
+);
 
 Iterable<String> _phonesIn(String run) sync* {
   final whole = _phoneOf(run);
@@ -88,6 +93,7 @@ Iterable<String> _phonesIn(String run) sync* {
     var end = i;
     var joined = '';
     for (var j = i; j < parts.length; j++) {
+      if (found != null && _dateParts.hasMatch(parts.skip(j).join(' '))) break;
       joined += parts[j];
       if (joined.replaceAll('+', '').length > 15) break;
       final phone = _phoneOf(joined);
@@ -121,18 +127,27 @@ String? _phoneOf(String run) {
   return null;
 }
 
-/// Every Indian mobile number [displayName] could hold, for the Private
-/// check: [filenamePhones], plus each 10 digits in a row that start with 6
-/// to 9, read across any separator. Wider than [filenamePhones] on purpose:
-/// a wrong guess only costs a hash lookup, a missed Private number would
-/// attach a Private person's recording.
+/// Every phone number [displayName] could hold, for the Private check: each
+/// group of neighbouring parts that reads as a number (a date after a foreign
+/// number can look like more of it), plus each 10 digits in a row that start
+/// with 6 to 9, read across any separator. Wider than [filenamePhones] on
+/// purpose: a wrong guess only costs a hash lookup, a missed Private number
+/// would attach a Private person's recording.
 Set<String> filenamePhoneGuesses(String displayName) {
   final digits = displayName.replaceAll(RegExp(r'\D'), '');
-  return {
-    ...filenamePhones(displayName),
+  final out = {
     for (var i = 0; i + 10 <= digits.length; i++)
       if (RegExp(r'^[6-9]').hasMatch(digits.substring(i))) '+91${digits.substring(i, i + 10)}',
   };
+  for (final run in _digitRun.allMatches(displayName)) {
+    final parts = [for (final p in _digitPart.allMatches(run[0]!)) p[0]!];
+    for (var i = 0; i < parts.length; i++) {
+      for (var j = i + 1; j <= parts.length; j++) {
+        if (_phoneOf(parts.sublist(i, j).join()) case final phone?) out.add(phone);
+      }
+    }
+  }
+  return out;
 }
 
 /// Words a dialer puts in a recording's name that do not name anyone.
@@ -191,12 +206,19 @@ RecordingDecision decideRecording({
 
   // Number digits or the Person's name in the file name break ties.
   final digits = nationalDigits(e164);
-  final name = personName?.toLowerCase().replaceAll(RegExp(r'[^\p{L}]', unicode: true), '');
-  bool hinted(RecordingCandidate c) {
-    final fileDigits = c.displayName.replaceAll(RegExp(r'\D'), '');
-    final fileLetters = c.displayName.toLowerCase().replaceAll(RegExp(r'[^\p{L}]', unicode: true), '');
-    return (digits.length >= 7 && fileDigits.contains(digits)) || (name != null && name.length >= 3 && fileLetters.contains(name));
+  final personWords = personName == null ? const <String>[] : _wordsOf(personName);
+  final joined = personWords.join();
+  // The Person's whole name and no other word that could be a name: "Ram" is
+  // not hinted by "Ramesh" or "Ram Kumar".
+  bool named(RecordingCandidate c) {
+    if (joined.runes.length < 3) return false;
+    final words = _wordsOf(c.displayName);
+    return (words.contains(joined) || personWords.every(words.contains)) &&
+        filenameNameWords(c.displayName, personName: personName).every((w) => w == joined);
   }
+
+  bool hinted(RecordingCandidate c) =>
+      (digits.length >= 7 && c.displayName.replaceAll(RegExp(r'\D'), '').contains(digits)) || named(c);
 
   RecordingCandidate best;
   if (fits.length == 1) {

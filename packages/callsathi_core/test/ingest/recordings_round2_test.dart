@@ -82,6 +82,39 @@ void main() {
       expect(filenameNameWords('Mehta_20261215.m4a', personName: 'Mehta ji'), isEmpty);
       expect(filenameNameWords('rec_a.m4a'), isEmpty);
     });
+
+    test('a file named for another contact whose name contains the caller name is not attached', () async {
+      final h = Harness();
+      const ramContact = SavedContactInfo(lookupKey: 'ram', displayName: 'Ram', numbersE164: [ramesh]);
+      final id = (await h.hangUp(contact: ramContact))!;
+      h.dialerFile(name: 'Call recording Ramesh_201215_100116.m4a');
+      await h.runUntilIdle();
+      expect(h.recordings.copied, isEmpty);
+      expect(h.call(id).ingestState, IngestState.needsRecordingPick);
+
+      // The caller's name as one word of another contact's.
+      final h1 = Harness();
+      final id1 = (await h1.hangUp(contact: ramContact))!;
+      h1.dialerFile(name: 'Call recording Ram Kumar_201215_100116.m4a');
+      await h1.runUntilIdle();
+      expect(h1.recordings.copied, isEmpty);
+      expect(h1.call(id1).ingestState, IngestState.needsRecordingPick);
+
+      // Nearest cases that must still attach: exact whole-word name, and joined multi-word name.
+      for (final (contact, name) in [
+        (ramContact, 'Call recording Ram_201215_100116.m4a'),
+        (rameshContact, 'Call recording RameshTiles_201215_100116.m4a'),
+        (rameshContact, 'Ramesh Tiles-201215.m4a'),
+      ]) {
+        final h2 = Harness();
+        final id2 = (await h2.hangUp(contact: contact))!;
+        h2.dialerFile(name: name);
+        h2.llm.enqueueJson(standardDigest());
+        await h2.runUntilIdle();
+        expect(h2.recordings.copied, hasLength(1), reason: name);
+        expect(h2.call(id2).ingestState, IngestState.indexed, reason: name);
+      }
+    });
   });
 
   group('AC C1 (b) a number joined to the date', () {
@@ -119,6 +152,37 @@ void main() {
 
     test('the Private check reads every 10 digits in a row, across any separator', () {
       expect(filenamePhoneGuesses('x98123_45678_201215.m4a'), contains('+919812345678'));
+    });
+
+    test('a foreign number followed by a date is read as itself, gated when Private and attached for its caller', () async {
+      for (final (num, name) in [
+        ('+12025550100', '+1 202 555 0100 2026-12-15 10-01-16.m4a'),
+        ('+12025550100', '+12025550100 2026-12-15 10-01-16.m4a'),
+        ('+6591234567', '+6591234567 2026-12-15 10-01-16.m4a'),
+      ]) {
+        expect(filenamePhones(name), [num], reason: name);
+        expect(filenamePhoneGuesses(name), contains(num), reason: name);
+        expect(filenameNamesSomeoneElse(name, num), isFalse, reason: name);
+
+        // Private foreign caller: never offered for a nearby call.
+        final h = Harness();
+        h.gate.addNumbers([num]);
+        final other = (await h.hangUp())!;
+        h.dialerFile(name: name);
+        expect(await h.pipeline.candidatesForPick(other), isEmpty, reason: name);
+
+        // Non-Private foreign caller: their own recording attaches on its own.
+        final h2 = Harness();
+        final own = (await h2.hangUp(e164: num))!;
+        h2.dialerFile(name: name);
+        h2.llm.enqueueJson(standardDigest());
+        await h2.runUntilIdle();
+        expect(h2.recordings.copied, hasLength(1), reason: name);
+        expect(h2.call(own).ingestState, IngestState.indexed, reason: name);
+      }
+      // Nearest cases: a number whose own last 4 digits are 2026 still parses, and a 2-digit year date is guessed.
+      expect(filenamePhones('+1 202 555 2026.m4a'), ['+12025552026']);
+      expect(filenamePhoneGuesses('+65 9123 4567 26-12-15.m4a'), contains('+6591234567'));
     });
   });
 
@@ -206,6 +270,58 @@ void main() {
       expect(h.call(id).ingestState, IngestState.transcribing, reason: 'returned before the drain ran the job');
       await h.runUntilIdle();
       expect(h.call(id).ingestState, IngestState.indexed);
+    });
+
+    test('a file picked by hand that is another Call\'s recording is refused', () async {
+      final h = Harness();
+      const sons = SavedContactInfo(lookupKey: 'sons', displayName: 'Ramesh & Sons', numbersE164: [ramesh]);
+      final a = (await h.hangUp(contact: sons))!;
+      final file = h.dialerFile(name: 'Ramesh & Sons_20261215.m4a');
+      h.llm.enqueueJson(standardDigest());
+      await h.runUntilIdle();
+      expect(h.call(a).audioPath, isNotNull);
+
+      final b = (await h.hangUp(e164: raju))!;
+      h.store.jobs.cancelForCall(b);
+      h.m.db.execute("UPDATE call SET ingest_state = 'needs_pick' WHERE id = ?", [b]);
+      var picks = 0; // every pick is a new copy
+      RecordingCandidate picked(String name, int size) => RecordingCandidate(
+        uri: 'file:/cache/file_picker/${++picks}/$name', displayName: name, durationMs: 0, sizeBytes: size, createdAtMs: h.now);
+      for (final name in [file.displayName, 'Ramesh___Sons_20261215.m4a']) {
+        expect(await h.pipeline.pickRecording(b, picked(name, file.sizeBytes)), isFalse, reason: name);
+      }
+      expect(h.call(b).audioPath, isNull);
+      expect(h.call(b).ingestState, IngestState.needsRecordingPick);
+      expect(h.recordings.copied, hasLength(1));
+      expect(h.m.getMeta(recordingFileKey(a)), isNot(contains('Ramesh')), reason: 'a hash, never the name');
+
+      // Another file, or the same Call again, is taken.
+      expect(await h.pipeline.pickRecording(a, picked(file.displayName, file.sizeBytes), waitForQueue: false), isTrue);
+      h.llm.enqueueJson(standardDigest());
+      expect(await h.pipeline.pickRecording(b, picked(file.displayName, file.sizeBytes + 1), waitForQueue: false), isTrue);
+      await h.runUntilIdle();
+
+      // Once the first Call is erased, its file is free again.
+      await h.lifecycle.deletePerson(h.call(a).personId);
+      expect(await h.pipeline.pickRecording(b, picked(file.displayName, file.sizeBytes), waitForQueue: false), isTrue);
+    });
+
+    test('a file picked by hand for one Call is not attached to the next by the search', () async {
+      final h = Harness();
+      final a = (await h.hangUp())!;
+      h.store.jobs.cancelForCall(a);
+      final file = h.dialerFile(name: 'rec_0007.m4a');
+      expect(
+        await h.pipeline.pickRecording(
+          a,
+          RecordingCandidate(uri: 'file:/cache/file_picker/1/rec_0007.m4a', displayName: file.displayName, durationMs: 0,
+              sizeBytes: file.sizeBytes, createdAtMs: h.now),
+          waitForQueue: false,
+        ),
+        isTrue,
+      );
+      final b = (await h.hangUp(e164: raju))!;
+      expect(await h.pipeline.candidatesForPick(b), isEmpty);
     });
 
     test('pickRecording reports a refused file', () async {

@@ -1674,4 +1674,225 @@ void main() {
       expect(briefForNumber(h.m, ramesh, contact: rameshContact).lastAmountLine, '₹8,000 on 6 Dec');
     });
   });
+
+  group('rewrite number formats', () {
+    DigestInput singleTurn(String text) => DigestInput(
+          callStartMs: 1765000000000,
+          direction: CallDirection.outgoing,
+          turns: [DigestTurn(idx: 0, speakerId: '0', startMs: 0, endMs: 4000, text: text)],
+          chunks: const [Chunk(idx: 0, turnFrom: 0, turnTo: 0, startMs: 0, endMs: 4000)],
+        );
+
+    Map<String, dynamic> rewriteDigest(String rewrite) => {
+          'user_speaker_id': '0',
+          'speaker_confidence': 0.9,
+          'summary_en': const ['Line one.', 'Line two.', 'Line three.'],
+          'passages': [
+            {'id': 0, 'rewrite_en': rewrite, 'keywords_en': const ['call']},
+          ],
+          'entities': const [],
+          'promises': const [],
+          'other_party': {'name_said': null, 'role': null, 'org': null, 'evidence_turn_idx': null, 'confidence': 0},
+          'recap_draft': null,
+          'scam_signals': const [],
+        };
+
+    test('accepts phone spacing, clock time forms, and comma-separated spoken ranges', () {
+      for (final (orig, rewrite) in [
+        ('mera number 98765 43210 hai', 'The number is 9876543210.'),
+        ('mera number 9876543210 hai', 'The number is 98765 43210.'),
+        ('mera number 98765-43210 hai', 'The number is 9876543210.'),
+        ('10:00 baje milte hain', 'We will meet at 10 am.'),
+        ('09:00 baje aana', 'Come at 9 am.'),
+        ('5.30 baje call karna', 'Call at 5:30.'),
+        ('5:30 baje call karna', 'Call at 5.30.'),
+        ('2,3 din mein bhej dunga', 'I will send it in 2 to 3 days.'),
+        ('1,25,000 rupaye baki hain', '125000 rupees are due.'),
+        ('mera number 98765,43210 hai', 'The number is 9876543210.'),
+        ('9876543210 par 2 baje call karna', 'Call 98765 43210 at 2.'),
+        ('1:30 ghanta lagega', 'It takes 1 hour 30 minutes.'),
+        ('5 baje 30 minute par', 'At 5:30.'),
+      ]) {
+        expect(() => validateDigest(jsonEncode(rewriteDigest(rewrite)), singleTurn(orig)), returnsNormally,
+            reason: '$orig -> $rewrite');
+      }
+    });
+
+    test('still rejects wrong digits, dropped minutes, and merged spoken ranges', () {
+      for (final (orig, rewrite) in [
+        ('mera number 98765 43210 hai', 'The number is 9876543211.'),
+        ('mera number 98765 43210 hai', 'The number is 98765.'),
+        ('10:00 baje milte hain', 'We will meet at 10:15 am.'),
+        ('10:30 baje milte hain', 'We will meet at 10 am.'),
+        ('10:30 se 11:45', 'From 10:45 to 11:30.'),
+        ('5000 3000 dono', 'Both 50003000.'),
+        ('5.30 baje call karna', 'Call at 5 pm.'),
+        ('2,3 din mein bhej dunga', 'I will send it in 23 days.'),
+        ('100-200 box chahiye', 'Need 100200 boxes.'),
+      ]) {
+        expect(() => validateDigest(jsonEncode(rewriteDigest(rewrite)), singleTurn(orig)), throwsA(isA<DigestInvalid>()),
+            reason: '$orig -> $rewrite');
+      }
+    });
+  });
+
+  group('reprocessing same-worded Promises', () {
+    test('keeps an open Promise when another one with the same words was settled', () async {
+      for (final settleFirst in [true, false]) {
+        final h = Harness();
+        final turns = const [
+          SttTurn(speakerId: '0', startMs: 0, endMs: 3000, text: 'Paanch hazaar advance dunga'),
+          SttTurn(speakerId: '1', startMs: 3500, endMs: 6000, text: 'Theek hai'),
+          SttTurn(speakerId: '0', startMs: 6500, endMs: 9000, text: 'Aur teen hazaar advance baad mein dunga'),
+        ];
+        Map<String, dynamic> digest({int t1 = 0, int t2 = 2}) => standardDigest(
+              rewrite: 'User will pay 5000 advance and 3000 advance later.',
+              entities: [
+                {'passage_id': 0, 'turn_idx': t1, 'kind': 'amount', 'raw_text': '5000', 'value_num': 500000, 'unit': 'paise', 'value_date': null},
+                {'passage_id': 0, 'turn_idx': t2, 'kind': 'amount', 'raw_text': '3000', 'value_num': 300000, 'unit': 'paise', 'value_date': null},
+              ],
+              promises: [
+                {'owed_by': 'user', 'what': 'Pay the advance', 'amount_paise': 500000, 'due_date': null, 'due_phrase': null, 'turn_idx': t1, 'confidence': 0.9},
+                {'owed_by': 'user', 'what': 'Pay the advance', 'amount_paise': 300000, 'due_date': null, 'due_phrase': null, 'turn_idx': t2, 'confidence': 0.9},
+              ],
+            );
+        final id = await h.ingest(turns: turns, digests: [digest()]);
+        final before = h.store.promises.forCall(id);
+        expect(before, hasLength(2));
+        final firstP = before.singleWhere((p) => p.amountPaise == 500000);
+        final secondP = before.singleWhere((p) => p.amountPaise == 300000);
+        h.store.promises.markDone(settleFirst ? firstP.id : secondP.id);
+
+        // Reprocess the call: the settled Promise stays done, the open one stays open.
+        h.llm.enqueueJson(digest());
+        h.pipeline.reprocess(id, quiet: true);
+        await h.runUntilIdle();
+        final after = h.store.promises.forCall(id);
+        expect(after, hasLength(2), reason: 'settleFirst=$settleFirst');
+        final a1 = after.singleWhere((p) => p.amountPaise == 500000);
+        final a2 = after.singleWhere((p) => p.amountPaise == 300000);
+        expect(a1.status, settleFirst ? 'done' : 'open', reason: 'settleFirst=$settleFirst');
+        expect(a2.status, settleFirst ? 'open' : 'done', reason: 'settleFirst=$settleFirst');
+        expect(a1.turnIdx, 0);
+        expect(a2.turnIdx, 2);
+      }
+    });
+
+    test('a settled one never takes the place of an open one the digest moved to another turn', () async {
+      Map<String, dynamic> pay(int turn, int? paise) => {
+            'owed_by': 'user', 'what': 'Pay the advance', 'amount_paise': paise, 'due_date': null, 'due_phrase': null, //
+            'turn_idx': turn, 'confidence': 0.9,
+          };
+      const turns = [
+        SttTurn(speakerId: '0', startMs: 0, endMs: 3000, text: '5000 advance dunga'),
+        SttTurn(speakerId: '1', startMs: 3500, endMs: 6000, text: 'Theek hai'),
+        SttTurn(speakerId: '0', startMs: 6500, endMs: 9000, text: '3000 advance baad mein'),
+        SttTurn(speakerId: '0', startMs: 9500, endMs: 12000, text: 'Haan 3000, 5000 dono'),
+      ];
+      Map<String, dynamic> digest(List<Map<String, dynamic>> said) =>
+          standardDigest(rewrite: '5000 advance, 3000 later, 3000 and 5000.', entities: const [], promises: said);
+      for (final settle in ['done', 'cancelled', 'confirmed']) {
+        final h = Harness();
+        final id = await h.ingest(turns: turns, digests: [digest([pay(0, 500000), pay(2, 300000)])]);
+        final five = h.store.promises.forCall(id).singleWhere((p) => p.amountPaise == 500000);
+        switch (settle) {
+          case 'done':
+            h.store.promises.markDone(five.id);
+          case 'cancelled':
+            h.store.promises.cancel(five.id);
+          case 'confirmed':
+            h.store.promises.confirm(five.id);
+        }
+        final status = settle == 'confirmed' ? 'open' : settle;
+        for (final said in [
+          [pay(3, 300000)],
+          [pay(0, 500000), pay(3, 300000)],
+          [pay(3, 500000), pay(2, 300000)],
+          [pay(2, 300000), pay(3, 500000)],
+        ]) {
+          h.llm.enqueueJson(digest(said));
+          h.pipeline.reprocess(id, quiet: true);
+          await h.runUntilIdle();
+          final after = h.store.promises.forCall(id);
+          final why = '$settle ${[for (final s in said) (s['turn_idx'], s['amount_paise'])]}';
+          expect([for (final p in after) (p.amountPaise, p.status)], unorderedEquals([(500000, status), (300000, 'open')]), reason: why);
+          expect(h.store.promises.byId(five.id)?.amountPaise, 500000, reason: why);
+          expect(h.store.promises.byId(five.id)?.userConfirmed, isTrue, reason: why);
+        }
+      }
+      // Without its amount this time, the settled one is still the same Promise.
+      final h = Harness();
+      final one = await h.ingest(turns: turns, digests: [digest([pay(0, 500000)])]);
+      h.store.promises.markDone(h.store.promises.forCall(one).single.id);
+      h.llm.enqueueJson(digest([pay(3, null)]));
+      h.pipeline.reprocess(one, quiet: true);
+      await h.runUntilIdle();
+      expect(h.store.promises.forCall(one).single.status, 'done');
+    });
+  });
+
+  group('a Promise the User settled, said on another call that is read late', () {
+    final promise = [
+      {
+        'owed_by': 'user', 'what': 'Send the quote', 'amount_paise': null, 'due_date': null, 'due_phrase': null, //
+        'turn_idx': 0, 'confidence': 0.9,
+      },
+    ];
+
+    test('does not come back as open, and one said after that is new', () async {
+      for (final settle in <void Function(Harness, int)>[
+        (h, id) => h.store.promises.markDone(id),
+        (h, id) => h.store.promises.cancel(id),
+      ]) {
+        final h = Harness();
+        final a = await h.ingest(digests: [standardDigest(promises: promise)]);
+        // Call B says it again, but its summary fails.
+        h.clock.now = h.now + 600000;
+        h.llm.enqueueError(ApiError(400, 'bad request', retryable: false));
+        final b = await h.ingest(digests: const []);
+        expect(h.call(b).ingestState, IngestState.failed);
+
+        h.clock.now = h.now + 600000;
+        settle(h, h.store.promises.forCall(a).single.id);
+        h.clock.now = h.now + 600000;
+        h.llm.enqueueJson(standardDigest(promises: promise));
+        expect(h.pipeline.retryFailed(b), isTrue);
+        await h.runUntilIdle();
+        expect(h.call(b).ingestState, IngestState.indexed);
+        expect(h.store.promises.forCall(b), isEmpty);
+        expect(h.store.promises.openLists().youOwe, isEmpty);
+
+        // Said on a call after the tick: a new Promise.
+        h.clock.now = h.now + 600000;
+        final c = await h.ingest(digests: [standardDigest(promises: promise)]);
+        expect(h.store.promises.forCall(c).single.status, 'open');
+      }
+    });
+
+    test('another amount is another Promise, and Undo leaves the first one standing', () async {
+      final h = Harness();
+      final a = await h.ingest(digests: [standardDigest(promises: promise)]);
+      final started = h.now;
+      h.clock.now = h.now + 600000;
+      final done = h.store.promises.forCall(a).single.id;
+      h.store.promises.markDone(done);
+      // A call from before the tick, read now.
+      final b = h.store.calls.insertCall(
+        personId: h.call(a).personId, sourceKey: 'b', e164: ramesh, direction: CallDirection.incoming, //
+        startedAtMs: started + 1000, endedAtMs: started + 61000, durationS: 60,
+      );
+      h.llm.enqueueJson(standardDigest(promises: [{...promise.single, 'what': 'Send the samples'}]));
+      await h.pipeline.processTranscript(b, standardTurns);
+      await h.runUntilIdle();
+      expect(h.store.promises.forCall(b).single.what, 'Send the samples');
+      h.m.db.execute("UPDATE promise SET status = 'open' WHERE id = ?", [done]);
+      h.llm.enqueueJson(standardDigest(promises: promise));
+      h.pipeline.reprocess(b, quiet: true);
+      await h.runUntilIdle();
+      expect(h.store.promises.openLists().youOwe.map((p) => p.id), [done]);
+      // The time goes with the Call.
+      await h.lifecycle.deletePerson(h.call(a).personId);
+      expect(h.m.getMeta(promisesSettledKey(a)), isNull);
+    });
+  });
 }

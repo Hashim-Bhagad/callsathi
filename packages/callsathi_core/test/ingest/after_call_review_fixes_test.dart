@@ -135,6 +135,69 @@ void main() {
       expect(runner.planFor(6).model, FireworksModels.deepseekFlash);
       expect(runner.planFor(5).partChars, runner.planFor(4).partChars);
     });
+
+    test('a flipped part does not donate the User as other_party over an agreeing part', () async {
+      final input = inputFor(longCall());
+      final parts = DigestRunner.split(input, DigestRunner(FakeLlmClient()).planFor(0));
+      final lastPartIds = parts.last.map((c) => c.idx).toSet();
+      final llm = FakeLlmClient(responder: (r) {
+        if (_isMerge(r)) return digestAnswer(r);
+        final ids = {for (final p in (jsonDecode(r.messages.last['content'] as String) as Map)['passages'] as List) p['id'] as int};
+        if (ids.containsAll(lastPartIds) && ids.isNotEmpty) {
+          // Flipped sides with low speaker confidence, but high other_party confidence (actually the User).
+          return _edited(
+            r,
+            (j) => j['other_party'] = {
+              'name_said': 'Rohan',
+              'role': 'tile dealer',
+              'org': 'Rohan Tiles',
+              'evidence_turn_idx': (jsonDecode(r.messages.last['content'] as String) as Map)['turns'][0]['idx'],
+              'confidence': 0.9,
+            },
+            speaker: '1',
+            confidence: 0.4,
+          );
+        }
+        return _edited(
+          r,
+          (j) => j['other_party'] = {
+            'name_said': 'Suresh',
+            'role': 'contractor',
+            'org': null,
+            'evidence_turn_idx': (jsonDecode(r.messages.last['content'] as String) as Map)['turns'][0]['idx'],
+            'confidence': 0.7,
+          },
+          speaker: '0',
+          confidence: 0.9,
+        );
+      });
+      final out = ((await DigestRunner(llm).run(input)) as DigestOk).output;
+      expect(out.userSpeakerId, '0');
+      expect(out.otherParty?.nameSaid, 'Suresh');
+      expect(out.otherParty?.role, 'contractor');
+
+      // Nearest case that must not change: when all parts agree on the User, the surer other_party wins.
+      final llmAgree = FakeLlmClient(responder: (r) {
+        if (_isMerge(r)) return digestAnswer(r);
+        final ids = {for (final p in (jsonDecode(r.messages.last['content'] as String) as Map)['passages'] as List) p['id'] as int};
+        final sure = ids.containsAll(lastPartIds) && ids.isNotEmpty;
+        return _edited(
+          r,
+          (j) => j['other_party'] = {
+            'name_said': sure ? 'Suresh Verma' : 'Suresh',
+            'role': sure ? 'plumber' : 'contractor',
+            'org': null,
+            'evidence_turn_idx': (jsonDecode(r.messages.last['content'] as String) as Map)['turns'][0]['idx'],
+            'confidence': sure ? 0.9 : 0.7,
+          },
+          speaker: '0',
+          confidence: 0.9,
+        );
+      });
+      final agreed = ((await DigestRunner(llmAgree).run(input)) as DigestOk).output;
+      expect(agreed.otherParty?.nameSaid, 'Suresh Verma');
+      expect(agreed.otherParty?.role, 'plumber');
+    });
   });
 
   group('the processing record', () {
@@ -309,6 +372,50 @@ void main() {
       await h.runUntilIdle();
       expect(h.call(id).ingestState, IngestState.metadataOnly);
       expect(h.m.getMeta(liveTranscriptKey(id)), isNull);
+    });
+
+    test('goes on skipPick, no recording found, and short sttSubmit', () async {
+      // 1. No recording found in _findRecording
+      final h1 = Harness();
+      final id1 = (await h1.hangUp(durationS: 60))!;
+      h1.store.tx(() => writeLiveTranscript(h1.m, id1, const [LiveLine(startMs: 0, endMs: 1000, text: 'hello')]));
+      await h1.runUntilIdle();
+      expect(h1.call(id1).ingestState, IngestState.metadataOnly);
+      expect(h1.m.getMeta(liveTranscriptKey(id1)), isNull);
+
+      // 2. skipPick with no live capture
+      final h2 = Harness();
+      final id2 = (await h2.hangUp(durationS: 60))!;
+      h2.store.jobs.cancelForCall(id2);
+      h2.m.db.execute("UPDATE call SET ingest_state = 'needs_pick' WHERE id = ?", [id2]);
+      h2.store.tx(() => writeLiveTranscript(h2.m, id2, const [LiveLine(startMs: 0, endMs: 1000, text: 'hello')]));
+      expect(await h2.pipeline.skipPick(id2), SkipPickResult.detailsOnly);
+      expect(h2.call(id2).ingestState, IngestState.metadataOnly);
+      expect(h2.m.getMeta(liveTranscriptKey(id2)), isNull);
+
+      // 3. _sttSubmit on a call whose duration is under minTalkSeconds
+      final h3 = Harness();
+      final id3 = (await h3.hangUp(durationS: 60))!;
+      h3.store.jobs.cancelForCall(id3);
+      h3.m.db.execute("UPDATE call SET duration_s = 5, audio_path = '/a.m4a', audio_source = 'dialer' WHERE id = ?", [id3]);
+      h3.store.tx(() => writeLiveTranscript(h3.m, id3, const [LiveLine(startMs: 0, endMs: 1000, text: 'hello')]));
+      h3.store.jobs.enqueue(JobKind.sttSubmit, callId: id3, payload: {'rev': h3.call(id3).ingestRev});
+      await h3.pipeline.drain();
+      expect(h3.call(id3).ingestState, IngestState.metadataOnly);
+      expect(h3.m.getMeta(liveTranscriptKey(id3)), isNull);
+
+      // Nearest case that must not change: a Call moving to transcribing keeps its live text until batch turns land.
+      final h4 = Harness();
+      final id4 = (await h4.hangUp(durationS: 60))!;
+      h4.store.jobs.cancelForCall(id4);
+      h4.m.db.execute(
+        "UPDATE call SET ingest_state = 'needs_pick', audio_path = '/a.wav', audio_source = 'live_capture' WHERE id = ?",
+        [id4],
+      );
+      h4.store.tx(() => writeLiveTranscript(h4.m, id4, const [LiveLine(startMs: 0, endMs: 1000, text: 'hello')]));
+      expect(await h4.pipeline.skipPick(id4, waitForQueue: false), SkipPickResult.usingLiveCapture);
+      expect(h4.call(id4).ingestState, IngestState.transcribing);
+      expect(h4.m.getMeta(liveTranscriptKey(id4)), isNotNull);
     });
   });
 }

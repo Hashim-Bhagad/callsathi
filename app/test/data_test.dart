@@ -6,7 +6,7 @@ import 'package:callsathi/features/promises/promise_tile.dart' show calendarDesc
 import 'package:callsathi/features/promises/promises_screen.dart';
 import 'package:callsathi/ui/pixel_voice_bars.dart';
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
-import 'package:callsathi_core/memory.dart' show endOfIstDayMs, istDayTimeMs;
+import 'package:callsathi_core/memory.dart' show endOfIstDayMs, istDayTimeMs, promisesSettledKey;
 import 'package:callsathi_core/trust.dart' show parseTrustCsv;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -122,6 +122,8 @@ void main() {
         .promises(callId: callId(SampleKeys.ramesh))
         .firstWhere((p) => p.owedBy == OwedBy.other && !p.isPossible && !p.userConfirmed);
     repo.setPromiseStatus(theirs.id, 'done');
+    // When, so the same words on a call read later do not bring it back.
+    expect(db.getMetaJson(promisesSettledKey(theirs.callId)), contains('${theirs.id}'));
     final row = db.db.select('SELECT status, user_confirmed FROM promise WHERE id = ?', [theirs.id]).first;
     expect(row['status'], 'done');
     expect(row['user_confirmed'], 1);

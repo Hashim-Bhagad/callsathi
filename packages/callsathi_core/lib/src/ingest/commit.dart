@@ -408,17 +408,45 @@ class IngestCommitter {
     }
     // A new digest can move a Promise to another turn, or mention it
     // twice. Keep the User's decision even if the extraction key changed.
+    // Two Promises can have the same words and another amount or day: the one
+    // with the same terms is matched first.
     // (On a guess the settled ones are out already, and their rows stay put.)
-    final actedOn = {if (!guessed) for (final p in settled.values) (p.owedBy, _normWhat(p.what)): p};
+    final dueAtOf = {
+      for (final e in merged.entries) e.key: resolveDueAtMs(e.value.duePhrase, e.value.dueDate, c.startedAt),
+    };
+    final unclaimed = guessed ? <PromiseRow>[] : settled.values.toList();
+    final matchedFor = <String, PromiseRow>{};
+    void matchPass(bool Function(MapEntry<String, DigestPromise> e, PromiseRow q) test) {
+      for (final e in merged.entries) {
+        if (matchedFor.containsKey(e.key)) continue;
+        final i = unclaimed.indexWhere((q) => test(e, q));
+        if (i >= 0) matchedFor[e.key] = unclaimed.removeAt(i);
+      }
+    }
+    bool sameTerms(MapEntry<String, DigestPromise> e, PromiseRow q) =>
+        q.owedBy == e.value.owedBy &&
+        _normWhat(q.what) == _normWhat(e.value.what) &&
+        q.amountPaise == e.value.amountPaise &&
+        q.dueAt == dueAtOf[e.key];
+    // The same Promise is stored as one the User has not settled.
+    bool stillOpen(MapEntry<String, DigestPromise> e) {
+      final f = found[e.value];
+      return f != null && !_settled(f) || stored.any((q) => !_settled(q) && sameTerms(e, q));
+    }
+
+    matchPass((e, q) => q.extractionKey == e.key && sameTerms(e, q));
+    matchPass(sameTerms);
+    matchPass((e, q) => q.extractionKey == e.key && q.owedBy == e.value.owedBy && _normWhat(q.what) == _normWhat(e.value.what));
+    matchPass((e, q) {
+      return !stillOpen(e) && q.owedBy == e.value.owedBy && _normWhat(q.what) == _normWhat(e.value.what);
+    });
     // Move these rows before any upserts. A different commitment can
     // take the old turn, regardless of which one the model lists first.
-    final matched = <int>{};
     final pending = <String, DigestPromise>{};
     for (final e in merged.entries) {
       final p = e.value;
-      final previous = actedOn[(p.owedBy, _normWhat(p.what))];
+      final previous = matchedFor[e.key];
       if (previous != null) {
-        if (!matched.add(previous.id)) continue;
         if (previous.extractionKey != e.key) {
           // An old draft at this key would otherwise become a second
           // copy. Never displace a row the User has acted on.
@@ -433,16 +461,18 @@ class IngestCommitter {
           if (db.updatedRows == 0) continue;
         }
         if (previous.status != 'open') continue;
+      } else if (!stillOpen(e) && matchedFor.values.any((q) => sameTerms(e, q))) {
+        continue; // The settled one, mentioned twice.
       }
       pending[e.key] = p;
     }
     final ids = <int>[];
     for (final e in pending.entries) {
       final p = e.value;
-      final dueAt = resolveDueAtMs(p.duePhrase, p.dueDate, c.startedAt);
-      // Said again on a later call ("kal tak bhej dunga" twice): the open
-      // Promise from the earlier call stands, so it is not listed twice.
-      if (_openElsewhere(c, p.owedBy.wire, p.what, p.amountPaise, dueAt)) continue;
+      final dueAt = dueAtOf[e.key];
+      // Said again on a later call ("kal tak bhej dunga" twice): the Promise
+      // from the earlier call stands, so it is not listed twice.
+      if (_standsElsewhere(c, p.owedBy.wire, p.what, p.amountPaise, dueAt)) continue;
       db.execute(
         'INSERT INTO promise(call_id, person_id, passage_id, turn_idx, owed_by, what, amount_paise, due_at, due_phrase, '
         'confidence, needs_review, extraction_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
@@ -471,20 +501,27 @@ class IngestCommitter {
     }
   }
 
-  /// Whether this Person already has the same open Promise from another
-  /// Call: same side, same amount and due day, and the same words once case,
-  /// spaces and end punctuation are set aside.
-  bool _openElsewhere(CallRow c, String owedBy, String what, int? amount, int? dueAt) {
+  /// Whether this Person already has the same Promise from another Call: same
+  /// side, same amount and due day, and the same words once case, spaces and
+  /// end punctuation are set aside. It is open, or the User settled it after
+  /// [c] began (a call read late): said after that, it is a new Promise.
+  bool _standsElsewhere(CallRow c, String owedBy, String what, int? amount, int? dueAt) {
     final want = _normWhat(what);
     // Only a firm one stands in: a Possible Promise, one that needs review,
     // or one from the Sample or a replay never hides a new firm Promise.
     final rows = store.m.db.select(
-      "SELECT pr.what FROM promise pr JOIN call oc ON oc.id = pr.call_id WHERE pr.person_id = ? AND pr.call_id <> ? "
-      "AND pr.status = 'open' AND pr.owed_by = ? AND pr.amount_paise IS ? AND pr.due_at IS ? "
+      "SELECT pr.id, pr.call_id, pr.status, pr.what FROM promise pr JOIN call oc ON oc.id = pr.call_id WHERE pr.person_id = ? AND pr.call_id <> ? "
+      "AND pr.owed_by = ? AND pr.amount_paise IS ? AND pr.due_at IS ? "
       'AND (pr.user_confirmed = 1 OR (pr.confidence >= ? AND pr.needs_review = 0)) AND oc.is_sample = 0 AND oc.is_replay = 0',
       [c.personId, c.id, owedBy, amount, dueAt, firmPromiseConfidence],
     );
-    return rows.any((r) => _normWhat(r['what'] as String) == want);
+    bool stands(Map<String, Object?> r) {
+      if (r['status'] == 'open') return true;
+      final at = store.m.getMetaJson(promisesSettledKey(r['call_id'] as int))?['${r['id']}'] as int?;
+      return at != null && at > c.startedAt;
+    }
+
+    return rows.any((r) => _normWhat(r['what'] as String) == want && stands(r));
   }
 
   /// Embedding text and passage_fts rows (rewrite, keywords, Person text,

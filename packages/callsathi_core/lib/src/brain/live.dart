@@ -689,7 +689,8 @@ extension _Live on CallBrain {
       return;
     }
     if(!windows.firstSighting(signal.eventId)) return;
-    bool show(BrainStore store,CallRef ref,OtpShieldDecision d)=>_fireShield(store,ref,signal,d,simulated);
+    bool show(BrainStore store,CallRef ref,OtpShieldDecision d,{ShieldWindow? window}) =>
+        _fireShield(store,ref,signal,d,simulated,window:window);
     if(a!=null && _phase==BrainPhase.active) {
       final live=a.live!;
       final decision=OtpShield.decideSignal(sms:signal,callStartedAtMs:a.offHook,callEndedAtMs:null,
@@ -699,7 +700,7 @@ extension _Live on CallBrain {
     if(simulated) return;
     windows.prune(_elapsed);
     for(final w in windows.windows.reversed) {
-      if(signal.receivedAtMs>=w.endedAtMs && show(_store,w.call,w.decide(signal))) return;
+      if(signal.receivedAtMs>=w.endedAtMs && show(_store,w.call,w.decide(signal),window:w)) return;
     }
     // An earpiece outgoing call gets its window only from the late call-log
     // read. Keep the signal until then, or a code sent just after hang-up
@@ -707,14 +708,14 @@ extension _Live on CallBrain {
     windows.hold(signal,_elapsed);
   }
 
-  bool _fireShield(BrainStore store,CallRef ref,SmsSignal signal,OtpShieldDecision d,bool simulated) {
+  bool _fireShield(BrainStore store,CallRef ref,SmsSignal signal,OtpShieldDecision d,bool simulated,{ShieldWindow? window}) {
     if(!d.fire) return false;
-    final event=store.otp(ref,TrustEventInput(kind:'otp',tMs:signal.receivedAtMs,value:'fired',detail:d.toJson()));
+    final event=store.otp(ref,TrustEventInput(kind:'otp',tMs:signal.receivedAtMs,value:'fired',detail:d.toJson()),window:window);
     if(event==null) return false;
     if(simulated) {
       replay!.shields++;
     } else {
-      _overlay.showOtpShield(onFailed:()=>store.otpNotShown(ref,event));
+      _overlay.showOtpShield(onFailed:()=>store.otpNotShown(ref,event,window:window));
     }
     return true;
   }

@@ -451,4 +451,43 @@ void main() {
     }
     expect(errors, isEmpty, reason: errors.join('\n'));
   });
+
+  testWidgets('with call audio off, a queued_offline call explains call audio is off instead of blaming the network', (tester) async {
+    await pumpApp(tester, overrides: [cloudKeysProvider.overrideWithValue(true)]);
+    final c = _container(tester);
+    expect(c.read(profileProvider).recordingOptIn, isFalse);
+    final memory = c.read(memoryRepoProvider).memory;
+    final id = _callId(c, SampleKeys.rameshPending);
+    memory.db.execute("UPDATE call SET ingest_state = 'queued_offline', is_sample = 0 WHERE id = ?", [id]);
+    await _openCall(tester, c, id);
+    expect(find.text('Call audio is off in Settings, so this waits until you turn it on.'), findsOneWidget);
+    expect(find.text('It is turned into text when you are back online.'), findsNothing);
+    expectNoFakeWord(tester);
+
+    // The same while the step it waits on is still named.
+    memory.db.execute("UPDATE call SET ingest_state = 'transcribing' WHERE id = ?", [id]);
+    c.read(memoryActionsProvider).refresh();
+    await tester.pumpAndSettle();
+    expect(find.text('Call audio is off in Settings, so this waits until you turn it on.'), findsOneWidget);
+
+    // Nearest cases that must not change: with call audio on.
+    await c.read(profileProvider.notifier).setRecordingOptIn(true);
+    await tester.pumpAndSettle();
+    expect(find.text('The summary and Promises show up here when it is done.'), findsOneWidget);
+    memory.db.execute("UPDATE call SET ingest_state = 'queued_offline' WHERE id = ?", [id]);
+    c.read(memoryActionsProvider).refresh();
+    await tester.pumpAndSettle();
+    expect(find.text('It is turned into text when you are back online.'), findsOneWidget);
+  });
+
+  testWidgets('a call that says only its details are kept shows no live text left from before', (tester) async {
+    await pumpApp(tester);
+    final c = _container(tester);
+    final repo = c.read(memoryRepoProvider);
+    final id = _callId(c, SampleKeys.rameshPending);
+    writeLiveTranscript(repo.memory, id, const [LiveLine(startMs: 0, endMs: 1000, text: 'hello there')]);
+    expect(repo.callDetail(id)!.liveLines, isNotEmpty);
+    repo.memory.db.execute("UPDATE call SET ingest_state = 'metadata_only' WHERE id = ?", [id]);
+    expect(repo.callDetail(id)!.liveLines, isEmpty);
+  });
 }

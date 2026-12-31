@@ -11,6 +11,7 @@ import '../trust/otp_shield.dart';
 class ShieldWindow {
   const ShieldWindow({
     required this.call, required this.endedElapsed,
+    required this.callStartedAtMs,
     required this.startedAtMs,
     required this.endedAtMs,
     required this.unsaved,
@@ -19,6 +20,9 @@ class ShieldWindow {
 
   final ({int id, int rev}) call;
   final int endedElapsed;
+
+  /// `call.started_at`, stable across recording picks and call-log reconciliation.
+  final int callStartedAtMs;
 
   /// OFFHOOK time (wall clock, as the SMS receipt time is).
   final int startedAtMs;
@@ -52,7 +56,7 @@ class ShieldWindows {
   List<ShieldWindow> get windows => List.unmodifiable(_windows);
 
   void add(ShieldWindow w) {
-    _windows.removeWhere((x) => x.call == w.call);
+    _windows.removeWhere((x) => x.call.id == w.call.id);
     _windows.add(w);
   }
 

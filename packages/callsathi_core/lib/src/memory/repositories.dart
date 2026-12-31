@@ -399,8 +399,12 @@ class CallRepository {
     return true;
   });
 
-  void setIngestState(int callId, IngestState state) =>
-      _m.db.execute('UPDATE call SET ingest_state = ? WHERE id = ?', [state.wire, callId]);
+  void setIngestState(int callId, IngestState state) => _s.tx(() {
+    _m.db.execute('UPDATE call SET ingest_state = ? WHERE id = ?', [state.wire, callId]);
+    if (state == IngestState.metadataOnly) {
+      _m.db.execute('DELETE FROM meta WHERE key = ?', [liveTranscriptKey(callId)]);
+    }
+  });
 
   /// The Calls tab, newest first. Page with [beforeStartedAt].
   List<CallListItem> feed({CallFilter filter = CallFilter.all, int limit = 50, int? beforeStartedAt}) {
@@ -706,12 +710,15 @@ class PromiseRepository {
   /// Done or cancelled by the User: also marked as the User's, so a later
   /// digest of the Call keeps the row and never brings it back as open.
   void markDone(int promiseId) => _s.tx(() {
+    noteSettled(_m, promiseId, _s.clock.nowMs());
     _update(promiseId, "UPDATE promise SET status = 'done', user_confirmed = 1 WHERE id = ?");
     settleOutcome(_m, promiseId, _s.clock.nowMs());
   });
 
-  void cancel(int promiseId) =>
-      _update(promiseId, "UPDATE promise SET status = 'cancelled', user_confirmed = 1 WHERE id = ?");
+  void cancel(int promiseId) => _s.tx(() {
+    noteSettled(_m, promiseId, _s.clock.nowMs());
+    _update(promiseId, "UPDATE promise SET status = 'cancelled', user_confirmed = 1 WHERE id = ?");
+  });
 
   void _update(int promiseId, String sql) => _s.tx(() {
     final p = byId(promiseId);
@@ -862,6 +869,21 @@ String callSidesKey(int callId) => 'call_sides:$callId';
 /// (`ingest/quote_read.dart`).
 String quoteDetailsKey(int callId) => 'quote_details:$callId';
 
+/// `meta` key of the hash of the recording file attached to a Call.
+String recordingFileKey(Object callId) => 'recording_file:$callId';
+
+/// `meta` key of when the User marked the Promises of a Call done or not
+/// agreed: a JSON map of Promise id to time.
+String promisesSettledKey(int callId) => 'promises_settled:$callId';
+
+/// The User marked this Promise done or not agreed at [atMs].
+void noteSettled(MemoryDatabase m, int promiseId, int atMs) {
+  final rows = m.db.select('SELECT call_id FROM promise WHERE id = ?', [promiseId]);
+  if (rows.isEmpty) return;
+  final key = promisesSettledKey(rows.first['call_id'] as int);
+  m.setMetaJson(key, {...?m.getMetaJson(key), '$promiseId': atMs});
+}
+
 /// Drops what `meta` keeps for one Call: a reused id must not inherit it.
 void deleteCallMeta(MemoryDatabase m, int callId) {
   final keys = [
@@ -871,6 +893,8 @@ void deleteCallMeta(MemoryDatabase m, int callId) {
     liveTranscriptKey(callId),
     callbackKey(callId),
     quoteDetailsKey(callId),
+    recordingFileKey(callId),
+    promisesSettledKey(callId),
   ];
   m.db.execute('DELETE FROM meta WHERE key IN (${List.filled(keys.length, '?').join(', ')})', keys);
 }

@@ -1204,9 +1204,14 @@ class _StatusCard extends StatelessWidget {
             IngestState.queuedOffline =>
               noCloudKeys
                   ? 'This build has no cloud keys, so it cannot be turned into text yet.'
+                  : audioOff
+                  ? 'Call audio is off in Settings, so this waits until you turn it on.'
                   : 'It is turned into text when you are back online.',
             IngestState.transcribing ||
-            IngestState.digesting => 'The summary and Promises show up here when it is done.',
+            IngestState.digesting =>
+              audioOff
+                  ? 'Call audio is off in Settings, so this waits until you turn it on.'
+                  : 'The summary and Promises show up here when it is done.',
             IngestState.metadataOnly =>
               audioOff
                   ? 'Call audio is off in Settings, so only the call details are kept.'
