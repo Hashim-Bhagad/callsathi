@@ -25,7 +25,8 @@ import 'package:callsathi_core/memory.dart'
         privatePersonCandidates,
         readLiveTranscript,
         recordOutcome,
-        settleOutcome;
+        settleOutcome,
+        SwapSpeakersUndo;
 
 import '../platform/audio_vault.dart';
 import 'clock.dart';
@@ -905,7 +906,10 @@ class MemoryRepo {
   /// "Swap speakers", the core's one update: relabels the turns (also the
   /// "unknown" ones of a low-confidence Call), flips who owes each Promise,
   /// clears the review flags, re-runs the Task rules and refreshes the brief.
-  void swapSpeakers(int callId) => _core.promises.swapSpeakers(callId);
+  SwapSpeakersUndo? swapSpeakers(int callId) => _core.promises.swapSpeakers(callId);
+
+  /// The Call as it was before [swapSpeakers].
+  void undoSwapSpeakers(SwapSpeakersUndo undo) => _core.promises.undoSwapSpeakers(undo);
 
   /// New, Followed up or Not a lead. Not a lead takes it off the list.
   void setInquiryState(int callId, InquiryState state) => _core.inquiries.setState(callId, state);

@@ -104,10 +104,9 @@ class MissedCallIngestor {
         // Private meanwhile gets no row. A number of a Private Saved contact
         // that was not hashed yet (added to the contact later) is gated now.
         final deletedBefore = deletionCutoff(e164);
-        final privateContact = contact != null &&
-            (store.gate.isPrivateContact(contact.lookupKey) || contact.numbersE164.any(store.gate.isPrivate));
-        if (privateContact) store.gate.addNumbers([e164]);
-        if (privateContact || store.gate.isPrivate(e164) || (deletedBefore != null && e.startedAtMs <= deletedBefore)) {
+        if (contact != null && store.gate.isPrivateContact(contact.lookupKey)) store.gate.addNumbers([e164]);
+        final maybePrivate = contact != null && store.gate.isMaybePrivate(contact);
+        if (maybePrivate || store.gate.isPrivate(e164) || (deletedBefore != null && e.startedAtMs <= deletedBefore)) {
           if (!hold) advanceWatermark(e.startedAtMs);
           return (CallLogOutcome.excluded, null);
         }

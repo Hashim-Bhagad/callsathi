@@ -174,8 +174,11 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
 
   void _swap(CallRow c) {
     final actions = ref.read(memoryActionsProvider);
-    actions.run((r) => r.swapSpeakers(c.id));
-    _snack('Speakers swapped. Promises follow the new labels.', undo: () => actions.run((r) => r.swapSpeakers(c.id)));
+    final before = actions.run((r) => r.swapSpeakers(c.id));
+    _snack(
+      'Speakers swapped. Promises follow the new labels.',
+      undo: before == null ? null : () => actions.run((r) => r.undoSwapSpeakers(before)),
+    );
   }
 
   /// Makes the English lines once, the first time this Call is read in

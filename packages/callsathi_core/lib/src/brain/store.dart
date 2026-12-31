@@ -21,8 +21,7 @@ class BrainStore {
 
   bool isPrivate(String number, [SavedContactInfo? contact]) {
     final gate = memory.gate;
-    return gate.isPrivate(number) || (contact != null &&
-        (gate.isPrivateContact(contact.lookupKey) || contact.numbersE164.any(gate.isPrivate)));
+    return gate.isPrivate(number) || (contact != null && gate.isMaybePrivate(contact));
   }
 
   bool erased(String number, int start) {

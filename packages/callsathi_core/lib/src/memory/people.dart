@@ -323,16 +323,33 @@ class PersonRefresher {
   static String _clean(String s) => s.trim().replaceAll(RegExp(r'\s+'), ' ');
 }
 
-/// Ring-time lookup: one indexed read on `person_phone`, no model call.
+/// The Person a call on [e164] belongs to, or null when there is none yet.
+///
+/// Two Saved contacts can share a number, and a number can move from one to
+/// the other. [contact] then says whose call it is, not the Person who had the
+/// number so far. Their Person is [contact] all the same when it knows all of
+/// their numbers: Android gives a contact a new lookup key when it is renamed.
+int? personIdFor(MemoryDatabase m, String e164, SavedContactInfo? contact) {
+  final held = m.db.select(
+    'SELECT p.id, p.contact_lookup_key FROM person_phone pp JOIN person p ON p.id = pp.person_id WHERE pp.e164 = ?',
+    [e164],
+  ).firstOrNull;
+  final heldBy = held?['id'] as int?, heldKey = held?['contact_lookup_key'] as String?;
+  if (contact == null || (held != null && (heldKey == null || heldKey == contact.lookupKey))) return heldBy;
+  final own = m.db.select('SELECT id FROM person WHERE contact_lookup_key = ?', [contact.lookupKey]).firstOrNull;
+  if (own != null) return own['id'] as int;
+  final numbers = {e164, for (final n in contact.numbersE164) normaliseOrRaw(n)};
+  final others = m.db.select('SELECT e164 FROM person_phone WHERE person_id = ?', [heldBy]);
+  return others.every((r) => numbers.contains(r['e164'])) ? heldBy : null;
+}
+
+/// Ring-time lookup: indexed reads only, no model call.
 ///
 /// Run the Private gate BEFORE this. For a Saved contact with no Memory yet,
 /// pass [contact] so the brief shows their name instead of "New number".
 CallerBrief briefForNumber(MemoryDatabase m, String number, {SavedContactInfo? contact}) {
-  final rows = m.db.select(
-    'SELECT p.brief_json FROM person_phone pp JOIN person p ON p.id = pp.person_id WHERE pp.e164 = ?',
-    [normaliseOrRaw(number)],
-  );
-  final json = rows.isEmpty ? null : rows.first['brief_json'] as String?;
+  final id = personIdFor(m, normaliseOrRaw(number), contact);
+  final json = m.db.select('SELECT brief_json FROM person WHERE id = ?', [id]).firstOrNull?['brief_json'] as String?;
   if (json != null) return CallerBrief.fromJson((jsonDecode(json) as Map).cast());
   if (contact != null) return CallerBrief(kind: BriefKind.known, title: contact.displayName, isSavedContact: true);
   return CallerBrief.newNumber;

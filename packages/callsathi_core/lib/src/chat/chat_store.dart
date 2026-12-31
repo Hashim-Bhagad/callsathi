@@ -4,6 +4,7 @@ library;
 
 import 'package:sqlite3/sqlite3.dart' show Row;
 
+import '../calendar/calendar_sync.dart' show carryCalendarLinks;
 import '../dto/enums.dart';
 import '../memory/ask_history.dart' show AskHistory;
 import '../memory/database.dart';
@@ -1104,9 +1105,8 @@ class ChatStore {
         }
       }
       m.db.execute('INSERT OR IGNORE INTO promise_follow(promise_id, old_promise_id) VALUES (?, ?)', [e.key, old]);
-      if (m.db.updatedRows > 0 && old != null) {
-        m.db.execute("UPDATE promise SET status = 'cancelled' WHERE id = ?", [old]);
-        syncTaskForPromise(m.db, old);
+      final saidAgain = m.db.updatedRows > 0 && old != null;
+      if (saidAgain) {
         // Messages from after this call are about its Promise now.
         final was = DealRef.call(old), chosen = _chosen(was);
         m.db.execute(
@@ -1119,6 +1119,17 @@ class ChatStore {
       if (e.value?.rootId case final root?) _link(root, DealRef.call(e.key), touched);
       settleDeal(m, DealRef.call(e.key));
       _syncConfirmed(DealRef.call(e.key), before: false);
+      if (saidAgain) {
+        // What the User put on a list or the calendar stays there.
+        m.db.execute(
+          'UPDATE task SET state = o.state, target = o.target, external_ref = o.external_ref '
+          "FROM task o WHERE o.promise_id = ? AND o.state = 'confirmed' AND task.promise_id = ? AND task.state = 'draft'",
+          [old, e.key],
+        );
+        m.db.execute("UPDATE promise SET status = 'cancelled' WHERE id = ?", [old]);
+        syncTaskForPromise(m.db, old);
+        carryCalendarLinks(m);
+      }
       touched.add(p.personId!);
     }
     touched.forEach(_refresher.refresh);

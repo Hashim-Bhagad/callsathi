@@ -3,6 +3,7 @@
 // one row, and "Swap speakers" is beside the transcript. Compare quotes fits
 // a phone without sideways scrolling.
 import 'package:callsathi/data/memory_repo.dart' show CallFilter;
+import 'package:callsathi/data/models.dart' show PromiseRow;
 import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/data/sample_data.dart' show SampleKeys;
 import 'package:callsathi/features/calls/call_detail_screen.dart';
@@ -118,6 +119,25 @@ void main() {
     await tester.tap(swap);
     await tester.pumpAndSettle();
     expect(find.text('Speakers swapped. Promises follow the new labels.'), findsOneWidget);
+  });
+
+  testWidgets('Undo after Swap speakers brings back the Task the swap took away', (tester) async {
+    await pumpApp(tester);
+    final c = _container(tester);
+    final id = _callId(c, SampleKeys.ramesh);
+    final repo = c.read(memoryRepoProvider);
+    PromiseRow mine() => repo.callDetail(id)!.promises.firstWhere((p) => p.what.startsWith('Send ₹5,000'));
+    repo.confirmTask(mine().id, toCalendar: false);
+    await _open(tester, c, id);
+    await dragUntilFound(tester, find.byKey(const Key('transcriptSwap')), _page, dy: -300);
+    await tester.ensureVisible(find.byKey(const Key('transcriptSwap')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('transcriptSwap')));
+    await tester.pumpAndSettle();
+    expect((mine().owedBy, mine().taskState), (OwedBy.other, null));
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    expect((mine().owedBy, mine().taskState), (OwedBy.user, 'confirmed'));
   });
 
   testWidgets('a call with a price offers Compare quotes on the page, not only in the menu', (tester) async {

@@ -348,13 +348,17 @@ class WhatsAppStore {
     if (number != null) {
       final c = contacts.where((c) => c.numbersE164.contains(number)).toList();
       // The same key as when only the name is known, so a contact with two
-      // numbers is one chat.
-      final key = c.firstOrNull?.numbersE164.first ?? number;
-      if (gate.isPrivate(number) || c.any(_isPrivate)) {
+      // numbers is one chat. Never a Private number: chats under it are dropped.
+      final key = c.firstOrNull?.numbersE164.firstWhere((n) => !gate.isPrivate(n), orElse: () => number) ?? number;
+      final private = c.where(_isPrivate);
+      if (gate.isPrivate(number) || private.isNotEmpty) {
         maybePrivate++;
-        _forget(key);
+        for (final x in private) {
+          _forget(x.numbersE164.first);
+        }
         return _forget(number);
       }
+      if (c.any(gate.isMaybePrivate)) return no(() => maybePrivate++);
       return (externalId: key, name: c.firstOrNull?.displayName ?? title, numbers: {number, for (final x in c) ...x.numbersE164}.toList(), ambiguous: false);
     }
     // Only a name. WhatsApp shows the Saved contact's own name.
@@ -362,7 +366,7 @@ class WhatsAppStore {
     final same = [for (final c in contacts) if (_nameKey(c.displayName) == wanted) c];
     // The same name twice, and one of them Private: it could be them.
     if (same.isEmpty) return no(() => notSaved++);
-    if (same.any(_isPrivate)) return no(() => maybePrivate++);
+    if (same.any(_maybePrivate)) return no(() => maybePrivate++);
     // One contact saved twice (phone and Google) shares a number.
     final numbers = {...same.first.numbersE164};
     final others = same.skip(1).toList();
@@ -382,7 +386,11 @@ class WhatsAppStore {
     return n.isEmpty ? s.trim() : n;
   }
 
-  bool _isPrivate(SavedContactInfo c) => gate.isPrivateContact(c.lookupKey) || c.numbersE164.any(gate.isPrivate);
+  bool _isPrivate(SavedContactInfo c) => gate.isPrivateContact(c.lookupKey);
+
+  /// With only a name, the message may have come from a number they share with
+  /// a Private person.
+  bool _maybePrivate(SavedContactInfo c) => _isPrivate(c) || c.numbersE164.any(gate.isPrivate);
 
   Null _forget(String externalId) {
     for (final r in m.db.select('SELECT id FROM chat_person WHERE kind = ? AND external_id = ?', [_kind, externalId])) {
@@ -441,9 +449,9 @@ class WhatsAppStore {
           if (byName ? _nameKey(c.displayName) == _nameKey(r['display_name'] as String) : c.numbersE164.contains(key)) c,
       ];
       final linked = r['state'] == 'linked';
-      if (byName ? (!linked && mine.any(_isPrivate)) : (gate.isPrivate(key) || mine.any(_isPrivate))) {
+      if (byName ? (!linked && mine.any(_maybePrivate)) : (gate.isPrivate(key) || mine.any(_isPrivate))) {
         _drop(id);
-      } else if (r['state'] == 'open' && !byName) {
+      } else if (r['state'] == 'open' && !byName && !mine.any(gate.isMaybePrivate)) {
         final person = _calledPerson({key, for (final c in mine) ...c.numbersE164});
         if (person != null) {
           m.db.execute(

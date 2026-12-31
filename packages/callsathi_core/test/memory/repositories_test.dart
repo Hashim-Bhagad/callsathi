@@ -146,6 +146,67 @@ void main() {
       expect(h.store.people.byId(p.id)!.role, 'wholesaler');
     });
 
+    group('a number two Saved contacts share', () {
+      const landline = '+912226000022', sureshMobile = '+919800000031', rameshMobile = '+919800000032';
+      const suresh = SavedContactInfo(lookupKey: 'lk:suresh', displayName: 'Suresh', numbersE164: [sureshMobile, landline]);
+      const other = SavedContactInfo(lookupKey: 'lk:other', displayName: 'Ramesh', numbersE164: [rameshMobile, landline]);
+      late Harness h;
+      late int sureshId, otherId;
+
+      setUp(() async {
+        h = Harness();
+        sureshId = h.call(await h.ingest(e164: sureshMobile, contact: suresh)).personId;
+        expect(briefForNumber(h.m, landline, contact: other).callCount, 0, reason: "not Suresh's calls");
+        h.clock.advance(const Duration(hours: 1));
+        otherId = h.call(await h.ingest(e164: landline, contact: other)).personId;
+      });
+
+      test('keeps each with their own calls and name', () {
+        expect(otherId, isNot(sureshId));
+        final people = [h.store.people.byId(sureshId)!, h.store.people.byId(otherId)!];
+        expect(people.map((p) => (p.displayName, p.contactLookupKey, p.callCount)), [
+          ('Suresh', 'lk:suresh', 1),
+          ('Ramesh', 'lk:other', 1),
+        ]);
+        expect(h.store.people.ensureForNumber(landline, contact: other), otherId);
+        expect(h.store.people.ensureForNumber(sureshMobile, contact: suresh), sureshId);
+        expect(h.store.people.phones(sureshId), [sureshMobile]);
+        expect(h.store.people.phones(otherId), unorderedEquals([landline, rameshMobile]));
+        expect(briefForNumber(h.m, landline, contact: other).title, startsWith('Ramesh'));
+      });
+
+      test('making one Private leaves the other', () async {
+        h.gate.addContact(other);
+        expect(privatePersonCandidates(h.m, lookupKeys: [other.lookupKey], numbers: other.numbersE164), [otherId]);
+        expect((await h.lifecycle.markPrivateIfPrivate(otherId)).deleted, isTrue);
+        expect(h.store.people.byId(sureshId)!.callCount, 1);
+        expect(h.gate.isPrivate(sureshMobile), isFalse);
+      });
+    });
+
+    test('an Unsaved person is not linked to a contact who may be Private, by key or by number', () {
+      final h = Harness();
+      final id = h.store.people.ensureForNumber(raju);
+      h.gate.addContact(const SavedContactInfo(lookupKey: 'lk:private', displayName: 'Private', numbersE164: [ramesh]));
+      for (final (key, numbers) in const [('lk:private', [raju]), ('lk:new', [raju, ramesh])]) {
+        h.store.people.linkSavedContact(id, SavedContactInfo(lookupKey: key, displayName: 'Private', numbersE164: numbers));
+        expect(h.store.people.byId(id)!.contactLookupKey, isNull, reason: key);
+        expect(h.store.people.phones(id), [raju], reason: key);
+      }
+    });
+
+    test('a renamed contact, or an Unsaved person now saved, stays the same Person', () {
+      final people = Harness().store.people;
+      SavedContactInfo saved(String key, String name) =>
+          SavedContactInfo(lookupKey: key, displayName: name, numbersE164: const [ramesh, raju]);
+      final id = people.ensureForNumber(ramesh);
+      for (final contact in [saved('lk:1', 'Ramesh'), saved('lk:2', 'Ramesh Tiles')]) {
+        expect(people.ensureForNumber(ramesh, contact: contact), id);
+        final p = people.byId(id)!;
+        expect((p.displayName, p.contactLookupKey), (contact.displayName, contact.lookupKey));
+      }
+    });
+
     test('a User edit to the name or role, or a linked Saved contact, reaches Passage search at once', () async {
       final h = Harness();
       final id = await h.ingest(e164: raju);

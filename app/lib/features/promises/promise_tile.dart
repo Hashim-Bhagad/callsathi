@@ -282,21 +282,21 @@ class PromiseTile extends ConsumerWidget {
     final overdue = p.isOpen && p.due != null && p.due! < now;
     final done = p.status == 'done';
     final cancelled = p.status == 'cancelled';
-    final confirmed = p.taskState == 'confirmed' || p.taskState == 'done' || (p.taskState == null && p.userConfirmed);
+    final confirmed = p.taskState == 'confirmed' || p.taskState == 'done';
     // Not known to be agreed yet (Possible), or who owes it is unclear:
     // the User settles it with Keep or Not agreed before anything else.
     final unsettled = p.isOpen && (p.isPossible || p.needsCheck);
+    // On the User's calendar already (their own Memory only, never a Sample).
+    ref.watch(memoryRevisionProvider);
+    final link = p.isSample ? null : ref.read(calendarSyncProvider).linkFor('promise:${p.id}');
     // A firm Task the User owes that is not on a list yet: it can go to the
     // calendar (dated) or the Tasks here, or simply be marked done.
-    final draftTask = p.isTask && p.isOpen && !unsettled && !confirmed;
+    final draftTask = p.isTask && p.isOpen && !unsettled && !confirmed && link == null;
     // Said in words, not only by the arrow: "You owe" on a call or Person
     // page, where the name is already in the header.
     final who = p.owedBy == OwedBy.user
         ? (showPerson ? 'You owe ${p.personName}' : 'You owe')
         : '${p.personName} owes you';
-    // On the User's calendar already (their own Memory only, never a Sample).
-    ref.watch(memoryRevisionProvider);
-    final link = p.isSample ? null : ref.read(calendarSyncProvider).linkFor('promise:${p.id}');
     final moved = link != null && p.isOpen && p.dueAt != null && p.dueAt != link.sourceDueAt;
     final closed = link != null && !p.isOpen && !link.kept;
     // One owed to the User can go on the calendar too, as a follow-up.

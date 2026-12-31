@@ -41,6 +41,15 @@ class PrivateGate {
   bool isPrivateContact(String lookupKey) =>
       _m.db.select('SELECT 1 FROM private_contact WHERE lookup_key = ?', [lookupKey]).isNotEmpty;
 
+  /// Whether [contact] is Private or could be. A Private person can come back
+  /// as a contact the gate has not seen: saved only later, or renamed, which
+  /// gives a new lookup key. So one Private number is enough, except for
+  /// someone in Memory under this contact: they only share that number.
+  bool isMaybePrivate(SavedContactInfo contact) =>
+      isPrivateContact(contact.lookupKey) ||
+      (contact.numbersE164.any(isPrivate) &&
+          _m.db.select('SELECT 1 FROM person WHERE contact_lookup_key = ?', [contact.lookupKey]).isEmpty);
+
   void addNumbers(Iterable<String> numbers) => inTx(_m, () {
         for (final n in numbers) {
           _m.db.execute('INSERT OR IGNORE INTO private_number(hmac) VALUES (?)', [hmacOf(n)]);

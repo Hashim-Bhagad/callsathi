@@ -281,6 +281,11 @@ class PersonLifecycle {
       // Stored Ask turns that cite them or were about them go too. This runs
       // first, while their Passages and Notes still say whose they are.
       final askTurns = AskHistory(m).forgetPerson(personId);
+      // A number they called from can be someone else's by now.
+      final calledFrom = {
+        ...phones,
+        for (final r in m.db.select('SELECT DISTINCT e164 FROM call WHERE person_id = ?', [personId])) r['e164'] as String,
+      };
       // Meta rows keyed by their Call ids: a reused id must not inherit one.
       final callIds = [for (final r in m.db.select('SELECT id FROM call WHERE person_id = ?', [personId])) r['id'] as int];
       for (final id in callIds) {
@@ -305,7 +310,7 @@ class PersonLifecycle {
       // (BRAIN_DESIGN 3.4). Later Calls from a deleted (not Private) number
       // are still ingested.
       final cutoff = store.clock.nowMs();
-      for (final n in phones) {
+      for (final n in calledFrom) {
         final key = deletionCutoffKey(store.gate.hmacOf(n));
         final prev = int.tryParse(m.getMeta(key) ?? '') ?? 0;
         if (cutoff > prev) m.setMeta(key, '$cutoff');

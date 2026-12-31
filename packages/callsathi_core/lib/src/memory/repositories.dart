@@ -92,11 +92,7 @@ class PersonRepository {
   int ensureForNumber(String number, {SavedContactInfo? contact, bool isSample = false}) => _s.tx(() {
     final e164 = normaliseOrRaw(number);
     final now = _s.clock.nowMs();
-    var personId = byNumber(e164)?.id;
-    if (personId == null && contact != null) {
-      final rows = _m.db.select('SELECT id FROM person WHERE contact_lookup_key = ?', [contact.lookupKey]);
-      if (rows.isNotEmpty) personId = rows.first['id'] as int;
-    }
+    var personId = personIdFor(_m, e164, contact);
     if (personId == null) {
       _m.db.execute(
         'INSERT INTO person(display_name, name_source, contact_lookup_key, is_sample, updated_at) VALUES (?, ?, ?, ?, ?)',
@@ -110,7 +106,11 @@ class PersonRepository {
         [contact.lookupKey, contact.displayName, now, personId],
       );
     }
-    _m.db.execute('INSERT OR IGNORE INTO person_phone(e164, person_id) VALUES (?, ?)', [e164, personId]);
+    // The number goes to whoever it is saved as now.
+    _m.db.execute(
+      'INSERT INTO person_phone(e164, person_id) VALUES (?, ?) ON CONFLICT(e164) DO UPDATE SET person_id = excluded.person_id',
+      [e164, personId],
+    );
     for (final n in contact?.numbersE164 ?? const <String>[]) {
       _m.db.execute('INSERT OR IGNORE INTO person_phone(e164, person_id) VALUES (?, ?)', [normaliseOrRaw(n), personId]);
     }
@@ -133,8 +133,10 @@ class PersonRepository {
 
   /// After the User saved an Unsaved person to the address book.
   /// The contact's other numbers join the Person too (a number already on
-  /// another Person stays there).
+  /// another Person stays there). Not when the contact may be a Private
+  /// person's: a Person with their lookup key would count as someone else.
   void linkSavedContact(int personId, SavedContactInfo contact) => _s.tx(() {
+    if (_s.gate.isMaybePrivate(contact)) return;
     for (final n in contact.numbersE164) {
       _m.db.execute('INSERT OR IGNORE INTO person_phone(e164, person_id) VALUES (?, ?)', [normaliseOrRaw(n), personId]);
     }
@@ -694,9 +696,19 @@ class PromiseRepository {
   /// settles the labels, so review flags are cleared. With no User speaker
   /// known before, owed_by was only a guess: each Promise then goes to whoever
   /// speaks in its turn, except one the User confirmed.
-  void swapSpeakers(int callId) => _s.tx(() {
+  ///
+  /// Returns what [undoSwapSpeakers] needs: a second swap is not an Undo.
+  /// Null when the Call is gone.
+  SwapSpeakersUndo? swapSpeakers(int callId) => _s.tx(() {
     final call = _s.calls.byId(callId);
-    if (call == null) return;
+    if (call == null) return null;
+    final all = forCall(callId);
+    final before = SwapSpeakersUndo._(
+      call,
+      _m.getMeta(userSpeakersKey(callId)),
+      {for (final t in _s.calls.turns(callId)) t.idx: t.speaker},
+      [for (final p in all) (p, _s.tasks.forPromise(p.id))],
+    );
     final ids = [
       for (final r in _m.db.select(
         'SELECT DISTINCT speaker_id FROM turn WHERE call_id = ? AND speaker_id IS NOT NULL ORDER BY speaker_id',
@@ -707,7 +719,8 @@ class PromiseRepository {
     final current = call.userSpeakerId;
     final knew = ids.isEmpty || (current != null && current != 'unknown');
     if (ids.isNotEmpty) {
-      final newUser = ids.firstWhere((id) => id != current, orElse: () => ids.first);
+      // With one speaker id, already the User: then none of the words are.
+      final newUser = ids.firstWhere((id) => id != current, orElse: () => 'none');
       // The User's choice outlives a reprocess (see IngestCommitter).
       _m.setMeta(userSpeakersKey(callId), newUser);
       _m.db.execute(
@@ -734,7 +747,6 @@ class PromiseRepository {
     }
 
     // Ones the User settled first: they keep the key a later digest looks for.
-    final all = forCall(callId);
     bool settled(PromiseRow p) => p.userConfirmed || p.status != 'open';
     final promises = [...all.where(settled), ...all.where((p) => !settled(p))];
     for (final p in promises) {
@@ -750,7 +762,59 @@ class PromiseRepository {
       syncTaskForPromise(_m.db, p.id);
     }
     _s.refresher.refresh(call.personId);
+    return before;
   });
+
+  /// The Call, its turns, its Promises and their Tasks as they were before the
+  /// swap. Does nothing when the Call is gone or was digested since.
+  void undoSwapSpeakers(SwapSpeakersUndo u) => _s.tx(() {
+    final was = u._call;
+    final call = _s.calls.byId(was.id);
+    if (call == null || call.ingestRev != was.ingestRev || call.procVersion != was.procVersion) return;
+    _m.setMeta(userSpeakersKey(was.id), u._chosen);
+    _m.db.execute('UPDATE call SET user_speaker_id = ?, speaker_confidence = ? WHERE id = ?', [
+      was.userSpeakerId,
+      was.speakerConfidence,
+      was.id,
+    ]);
+    for (final e in u._speakers.entries) {
+      _m.db.execute('UPDATE turn SET speaker = ? WHERE call_id = ? AND idx = ?', [e.value, was.id, e.key]);
+    }
+    for (final (p, _) in u._promises) {
+      _m.db.execute("UPDATE promise SET extraction_key = 'swap:' || id WHERE id = ?", [p.id]);
+    }
+    for (final (p, task) in u._promises) {
+      _m.db.execute('UPDATE promise SET owed_by = ?, needs_review = ?, extraction_key = ? WHERE id = ?', [
+        p.owedBy.wire,
+        p.needsReview ? 1 : 0,
+        p.extractionKey,
+        p.id,
+      ]);
+      _m.db.execute('DELETE FROM task WHERE promise_id = ?', [p.id]);
+      if (task != null) {
+        _m.db.execute(
+          'INSERT INTO task(promise_id, title, due_at, state, target, external_ref) VALUES (?, ?, ?, ?, ?, ?)',
+          [p.id, task.title, task.dueAt, task.state, task.target, task.externalRef],
+        );
+      }
+      // The User may have marked it done or not agreed since.
+      syncTaskForPromise(_m.db, p.id);
+    }
+    _s.refresher.refresh(call.personId);
+  });
+}
+
+/// A Call as it was before [PromiseRepository.swapSpeakers].
+class SwapSpeakersUndo {
+  const SwapSpeakersUndo._(this._call, this._chosen, this._speakers, this._promises);
+  final CallRow _call;
+
+  /// What [userSpeakersKey] held.
+  final String? _chosen;
+
+  /// Turn index to its speaker label.
+  final Map<int, String> _speakers;
+  final List<(PromiseRow, TaskRow?)> _promises;
 }
 
 /// `meta` key of the speaker id that is the User: heard on their own side of

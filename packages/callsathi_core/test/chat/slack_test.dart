@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:callsathi_core/calendar.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/chat.dart';
 import 'package:callsathi_core/memory.dart';
@@ -331,6 +332,65 @@ void main() {
       // The call is read again and that Promise is not in it: the first one is back.
       r.m.db.execute('DELETE FROM promise WHERE id = ?', [again]);
       expect(r.promise(amit.promise)['status'], 'open');
+    });
+
+    test('a later call repeating a Promise moves its calendar link and Task state instead of reporting Not agreed', () async {
+      // User owes a dated Promise and adds it to Google Calendar.
+      r.m.db.execute("UPDATE promise SET owed_by = 'user' WHERE id = ?", [amit.promise]);
+      r.m.db.execute(
+        "INSERT INTO task(promise_id, title, due_at, state, target) VALUES (?, 'Pay for the website', ?, 'draft', 'local')",
+        [amit.promise, r.promise(amit.promise)['due_at']],
+      );
+      final cal = InMemoryCalendar(
+        calendars: const [
+          DeviceCalendarInfo(
+            id: 'primary',
+            name: 'Primary',
+            accountName: 'owner@example.com',
+            accountType: DeviceCalendarInfo.googleAccountType,
+            isPrimary: true,
+            writable: true,
+          ),
+        ],
+      );
+      final sync = CalendarSync(r.m, cal, clock: r.clock);
+      final added = await sync.addPromise(amit.promise);
+      expect(added.status, CalendarAddStatus.added);
+      expect(sync.linkFor('promise:${amit.promise}'), isNotNull);
+
+      // A Slack message mentions the Promise, then a later call repeats it with a new date.
+      r.slack.post('DAMIT', 'UAMIT', 'send payment on Friday', istMs(2026, 12, 17, 10));
+      r.answer([r.fact(0, owedBy: 'user', due: 'Friday', date: '2026-12-18', about: amit.promise)]);
+      await r.sync.run();
+
+      final laterCall = r.mem.call(amit.person, istMs(2026, 12, 17, 11));
+      final movedDue = endOfIstDayMs(DateTime.utc(2026, 12, 20));
+      final again = r.mem.promise(laterCall, amit.person, owedBy: 'user', what: 'Pay for the website', dueAt: movedDue);
+      r.m.db.execute(
+        "INSERT INTO task(promise_id, title, due_at, state, target) VALUES (?, 'Pay for the website', ?, 'draft', 'local')",
+        [again, movedDue],
+      );
+      r.llm.enqueueJson({'links': [{'fact': 0, 'about': amit.promise, 'about_confidence': 0.9}]});
+      await r.sync.run();
+
+      expect(sync.linkFor('promise:${amit.promise}'), isNull);
+      expect(sync.linkFor('promise:$again')?.eventId, added.eventId);
+      final changes = await sync.changes();
+      expect(changes, hasLength(1));
+      expect(changes.single.kind, CalendarChangeKind.moved);
+      expect(changes.single.link.promiseId, again);
+      final newTask = r.m.db.select('SELECT state, target, external_ref FROM task WHERE promise_id = ?', [again]).single;
+      expect((newTask['state'], newTask['target'], newTask['external_ref']), ('confirmed', 'calendar', added.eventId));
+
+      // The two were matched before links moved: the next look at the calendar moves it.
+      r.m.db.execute("UPDATE meta SET key = 'calendar_link:promise:${amit.promise}' WHERE key = 'calendar_link:promise:$again'");
+      expect((await sync.changes()).single.link.promiseId, again);
+
+      // One the User says was not agreed still offers Remove.
+      r.m.db.execute("UPDATE promise SET status = 'cancelled' WHERE id = ?", [again]);
+      final afterCancel = await sync.changes();
+      expect(afterCancel.single.kind, CalendarChangeKind.closed);
+      expect(afterCancel.single.status, 'cancelled');
     });
 
     test('a Promise made in a chat is changed by later messages, in one read or two', () async {

@@ -109,6 +109,16 @@ class CalendarSettings {
       );
 }
 
+/// A later call can say a Promise again: that one stands, and the calendar
+/// event of the earlier one is its event now.
+void carryCalendarLinks(MemoryDatabase m) => m.db.execute(
+  "UPDATE meta SET key = '$_promiseLink' || (SELECT promise_id FROM promise_follow WHERE '$_promiseLink' || old_promise_id = key) "
+  "WHERE key IN (SELECT '$_promiseLink' || old_promise_id FROM promise_follow pf WHERE old_promise_id IS NOT NULL "
+  "AND NOT EXISTS (SELECT 1 FROM meta n WHERE n.key = '$_promiseLink' || pf.promise_id))",
+);
+
+const _promiseLink = '${CalendarLink.keyPrefix}promise:';
+
 enum CalendarAddStatus {
   added,
 
@@ -525,6 +535,7 @@ class CalendarSync {
   /// the event id is kept to try again, but the stored title (it holds the
   /// name) is blanked now. Returns how many events were removed.
   Future<int> removeOrphans() async {
+    carryCalendarLinks(memory);
     final gone = [
       for (final l in links())
         if (!_sourceExists(l)) l,

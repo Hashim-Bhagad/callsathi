@@ -191,6 +191,42 @@ void main() {
       expect(r.llm.requests, isEmpty);
     });
 
+    test('a contact who shares a number with a Private person is read on their own number only', () async {
+      const shared = '+912226000022', mobile = '+919822222222';
+      const shop = SavedContactInfo(lookupKey: 'lk:Shop', displayName: 'Shop', numbersE164: [shared, mobile]);
+      const mom = SavedContactInfo(lookupKey: 'mom', displayName: 'Mom', numbersE164: ['+919833333333', shared]);
+      r.contacts = [shop, mom];
+      r.mem.person(name: 'Shop');
+      r.gate.addContact(mom);
+      expect(r.take('Shop', [('from the shop', ten)], id: '919822222222@s.whatsapp.net'), 1);
+      expect(r.take('Shop', [('from the shared number', ten)], id: '912226000022@s.whatsapp.net'), 0);
+      expect(r.take('Mom', [('from Mom', ten)], id: '919833333333@s.whatsapp.net'), 0);
+      expect(r.take('Shop', [('by name only, so it may be Mom', ten + 1000)]), 0);
+      r.noFacts();
+      await r.sync.run();
+      expect(r.m.db.select('SELECT text FROM chat_message').map((x) => x['text']), ['from the shop']);
+    });
+
+    test('a contact with a Private number who is not in Memory: new messages are dropped, waiting ones stay unread', () async {
+      const mobile = '+919822222222', private = '+919833333333', oldNumber = '+919844444444', newNumber = '+919855555555';
+      expect(r.take(mobile, [('before they were saved', ten)]), 1);
+      r.amit(number: private, name: 'Other');
+      r.gate.addNumbers([private]);
+      r.gate.addContact(contact('Before', oldNumber));
+      r.contacts = const [
+        SavedContactInfo(lookupKey: 'later', displayName: 'Later', numbersE164: [mobile, private]),
+        SavedContactInfo(lookupKey: 'renamed', displayName: 'Renamed', numbersE164: [oldNumber, newNumber]),
+      ];
+      expect(r.take('Later', [('after', ten + 1000)], id: '919822222222@s.whatsapp.net'), 0);
+      expect(r.take('Renamed', [('after', ten + 1000)], id: '919855555555@s.whatsapp.net'), 0);
+      r.noFacts();
+      await r.sync.run();
+      expect(r.m.db.select('SELECT person_id, state FROM chat_person').map((x) => (x['person_id'], x['state'])), [(null, 'open')]);
+      expect(r.m.db.select('SELECT text FROM chat_message').map((x) => x['text']), ['before they were saved']);
+      expect(r.sent, isNot(contains('before they were saved')));
+      expect(r.count('private_number'), 2);
+    });
+
     test('messages wait until the first call, and are never sent before it', () async {
       r.noFacts();
       r.take('Kavita', [('5 lakh kal dungi', ten)]);
