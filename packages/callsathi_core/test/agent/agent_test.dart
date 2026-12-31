@@ -221,6 +221,36 @@ void main() {
       expect(a.citations.single.label, startsWith('Plumber · 8 Dec · '));
     });
 
+    // Run with TZ=Asia/Singapore as well: a day with no time ends after
+    // midnight there. 02:00 in India is still the day before in UTC.
+    test("a due day is India's, whatever the phone's zone", () async {
+      final d = h.demo;
+      final day = DateTime.utc(2027, 1, 5);
+      void due(int promise, int ms) => h.mdb.db.execute('UPDATE promise SET due_at = ? WHERE id = ?', [ms, promise]);
+      due(d.promiseUserOwes, endOfIstDayMs(day));
+      due(d.promiseOtherOwes, istDayTimeMs(day, 2 * 60));
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'get_promises', 'args': {'due_before': '2027-01-05'}},
+          {'name': 'get_promises', 'args': {'due_before': '2027-01-04'}},
+          {'name': 'create_task', 'args': {'promise_id': d.promiseUserOwes}},
+          {'name': 'create_task', 'args': {'promise_id': d.promiseUserOwes, 'due_at': '2027-01-06'}},
+          {'name': 'create_task', 'args': {'promise_id': d.promiseUserOwes, 'due_at': '2027-01-06T18:00:00+05:30'}},
+        ])
+        ..enqueueText('You owe Sunil 800 rupees, due 5 January 2027 [[p:${d.pPlumberPay}]].');
+      final a = await h.service.ask('Remind me what I owe').answer;
+
+      final results = [for (final m in h.toolMessages(1)) jsonDecode(m['content'] as String) as Map];
+      expect([for (final p in results[0]['promises'] as List) (p as Map)['due_date']], ['2027-01-05', '2027-01-05']);
+      expect(results[1]['promises'], isEmpty);
+      expect([for (final r in results.skip(2)) (r['draft'] as Map)['due_date']], ['2027-01-05', '2027-01-06', '2027-01-06']);
+      expect(
+        [for (final draft in a.drafts) (draft as TaskDraft).dueAt],
+        [endOfIstDayMs(day), endOfIstDayMs(DateTime.utc(2027, 1, 6)), istDayTimeMs(DateTime.utc(2027, 1, 6), 18 * 60)],
+      );
+      expect(a.unverifiedNumbers, isEmpty, reason: 'the day the tool gave is the day the Promise backs');
+    });
+
     test('search_notes results can be cited as [[n:ID]]', () async {
       final sec = h.demo.noteSections.first;
       h.llm

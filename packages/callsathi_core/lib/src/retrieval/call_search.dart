@@ -40,6 +40,7 @@ class SearchRequest {
   const SearchRequest({
     required this.query,
     this.rawQuery,
+    this.embeddingQuery,
     this.personId,
     this.role,
     this.dateFrom,
@@ -58,6 +59,10 @@ class SearchRequest {
 
   /// The User's own words, searched by FTS as well (any language).
   final String? rawQuery;
+
+  /// Safe words for the embedding service when FTS uses restored Stand-ins.
+  /// An empty string means there are no words to send.
+  final String? embeddingQuery;
   final int? personId;
   final String? role;
 
@@ -185,7 +190,8 @@ class CallSearch {
     if (candidates != null && candidates.isEmpty) return const SearchResult(hits: [], offline: false);
 
     final ftsIds = _passageFts([r.query, if (r.rawQuery != null) r.rawQuery!], candidates);
-    final q = r.keywordOnly ? (vector: null, error: 'keyword only') : await _embedQuery(r.query);
+    final embeddingQuery = r.embeddingQuery ?? r.query;
+    final q = r.keywordOnly ? (vector: null, error: 'keyword only') : await _embedQuery(embeddingQuery);
     var vecHits = const <VectorHit>[];
     if (q.vector != null) {
       vecHits = (await index.knn(
@@ -219,7 +225,7 @@ class CallSearch {
       'search: fts ${ftsIds.length}, vec ${vecHits.length}, returned ${hits.length}${q.vector == null ? ' (offline)' : ''}',
     );
     // A blank query was never sent anywhere: it is not "offline".
-    final blank = r.query.trim().isEmpty;
+    final blank = embeddingQuery.trim().isEmpty;
     return SearchResult(hits: hits, offline: q.vector == null && !r.keywordOnly && !blank, offlineReason: blank ? null : q.error);
   }
 
@@ -796,7 +802,12 @@ class CallSearch {
   // search_notes
   // -------------------------------------------------------------------------
 
-  Future<({List<NoteHit> hits, bool offline})> searchNotes(String query, {int? personId, int k = 5}) async {
+  Future<({List<NoteHit> hits, bool offline})> searchNotes(
+    String query, {
+    String? embeddingQuery,
+    int? personId,
+    int k = 5,
+  }) async {
     Set<int>? candidates;
     if (personId != null) {
       candidates = {
@@ -852,7 +863,9 @@ class CallSearch {
         }
       }
     }
-    final q = await _embedQuery(query);
+    final toEmbed = embeddingQuery ?? query;
+    final q = await _embedQuery(toEmbed);
+    final offline = q.vector == null && toEmbed.trim().isNotEmpty;
     final vecIds = q.vector == null
         ? const <int>[]
         : [
@@ -871,7 +884,7 @@ class CallSearch {
         return c != 0 ? c : a.compareTo(b);
       });
     final top = ids.take(k).toList();
-    if (top.isEmpty) return (hits: <NoteHit>[], offline: q.vector == null && query.trim().isNotEmpty);
+    if (top.isEmpty) return (hits: <NoteHit>[], offline: offline);
     final rows = _db.select(
       'SELECT ns.id, ns.note_id, ns.heading, ns.body, n.person_id, n.title FROM note_section ns '
       'JOIN note n ON n.id = ns.note_id WHERE ns.id IN (SELECT value FROM json_each(?))',
@@ -892,7 +905,7 @@ class CallSearch {
               score: s[id]!,
             ),
       ],
-      offline: q.vector == null && query.trim().isNotEmpty,
+      offline: offline,
     );
   }
 }

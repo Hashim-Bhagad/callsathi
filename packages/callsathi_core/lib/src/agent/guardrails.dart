@@ -20,7 +20,7 @@ import '../memory/ask_history.dart' as history show citedKeys;
 import '../memory/ask_history.dart' show askAnswerSentences, noteEvidence;
 import '../memory/database.dart';
 import '../memory/tx.dart' show readSnapshot;
-import '../memory/values.dart' show parseIsoDate;
+import '../memory/values.dart' show istDate, parseIsoDate;
 import '../retrieval/call_search.dart';
 import '../retrieval/models.dart';
 import '../retrieval/models.dart' as labels show offsetLabel;
@@ -309,7 +309,7 @@ class AnswerGuard {
       ].join(' ');
       dropped.addAll(gone);
     }
-    final backed = _backed(cleaned, passages, noteRows.map((id, e) => MapEntry(id, e.text)), messages.keys.toSet());
+    final backed = _backed(cleaned, passages, noteRows.map((id, e) => MapEntry(id, e.content)), messages.keys.toSet());
     cleaned = backed.text;
     final segments = <Object>[]; // String or (kind, id)
     var last = 0;
@@ -494,7 +494,11 @@ class AnswerGuard {
   Set<String>? _evidenceStems(String key, Map<int, PassageHit> passages, Map<int, String> notes, Set<String> chats) {
     if (isChatKey(key)) return chats.contains(key) ? const {} : null;
     final id = int.parse(key.substring(2));
-    if (key.startsWith('n:')) return notes[id] == null ? null : _stems(notes[id]!);
+    if (key.startsWith('n:')) {
+      final note = notes[id];
+      if (note == null) return null;
+      return _mostlyLatin(note) ? _stems(note) : const {};
+    }
     final h = passages[id];
     if (h == null) return null;
     if (h.rewriteEn == null && !_mostlyLatin(h.textOriginal)) return const {};
@@ -590,7 +594,7 @@ class AnswerGuard {
       ..addText(m.found, at)
       ..numbers.addAll(m.numbers);
     for (final d in m.dates) {
-      pool.addDate(DateTime.fromMillisecondsSinceEpoch(d));
+      pool.addDate(istDate(d));
     }
     return pool;
   }
@@ -626,7 +630,7 @@ class AnswerGuard {
         final paise = r['amount_paise'] as int?;
         if (paise != null) pool.numbers.add(paise / 100);
         final due = r['due_at'] as int?;
-        if (due != null) pool.addDate(DateTime.fromMillisecondsSinceEpoch(due));
+        if (due != null) pool.addDate(istDate(due));
       }
     }
     if (noteIds.isNotEmpty) {

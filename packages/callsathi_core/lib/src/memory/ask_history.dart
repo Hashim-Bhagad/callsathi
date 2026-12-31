@@ -290,8 +290,12 @@ Map<int, String> noteLabels(MemoryDatabase db, List<int> ids) {
 /// SQLite reused) is noticed. Also the Person the Note belongs to
 /// ([personId]: the Note's own Person, else its call's), and every Person it
 /// is tied to ([people]: both, the same set `AskHistory.forgetPerson` uses),
-/// and its chip [label] (as [noteLabels] gives it), all from one read.
-Map<int, ({String text, int? personId, Set<int> people, String label})> noteEvidence(MemoryDatabase db, List<int> ids) {
+/// its chip [label] (as [noteLabels] gives it), and its plain [content]
+/// for comparing claims without including row ids, all from one read.
+Map<int, ({String text, String content, int? personId, Set<int> people, String label})> noteEvidence(
+  MemoryDatabase db,
+  List<int> ids,
+) {
   if (ids.isEmpty) return const {};
   final rows = db.db.select(
     'SELECT ns.id, ns.note_id, ns.heading, ns.body, n.title, n.person_id AS note_person, c.person_id AS call_person '
@@ -303,6 +307,7 @@ Map<int, ({String text, int? personId, Set<int> people, String label})> noteEvid
     for (final r in rows)
       r['id'] as int: (
         text: jsonEncode([r['note_id'], r['id'], r['title'], r['heading'], r['body']]),
+        content: [r['title'], r['heading'], r['body']].whereType<String>().join('\n'),
         personId: (r['note_person'] ?? r['call_person']) as int?,
         people: {?r['note_person'] as int?, ?r['call_person'] as int?},
         label: _noteLabel(r['title'], r['heading']),

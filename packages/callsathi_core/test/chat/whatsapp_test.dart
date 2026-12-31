@@ -719,6 +719,107 @@ void main() {
       expect(await answer('$website [[p:$id]]. $paint [[p:$id]][[m:999]].'), '$website.');
     });
 
+    test('Ask uses restored message details only in local keyword matching', () async {
+      await moved();
+      final embeddings = FakeEmbeddingApi();
+      final seed = AskSeed(r.m, embeddings: embeddings);
+      final callId = r.m.db.select('SELECT id FROM call').single['id'] as int;
+      final passageId = seed.passage(callId: callId, idx: 0, textOriginal: 'Kavita', embed: false);
+      final notes = seed.note(sections: [(null, '9811111111')]);
+      final llm = FakeLlmClient();
+      final ask = AskService(
+        db: r.m,
+        index: BlobScanIndex(r.m),
+        embeddings: embeddings,
+        llm: llm,
+        connectivity: FakeConnectivity(),
+        clock: r.clock,
+        contacts: () async => r.contacts,
+      );
+      final key = ChatSearch(r.m).find(query: 'website').single.key;
+      llm
+        ..enqueueToolCalls([
+          {'name': 'search_messages', 'args': {'query': 'website price'}},
+        ])
+        ..enqueueToolCalls([
+          {'name': 'search_calls', 'args': {'query': '[Person 1] dispatch'}},
+          {'name': 'search_notes', 'args': {'query': '[Phone 1] collection'}},
+          {'name': 'search_notes', 'args': {'query': '[Phone 1]'}},
+        ])
+        ..enqueueText('The price is 5.2 lakh [[$key]].');
+      final answer = await ask.ask('What did Amit say about the price?').answer;
+      expect(answer.outcome, AskOutcome.answered);
+      expect(answer.offline, isFalse);
+      final message = llm.requests[1].messages.singleWhere((m) => m['role'] == 'tool')['content'] as String;
+      expect(message, contains('[Person 1]'));
+      expect(message, contains('[Phone 1]'));
+
+      final results = [
+        for (final m in llm.requests[2].messages.where((m) => m['role'] == 'tool').skip(1))
+          jsonDecode(m['content'] as String) as Map<String, dynamic>,
+      ];
+      expect((results[0]['results'] as List).map((p) => p['passage_id']), contains(passageId));
+      for (final result in results.skip(1)) {
+        expect((result['notes'] as List).map((n) => n['note_section_id']), notes);
+      }
+      final sent = embeddings.batches.expand((batch) => batch);
+      expect(sent, hasLength(2));
+      expect(sent.first, endsWith('\nQuery: dispatch'));
+      expect(sent.last, endsWith('\nQuery: collection'));
+    });
+
+    test('a draft holds the real words, and the AI never gets them back', () async {
+      final a = await moved();
+      final llm = FakeLlmClient();
+      final ask = AskService(db: r.m, index: BlobScanIndex(r.m), embeddings: FakeEmbeddingApi(), llm: llm, clock: r.clock, contacts: () async => r.contacts);
+      llm
+        ..enqueueToolCalls([
+          {'name': 'search_messages', 'args': {'query': 'website price'}},
+        ])
+        ..enqueueToolCalls([
+          {'name': 'draft_message', 'args': {'person_id': a.person, 'channel': 'whatsapp', 'body_en': 'I will call [Person 1] on [Phone 1].'}},
+          {'name': 'draft_message', 'args': {'person_id': a.person, 'channel': 'whatsapp', 'body_en': 'I will call [Person 1] on 9822222222.'}},
+        ])
+        ..enqueueText('Done.');
+      final answer = await ask.ask('Send Amit a message that I will call who collects').answer;
+      expect((answer.drafts.single as MessageDraft).body, 'I will call Kavita on 9811111111.');
+      final sent = llm.requests.map((q) => jsonEncode(q.messages)).join();
+      expect(sent, contains('an amount nobody said: 9822222222'));
+      for (final secret in ['Kavita', '9811111111']) {
+        expect(sent, isNot(contains(secret)), reason: secret);
+      }
+    });
+
+    // Run with TZ=Asia/Singapore as well: the end of a day in India is past
+    // midnight there.
+    test("Ask gives the day a message set as India's, whatever the phone's zone", () async {
+      final a = r.amit();
+      r.take('Amit Shah', [('I will send the logo by Friday', ten)]);
+      r.facts([
+        {...r.fact(0, 'by Friday', kind: 'promise', due: 'by Friday', date: '2026-12-18'), 'what': 'Send the logo'},
+      ]);
+      r.overview([]);
+      await r.sync.run();
+      final llm = FakeLlmClient();
+      final ask = AskService(db: r.m, index: BlobScanIndex(r.m), embeddings: FakeEmbeddingApi(), llm: llm, clock: r.clock, contacts: () async => r.contacts);
+      llm
+        ..enqueueToolCalls([
+          {'name': 'get_promises', 'args': {'person_id': a.person, 'due_before': '2026-12-18'}},
+          {'name': 'get_promises', 'args': {'person_id': a.person, 'due_before': '2026-12-17'}},
+        ])
+        ..enqueueText('Amit will send the logo by 18 December [[f:${r.chats.openPromises().single.id}]].');
+      final answer = await ask.ask('What is Amit sending me?').answer;
+      final dueDates = [
+        for (final m in llm.requests[1].messages.where((m) => m['role'] == 'tool'))
+          [for (final p in (jsonDecode(m['content'] as String) as Map)['promises'] as List) (p as Map)['due_date']],
+      ];
+      expect(dueDates, [
+        ['2026-12-17', '2026-12-18'],
+        ['2026-12-17'],
+      ]);
+      expect(answer.unverifiedNumbers, isEmpty);
+    });
+
     test('with no messages, Ask works as before', () async {
       r.amit();
       final llm = FakeLlmClient()..enqueueText('I could not find that.');
