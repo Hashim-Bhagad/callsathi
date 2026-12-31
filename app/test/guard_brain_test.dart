@@ -362,6 +362,29 @@ void main() {
       expect(h.sockets, isEmpty);
     });
 
+    test('a microphone stream that ends mid-call drops Looks real to Not checked', () async {
+      h.voiceGuard.defaultLogit = -3.0;
+      h.ring();
+      h.off();
+      await h.flush();
+      h.guard.onCallEvent(CallEvent.speaker(on: true, tsMs: h.now));
+      final stream = h.mic.streams.single;
+      int talk(int i, int j) => (i * 1600 + j) % 3840 < 2560 ? ((j % 73) - 36) * 90 : (j % 9) - 4;
+      for (var i = 0; i < 100; i++) {
+        stream.add(Uint8List.sublistView(Int16List.fromList([for (var j = 0; j < 1600; j++) talk(i, j)])));
+        await h.flush(100);
+      }
+      await h.flush(300);
+      expect(h.overlay.updates.last.trust.level, TrustLevel.looksReal);
+      stream.addError(StateError('read failed'));
+      await stream.close();
+      await h.flush(300);
+      final last = h.overlay.updates.last.trust;
+      expect(last.level, TrustLevel.notChecked);
+      expect(last.reasons.map((r) => r.code), ['mic_unavailable']);
+      expect(h.mic.stops, 1);
+    });
+
     test('the same financial OTP signal from both engines fires one shield', () async {
       h.ring();
       h.off();

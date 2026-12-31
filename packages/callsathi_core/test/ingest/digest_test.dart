@@ -828,6 +828,106 @@ void main() {
         expect(h.store.promises.forCall(id).single.owedBy, OwedBy.other);
       });
 
+      group('Undo after a swap', () {
+        /// The Call, its turns, Promises and Tasks, without the row ids of Tasks.
+        Object state(Harness h, int id) => [
+          h.m.getMeta(userSpeakersKey(id)),
+          h.store.calls.detail(id)!.offerSwapSpeakers,
+          for (final sql in [
+            'SELECT user_speaker_id, speaker_confidence FROM call WHERE id = ?',
+            'SELECT idx, speaker FROM turn WHERE call_id = ? ORDER BY idx',
+            'SELECT * FROM promise WHERE call_id = ? ORDER BY id',
+            'SELECT t.promise_id, t.title, t.due_at, t.state, t.target, t.external_ref FROM task t '
+                'JOIN promise p ON p.id = t.promise_id WHERE p.call_id = ? ORDER BY p.id',
+          ])
+            [for (final r in h.m.db.select(sql, [id])) {...r}],
+        ];
+
+        Map<String, dynamic> two(String user) {
+          final d = digest(user, 'user');
+          final advance = (d['promises'] as List).single as Map<String, dynamic>;
+          return {
+            ...d,
+            'promises': [advance, {...advance, 'owed_by': 'other', 'what': 'Say yes', 'turn_idx': 1}],
+          };
+        }
+
+        void toCalendar(Harness h, int promiseId) =>
+            h.store.tasks.confirm(h.store.tasks.forPromise(promiseId)!.id, target: 'calendar', externalRef: 'event-1');
+
+        test('puts back unknown speakers, a confirmed Promise and the review flags', () async {
+          final h = Harness();
+          final id = await h.ingest(turns: turns, digests: [two('unknown')]);
+          final kept = h.store.promises.forCall(id).firstWhere((p) => p.owedBy == OwedBy.user);
+          h.store.promises.confirm(kept.id);
+          toCalendar(h, kept.id);
+          final before = state(h, id);
+          final undo = h.store.promises.swapSpeakers(id)!;
+          expect(state(h, id), isNot(before));
+          h.store.promises.undoSwapSpeakers(undo);
+          expect(state(h, id), before);
+        });
+
+        test('puts back the third speaker as the User, and the Task on the calendar', () async {
+          final h = Harness();
+          final id = await h.ingest(
+            turns: const [...turns, SttTurn(speakerId: '2', startMs: 3000, endMs: 4000, text: 'Haan')],
+            digests: [two('2')],
+          );
+          toCalendar(h, h.store.promises.forCall(id).firstWhere((p) => p.owedBy == OwedBy.user).id);
+          final before = state(h, id);
+          final undo = h.store.promises.swapSpeakers(id)!;
+          expect(h.call(id).userSpeakerId, '0');
+          h.store.promises.undoSwapSpeakers(undo);
+          expect(state(h, id), before);
+        });
+
+        test('keeps what the User did to a Promise in between', () async {
+          final h = Harness();
+          final id = await h.ingest(turns: turns, digests: [two('0')]);
+          final mine = h.store.promises.forCall(id).firstWhere((p) => p.owedBy == OwedBy.user);
+          final undo = h.store.promises.swapSpeakers(id)!;
+          h.store.promises.markDone(mine.id);
+          h.store.promises.undoSwapSpeakers(undo);
+          final p = h.store.promises.byId(mine.id)!;
+          expect((p.owedBy, p.status, h.store.tasks.forPromise(p.id)!.state), (OwedBy.user, 'done', 'done'));
+        });
+
+        test('does nothing once the Call was digested again or deleted', () async {
+          final h = Harness();
+          final id = await h.ingest(turns: turns, digests: [two('0')]);
+          final undo = h.store.promises.swapSpeakers(id)!;
+          await redo(h, id, two('1'));
+          final now = state(h, id);
+          h.store.promises.undoSwapSpeakers(undo);
+          expect(state(h, id), now);
+          await h.lifecycle.deletePerson(h.call(id).personId);
+          h.store.promises.undoSwapSpeakers(undo);
+          expect(h.m.getMeta(userSpeakersKey(id)), isNull);
+        });
+      });
+
+      test('a swap with one speaker moves the words with the Promise, there and back, and a redo keeps it', () async {
+        final h = Harness();
+        final id = await h.ingest(
+          turns: const [
+            SttTurn(speakerId: '0', startMs: 0, endMs: 2000, text: '5000 kal bhej dunga'),
+            SttTurn(speakerId: '0', startMs: 2500, endMs: 4000, text: 'Haan theek hai'),
+          ],
+          digests: [digest('0', 'user')],
+        );
+        (String, OwedBy) sides() =>
+            ({for (final t in h.store.calls.turns(id)) t.speaker}.join(' '), h.store.promises.forCall(id).single.owedBy);
+        expect(sides(), ('user', OwedBy.user));
+        h.store.promises.swapSpeakers(id);
+        expect(sides(), ('other', OwedBy.other));
+        final chosen = h.m.getMeta(userSpeakersKey(id))!;
+        await redo(h, id, digest(chosen, 'other'));
+        expect(sides(), ('other', OwedBy.other));
+        h.store.promises.swapSpeakers(id);
+        expect(sides(), ('user', OwedBy.user));
+      });
+
       test('the model is told who the User said they are, and a redo keeps the swap even if it answers unknown', () async {
         final h = Harness();
         final id = await h.ingest(turns: turns, digests: [digest('0', 'user')]);
@@ -1430,6 +1530,13 @@ void main() {
         recap: 'As discussed:\nDelivery: 20 Dec 2026',
       );
       expect(explicitWithYear.recapDraft, 'As discussed:\nDelivery: 20 Dec 2026');
+
+      final time = check(
+        turns: const ['कल साढ़े दस बजे माल भेज दूंगा।'],
+        rewrite: 'I will send the goods at 10:30 tomorrow.',
+        recap: 'As discussed:\nDelivery: 10:30 am\nPickup: 11:30 am',
+      );
+      expect(time.recapDraft, 'As discussed:\nDelivery: 10:30 am');
     });
 
     test('no detail line left means no recap, and a dropped first line keeps the header', () {
@@ -1506,6 +1613,65 @@ void main() {
       );
       expect(out.userSpeakerId, 'unknown');
       expect(out.recapDraft, 'As discussed:\nItem: floor tiles\nRate: ₹68 per sq ft\nQuantity: 500 sq ft');
+    });
+
+    test('an amount in another currency is never stored or shown as rupees', () async {
+      for (final (raw, second) in [
+        (r'$500', '500 dollars'),
+        ('500', 'Dollar 500'),
+        ('500', '500 US dollars'),
+        ('500', '500 डॉलर'),
+        ('paanch sau', 'paanch sau dollar'),
+      ]) {
+        final h = Harness();
+        final id = await h.ingest(
+          contact: rameshContact,
+          turns: [
+            const SttTurn(speakerId: '0', startMs: 0, endMs: 3000, text: r'Can we close the deal for $500?'),
+            SttTurn(speakerId: '1', startMs: 3600, endMs: 6000, text: 'Yes, $second by Friday.'),
+          ],
+          digests: [
+            standardDigest(
+              rewrite: r'The User asks about $500. The Other party will send 500 dollars by Friday.',
+              entities: [
+                {'passage_id': 0, 'turn_idx': raw.startsWith(r'$') ? 0 : 1, 'kind': 'amount', 'raw_text': raw, 'value_num': 50000, 'unit': 'paise', 'value_date': null},
+              ],
+              promises: [
+                {'owed_by': 'other', 'what': 'Send the money', 'amount_paise': 50000, 'due_date': null, 'due_phrase': 'Friday', 'turn_idx': 1, 'confidence': 0.9},
+              ],
+            ),
+          ],
+        );
+        final d = h.store.calls.detail(id)!;
+        final amount = d.entities.singleWhere((e) => e.kind == EntityKind.amount);
+        expect((amount.rawText, amount.unit, amount.valueNum), (raw, otherCurrencyUnit, null), reason: second);
+        expect(d.promises.single.amountPaise, isNull, reason: second);
+        expect(briefForNumber(h.m, ramesh, contact: rameshContact).lastAmountLine, isNull, reason: second);
+      }
+    });
+
+    test('a rupee amount next to one in dollars is kept', () async {
+      final h = Harness();
+      final id = await h.ingest(
+        contact: rameshContact,
+        turns: const [
+          SttTurn(speakerId: '0', startMs: 0, endMs: 3000, text: r'The license is $100, right?'),
+          SttTurn(speakerId: '1', startMs: 3600, endMs: 6000, text: 'Haan, aur 8000 rupaye fitting ke Friday tak bhej dunga.'),
+        ],
+        digests: [
+          standardDigest(
+            rewrite: r'The license is $100. The Other party will send 8000 rupees for the fitting by Friday.',
+            entities: [
+              {'passage_id': 0, 'turn_idx': 1, 'kind': 'amount', 'raw_text': '8000 rupaye', 'value_num': 800000, 'unit': 'paise', 'value_date': null},
+            ],
+            promises: [
+              {'owed_by': 'other', 'what': 'Send the money', 'amount_paise': 8000, 'due_date': null, 'due_phrase': 'Friday', 'turn_idx': 1, 'confidence': 0.9},
+            ],
+          ),
+        ],
+      );
+      expect(h.store.calls.detail(id)!.promises.single.amountPaise, 800000);
+      expect(briefForNumber(h.m, ramesh, contact: rameshContact).lastAmountLine, '₹8,000 on 6 Dec');
     });
   });
 }

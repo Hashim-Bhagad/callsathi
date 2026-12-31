@@ -20,7 +20,7 @@ import '../../ui/common.dart';
 import '../../ui/format.dart';
 import '../../ui/pixel/pixel_bubble.dart';
 import '../../whatsapp/whatsapp_service.dart' show whatsAppProvider;
-import '../promises/promise_tile.dart' show CitationChip, dueLabel;
+import '../promises/promise_tile.dart' show CitationChip, dueLabel, isDateOnlyDue;
 import 'promise_history.dart';
 
 /// The icon of a source: a call (null), Slack or WhatsApp.
@@ -30,10 +30,14 @@ IconData sourceIcon(ChatApp? app) => switch (app) {
   ChatApp.whatsapp => Icons.chat_outlined,
 };
 
+/// "17 Dec", or "17 Dec, 17:00" when a time was said: two terms can differ
+/// only in that.
+String _dueWords(int ms) => isDateOnlyDue(ms) ? formatDayMonth(ms) : '${formatDayMonth(ms)}, ${formatClock(ms)}';
+
 /// "₹4,50,000 · by 17 Dec"
 String termsLabel(int? amountPaise, int? dueAtMs) => [
   if (amountPaise != null) formatPaise(amountPaise),
-  if (dueAtMs != null) 'by ${formatDayMonth(dueAtMs)}',
+  if (dueAtMs != null) 'by ${_dueWords(dueAtMs)}',
 ].join(' · ');
 
 void _snack(BuildContext context, String text, {SnackBarAction? action}) => ScaffoldMessenger.of(context)
@@ -120,7 +124,7 @@ class NewTermsCard extends ConsumerWidget {
 
     String only(int? amount, int? due) => d.amount
         ? (amount == null ? '' : formatPaise(amount))
-        : (due == null ? '' : formatDayMonth(due));
+        : (due == null ? '' : _dueWords(due));
     final both = d.amount && d.due;
     final was = only(x.amountPaise, x.dueAt);
     // A message changed the Promise since: the first words are not its terms now.
@@ -204,7 +208,7 @@ class NewTermsCard extends ConsumerWidget {
               TextButton(
                 key: Key('termsKeep-${x.factId}'),
                 style: TextButton.styleFrom(foregroundColor: Palette.grey500),
-                onPressed: () => decide(actions.decline, 'Kept as it was.'),
+                onPressed: () => decide(actions.keep, 'Kept as it was.'),
                 child: Text(both || was.isEmpty ? 'Keep as it was' : 'Keep $was'),
               ),
             ],
@@ -225,7 +229,7 @@ String _firstName(String name) {
 String termsDraft(NewTerms x) {
   final f = x.fact, d = x.difference;
   String said(int? amount, int? due) =>
-      [if (d.amount && amount != null) formatPaise(amount), if (d.due && due != null) 'by ${formatDayMonth(due)}'].join(' ');
+      [if (d.amount && amount != null) formatPaise(amount), if (d.due && due != null) 'by ${_dueWords(due)}'].join(' ');
   final before = said(x.amountPaise, x.dueAt);
   ({bool onCall, int year, int month, int day}) source(int? movedAt) {
     final t = DateTime.fromMillisecondsSinceEpoch(movedAt ?? x.saidAt);
@@ -342,7 +346,9 @@ class _ChatFactTileState extends ConsumerState<ChatFactTile> {
     final f = widget.fact;
     final t = Theme.of(context).textTheme;
     final mono = CsType.of(context).mono.copyWith(fontSize: 12);
-    final open = f.status == 'open';
+    // The Promise of a call is ticked off, and gets late, in its own tile.
+    final own = f.kind == 'promise' && !f.aboutCall;
+    final open = f.aboutCall || f.status == 'open';
     final origin = f.kind == 'promise' ? ref.watch(promiseOriginProvider(DealRef.chat(f.id))) : null;
     final said = origin?.factId == null || origin!.factId == f.id ? f : ref.watch(chatFactProvider(origin.factId!)) ?? f;
     final overdue = open && !f.isPlan && f.dueAt != null && f.dueAt! < appNow().millisecondsSinceEpoch;
@@ -351,12 +357,12 @@ class _ChatFactTileState extends ConsumerState<ChatFactTile> {
     final side = f.kind == 'promise' && !f.isPlan && f.owedBy == OwedBy.user && !f.byUser ? 'They say you owe this' : null;
     return Card(
       child: Padding(
-        padding: EdgeInsets.fromLTRB(Space.md, Space.md, f.kind == 'promise' ? Space.xs : Space.md, Space.sm),
+        padding: EdgeInsets.fromLTRB(Space.md, Space.md, own ? Space.xs : Space.md, Space.sm),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Padding(
-              padding: EdgeInsets.only(right: f.kind == 'promise' ? Space.sm : 0),
+              padding: EdgeInsets.only(right: own ? Space.sm : 0),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -380,7 +386,7 @@ class _ChatFactTileState extends ConsumerState<ChatFactTile> {
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             if (f.amountPaise != null) Text(formatPaise(f.amountPaise!), style: mono),
-                            if (f.dueAt != null) Text(f.isPlan ? _planTime(f) : dueLabel(f.dueAt!, null, overdue: overdue), style: mono),
+                            if (f.dueAt != null && !f.aboutCall) Text(f.isPlan ? _planTime(f) : dueLabel(f.dueAt!, null, overdue: overdue), style: mono),
                             if (origin?.changed ?? false) Text('Changed', style: t.bodySmall?.copyWith(color: Palette.amber500)),
                             if (side != null) Text(side, style: t.bodySmall),
                           ],
@@ -398,7 +404,7 @@ class _ChatFactTileState extends ConsumerState<ChatFactTile> {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Expanded(child: _ExactMessage(said, all: _all, onTap: () => setState(() => _all = !_all))),
-                if (f.kind == 'promise')
+                if (own)
                   CommitBurst(
                     child: IconButton(
                       tooltip: open ? 'Mark done' : 'Done. Tap to open it again',

@@ -39,8 +39,10 @@ class DeviceCalendarInfo {
   final int? color;
 
   bool get isGoogle => accountType == googleAccountType;
+  bool get isLocal => accountType == localAccountType;
 
   static const googleAccountType = 'com.google';
+  static const localAccountType = 'LOCAL';
 
   factory DeviceCalendarInfo.fromMap(Map<Object?, Object?> m) => DeviceCalendarInfo(
         id: '${m['id']}',

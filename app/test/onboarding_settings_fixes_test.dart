@@ -311,6 +311,73 @@ void main() {
       // Memory is empty now and the screens show the Sample: it kept everyone.
       expect(MemoryStoreCount.people(c.read(sampleDatabaseProvider)), sampleBefore);
     });
+
+    testWidgets('deleting a Sample person does not erase a real Person id 1 arriving while the dialog is open', (
+      tester,
+    ) async {
+      final real = MemoryDatabase.inMemory();
+      addTearDown(real.close);
+      await _pump(tester, prefs: {'onboarded': true}, db: real);
+      final c = _container(tester);
+      expect(c.read(usingSampleProvider), isTrue);
+      final samplePerson = c.read(peopleProvider).firstWhere((p) => p.id == 1);
+      c.read(routerProvider).go(Routes.person(samplePerson.id));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('More'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete this Person'));
+      await tester.pumpAndSettle();
+
+      // First real call arrives while the confirm dialog is open: real person also gets id 1.
+      real.db.execute(
+        "INSERT INTO person(id, display_name, name_source, updated_at) VALUES (1, 'Real Contact', 'saved', 1)",
+      );
+      real.db.execute("INSERT INTO person_phone(e164, person_id) VALUES ('+919800000011', 1)");
+      real.db.execute(
+        "INSERT INTO call(person_id, source_key, e164, direction, started_at) VALUES (1, 'real:1', '+919800000011', 'in', 1)",
+      );
+      c.read(memoryRevisionProvider.notifier).bump();
+      await tester.pumpAndSettle();
+      expect(c.read(usingSampleProvider), isFalse);
+
+      await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+      await tester.pumpAndSettle();
+      expect(real.db.select('SELECT display_name FROM person WHERE id = 1').single['display_name'], 'Real Contact');
+      expect(real.db.select('SELECT 1 FROM call WHERE person_id = 1'), hasLength(1));
+    });
+
+    testWidgets('editing a Sample person does not overwrite a real Person id 1 arriving while the dialog is open', (
+      tester,
+    ) async {
+      final real = MemoryDatabase.inMemory();
+      addTearDown(real.close);
+      await _pump(tester, prefs: {'onboarded': true}, db: real);
+      final c = _container(tester);
+      expect(c.read(usingSampleProvider), isTrue);
+      final samplePerson = c.read(peopleProvider).firstWhere((p) => p.id == 1);
+      c.read(routerProvider).go(Routes.person(samplePerson.id));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Edit name or role'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'Edited Sample');
+      await tester.pump();
+
+      // First real call arrives while the edit dialog is open.
+      real.db.execute(
+        "INSERT INTO person(id, display_name, name_source, updated_at) VALUES (1, 'Real Contact', 'saved', 1)",
+      );
+      real.db.execute("INSERT INTO person_phone(e164, person_id) VALUES ('+919800000011', 1)");
+      real.db.execute(
+        "INSERT INTO call(person_id, source_key, e164, direction, started_at) VALUES (1, 'real:1', '+919800000011', 'in', 1)",
+      );
+      c.read(memoryRevisionProvider.notifier).bump();
+      await tester.pumpAndSettle();
+      expect(c.read(usingSampleProvider), isFalse);
+
+      await tester.tap(find.widgetWithText(TextButton, 'Save'));
+      await tester.pumpAndSettle();
+      expect(real.db.select('SELECT display_name FROM person WHERE id = 1').single['display_name'], 'Real Contact');
+    });
   });
 
   group('H7 the Emergency contact picker asks for Contacts', () {

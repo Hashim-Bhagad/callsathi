@@ -279,5 +279,61 @@ void main() {
           [istMs(2026, 12, 17, 17), istMs(2026, 12, 17, 17, 30), istMs(2026, 12, 17, 18)]);
       expect(await sync.suggestTimes(), [istMs(2026, 12, 16, 11), istMs(2026, 12, 16, 12, 30), istMs(2026, 12, 17, 9)]);
     });
+
+    test('a date-only Promise due today after working-day start moves to the next half hour; others keep their slot', () {
+      final afternoon = CalendarSync(mem.m, cal, clock: FakeClock(istMs(2026, 12, 16, 15, 10)));
+      final todayDateOnly = istMs(2026, 12, 16, 23, 59) + 59999;
+      expect(afternoon.slotForDue(todayDateOnly), (startMs: istMs(2026, 12, 16, 15, 30), endMs: istMs(2026, 12, 16, 16)));
+      // Exactly on a half hour advances to the next one so the start is in the future.
+      final onTheHour = CalendarSync(mem.m, cal, clock: FakeClock(istMs(2026, 12, 16, 15)));
+      expect(onTheHour.slotForDue(todayDateOnly), (startMs: istMs(2026, 12, 16, 15, 30), endMs: istMs(2026, 12, 16, 16)));
+      // Before the working day starts, today's date-only due stays at 09:00.
+      final early = CalendarSync(mem.m, cal, clock: FakeClock(istMs(2026, 12, 16, 8, 30)));
+      expect(early.slotForDue(todayDateOnly), (startMs: istMs(2026, 12, 16, 9), endMs: istMs(2026, 12, 16, 9, 30)));
+      // Tomorrow's date-only due and an explicit timed due today keep their own times.
+      expect(afternoon.slotForDue(istMs(2026, 12, 17, 23, 59) + 59999).startMs, istMs(2026, 12, 17, 9));
+      expect(afternoon.slotForDue(istMs(2026, 12, 16, 10)).startMs, istMs(2026, 12, 16, 10));
+    });
+
+    test('isLocal is true only for LOCAL calendars, not synced work accounts', () {
+      const local = DeviceCalendarInfo(id: '1', name: 'Phone', accountName: 'Phone', accountType: 'LOCAL');
+      const google = DeviceCalendarInfo(id: '2', name: 'Main', accountName: 'a@example.com', accountType: 'com.google');
+      const work = DeviceCalendarInfo(
+        id: '3',
+        name: 'Work',
+        accountName: 'a@work.example',
+        accountType: 'com.microsoft.office.outlook',
+      );
+      expect((local.isLocal, local.isGoogle), (true, false));
+      expect((google.isLocal, google.isGoogle), (false, true));
+      expect((work.isLocal, work.isGoogle), (false, false));
+    });
+
+    test('dropMissing forgets events deleted in the calendar app and leaves intact or unpermitted links alone', () async {
+      final p = await sync.addPromise(owe);
+      final kept = await sync.addPromise(owed);
+      final t = parseMeetingTime('kal 4 baje milte hain', nowMs: now)!;
+      final m = await sync.addMeeting(callId: call, time: t);
+
+      // User deletes the user-owed Promise and the meeting in their calendar app.
+      cal.events.remove(p.eventId);
+      cal.events.remove(m.eventId);
+
+      // Without calendar permission, nothing is dropped.
+      cal.state = CalendarAccess.denied;
+      expect(await sync.dropMissing(), 0);
+      expect(sync.linkFor('promise:$owe'), isNotNull);
+      expect(sync.linkFor('meeting:$call:${t.startMs}'), isNotNull);
+
+      // With permission, changes() drops missing links and resets the Task so it can be added again.
+      cal.state = CalendarAccess.granted;
+      expect(await sync.changes(), isEmpty);
+      expect(sync.linkFor('promise:$owe'), isNull);
+      expect(sync.linkFor('meeting:$call:${t.startMs}'), isNull);
+      expect(sync.linkFor('promise:$owed')?.eventId, kept.eventId, reason: 'existing event stays linked');
+      final task = mem.m.db.select('SELECT state, target, external_ref FROM task WHERE promise_id = ?', [owe]).single;
+      expect((task['state'], task['target'], task['external_ref']), ('draft', 'local', null));
+      expect([for (final c in sync.upcoming()) c.promiseId], [owe]);
+    });
   });
 }

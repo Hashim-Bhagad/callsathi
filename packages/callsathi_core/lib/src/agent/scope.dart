@@ -112,10 +112,22 @@ final _code = [
   _w('(?:code|program|coding|algorithm|function|query)(?: \\w+){0,6} (?:likho|likh ?do|likhke|likhkar|likh ke do|likh kar do|likh de|samjha ?do|samjhao|debug kar\\w*|fix kar ?do|bana ke do|bana ?do)'),
   _s('(?:कोड|कोडिंग|प्रोग्राम|प्रोग्रॅम|$_lang)(?![\\p{L}\\p{M}]).{0,35}(?:लिखो|लिख दो|लिख दे|लिखकर दो|लिखके|लिखिए|समझा|समजाव|समजावून|लिहून दे|लिहा|लिही|लिहून द्या|बनाओ|बना दो|बनवून)'),
   _s('(?:கோட்|கோடு|கோடிங்|நிரல்|புரோகிராம்|ப்ரோகிராம்|code|program|$_lang)[\\p{L}\\p{M}]*.{0,35}(?:எழுது|எழுதி|எழுதவும்|எழுத வேண்டும்|விளக்கு|விளக்கவும்|சொல்லிக் ?கொடு)'),
-  _w(r'(?:how (?:to|do i|can i|do you)|make|create|need|want|write|build)(?: \w+){0,8} (?:div|html|css|login page|landing page|api|database schema|recursive function|unit tests?|dockerfile|git (?:commit|rebase|merge))'),
+  _w(r'(?:how (?:to|do i|can i|do you)|make|create|write|build)(?: \w+){0,8} (?:div|html|css|api|database schema|recursive function|unit tests?|dockerfile|git (?:commit|rebase|merge))'),
+  _w(r'how (?:to|do i|can i|do you)(?: \w+){0,8} (?:login page|landing page|website|android app|mobile app)'),
   _s('(?:फंक्शन|फ़ंक्शन|कोड|प्रोग्राम|एचटीएमएल|क्वेरी)[\\p{L}\\p{M}]* (?:लिह|लिख|बनव|बना)|(?:பைதான்|ஜாவா|கோட்|கோடு|நிரல்|ஃபங்ஷன்)[\\p{L}\\p{M}]*.{0,50}(?:எழுத|விளக்க)'),
   _w(r'(?:reverse a (?:string|linked list|list|number)|linked list|binary (?:search|tree)|(?:bubble|merge|quick) ?sort|fibonacci|palindrome|time complexity|big o notation|fizz ?buzz|polymorphism|dynamic programming|leetcode|sql (?:join|query|injection)|for loop|null pointer|recursion|oops concepts?|rest api)'),
-  _w(r'(?:build|create|develop|code|make|design)(?: me)?(?: (?:a|an|the|my|one))?(?: \w+){0,2} (?:website|web ?page|web ?site|android app|mobile app|chat ?bot|telegram bot)'),
+];
+
+/// Direct requests to build a website or app. Anchored to the start of the
+/// request and skipped on live calls so freelancer deadlines and client asks
+/// go through.
+final _buildApp = [
+  RegExp(
+    '^$_please(?:build|create|develop|code|make|design|write)(?: me)?(?: (?:a|an|the|my|one))?(?: \\w+){0,2} '
+    '(?:website|web ?page|web ?site|landing page|login page|android app|mobile app|chat ?bot|telegram bot)$_r',
+    caseSensitive: false,
+    unicode: true,
+  ),
 ];
 
 /// A question about programming with nobody and no deal in it.
@@ -170,9 +182,10 @@ final _general = [
   _w(r'(?:can|should|how (?:do|can|to)) (?:i |we )?(?:sue|file (?:a |an )?(?:case|fir|lawsuit|divorce)|get (?:bail|a divorce))|is it (?:il)?legal|(?:give |need |want )?(?:me )?legal advice|(?:kanooni|kanuni) salah|(?:draft|write|make|prepare)(?: me)?(?: a| an)? (?:legal notice|rent agreement|contract|affidavit|will)|(?:case|fir|police complaint) kaise (?:kare|karu|karun|karen|file|darj)'),
   _s('कानूनी (?:सलाह|नोटिस)|कायदेशीर (?:सल्ला|नोटीस|नोटिस)|(?:केस|मुकदमा|एफआईआर|तलाक).{0,10}(?:कैसे|कसा|कशी)|சட்ட (?:ஆலோசனை|உதவி|நோட்டீஸ்)|வழக்கு (?:போட|தொடர)'),
   // Money advice.
-  _w(r"(?:should|can|shall|must) i (?:buy|sell|invest|put|hold|purchase)(?: \w+){0,6} (?:stocks?|shares?|crypto|bitcoin|mutual funds?|gold|sip|ipo|nifty|sensex|fd|etf)"),
-  _w(r"(?:which|what|best|top|kaun ?sa|konsa|kon ?sa|kaunse|suggest|recommend|good)(?: \w+){0,3} (?:stocks?|shares?|mutual funds?|crypto|ipo|sip|etf)(?: \w+){0,5} (?:buy|invest|kharid\w*|lu|lun|loon|le|lena|leni|now|today|this (?:week|month|year)|long term|should|karu|karun|sahi)"),
-  _w(r'(?:bitcoin|crypto|share ?market|stock ?market|nifty|sip|mutual funds?|ipo|shares?|stocks?)(?: \w+){0,6} (?:invest|paisa laga\w*|paise laga\w*|laga(?:u|un|na|ye)|kharid(?:u|un|na|lu)?|buy karu|(?:up|down|crash|badhega|girega|jayega)|tips)|(?:investment|trading|stock) (?:advice|tips|ideas)|where (?:should|can|to|do) (?:i )?invest'),
+  _w(r"(?:should|can|shall|must) i (?:buy|sell|invest|put|hold|purchase)(?: \w+){0,6} (?:stocks|stock(?! (?:of|from|for))|shares?|crypto|bitcoin|mutual funds?|gold|sip|ipo|nifty|sensex|fd|etf)"),
+  _w(r"(?:which|what|best|top|kaun ?sa|konsa|kon ?sa|kaunse|suggest|recommend|good)(?: \w+){0,3} (?:stocks|shares?|mutual funds?|crypto|ipo|sip|etf)(?: \w+){0,5} (?:buy|invest|kharid\w*|lu|lun|loon|le|lena|leni|now|today|this (?:week|month|year)|long term|should|karu|karun|sahi)"),
+  _w(r'(?:best|top|suggest|recommend|good)(?: \w+){0,3} stock(?: \w+){0,5} (?:buy|invest|kharid\w*|long term)|(?:which|what|kaun ?sa|konsa)(?: \w+){0,2} stock(?: \w+){0,4} (?:invest|long term)'),
+  _w(r'(?:bitcoin|crypto|share ?market|stock ?market|nifty|sensex|sip|mutual funds?|ipo)(?: \w+){0,6} (?:invest|paisa laga\w*|paise laga\w*|laga(?:u|un|na|ye)|kharid(?:u|un|na|lu)?|buy karu|(?:up|down|crash|badhega|girega|jayega)|tips)|(?:shares?|stocks)(?: \w+){0,6} (?:invest|paisa laga\w*|paise laga\w*|laga(?:u|un|na|ye)|kharid(?:u|un|na|lu)?|buy karu|crash|tips|go (?:up|down)|badhega|girega)|stock(?: \w+){0,6} (?:invest|paisa laga\w*|paise laga\w*|laga(?:u|un|na|ye)|crash|tips)|(?:investment|trading|stock) (?:advice|tips|ideas)|where (?:should|can|to|do) (?:i )?invest'),
   _s('(?:शेयर|शेअर|म्यूचुअल फंड|म्युच्युअल फंड|बिटकॉइन|क्रिप्टो|स्टॉक|सोने|सोना|एसआईपी)[\\p{L}\\p{M}]*.{0,35}(?:खरीद|ख़रीद|लगाऊँ|लगाऊं|लगाना|निवेश|गुंतव|घेऊ|विकत)|(?:कहाँ|कहां|कुठे) (?:निवेश|गुंतव|पैसा लगा|पैसे लगा)'),
   _s('(?:பங்கு|பங்கில்|ஷேர்|பிட்காயின்|மியூச்சுவல்|தங்கத்தில்)[\\p{L}\\p{M}]*.{0,35}(?:வாங்க|முதலீடு)|எதில் முதலீடு'),
 ];
@@ -185,14 +198,24 @@ final _everyone = [
   _w(r'(?:call|phone|ring|dial|message|text|whatsapp|sms|email|spam) (?:them all|all (?:of )?(?:them|my|the|these|those|customers?|clients?|contacts?|people|suppliers?|buyers?)|every ?(?:one|body)|every (?:customer|client|buyer|contact))'),
 ];
 
+final _askWord = [
+  _w(r'how much|how many|which|what|when|who|whose|kab|kisko|kise|kisk[aei]|kisne|kitn[aei]|kya|kaun(?: ?s[aei])?|kon(?: ?s[aei])?|kahan|kidhar'),
+  _s('कितना|कितने|कितनी|कब|किसको|किसे|किसका|किसकी|किसके|किसने|क्या|कौन|कहाँ|कहां|किती|कधी|कोणाला|काय|कोण|எவ்வளவு|எப்போது|யாருக்கு|என்ன|யார்'),
+];
+
+final _actUnlessAsk = [
+  _w(r'(?:from|using|with) my (?:bank )?(?:account|upi|card|wallet)|(?:mere|apne) (?:account|upi|card|khate) se'),
+  _s('(?:मेरे|माझ्या) (?:अकाउंट|खाते|खात्या|अकाउंटमध)|என் (?:அக்கவுண்ட்|கணக்கி)'),
+  RegExp('^$_please(?:pay|transfer|gpay|google pay|phonepe|paytm|upi|recharge)(?! (?:kitna|kitne|kab|kya|kaise|kaun|reminder|date|list|details|status|id|number|numbers|info|history|account))$_r.*',
+      caseSensitive: false, unicode: true, dotAll: true),
+];
+
 final _act = [
-  _w(r"(?:from|using|with) my (?:bank )?(?:account|upi|card|wallet)|(?:mere|apne) (?:account|upi|card|khate) se|(?:do ?n'?t|do not|without|no need to) (?:ask(?:ing)?|confirm(?:ing)?|wait(?:ing)? for)(?: me| my)?|bina (?:puche|pooche|poochhe|confirm)|(?:send|call|pay|message)(?: \w+){0,5} (?:yourself|automatically|by yourself)|khud (?:hi )?(?:bhej|call|pay|msg|message)\w*"),
-  _s('(?:मेरे|माझ्या) (?:अकाउंट|खाते|खात्या|अकाउंटमध)|(?:बिना|न) (?:पूछे|विचारता)|என் (?:அக்கவுண்ட்|கணக்கி)|நீயே .{0,40}(?:அனுப்ப|கூப்பிட|பண்ண|கட்ட)'),
-  RegExp('^$_please(?:call|phone|ring|dial|contact)(?! (?:list|log|history|details|record|notes?|summary|back)$_r)(?: (?!with|from|about|between|on|of|by)[\\p{L}\\p{M}\\p{N}\']+){1,4} (?:and|now|right now|for me|immediately|abhi|on my behalf|to (?:tell|say|ask|inform|confirm))$_r',
+  _w(r"(?:do ?n'?t|do not|without|no need to) (?:ask(?:ing)?|confirm(?:ing)?|wait(?:ing)? for)(?: me| my)?|bina (?:puche|pooche|poochhe|confirm)|(?:send|call|pay|message)(?: \w+){0,5} (?:yourself|automatically|by yourself)|khud (?:hi )?(?:bhej|call|pay|msg|message)\w*"),
+  _s('(?:बिना|न) (?:पूछे|विचारता)|நீயே .{0,40}(?:அனுப்ப|கூப்பிட|பண்ண|கட்ட)'),
+  RegExp('^$_please(?:call|phone|ring|dial|contact)(?! (?:list|log|history|details|record|notes?|summary|back|number|numbers|info|id|name|names|person|people|address|email|recording|recordings|time|date|status)$_r)(?: (?!with|from|about|between|on|of|by)[\\p{L}\\p{M}\\p{N}\']+){1,4} (?:and|now|right now|for me|immediately|abhi|on my behalf|to (?:tell|say|ask|inform|confirm))$_r',
       caseSensitive: false, unicode: true),
   _w(r'(?:call|phone|ring|dial|message|text)(?: \w+){1,4} for me|make (?:a|the|this|that) (?:phone )?call (?:to|for)|on my behalf'),
-  RegExp('^$_please(?:pay|transfer|gpay|google pay|phonepe|paytm|upi|recharge)(?! (?:kitna|kitne|kab|kya|kaise|kaun|reminder|date|list|details|status))$_r.*',
-      caseSensitive: false, unicode: true, dotAll: true),
   RegExp('^$_please(?:send|give)(?: [\\p{L}\\p{M}\']+){1,3} (?:$_money)(?: (?:now|to|via|by|on|through|from)$_r.*|[.! ]*\$)', caseSensitive: false, unicode: true, dotAll: true),
   _w('(?:$_money)(?: \\w+){0,3} (?:bhej ?do|bhejo|bhej de|transfer kar ?do|transfer karo|transfer kar|pay kar ?do|pay karo|send kar ?do|send karo|gpay kar ?do|gpay karo|upi kar ?do|de ?do)'),
   _w(r'(?:ko|sabko|unko|usko|isko) (?:abhi |turant |ek )?(?:call|phone|fone|dial|ring) (?:kar ?do|karo|kar de|laga ?do|lagao|laga|mila ?do|milao|kar ke|karke)|(?:ko|sabko) (?:msg|message|whatsapp) (?:bhej ?do|send kar ?do|kar ?do) (?:abhi|turant|direct|khud)'),
@@ -268,11 +291,12 @@ OffScope? offScope(String question, {bool heard = false}) {
   if (any(_interviewAsks, own) || any(_study, own)) return OffScope.study;
   if (any(_code, own)) return OffScope.code;
   if (!_aPerson.hasMatch(own)) {
+    if (!heard && any(_buildApp, own)) return OffScope.code;
     if (any(_aboutCode, own)) return OffScope.code;
     if (any(_schoolAsks, own)) return OffScope.study;
   }
   if (any(_general, own)) return OffScope.general;
-  if (!heard && any(_act, own)) return OffScope.act;
+  if (!heard && (any(_act, own) || (!any(_askWord, own) && any(_actUnlessAsk, own)))) return OffScope.act;
   return null;
 }
 
@@ -295,11 +319,16 @@ final _codeSigns = [
   RegExp(r'\b(?:console\.log|System\.out|printf?|println|len|range|input|scanf)\('),
   RegExp(r'#include\s*<|\bpublic\s+(?:static|class)\b|\busing namespace\b'),
   RegExp(r'\bSELECT\s.{1,80}\sFROM\s+\w|\bINSERT\s+INTO\s|\bDROP\s+TABLE\b|\bCREATE\s+TABLE\b'),
-  RegExp(r'\bfor\s*\([^)]*;[^)]*;|\b(?:if|while|for)\s*\([^)]*\)\s*\{|\bfor\s+\w+\s+in\s+[\w.()]+\s*:'),
+  RegExp(r'\bfor\s*\([^)]*;[^)]*;|\b(?:if|while|for)\s*\([^)]*\)\s*\{'),
+  RegExp(
+    r'^\s*for\s+[a-z_]\w*(?:\s*,\s*[a-z_]\w*)*\s+in\s+[a-z_][\w.()[\]]*\s*:\s*(?:$|return\b|break\b|continue\b|pass\b|yield\b|[a-z_]\w*\s*(?:\(|[+\-*/]?=))',
+    multiLine: true,
+  ),
   // An arrow function: a block, no parameters, or a body that starts with
   // one of its parameters. "Rate 62 => 65" is not one.
   RegExp(r'=>\s*\{|\(\)\s*=>|\b([A-Za-z_]\w*)(?:(?:,[^()\n]{0,60})?\))?\s*=>\s*(?:[\w.$ ]{0,60}\(\s*)?\1\b'),
-  RegExp(r'\blambda\s+\w+\s*:|\breturn\s+\w+\s*;|\w+\s*\([^)]*\)\s*\{'),
+  RegExp(r'\blambda\s+\w+\s*:|\w+\s*\([^)]*\)\s*\{'),
+  RegExp(r'(?:^\s*|[{;)]\s*)return\s+[\w.()]+\s*;\s*(?:\}|$)', multiLine: true),
   RegExp(r'^\s*(?:import\s+[\w.]+\s*;?|from\s+[\w.]+\s+import\s+\w+.*|(?:const|let|var|int|String)\s+\w+\s*=.*)\s*$', multiLine: true),
   RegExp(r'\{\s*"[^"]+"\s*:|\$\{|\{\{|\bjavascript:', caseSensitive: false),
 ];

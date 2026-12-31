@@ -11,6 +11,7 @@ import '../chat/settle.dart' show DealRef;
 import '../dto/enums.dart';
 import '../dto/live.dart';
 import '../ports/ports.dart';
+import 'callbacks.dart' show formatIstClock;
 import 'database.dart';
 import 'models.dart';
 import 'tasks.dart';
@@ -233,9 +234,13 @@ class PersonRefresher {
     }
     // The Overview knows the chats too, so its line on where things stand
     // says more than the last call alone. Read as saved: no AI at ring time.
+    // One built before the last call is out of date, except in the User's own
+    // words. `seen` starts with the time of the latest call it was built from.
     final stands = _m.db.select(
-      "SELECT text FROM overview_line WHERE person_id = ? AND removed = 0 AND kind IN ('status','change') ORDER BY kind = 'change', idx, id LIMIT 1",
-      [p.id],
+      "SELECT text FROM overview_line WHERE person_id = ?1 AND removed = 0 AND kind IN ('status','change') AND (by_user = 1 OR "
+      'coalesce((SELECT CAST(seen AS INTEGER) FROM person_overview WHERE person_id = ?1), source_at) >= ?2) '
+      "ORDER BY kind = 'change', idx, id LIMIT 1",
+      [p.id, last.firstOrNull?['started_at'] ?? 0],
     ).firstOrNull;
     if (stands != null) lastCallLine = stands['text'] as String;
 
@@ -296,7 +301,7 @@ class PersonRefresher {
   /// the User, else the soonest Promise made in a chat.
   (OwedBy, String)? _chatLine(ChatStore chats, int personId) {
     String terms(int? amount, int? due) =>
-        [if (amount != null) formatRupees(amount), if (due != null) 'by ${formatDay(due)}'].join(' ');
+        [if (amount != null) formatRupees(amount), if (due != null) 'by ${formatDay(due)}${due == endOfIstDayMs(istDate(due)) ? '' : ', ${formatIstClock(due)}'}'].join(' ');
     final waiting = chats.newTerms(personId: personId).firstOrNull;
     if (waiting != null) {
       final f = waiting.fact, d = waiting.difference;
@@ -318,16 +323,33 @@ class PersonRefresher {
   static String _clean(String s) => s.trim().replaceAll(RegExp(r'\s+'), ' ');
 }
 
-/// Ring-time lookup: one indexed read on `person_phone`, no model call.
+/// The Person a call on [e164] belongs to, or null when there is none yet.
+///
+/// Two Saved contacts can share a number, and a number can move from one to
+/// the other. [contact] then says whose call it is, not the Person who had the
+/// number so far. Their Person is [contact] all the same when it knows all of
+/// their numbers: Android gives a contact a new lookup key when it is renamed.
+int? personIdFor(MemoryDatabase m, String e164, SavedContactInfo? contact) {
+  final held = m.db.select(
+    'SELECT p.id, p.contact_lookup_key FROM person_phone pp JOIN person p ON p.id = pp.person_id WHERE pp.e164 = ?',
+    [e164],
+  ).firstOrNull;
+  final heldBy = held?['id'] as int?, heldKey = held?['contact_lookup_key'] as String?;
+  if (contact == null || (held != null && (heldKey == null || heldKey == contact.lookupKey))) return heldBy;
+  final own = m.db.select('SELECT id FROM person WHERE contact_lookup_key = ?', [contact.lookupKey]).firstOrNull;
+  if (own != null) return own['id'] as int;
+  final numbers = {e164, for (final n in contact.numbersE164) normaliseOrRaw(n)};
+  final others = m.db.select('SELECT e164 FROM person_phone WHERE person_id = ?', [heldBy]);
+  return others.every((r) => numbers.contains(r['e164'])) ? heldBy : null;
+}
+
+/// Ring-time lookup: indexed reads only, no model call.
 ///
 /// Run the Private gate BEFORE this. For a Saved contact with no Memory yet,
 /// pass [contact] so the brief shows their name instead of "New number".
 CallerBrief briefForNumber(MemoryDatabase m, String number, {SavedContactInfo? contact}) {
-  final rows = m.db.select(
-    'SELECT p.brief_json FROM person_phone pp JOIN person p ON p.id = pp.person_id WHERE pp.e164 = ?',
-    [normaliseOrRaw(number)],
-  );
-  final json = rows.isEmpty ? null : rows.first['brief_json'] as String?;
+  final id = personIdFor(m, normaliseOrRaw(number), contact);
+  final json = m.db.select('SELECT brief_json FROM person WHERE id = ?', [id]).firstOrNull?['brief_json'] as String?;
   if (json != null) return CallerBrief.fromJson((jsonDecode(json) as Map).cast());
   if (contact != null) return CallerBrief(kind: BriefKind.known, title: contact.displayName, isSavedContact: true);
   return CallerBrief.newNumber;

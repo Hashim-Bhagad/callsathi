@@ -83,6 +83,10 @@ class DigestPassage {
   final List<String> keywordsEn;
 }
 
+/// The unit of an amount said in dollars or another currency. It has no value,
+/// so it is never shown as rupees.
+const otherCurrencyUnit = 'other currency';
+
 class DigestEntity {
   const DigestEntity({
     required this.passageId,
@@ -617,7 +621,7 @@ String? _validateRecap(
 
   bool lineBacked(String line) {
     final masked = _maskResolvedDatesAndTimes(line, resolvedDates, resolvedTimes);
-    return extractNumbers(masked, skipAmbiguousStandalone: true).every(saidNumbers.contains);
+    return extractNumbers(clockTimesAsSaid(masked, saidNumbers), skipAmbiguousStandalone: true).every(saidNumbers.contains);
   }
 
   if (lines.length == 1 && !_bareRecapHeader.hasMatch(lines.single)) return lineBacked(lines.single) ? lines.single : null;
@@ -714,6 +718,7 @@ DigestOutput validateDigest(String? content, DigestInput input) {
   final absent = passageIds.difference(seen);
   if (absent.isNotEmpty) errors.add('Passage ids missing: ${(absent.toList()..sort()).join(', ')}');
 
+  final turnText = {for (final t in input.turns) t.idx: t.text};
   final entities = <DigestEntity>[];
   for (final (i, raw) in (field<List>(j, 'entities', 'root') ?? const []).indexed) {
     if (raw is! Map) continue;
@@ -726,25 +731,27 @@ DigestOutput validateDigest(String? content, DigestInput input) {
     if (kind == null) errors.add('$where.kind = $kindWire is not a known kind');
     final rawText = field<String>(raw, 'raw_text', where) ?? '';
     if (pid is int && t != null && kind != null) {
+      final value = field<num>(raw, 'value_num', where);
+      final unit = field<String>(raw, 'unit', where);
+      final foreign = kind == EntityKind.amount && (foreignMoney.hasMatch(unit ?? '') || isForeignAmount(rawText, turnText[t] ?? ''));
       entities.add(DigestEntity(
         passageId: pid,
         turnIdx: t,
         kind: kind,
         rawText: rawText,
-        valueNum: field<num>(raw, 'value_num', where),
-        unit: field<String>(raw, 'unit', where),
+        valueNum: foreign ? null : value,
+        unit: foreign ? otherCurrencyUnit : unit,
         valueDate: field<String>(raw, 'value_date', where),
       ));
     }
   }
 
-  final turnText = {for (final t in input.turns) t.idx: t.text};
   // Amounts said near each turn, parsed from the words when possible (the
   // model's value_num can be wrong): a Promise is backed only by an amount
   // said in its own turn or the turns next to it.
   final amountsByTurn = <int, Set<int>>{};
   for (final e in entities) {
-    if (e.kind != EntityKind.amount) continue;
+    if (e.kind != EntityKind.amount || e.unit == otherCurrencyUnit) continue;
     final v = parseAmountPaise(e.rawText) ?? e.valueNum?.round();
     if (v != null) amountsByTurn.putIfAbsent(e.turnIdx, () => {}).add(v);
   }
@@ -765,7 +772,10 @@ DigestOutput validateDigest(String? content, DigestInput input) {
       final duePhrase = field<String>(raw, 'due_phrase', where);
       final window = [turnText[t - 1], turnText[t], turnText[t + 1]].nonNulls.join(' ');
       final nearby = {...?amountsByTurn[t - 1], ...?amountsByTurn[t], ...?amountsByTurn[t + 1]};
-      final amount = given == null || given == 0
+      // "$500" is no rupee amount: with another currency near, only one said
+      // in rupees counts.
+      final foreign = foreignMoney.hasMatch(window) && !nearby.contains(given) && !nearby.contains((given ?? 0) * 100);
+      final amount = given == null || given == 0 || foreign
           ? null
           : promiseAmountPaise(
               given,

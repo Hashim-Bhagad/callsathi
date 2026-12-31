@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,11 +7,14 @@ import 'package:material_ui/material_ui.dart';
 
 import '../data/providers.dart';
 import '../guard/daily_digest_job.dart' show appOpenNotificationsProvider;
+import 'calendar/calendar_flow.dart' show calendarSyncProvider;
 import 'calls/calls_screen.dart' show overlayMissingProvider;
 import 'home/to_do.dart' show toDoProvider;
 import 'memory/ask_controller.dart' show askControllerProvider, askPersonProvider;
+import 'onboarding/voice_model_download.dart' show voiceModelDownloadProvider;
 import '../platform/build_variant.dart';
 import '../platform/platform_api.dart';
+import '../research/providers.dart' show researchJobsProvider;
 import '../router/router.dart';
 import '../slack/slack_service.dart' show slackProvider;
 import '../theme/tokens.dart';
@@ -37,6 +41,8 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
     WidgetsBinding.instance.addPostFrameCallback((_) {
       // After the start, so a Guard that just came up takes the request.
       _ensureProtection().whenComplete(_sweepRetention);
+      _ensureVoiceModel();
+      _syncCalendarLinks();
       _resyncPrivate().whenComplete(() {
         _notificationsOnOpen();
         _chatsOnOpen();
@@ -58,13 +64,37 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
       // fallback on Home reads them again.
       // overlayAvailableProvider follows it.
       ref.invalidate(overlayMissingProvider);
+      ref.invalidate(researchJobsProvider);
       if (widget.shell.currentIndex == _askTab) _askOpened();
       _ensureProtection().whenComplete(_sweepRetention);
+      _syncCalendarLinks();
       _resyncPrivate().whenComplete(() {
         _notificationsOnOpen();
         _chatsOnOpen();
       });
     }
+  }
+
+  /// Drops stored calendar links whose event was deleted in the calendar app,
+  /// so "On calendar" clears and the Add button returns.
+  Future<void> _syncCalendarLinks() async {
+    if (!mounted || ref.read(usingSampleProvider)) return;
+    try {
+      if (await ref.read(calendarSyncProvider).dropMissing() > 0 && mounted) {
+        ref.read(memoryActionsProvider).refresh();
+      }
+    } on Object {
+      // Next resume tries again.
+    }
+  }
+
+  /// Picks up a bigger voice model download that waited for Wi-Fi or stopped
+  /// before the app restarted. Wi-Fi only; a no-op once the model is here.
+  void _ensureVoiceModel() {
+    if (!mounted) return;
+    final profile = ref.read(profileProvider);
+    if (!profile.onboarded || !profile.recordingOptIn) return;
+    unawaited(ref.read(voiceModelDownloadProvider.notifier).ensureOnOpen());
   }
 
   /// New Slack and WhatsApp messages, when they are on. After the Private

@@ -17,20 +17,24 @@ Future<void> _openSettings(WidgetTester tester) async {
 
 void main() {
   group('fetchVoiceModel', () {
-    Future<ModelFetchResult> fetch({required bool npu, Object? throws}) => fetchVoiceModel(
+    Future<ModelFetchResult> fetch({required bool npu, Object? throws, bool downloaded = true}) => fetchVoiceModel(
       plan: () async => NpuPlan(wanted: npu, reason: 'test'),
       fetch: ({required npu, required allowMobileData, onProgress}) async {
         if (throws != null) throw throws;
+        return downloaded;
       },
       allowMobileData: false,
     );
 
-    test('names the size of the model this phone gets', () async {
+    test('names the size of the model this phone gets and whether a file was downloaded', () async {
       expect((await fetch(npu: false)).megabytes, ModelDownload.megabytesFor(npu: false));
       expect((await fetch(npu: true)).megabytes, ModelDownload.megabytesFor(npu: true));
       expect(ModelDownload.megabytesFor(npu: false), ModelDownload.pairV04Megabytes);
       expect(ModelDownload.megabytesFor(npu: true), ModelDownload.pairV04NpuMegabytes);
-      expect((await fetch(npu: false)).ok, isTrue);
+      final done = await fetch(npu: false);
+      expect((done.ok, done.downloaded), (true, true));
+      final already = await fetch(npu: false, downloaded: false);
+      expect((already.ok, already.downloaded), (true, false));
     });
 
     test('off Wi-Fi it waits; a failed download keeps its own message', () async {

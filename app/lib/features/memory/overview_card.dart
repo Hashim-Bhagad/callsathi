@@ -72,6 +72,7 @@ class _Line extends ConsumerWidget {
       context.push(Routes.call(id));
       return;
     }
+    if (line.app == null || line.sourceAtMs == null) return;
     final t = Theme.of(context).textTheme;
     showModalBottomSheet<void>(
       context: context,
@@ -122,18 +123,18 @@ class _Line extends ConsumerWidget {
       ),
     );
     if (said == null || said.trim().isEmpty || said.trim() == line.text) return;
-    whatsApp.editLine(line.id, said);
+    whatsApp.editLine(line, said);
   }
 
   void _remove(BuildContext context, WidgetRef ref) {
     final whatsApp = ref.read(whatsAppProvider.notifier);
-    whatsApp.removeLine(line.id);
+    final removedId = whatsApp.removeLine(line);
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
           content: const Text('Removed. CallSathi will not say it again.'),
-          action: SnackBarAction(label: 'Undo', onPressed: () => whatsApp.undoRemoveLine(line.id)),
+          action: removedId == null ? null : SnackBarAction(label: 'Undo', onPressed: () => whatsApp.undoRemoveLine(removedId)),
         ),
       );
   }

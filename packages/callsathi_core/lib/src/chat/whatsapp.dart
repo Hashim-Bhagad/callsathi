@@ -6,6 +6,7 @@ library;
 import 'dart:convert';
 
 import '../memory/database.dart';
+import '../memory/lifecycle.dart' show deletionCutoffKey;
 import '../memory/people.dart';
 import '../memory/private_gate.dart';
 import '../memory/tx.dart';
@@ -111,6 +112,7 @@ class WhatsAppStore {
   static const _account = 'phone';
   static const _kind = 'whatsapp';
   static const _onKey = 'chat:whatsapp_on';
+  static const _deletePendingKey = 'chat:whatsapp_delete_pending';
 
   late final _chat = ChatStore(m, gate: gate, clock: clock);
   late final _refresher = PersonRefresher(m, clock);
@@ -124,7 +126,21 @@ class WhatsAppStore {
 
   /// The switch alone, without opening the Private list.
   static bool isOnIn(MemoryDatabase m) => m.getMeta(_onKey) == '1';
-  void setOn(bool on) => m.setMeta(_onKey, on ? '1' : null);
+  static void setOnIn(MemoryDatabase m, bool on) => m.setMeta(_onKey, on ? '1' : null);
+  static bool isDeletePendingIn(MemoryDatabase m) => m.getMeta(_deletePendingKey) == '1';
+  static void setDeletePendingIn(MemoryDatabase m, bool pending) => m.setMeta(_deletePendingKey, pending ? '1' : null);
+
+  /// True while any WhatsApp chat, message or Overview line from WhatsApp
+  /// remains in Memory.
+  static bool hasDataIn(MemoryDatabase m) =>
+      m.db.select(
+        "SELECT 1 FROM chat_source WHERE kind = 'whatsapp' "
+        "UNION ALL SELECT 1 FROM chat_person WHERE kind = 'whatsapp' "
+        "UNION ALL SELECT 1 FROM overview_line WHERE chat_kind = 'whatsapp' "
+        'LIMIT 1',
+      ).isNotEmpty;
+
+  void setOn(bool on) => setOnIn(m, on);
 
   /// "Delete everything from WhatsApp".
   void deleteAll() => _chat.clearChats(ChatApp.whatsapp);
@@ -138,6 +154,9 @@ class WhatsAppStore {
     if (!isOn || !notice.lines.any((l) => _content(l) != null)) return 0;
     final who = _who(notice, contacts);
     if (who == null) return 0;
+    final cutoff = _deletionCutoff(who.numbers);
+    final lines = cutoff == null ? notice.lines : [for (final l in notice.lines) if (l.sentAtMs > cutoff) l];
+    if (!lines.any((l) => _content(l) != null)) return 0;
     final chatPersonId = _savePerson(who);
     if (chatPersonId == null) return 0;
     m.db.execute(
@@ -152,7 +171,7 @@ class WhatsAppStore {
     // A notification repeats the messages before it. WhatsApp gives no
     // message ID, so a message is known by its time and its writer.
     final groups = <(int, bool), List<WhatsAppLine>>{};
-    for (final l in notice.lines) {
+    for (final l in lines) {
       (groups[(l.sentAtMs, l.byUser)] ??= []).add(l);
     }
     var changed = 0;
@@ -239,25 +258,51 @@ class WhatsAppStore {
     return changed;
   }
 
+  int? _deletionCutoff(Iterable<String> numbers) {
+    int? newest;
+    for (final n in numbers) {
+      final at = int.tryParse(m.getMeta(deletionCutoffKey(gate.hmacOf(n))) ?? '');
+      if (at != null && (newest == null || at > newest)) newest = at;
+    }
+    return newest;
+  }
+
   /// The words of a deleted message go everywhere. A Promise it made stays
   /// and says "message deleted".
   void _erase(int sourceId, int messageId, String key) {
     m.db.execute("UPDATE chat_message SET text = NULL, media = NULL, state = 'read', urgent = 0, deleted_at = ? WHERE id = ?", [clock.nowMs(), messageId]);
     _chat.eraseWords(sourceId, key);
+    final people = {
+      for (final r in m.db.select('SELECT DISTINCT person_id FROM overview_line WHERE message_id = ? AND by_user = 0', [messageId]))
+        r['person_id'] as int,
+    };
     m.db.execute('DELETE FROM overview_line WHERE message_id = ? AND by_user = 0', [messageId]);
+    m.db.execute('UPDATE overview_line SET source_quote = NULL WHERE message_id = ? AND by_user = 1', [messageId]);
+    people.forEach(_refresher.refresh);
   }
 
   static final _deleted = RegExp(
-    r'^\W*(?:this message was deleted|you deleted this message|message deleted|यह (?:मैसेज|संदेश) (?:मिटा|हटा)[^\n]*)\.?$',
+    r'^[^\p{L}\p{M}\p{N}]*(?:this message was deleted|you deleted this message|message deleted|'
+    r'(?:आपने )?यह (?:मैसेज|संदेश) (?:(?:मिटा|हटा)(?:या गया(?: था| है)?| दिया(?: गया(?: था| है)?)?|या)))[.।]?$',
     caseSensitive: false,
     unicode: true,
   );
 
   /// Not something a person wrote.
   static final _system = RegExp(
-    r'^\W*(?:missed (?:group )?(?:voice|video) call|missed call|incoming (?:voice|video) call|ongoing (?:voice|video) call|calling|ringing|'
-    r'checking for new messages|waiting for this message|\d+ new messages|\d+ messages from \d+ chats|you may have new messages|backup )',
+    r'^[^\p{L}\p{M}\p{N}]*(?:missed (?:group )?(?:voice|video) call(?: at \d{1,2}:\d{2}(?:\s*[ap]m)?)?|'
+    r'missed call(?: at \d{1,2}:\d{2}(?:\s*[ap]m)?)?|'
+    r'incoming (?:group )?(?:voice|video) call(?:…|\.\.\.)?|'
+    r'ongoing (?:group )?(?:voice|video) call|'
+    r'calling(?:…|\.\.\.)?|ringing(?:…|\.\.\.)?|'
+    r'checking for new messages(?:…|\.\.\.)?|'
+    r'waiting for this message(?:\. (?:this may take a while|check your phone)\.?)?|'
+    r'\d+ new messages?|\d+ messages from \d+ chats|'
+    r'you may have new messages\.?|'
+    r"backup (?:in progress|paused|complete(?:d)?|failed|couldn't complete)(?:…|\.\.\.|\s*\([^)]*\))?\.?|"
+    r'backing up messages(?:…|\.\.\.)?\.?)$',
     caseSensitive: false,
+    unicode: true,
   );
 
   static const _media = {
@@ -303,13 +348,17 @@ class WhatsAppStore {
     if (number != null) {
       final c = contacts.where((c) => c.numbersE164.contains(number)).toList();
       // The same key as when only the name is known, so a contact with two
-      // numbers is one chat.
-      final key = c.firstOrNull?.numbersE164.first ?? number;
-      if (gate.isPrivate(number) || c.any(_isPrivate)) {
+      // numbers is one chat. Never a Private number: chats under it are dropped.
+      final key = c.firstOrNull?.numbersE164.firstWhere((n) => !gate.isPrivate(n), orElse: () => number) ?? number;
+      final private = c.where(_isPrivate);
+      if (gate.isPrivate(number) || private.isNotEmpty) {
         maybePrivate++;
-        _forget(key);
+        for (final x in private) {
+          _forget(x.numbersE164.first);
+        }
         return _forget(number);
       }
+      if (c.any(gate.isMaybePrivate)) return no(() => maybePrivate++);
       return (externalId: key, name: c.firstOrNull?.displayName ?? title, numbers: {number, for (final x in c) ...x.numbersE164}.toList(), ambiguous: false);
     }
     // Only a name. WhatsApp shows the Saved contact's own name.
@@ -317,7 +366,7 @@ class WhatsAppStore {
     final same = [for (final c in contacts) if (_nameKey(c.displayName) == wanted) c];
     // The same name twice, and one of them Private: it could be them.
     if (same.isEmpty) return no(() => notSaved++);
-    if (same.any(_isPrivate)) return no(() => maybePrivate++);
+    if (same.any(_maybePrivate)) return no(() => maybePrivate++);
     // One contact saved twice (phone and Google) shares a number.
     final numbers = {...same.first.numbersE164};
     final others = same.skip(1).toList();
@@ -337,7 +386,11 @@ class WhatsAppStore {
     return n.isEmpty ? s.trim() : n;
   }
 
-  bool _isPrivate(SavedContactInfo c) => gate.isPrivateContact(c.lookupKey) || c.numbersE164.any(gate.isPrivate);
+  bool _isPrivate(SavedContactInfo c) => gate.isPrivateContact(c.lookupKey);
+
+  /// With only a name, the message may have come from a number they share with
+  /// a Private person.
+  bool _maybePrivate(SavedContactInfo c) => _isPrivate(c) || c.numbersE164.any(gate.isPrivate);
 
   Null _forget(String externalId) {
     for (final r in m.db.select('SELECT id FROM chat_person WHERE kind = ? AND external_id = ?', [_kind, externalId])) {
@@ -396,9 +449,9 @@ class WhatsAppStore {
           if (byName ? _nameKey(c.displayName) == _nameKey(r['display_name'] as String) : c.numbersE164.contains(key)) c,
       ];
       final linked = r['state'] == 'linked';
-      if (byName ? (!linked && mine.any(_isPrivate)) : (gate.isPrivate(key) || mine.any(_isPrivate))) {
+      if (byName ? (!linked && mine.any(_maybePrivate)) : (gate.isPrivate(key) || mine.any(_isPrivate))) {
         _drop(id);
-      } else if (r['state'] == 'open' && !byName) {
+      } else if (r['state'] == 'open' && !byName && !mine.any(gate.isMaybePrivate)) {
         final person = _calledPerson({key, for (final c in mine) ...c.numbersE164});
         if (person != null) {
           m.db.execute(

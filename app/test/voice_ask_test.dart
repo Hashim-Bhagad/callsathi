@@ -6,6 +6,7 @@ import 'package:callsathi/data/ask_backend.dart';
 import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/features/memory/ask_controller.dart';
 import 'package:callsathi/platform/voice_ask.dart';
+import 'package:callsathi/router/router.dart';
 import 'package:callsathi_core/ask.dart' show SpeechToEnglish, VoiceQuestion;
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -234,6 +235,57 @@ void main() {
     expect(container.read(askControllerProvider).map((t) => t.question), ['What did the tile guy quote?']);
     expect(find.text("I didn't catch that. Tap the mic and try again."), findsNothing);
     expect(find.textContaining('Ramesh quoted ₹12,000'), findsOneWidget);
+  });
+
+  for (final (where, leave) in [
+    ('another tab', (WidgetTester t) => openTab(t, 'Home')),
+    (
+      'Past questions',
+      (WidgetTester t) async {
+        await t.tap(find.byKey(const Key('askHistory')));
+        await t.pumpAndSettle();
+      },
+    ),
+  ]) {
+    testWidgets('leaving Ask for $where stops listening, and nothing is asked', (tester) async {
+      final container = await openAsk(tester);
+      await tester.tap(find.byKey(const Key('askVoice')));
+      await tester.pumpAndSettle();
+      expect(voice.state, VoiceAskState.listening);
+      voice.heard = const VoiceQuestion(english: 'What did the tile guy quote?');
+      await leave(tester);
+      expect(voice.state, VoiceAskState.idle);
+      voice.hitTimeLimit();
+      await tester.pumpAndSettle();
+      expect(container.read(askControllerProvider), isEmpty);
+      expect(voice.spoken, isEmpty);
+    });
+  }
+
+  testWidgets('the Ask tab stopped by leaving it does not send the clip of "Ask about this Person"', (tester) async {
+    final container = await openAsk(tester);
+    await tester.tap(find.byKey(const Key('askVoice')));
+    await tester.pumpAndSettle();
+    final person = container.read(peopleProvider).firstWhere((p) => p.title.startsWith('Ramesh')).id;
+    unawaited(container.read(routerProvider).push(Routes.askAbout(person)));
+    await tester.pumpAndSettle();
+    expect(voice.state, VoiceAskState.idle);
+
+    await tester.tap(find.byKey(const Key('askVoice')));
+    await tester.pumpAndSettle();
+    voice.heard = const VoiceQuestion(english: 'What did the tile guy quote?');
+    voice.hitTimeLimit();
+    await tester.pumpAndSettle();
+    expect(container.read(askControllerProvider).map((t) => t.question), ['What did the tile guy quote?']);
+    expect(find.text("I didn't catch that. Tap the mic and try again."), findsNothing);
+  });
+
+  testWidgets('an answer being read aloud goes on after leaving Ask', (tester) async {
+    await openAsk(tester);
+    unawaited(voice.speak('Ramesh quoted 450.'));
+    await tester.pumpAndSettle();
+    await openTab(tester, 'Home');
+    expect(voice.state, VoiceAskState.speaking);
   });
 
   testWidgets('leaving "Ask about this Person" while the 30 second clip is translating does not ask on the tab under it', (

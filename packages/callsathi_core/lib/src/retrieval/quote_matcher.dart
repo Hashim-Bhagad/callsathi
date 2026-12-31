@@ -402,8 +402,7 @@ class _PastPassage {
         final basis = talk.basis(span, own);
         bases.add(basis);
         extras.addAll([for (final w in own) if (w.isExtra) w.term.stem]);
-        payment |= talk.isPayment(span, own) ||
-            (!own.any((w) => w.isContent || w.isPrice) && (talk.sentencesBefore(span).firstOrNull?.any((w) => w.isPayment) ?? false));
+        payment |= talk.followsPayment(span, own);
       }
       final basis = PriceBasis.agreed(bases);
       if (payment && basis.perUnit == null) continue;

@@ -2,6 +2,7 @@
 /// Promises and New terms found by the online AI, then the Overviews.
 library;
 
+import '../memory/tx.dart';
 import '../ports/ports.dart';
 import 'chat_extract.dart';
 import 'chat_store.dart';
@@ -91,26 +92,33 @@ class WhatsAppSync {
 
     try {
       final saved = await contacts();
+      if (!store.isOn) return result(WhatsAppCheck.off);
       store.refreshPeople(saved);
       final last = int.tryParse(store.m.getMeta(_lastGroupKey) ?? '') ?? 0;
       final now = clock.nowMs();
       final group = personId == null && (now - last >= groupEvery.inMilliseconds || last > now);
       final standIns = StandIns(names: hiddenNames(store.m, saved));
       for (final c in store.chatsToRead(personId: personId)) {
+        if (!store.isOn) return result(WhatsAppCheck.off);
         if (!group && personId == null && !c.urgent) continue;
         _lease.renew(lease, _leaseTime);
         final r = await _read(c, standIns);
         messages += r.messages;
         facts += r.facts;
+        if (!store.isOn) return result(WhatsAppCheck.off);
       }
+      if (!store.isOn) return result(WhatsAppCheck.off);
       _lease.renew(lease, _leaseTime);
-      await linkLate(chats, extractor, standIns: standIns);
+      if (!await linkLate(chats, extractor, standIns: standIns, stillOn: () => store.isOn)) return result(WhatsAppCheck.off);
       if (group || personId != null) {
         for (final id in personId != null ? [personId] : overviews.stalePeople()) {
+          if (!store.isOn) return result(WhatsAppCheck.off);
           _lease.renew(lease, _leaseTime);
-          if (await overviews.build(id, standIns)) built++;
+          if (await overviews.build(id, standIns, stillOn: () => store.isOn)) built++;
+          if (!store.isOn) return result(WhatsAppCheck.off);
         }
       }
+      if (!store.isOn) return result(WhatsAppCheck.off);
       if (group) store.m.setMeta(_lastGroupKey, '$now');
       return result(WhatsAppCheck.done);
     } on ApiTimeout {
@@ -129,6 +137,7 @@ class WhatsAppSync {
     final all = store.messages(c.sourceId);
     final fresh = [for (final (i, m) in all.indexed) if (m.isNew) i];
     for (var i = 0; i < fresh.length; i += batchSize) {
+      if (!store.isOn) break;
       final part = fresh.sublist(i, i + batchSize > fresh.length ? fresh.length : i + batchSize);
       final from = part.first < 4 ? 0 : part.first - 4;
       final news = part.toSet();
@@ -150,36 +159,41 @@ class WhatsAppSync {
         standIns: standIns,
       );
       final counts = <String, int>{};
-      chats.commitRead(
-        c.sourceId,
-        facts: [
-          for (final f in facts)
-            NewChatFact(
-              chatPersonId: f.chatPersonId,
-              messageId: f.line.id,
-              // An edit changes the terms when it is made.
-              sentAtMs: byId[f.line.id]!.edited ?? f.line.sentAtMs,
-              byUser: f.line.authorId == null,
-              kind: f.kind,
-              owedBy: f.owedBy,
-              isPlan: f.isPlan,
-              summary: f.summary,
-              what: f.what,
-              quote: f.quote,
-              confidence: f.confidence,
-              amountPaise: f.amountPaise,
-              dueAt: f.dueAt,
-              duePhrase: f.duePhrase,
-              about: f.about,
-              aboutKey: f.aboutLine == null ? null : keyOf(byId[f.aboutLine!.id]!, 0),
-              key: keyOf(byId[f.line.id]!, counts.update(f.line.id, (n) => n + 1, ifAbsent: () => 0)),
-            ),
-        ],
-        rereadIds: {for (final m in read) if (m.edited != null) m.externalId},
-        readTo: null,
-        comparedUpto: upto,
-      );
-      store.markRead(read);
+      final committed = inTx(store.m, () {
+        if (!store.isOn) return false;
+        chats.commitRead(
+          c.sourceId,
+          facts: [
+            for (final f in facts)
+              NewChatFact(
+                chatPersonId: f.chatPersonId,
+                messageId: f.line.id,
+                // An edit changes the terms when it is made.
+                sentAtMs: byId[f.line.id]!.edited ?? f.line.sentAtMs,
+                byUser: f.line.authorId == null,
+                kind: f.kind,
+                owedBy: f.owedBy,
+                isPlan: f.isPlan,
+                summary: f.summary,
+                what: f.what,
+                quote: f.quote,
+                confidence: f.confidence,
+                amountPaise: f.amountPaise,
+                dueAt: f.dueAt,
+                duePhrase: f.duePhrase,
+                about: f.about,
+                aboutMessage: f.aboutLine?.id,
+                key: keyOf(byId[f.line.id]!, counts.update(f.line.id, (n) => n + 1, ifAbsent: () => 0)),
+              ),
+          ],
+          rereadIds: {for (final m in read) if (m.edited != null) m.externalId},
+          readTo: null,
+          comparedUpto: upto,
+        );
+        store.markRead(read);
+        return true;
+      });
+      if (!committed) break;
       sent += read.length;
       found += facts.length;
     }

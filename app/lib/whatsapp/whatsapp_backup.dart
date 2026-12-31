@@ -105,18 +105,25 @@ class WhatsAppBackup {
       m.setMeta(_troubleKey, null);
       return trouble;
     }
+    if (!store.isOn) return null;
     await access.setKey(key);
     m.setMeta(_onKey, '1');
     return null;
   }
 
-  /// Forgets the key. What was read stays until its 30 days are over.
+  /// Forgets the key and deletes any opened backup left in the cache folder.
   Future<void> disconnect() async {
     for (final k in const [_onKey, _fileKey, _troubleKey]) {
       m.setMeta(k, null);
     }
     await access.setKey(null);
+    await sweep(all: true);
   }
+
+  /// Deletes opened backup files left behind by a kill: those older than five
+  /// minutes, as a newer one can be a backup being opened right now, or with
+  /// [all] every one.
+  Future<void> sweep({bool all = false}) => sweepOrphans(access, all: all);
 
   /// Reads the backup when WhatsApp wrote a new one. Returns how many messages
   /// were new, edited or deleted.
@@ -143,7 +150,7 @@ class WhatsAppBackup {
     final folder = Directory('${(await access.workFolder()).path}/wa_backup');
     final open = File('${folder.path}/${DateTime.now().microsecondsSinceEpoch}.db');
     try {
-      await _sweep(folder);
+      await sweepOrphans(access);
       if (!await access.isAllowed()) {
         trouble = BackupTrouble.noAccess;
       } else if (await access.file() case final file?) {
@@ -188,11 +195,24 @@ class WhatsAppBackup {
   });
 
   /// An opened backup left behind when the app was killed holds every chat.
-  static Future<void> _sweep(Directory folder) async {
-    if (!folder.existsSync()) return;
-    final old = DateTime.now().subtract(const Duration(minutes: 5));
-    await for (final f in folder.list()) {
-      if ((await f.stat()).modified.isBefore(old)) await f.delete();
+  static Future<void> sweepOrphans(WhatsAppBackupAccess access, {bool all = false}) async {
+    try {
+      final folder = Directory('${(await access.workFolder()).path}/wa_backup');
+      if (!folder.existsSync()) return;
+      if (all) {
+        folder.deleteSync(recursive: true);
+        return;
+      }
+      final old = DateTime.now().subtract(const Duration(minutes: 5));
+      for (final f in folder.listSync()) {
+        try {
+          if (f.statSync().modified.isBefore(old)) f.deleteSync(recursive: true);
+        } on FileSystemException {
+          // Already deleted by another engine.
+        }
+      }
+    } on Object {
+      // Best effort: never block start or delete.
     }
   }
 }

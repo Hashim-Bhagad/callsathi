@@ -248,6 +248,17 @@ void main() {
       expect(h.count('job', "kind = 'inquiry'"), 2);
     });
 
+    test('calls back that nobody answered are not among the first two', () async {
+      final h = InquiryHarness();
+      for (var i = 0; i < 2; i++) {
+        await h.hangUp(e164: raju, durationS: 0, answered: false);
+        h.clock.advance(const Duration(hours: 1));
+      }
+      expect(h.count('call', "direction = 'out' AND duration_s = 0"), 2);
+      final id = await ingestWith(h, inquiry: inquiryAnswer());
+      expect(h.count('inquiry', 'call_id = $id'), 1);
+    });
+
     test('a call with scam signs is never checked', () async {
       final h = InquiryHarness();
       final digest = digestFor(inquiryTurns)

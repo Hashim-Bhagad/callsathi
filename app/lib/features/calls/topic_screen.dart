@@ -13,7 +13,6 @@ import 'package:material_ui/material_ui.dart';
 import '../../data/clock.dart';
 import '../../data/models.dart';
 import '../../data/providers.dart';
-import '../../data/quote_compare.dart' show quoteComparisonProvider;
 import '../../data/topics.dart';
 import '../../router/router.dart';
 import '../../theme/theme.dart';
@@ -168,7 +167,7 @@ class _TopicScreenState extends ConsumerState<TopicScreen> {
             Text(topicMeta(topic), style: t.bodyMedium?.copyWith(color: Palette.grey500)),
             if (topic.byUser) ...[const SizedBox(height: Space.sm), const Align(alignment: Alignment.centerLeft, child: Tag('Named by you'))],
             // The prices lead when there are some to compare.
-            if (topic.hasQuotes) _TopicQuotes(callIds: topic.quoteCallIds, people: people),
+            if (topic.hasQuotes) _TopicQuotes(topicKey: _key, callIds: topic.quoteCallIds, people: people),
             const SectionTitle('Who said what'),
             ...timeline,
           ],
@@ -184,7 +183,8 @@ class _TopicScreenState extends ConsumerState<TopicScreen> {
 /// the lowest said in words where the comparison can say so, and what is
 /// still to ask. Hidden when fewer than two quotes have a number to compare.
 class _TopicQuotes extends ConsumerWidget {
-  const _TopicQuotes({required this.callIds, required this.people});
+  const _TopicQuotes({required this.topicKey, required this.callIds, required this.people});
+  final String topicKey;
   final List<int> callIds;
   final Map<int, PersonRow> people;
 
@@ -195,7 +195,8 @@ class _TopicQuotes extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final c = ref.watch(quoteComparisonProvider(callIds.join(',')));
+    final c = ref.watch(topicQuotesProvider(topicKey));
+    if (c == null) return const SizedBox.shrink();
     int priced(QuoteField f) => c.columns.where((col) => col[f] != null).length;
     final field = priced(QuoteField.unitPrice) >= QuoteComparison.minCalls
         ? QuoteField.unitPrice

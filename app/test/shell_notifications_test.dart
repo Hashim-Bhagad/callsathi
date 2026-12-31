@@ -2,14 +2,40 @@
 // note when protection cannot start without the Microphone (Jobs H2).
 import 'package:callsathi/app.dart';
 import 'package:callsathi/data/providers.dart';
+import 'package:callsathi/features/onboarding/voice_model_download.dart';
 import 'package:callsathi/features/settings/permissions_list.dart';
 import 'package:callsathi/guard/daily_digest_job.dart' show DailyDigestJob, appOpenNotificationsProvider;
 import 'package:callsathi/platform/platform_api.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'helpers.dart';
+
+class _CountingModelApi extends FakePlatformApi {
+  _CountingModelApi({required this.result});
+  ModelFetchResult result;
+  int checks = 0;
+
+  @override
+  Future<ModelFetchResult> downloadVoiceModel({
+    void Function(ModelDownloadProgress progress)? onProgress,
+    bool allowMobileData = false,
+  }) async {
+    downloads.add(allowMobileData);
+    return result;
+  }
+
+  @override
+  Future<ModelCheckResult> runModelCheck({
+    void Function(ModelDownloadProgress progress)? onDownloadProgress,
+    bool allowMobileData = false,
+  }) async {
+    checks++;
+    return const ModelCheckResult(modelId: 'voiceguard-pair-v0.4-int8', executionProvider: 'CPU', msPerWindow: 380);
+  }
+}
 
 void main() {
   testWidgets('Jobs M6: app open and every resume run the notification hook (digest after 20:00, summary count)', (
@@ -97,5 +123,67 @@ void main() {
     for (final p in PermissionsList.callAudioOnly) {
       expect(find.byKey(ValueKey('perm-${p.name}')), findsOneWidget, reason: p.name);
     }
+  });
+
+  testWidgets('app open with call audio on retries the bigger voice model on Wi-Fi after a restart', (tester) async {
+    await usePhone(tester);
+    SharedPreferences.setMockInitialValues({'onboarded': true, ProfileKeys.recordingOptIn: true});
+    final prefs = await SharedPreferences.getInstance();
+    final api = _CountingModelApi(result: const ModelFetchResult(megabytes: 635, needsWifi: true, downloaded: false));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPrefsProvider.overrideWithValue(prefs),
+          platformApiProvider.overrideWithValue(api),
+          appOpenNotificationsProvider.overrideWithValue(() async {}),
+        ],
+        child: const CallSathiApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final container = ProviderScope.containerOf(tester.element(find.byType(CallSathiApp)));
+    expect(api.downloads, [false], reason: 'Wi-Fi only on cold start');
+    expect(api.checks, 0);
+    expect(container.read(voiceModelDownloadProvider).phase, VoiceModelDownloadPhase.needsWifi);
+
+    // Wi-Fi is back when the User returns: the download finishes and runs one check.
+    api.result = const ModelFetchResult(megabytes: 635, downloaded: true);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(api.downloads, [false, false]);
+    expect(api.checks, 1);
+    expect(container.read(voiceModelDownloadProvider).phase, VoiceModelDownloadPhase.ready);
+  });
+
+  testWidgets('app open skips the follow-up model check when the bigger model is already on the phone', (tester) async {
+    await usePhone(tester);
+    SharedPreferences.setMockInitialValues({'onboarded': true, ProfileKeys.recordingOptIn: true});
+    final prefs = await SharedPreferences.getInstance();
+    final api = _CountingModelApi(result: const ModelFetchResult(megabytes: 635, downloaded: false));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPrefsProvider.overrideWithValue(prefs),
+          platformApiProvider.overrideWithValue(api),
+          appOpenNotificationsProvider.overrideWithValue(() async {}),
+        ],
+        child: const CallSathiApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final container = ProviderScope.containerOf(tester.element(find.byType(CallSathiApp)));
+    expect(api.downloads, [false]);
+    expect(api.checks, 0, reason: 'nothing was fetched, so skip the check');
+    expect(container.read(voiceModelDownloadProvider).phase, VoiceModelDownloadPhase.idle);
+  });
+
+  testWidgets('app open with call audio off never starts the bigger voice model download', (tester) async {
+    final api = _CountingModelApi(result: const ModelFetchResult(megabytes: 635, downloaded: true));
+    await pumpApp(tester, platform: api, overrides: [appOpenNotificationsProvider.overrideWithValue(() async {})]);
+    expect(api.downloads, isEmpty);
+    expect(api.checks, 0);
   });
 }

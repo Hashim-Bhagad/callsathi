@@ -64,7 +64,13 @@ class _CalendarTargetTileState extends ConsumerState<CalendarTargetTile> {
                       children: [
                         Text(c.name),
                         Text(
-                          c.isGoogle ? 'Google · ${c.accountName}' : 'On this phone only',
+                          c.isGoogle
+                              ? 'Google · ${c.accountName}'
+                              : c.isLocal
+                              ? 'On this phone only'
+                              : c.accountName.isEmpty
+                              ? 'Syncs with this account'
+                              : '${c.accountName} · Syncs with this account',
                           style: Theme.of(ctx).textTheme.bodySmall,
                         ),
                       ],
@@ -98,7 +104,11 @@ class _CalendarTargetTileState extends ConsumerState<CalendarTargetTile> {
                 ? 'Your main Google calendar. Tap to choose.'
                 : c.isGoogle
                 ? '${c.name}. Syncs to Google Calendar.'
-                : '${c.name}. Stays on this phone.',
+                : c.isLocal
+                ? '${c.name}. Stays on this phone.'
+                : c.accountName.isEmpty || c.accountName == c.name
+                ? '${c.name}. Syncs with this account.'
+                : '${c.name} (${c.accountName}). Syncs with this account.',
           ),
           onTap: _choose,
         );

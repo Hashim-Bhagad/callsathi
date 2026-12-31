@@ -390,4 +390,80 @@ void main() {
     expect(find.text('Search did not finish'), findsOneWidget);
     expect(find.text('Result ready'), findsNothing);
   });
+
+  group('Home research tile', () {
+    Future<void> pumpHome(WidgetTester tester, Harness h) async {
+      await pumpApp(
+        tester,
+        overrides: [
+          researchKeyValueProvider.overrideWithValue(h.kv),
+          researchClockProvider.overrideWithValue(h.clock.call),
+          researchClientProvider.overrideWithValue(h.client),
+          researchSchedulerProvider.overrideWithValue(h.scheduler),
+          logProvider.overrideWithValue(h.log),
+        ],
+      );
+      final tile = find.byKey(const Key('homeResearch'));
+      await dragUntilFound(tester, tile, find.byType(Scrollable).first);
+      await tester.ensureVisible(tile);
+      await settle(tester);
+    }
+
+    Finder tileText(String text) => find.descendant(of: find.byKey(const Key('homeResearch')), matching: find.text(text));
+
+    testWidgets('updates on Home when a background search finishes while Home stays open', (tester) async {
+      final h = Harness();
+      final job = await h.queue.approve(tmt);
+      await pumpHome(tester, h);
+      expect(tileText('Searching'), findsOneWidget);
+
+      // The background engine finishes the job in storage.
+      h.client.answers.add(response([onePrice('a.example.in', '₹62')]));
+      await h.queue.run(job.id);
+
+      await tester.pump(const Duration(seconds: 2));
+      await settle(tester);
+      expect(tileText('Result ready'), findsOneWidget);
+      expect(tileText('Searching'), findsNothing);
+    });
+
+    testWidgets('updates on Home after cold-start resumeDue finishes a due job', (tester) async {
+      final h = Harness(background: false);
+      await h.queue.approve(tmt);
+      h.client.answers.add(response([onePrice('a.example.in', '₹62')]));
+      await pumpHome(tester, h);
+      expect(tileText('Result ready'), findsOneWidget);
+      expect(tileText('Searching'), findsNothing);
+    });
+
+    testWidgets('clears an expired result on app resume and updates on pull to refresh', (tester) async {
+      final h = Harness();
+      final job = await h.queue.approve(tmt);
+      h.client.answers.add(response([onePrice('a.example.in', '₹62')]));
+      await h.queue.run(job.id);
+      await pumpHome(tester, h);
+      expect(tileText('Result ready'), findsOneWidget);
+
+      // 24 hours pass: resuming the app sweeps the expired job.
+      h.clock.advance(ResearchStore.ttl);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+      expect(tileText('Check a public rate before you reply'), findsOneWidget);
+      expect(tileText('Result ready'), findsNothing);
+
+      // Pull to refresh picks up a result that arrived meanwhile.
+      final next = await h.queue.approve(tmt);
+      h.client.answers.add(response([onePrice('a.example.in', '₹61')]));
+      await h.queue.run(next.id);
+      final scrollable = find.byType(Scrollable).first;
+      await tester.drag(scrollable, const Offset(0, 600));
+      await tester.pumpAndSettle();
+      await tester.fling(scrollable, const Offset(0, 300), 1000);
+      await tester.pumpAndSettle();
+      await dragUntilFound(tester, find.byKey(const Key('homeResearch')), scrollable);
+      await settle(tester);
+      expect(tileText('Result ready'), findsOneWidget);
+    });
+  });
 }

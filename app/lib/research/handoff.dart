@@ -25,7 +25,7 @@ import 'research_screen.dart';
 
 // ------------------------------------------------------------------ mapping
 
-final _mmSize = RegExp(r'\b\d{1,2}(?:\.\d)?\s?mm\b', caseSensitive: false);
+final _mmSize = RegExp(r'(?<![\d.])\d{1,3}(?:\.\d+)?\s?mm\b', caseSensitive: false);
 final _steel = RegExp(r'\b(?:tmt|steel|sariya|saria|rebar|fe\s?\d{3}d?)\b', caseSensitive: false);
 final _produce = RegExp(
   r'\b(?:onion|pyaz|pyaaz|tomato|tamatar|potato|aloo|wheat|gehun|rice|chawal|soybean|soyabean|cotton|kapas|chana|dal|mandi)\b',

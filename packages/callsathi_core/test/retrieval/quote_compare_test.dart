@@ -454,6 +454,80 @@ void main() {
       expect(col[QuoteField.validity]?.text, 'till Friday');
       expect(col[QuoteField.delivery]?.text, 'in 3 days');
       expect(col[QuoteField.payment]?.text, '₹5,000 advance today, rest on delivery');
+
+      final creditTurn = d.call(d.person('Kapoor'), [
+        ('other', 'Delivery Friday tak hogi.'),
+        ('other', '50% advance, rest within 7 days of delivery.'),
+      ]);
+      expect(d.compare([creditTurn]).columns.single[QuoteField.delivery]?.text, 'by Friday');
+      for (final (said, delivery) in [
+        ('Delivery ke 15 din baad payment', null),
+        ('Delivery Friday ke baad hogi', 'by Friday'),
+        ('Delivery 3 din baad hogi', 'in 3 days'),
+        ('Delivery ke liye 3 din lagenge', 'in 3 days'),
+      ]) {
+        final id = d.call(d.person(said), [('other', said)]);
+        final col = d.compare([id]).columns.single;
+        expect(col[QuoteField.delivery]?.text, delivery, reason: said);
+        expect(col[QuoteField.freight], isNull, reason: said);
+      }
+    });
+
+    test('a price in another currency is not shown in rupees', () {
+      final d = _Db();
+      for (final said in [r'Rate $5 per kg', 'rate 5 dollar per kg', '500 dollars per piece', 'rate paanch sau dollar']) {
+        final id = d.call(d.person(said), [('other', said)]);
+        expect(d.compare([id]).columns.single[QuoteField.unitPrice], isNull, reason: said);
+      }
+    });
+
+    test('a per-unit phrase or verb "do" does not overwrite the order quantity', () {
+      final d = _Db();
+      final id = d.call(d.person('Verma'), [
+        ('user', '50 bori chahiye.'),
+        ('other', 'Ek bori 380 rupaye ki hai.'),
+      ]);
+      final col = d.compare([id]).columns.single;
+      expect(col[QuoteField.unitPrice]?.text, '₹380 per bag');
+      expect(col[QuoteField.quantity]?.text, '50 bags');
+      expect(col[QuoteField.total]?.text, '₹19,000');
+
+      final verb = d.call(d.person('Gupta'), [('other', 'Bata do kilo ka rate kya hai?')]);
+      expect(d.compare([verb]).columns.single[QuoteField.quantity], isNull);
+      for (final (said, quantity) in [
+        ('Do bori bhej do', '2 bags'),
+        ('Bhej do 50 bori', '50 bags'),
+        ('Ek bori cement chahiye', '1 bag'),
+        ('Ek ton sariya bhej do', '1 ton'),
+        ('Ek bori ka rate chahiye', null),
+        ('Ek box mein 4 piece aate hain', '4 pieces'),
+      ]) {
+        final id = d.call(d.person(said), [('other', said)]);
+        expect(d.compare([id]).columns.single[QuoteField.quantity]?.text, quantity, reason: said);
+      }
+
+      final singleOrder = d.call(d.person('One'), [('other', 'Rate 380 rupaye per bori.')], recap: 'Quantity: 1 bag');
+      expect(d.compare([singleOrder]).columns.single[QuoteField.quantity]?.text, '1 bag');
+    });
+
+    test('a rate said after a quantity is a unit price, not a total to divide', () {
+      final d = _Db();
+      for (final (said, unitPrice, quantity, total) in [
+        ('100 bori ka rate 370 lagega', '₹370 per bag', '100 bags', '₹37,000'),
+        ('50 bags at ₹380', '₹380 per bag', '50 bags', '₹19,000'),
+        ('50 bori 380 ke hisaab se', '₹380 per bag', '50 bags', '₹19,000'),
+      ]) {
+        final id = d.call(d.person(said), [('other', said)]);
+        final col = d.compare([id]).columns.single;
+        expect(col[QuoteField.unitPrice]?.text, unitPrice, reason: said);
+        expect(col[QuoteField.quantity]?.text, quantity, reason: said);
+        expect(col[QuoteField.total]?.text, total, reason: said);
+      }
+      // ₹62 a kg or a ton: not said, so no total either.
+      final steel = d.call(d.person('Steel'), [('other', '2 ton sariya 62 ke rate se')]);
+      final col = d.compare([steel]).columns.single;
+      expect((col[QuoteField.unitPrice]?.text, col[QuoteField.unitPrice]?.perUnit), ('₹62', null));
+      expect(col[QuoteField.total], isNull);
     });
 
     test('a number of a unit is a quantity, whatever the script or the unit', () {

@@ -74,6 +74,11 @@ class LocalNotifier implements Notifier {
   /// "Tap to turn on call protection" (the native BootReceiver uses it too).
   static const protectionId = 4100;
 
+  /// "News on Slack" and "News on WhatsApp" (see `chat_notice.dart`). The
+  /// voice warning during a call has 4400.
+  static const slackNewsId = 4500;
+  static const whatsAppNewsId = 4510;
+
   static const _recapDescription = 'A call has been processed into Memory';
 
   @override

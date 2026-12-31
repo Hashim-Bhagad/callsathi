@@ -193,20 +193,25 @@ class GuardedAnswer {
   }
 }
 
+/// What may stand between two citations of one claim.
+final _betweenCitations = RegExp(r'^\s*(?:[,;&]|and)?\s*$');
+
 final citationPattern = RegExp(r'\[\[\s*([pnmf])\s*:\s*(\d+)\s*\]\]');
 
-// Time of day / offset first (02:14, 5:30pm), then money and plain numbers with
+// Time of day / offset first (02:14), then money and plain numbers with
 // Indian or Western grouping, an optional decimal part and a k / lakh /
-// crore multiplier, or an ordinal ending ("3rd", "3ஆம்"). Use it on
-// [_asciiDigits] text.
+// crore multiplier, or an ordinal ending ("3rd", "3ஆம்"). The match ends before
+// a unit or month written on to it ("25kg", "5pm", "25dec"); "03Z" and "77AB12"
+// are codes. Use it on [_asciiDigits] text.
 final _numberPattern = RegExp(
   r'(?<![\p{L}\p{N}.,:])'
-  r'(?:(\d{1,2}:\d{2}(?::\d{2})?)(?:[ap]m)?'
-  r'|(?:₹|rs\.?\s?|inr\s?)?(\d+(?:,\d+)*(?:\.\d+)?)(?:\s?(k|lakh|lakhs|lac|crore|crores|cr)\b|(st|nd|rd|th|ஆம்|வது|वीं|वी|वें|वां|वा)(?![\p{L}\p{M}]))?)'
-  r'(?![\p{L}\p{N}])',
+  r'(?:(\d{1,2}:\d{2}(?::\d{2})?)'
+  r'|(?:₹\s?|rs\.?\s?|inr\s?)?(\d+(?:,\d+)*(?:\.\d+)?)(?:\s?(k|lakh|lakhs|lac|lacs|l|crore|crores|cr)\b|(st|nd|rd|th|ஆம்|வது|वीं|वी|वें|वां|वा)(?![\p{L}\p{M}]))?)'
+  r'(?=(?:[\p{L}\p{M}]{2,}|[glmhw])?(?![\p{L}\p{M}\p{N}]))',
   caseSensitive: false,
   unicode: true,
 );
+final _attached = RegExp(r'[\p{L}\p{M}]*', unicode: true);
 
 /// [text] with Devanagari and Tamil digits as 0-9, at the same positions.
 String _asciiDigits(String text) => text.replaceAllMapped(
@@ -219,31 +224,39 @@ String _asciiDigits(String text) => text.replaceAllMapped(
 bool _isRank(RegExpMatch m) => m.group(4) != null && !m.group(2)!.contains(',');
 
 /// Numeric values in [text].
-Set<double> numbersIn(String text) {
-  final out = <double>{};
-  for (final m in _numberPattern.allMatches(_asciiDigits(text))) {
-    if (_isRank(m)) continue;
-    final v = _valueOf(m);
-    if (v != null) out.add(v);
-  }
-  return out;
-}
+Set<double> numbersIn(String text) => {for (final n in numberReadingsIn(text)) ...n};
 
-double? _valueOf(RegExpMatch m) {
-  if (m.group(1) != null) return null; // times are checked as text ([_clock])
-  final base = double.tryParse(m.group(2)!.replaceAll(',', ''));
-  if (base == null) return null;
-  final mult = switch (m.group(3)?.toLowerCase()) {
-    'k' => 1e3,
-    'lakh' || 'lakhs' || 'lac' => 1e5,
-    'crore' || 'crores' || 'cr' => 1e7,
-    _ => 1.0,
+/// What each number in [text] may mean: "5L" is 5 litres or 5 lakh.
+List<List<double>> numberReadingsIn(String text) => [
+  for (final m in _numberPattern.allMatches(_asciiDigits(text)))
+    if (!_isRank(m) && m.group(1) == null) _valuesOf(m), // times are checked as text ([_clocks])
+];
+
+List<double> _valuesOf(RegExpMatch m) {
+  final base = double.parse(m.group(2)!.replaceAll(',', ''));
+  return switch (m.group(3)?.toLowerCase()) {
+    'k' => [base * 1e3],
+    'lakh' || 'lakhs' || 'lac' || 'lacs' => [base * 1e5],
+    // After a rupee sign it is money.
+    'l' => [if (m[0]!.startsWith(m.group(2)!)) base, base * 1e5],
+    'crore' || 'crores' || 'cr' => [base * 1e7],
+    _ => [base],
   };
-  return base * mult;
 }
 
-/// The time of day in [m], "5:30" as "05:30"; null for another number.
-String? _clock(RegExpMatch m) => m.group(1)?.padLeft(5, '0');
+final _hourOnly = RegExp(r'^\d{1,2}$');
+final _halfDay = RegExp(r'\s?([ap])\.?m\b', caseSensitive: false);
+
+/// The times of day [m] in [text] may be: "5:30" is 05:30, "5:30pm" also
+/// 17:30, and "5pm" is 05:00 or 17:00. Empty for another number.
+List<String> _clocks(String text, RegExpMatch m) {
+  final half = _halfDay.matchAsPrefix(text, m.end)?[1]?.toLowerCase();
+  final time = m.group(1) ?? (half != null && _hourOnly.hasMatch(m[0]!) ? '${m[0]}:00' : null);
+  if (time == null) return const [];
+  final colon = time.indexOf(':');
+  final hour = int.parse(time.substring(0, colon));
+  return [time.padLeft(5, '0'), if (half == 'p' && hour < 12) '${hour + 12}${time.substring(colon)}'];
+}
 
 class AnswerGuard {
   AnswerGuard({required this.db, required this.search});
@@ -367,7 +380,15 @@ class AnswerGuard {
     final all = _NumberPool()..addAllFrom(pools.values);
     // The claim a citation backs is the text run just before it. Chips are
     // made first so their turn times also verify a time in the answer.
-    String claimAt(int i) => i > 0 && segments[i - 1] is String ? segments[i - 1] as String : '';
+    bool joins(Object s) => s is String && _betweenCitations.hasMatch(s);
+    String claimAt(int i) {
+      var j = i - 1;
+      while (j > 0 && (segments[j] is! String || joins(segments[j]))) {
+        j--;
+      }
+      return segments[j] as String;
+    }
+
     for (final (i, s) in segments.indexed) {
       if (s is (String, int)) chipFor(s, claimAt(i));
     }
@@ -386,9 +407,9 @@ class AnswerGuard {
       if (segments[i] is! String) continue;
       final own = _NumberPool();
       var cited = false;
-      for (var j = i + 1; j < segments.length && segments[j] is (String, int); j++) {
-        final (kind, id) = segments[j] as (String, int);
-        final pool = pools['$kind:$id'];
+      for (final s in segments.skip(i + 1).takeWhile((s) => s is! String || joins(s))) {
+        if (s is! (String, int)) continue;
+        final pool = pools['${s.$1}:${s.$2}'];
         if (pool != null) {
           own.addAllFrom([pool]);
           cited = true;
@@ -413,15 +434,15 @@ class AnswerGuard {
       final scope = scopes[i]!;
       final ascii = _asciiDigits(text);
       for (final m in _numberPattern.allMatches(ascii)) {
-        final ok = m.group(1) != null
-            ? verifiedTimes.contains(_clock(m)) || scope.times.contains(_clock(m))
-            : scope.verifies(_valueOf(m)!, _dateClaim(ascii, m), rank: _isRank(m));
+        final ok = _clocks(ascii, m).any((t) => verifiedTimes.contains(t) || scope.times.contains(t)) ||
+            (m.group(1) == null && scope.verifies(_valuesOf(m), _dateClaim(ascii, m), rank: _isRank(m)));
         if (ok) continue;
-        final shown = text.substring(m.start, m.end);
+        final end = _attached.matchAsPrefix(text, m.end)!.end;
+        final shown = text.substring(m.start, end);
         if (m.start > pos) parts.add(TextPart(text.substring(pos, m.start)));
         parts.add(UnverifiedNumberPart(shown));
         unverified.add(shown);
-        pos = m.end;
+        pos = end;
       }
       if (pos < text.length) parts.add(TextPart(text.substring(pos)));
     }
@@ -905,12 +926,10 @@ class _NumberPool {
     final ascii = _asciiDigits(text);
     late final months = AnswerGuard._monthsIn(ascii);
     for (final m in _numberPattern.allMatches(ascii)) {
-      if (_clock(m) case final time?) {
-        times.add(time);
-        continue;
-      }
+      times.addAll(_clocks(ascii, m));
+      if (m.group(1) != null) continue;
       final claim = AnswerGuard._dateClaim(ascii, m);
-      if ((claim == null || !claim.sure) && !_isRank(m)) numbers.add(_valueOf(m)!);
+      if ((claim == null || !claim.sure) && !_isRank(m)) numbers.addAll(_valuesOf(m));
       if (claim != null && claim.day != null) _addSaid(claim, said, months);
     }
   }
@@ -944,13 +963,13 @@ class _NumberPool {
     }
   }
 
-  /// Whether a source backs the number [v]. Written as a date ([claim]), it
-  /// needs one source date that has all of its parts: the day of one date and
-  /// the month of another do not add up to a third, and 20 boxes do not back
-  /// "20 Dec". A [rank] ("the 3rd floor") is only checked as a date.
-  bool verifies(double v, _DateClaim? claim, {required bool rank}) {
-    if (claim == null) return rank || _hasNumber(v);
-    return _checked[claim] ??= _hasDate(claim) || (!claim.sure && (rank || _hasNumber(v)));
+  /// Whether a source backs a number that means one of [v]. Written as a date
+  /// ([claim]), it needs one source date that has all of its parts: the day of
+  /// one date and the month of another do not add up to a third, and 20 boxes
+  /// do not back "20 Dec". A [rank] ("the 3rd floor") is only checked as a date.
+  bool verifies(List<double> v, _DateClaim? claim, {required bool rank}) {
+    if (claim == null) return rank || v.any(_hasNumber);
+    return _checked[claim] ??= _hasDate(claim) || (!claim.sure && (rank || v.any(_hasNumber)));
   }
 
   bool _hasNumber(double v) => numbers.any((x) => (x - v).abs() < 1e-6);

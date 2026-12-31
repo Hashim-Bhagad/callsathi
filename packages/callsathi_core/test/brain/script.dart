@@ -76,19 +76,23 @@ class Script {
     await start();
   }
 
+  /// For the next [start]: no Phone permission, and a window of the test's own.
+  bool phoneStateUnknown=false;
+  OverlaySink? otherOverlay;
+
   Future<void> start({PhoneSnapshot snapshot=PhoneSnapshot.idle,ContactsSource? source,SmsGateway? gateway}) async {
     brain=CallBrain(memory:store,scheduler:scheduler,contacts:source??contacts,callLog:callLog,
         capture:mic,files:files,voiceGuard:voice,realtimeFactory:(){
           final s=FakeRealtimeTranscriber(clock:wall);
           sockets.add(s);
           return s;
-        },llm:llm,sms:gateway??sms,overlay:overlay,connectivity:network,
+        },llm:llm,sms:gateway??sms,overlay:otherOverlay??overlay,connectivity:network,
         settings:const BrainSettings(userName:'Asha',emergencyContactE164:'+919800000001',allowSavedOptIn:true),
         replay:sandbox,afterCall:pipeline,liveDraft:liveDraft,log:brainLog);
     brain.trustStates.listen(states.add);
     brain.liveViews.listen(views.add);
     brain.endedCalls.listen(ended.add);
-    await brain.start(currentPhoneState:snapshot);
+    await brain.start(currentPhoneState:phoneStateUnknown ? null : snapshot);
   }
   Future<void> close() async {
     await brain.dispose();

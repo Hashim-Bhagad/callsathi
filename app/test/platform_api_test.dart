@@ -12,6 +12,7 @@ import 'package:callsathi/platform/android_platform_api.dart';
 import 'package:callsathi/platform/audio_clip.dart';
 import 'package:callsathi/platform/deep_links.dart';
 import 'package:callsathi/platform/platform_api.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -21,6 +22,18 @@ import 'helpers.dart';
 class _UnusedPrefs implements SharedPreferencesAsync {
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('No preferences expected');
+}
+
+class _MemoryPrefs implements SharedPreferencesAsync {
+  final Map<String, Object?> _data = {};
+  @override
+  Future<bool?> getBool(String key) async => _data[key] as bool?;
+  @override
+  Future<void> setBool(String key, bool value) async => _data[key] = value;
+  @override
+  Future<void> remove(String key) async => _data.remove(key);
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('Unexpected prefs call: ${invocation.memberName}');
 }
 
 /// PCM16 mono WAV at [rate] Hz where sample i has value i (mod 32768), with an
@@ -155,4 +168,102 @@ void main() {
     expect(out, endsWith('.3gp'));
     expect(await api.cutProofClip(sourcePath: '/a/b.amr', startMs: 0, endMs: 1000, outPath: out), out);
   });
+
+  test('permanently denied runtime permission is remembered from request() and opens app settings on next tap', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = MethodChannel('flutter.baseflow.com/permissions/methods');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var checkCode = 0; // denied (permission_handler_android never returns 4 from status)
+    var requestCode = 0; // first refusal: denied
+    var openedSettings = 0;
+    var requestCalls = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'checkPermissionStatus':
+          return checkCode;
+        case 'requestPermissions':
+          requestCalls++;
+          final ids = (call.arguments as List).cast<int>();
+          return {for (final id in ids) id: requestCode};
+        case 'openAppSettings':
+          openedSettings++;
+          return true;
+        default:
+          return null;
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final prefs = _MemoryPrefs();
+    final api = AndroidPlatformApi(prefs: prefs, recordings: DeviceRecordingSource(prefs: prefs));
+
+    // First refusal: still denied, not permanently denied.
+    expect(await api.request(PermissionItem.phone), PermissionStatusView.denied);
+    expect(requestCalls, 1);
+    expect(openedSettings, 0);
+
+    // Second refusal: request() returns permanentlyDenied (4); remembered across status reads.
+    requestCode = 4;
+    expect(await api.request(PermissionItem.phone), PermissionStatusView.permanentlyDenied);
+    expect(requestCalls, 2);
+    final statuses = await api.permissionStatuses();
+    expect(statuses[PermissionItem.phone], PermissionStatusView.permanentlyDenied);
+    expect(statuses[PermissionItem.contacts], PermissionStatusView.denied, reason: 'other permissions stay denied');
+
+    // Next tap opens Android app settings instead of a dead request() call.
+    expect(await api.request(PermissionItem.phone), PermissionStatusView.permanentlyDenied);
+    expect(openedSettings, 1);
+    expect(requestCalls, 2);
+
+    // Once granted in Settings, the remembered flag clears so a later revoke starts as denied.
+    checkCode = 1;
+    expect((await api.permissionStatuses())[PermissionItem.phone], PermissionStatusView.granted);
+    checkCode = 0;
+    expect((await api.permissionStatuses())[PermissionItem.phone], PermissionStatusView.denied);
+  });
+
+  for (final (sdk, status, requests, settings) in [
+    (32, PermissionStatusView.permanentlyDenied, 0, 1),
+    (33, PermissionStatusView.denied, 1, 0),
+  ]) {
+    test('notifications turned off on Android API $sdk: ${settings == 1 ? 'Settings opens' : 'the dialog is asked for'}', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const permissions = MethodChannel('flutter.baseflow.com/permissions/methods');
+      const device = MethodChannel('dev.fluttercommunity.plus/device_info');
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(permissions, (call) async {
+        calls.add(call.method);
+        return switch (call.method) {
+          'checkPermissionStatus' => 0,
+          'requestPermissions' => {for (final id in (call.arguments as List).cast<int>()) id: 0},
+          _ => true,
+        };
+      });
+      messenger.setMockMethodCallHandler(
+        device,
+        (_) async => {
+          for (final k in [
+            'board', 'bootloader', 'brand', 'device', 'display', 'fingerprint', 'hardware', 'host', 'id', //
+            'manufacturer', 'model', 'product', 'tags', 'type',
+          ])
+            k: '',
+          for (final k in ['time', 'freeDiskSize', 'totalDiskSize', 'physicalRamSize', 'availableRamSize']) k: 0,
+          'isPhysicalDevice': true,
+          'isLowRamDevice': false,
+          'version': {'codename': '', 'incremental': '', 'release': '', 'sdkInt': sdk},
+        },
+      );
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(permissions, null);
+        messenger.setMockMethodCallHandler(device, null);
+      });
+      final prefs = _MemoryPrefs();
+      final api = AndroidPlatformApi(prefs: prefs, recordings: DeviceRecordingSource(prefs: prefs));
+
+      expect(await api.request(PermissionItem.notifications), status);
+      expect(calls.where((m) => m == 'requestPermissions'), hasLength(requests));
+      expect(calls.where((m) => m == 'openAppSettings'), hasLength(settings));
+    });
+  }
 }

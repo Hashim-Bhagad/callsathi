@@ -67,7 +67,16 @@ class ChannelDeviceCalendar implements DeviceCalendar {
   Future<bool> delete(String eventId) async => await _call<bool>('delete', {'eventId': eventId}) ?? false;
 
   @override
-  Future<bool> exists(String eventId) async => await _call<bool>('exists', {'eventId': eventId}) ?? false;
+  Future<bool> exists(String eventId) async {
+    try {
+      return await _channel.invokeMethod<bool>('exists', {'eventId': eventId}) ?? false;
+    } on PlatformException catch (e) {
+      // The calendar could not be read: the event may still be there.
+      return e.code != 'PERMISSION';
+    } on MissingPluginException {
+      return true;
+    }
+  }
 
   @override
   Future<List<BusyBlock>> busy(int fromMs, int toMs) async {

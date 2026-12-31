@@ -184,6 +184,67 @@ void main() {
       expect(spokenAnswer(a), contains('Check the screen'));
     });
 
+    test('an amount from a Note may be repeated in a draft, an invented one may not', () async {
+      AskSeed(h.mdb).note(title: 'Ramesh', sections: [('Advance', 'Ramesh ko 45,000 advance dena hai')]);
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'search_notes', 'args': {'query': 'advance'}},
+        ])
+        ..enqueueToolCalls([message('I will send 46,000.'), message('I will send 45,000.')])
+        ..enqueueText('ok');
+      final a = await h.service.ask('Message Ramesh the advance I noted').answer;
+      expect([for (final d in a.drafts.cast<MessageDraft>()) d.body], ['I will send 45,000.']);
+    });
+
+    test('"5L" from the User is 5 lakh in the draft too', () async {
+      h.llm
+        ..enqueueToolCalls([message('I can pay ₹6 lakh.'), message('I can pay ₹5L.'), message('I can pay ₹5,00,000.')])
+        ..enqueueText('ok');
+      final a = await h.service.ask('Message Ramesh that I can pay 5L').answer;
+      expect([for (final d in a.drafts.cast<MessageDraft>()) d.body], ['I can pay ₹5L.', 'I can pay ₹5,00,000.']);
+    });
+
+    test('an invented amount written with its unit is refused', () async {
+      h.llm
+        ..enqueueToolCalls([message('Please send 500kg.'), message('Please send 700rs.')])
+        ..enqueueText('ok');
+      final a = await h.service.ask('Message Ramesh to send 500 kg').answer;
+      expect([for (final d in a.drafts.cast<MessageDraft>()) d.body], ['Please send 500kg.']);
+    });
+
+    group('a message goes to the number that can get it', () {
+      Future<String> number(List<String> phones, {String? lastCall}) async {
+        final s = AskSeed(h.mdb);
+        final mehta = s.person(name: 'Mehta', phones: phones);
+        if (lastCall != null) {
+          s
+            ..call(personId: mehta, startedAt: AskSeed.at(12, 1), e164: phones.first)
+            ..call(personId: mehta, startedAt: AskSeed.at(12, 8), e164: lastCall);
+        }
+        h.llm
+          ..enqueueToolCalls([message('The quote is ready.', to: mehta)])
+          ..enqueueText('ok');
+        final a = await h.service.ask('Send Mehta a WhatsApp saying the quote is ready').answer;
+        return (a.drafts.single as MessageDraft).e164AtDraft;
+      }
+
+      test('a mobile, not the landline that sorts first', () async {
+        expect(await number(['+912200000001', '+919800000011']), '+919800000011');
+      });
+      test('also when the last call came from the landline', () async {
+        expect(await number(['+919800000011', '+912200000001'], lastCall: '+912200000001'), '+919800000011');
+      });
+      test('of two mobiles, the one of the latest call', () async {
+        expect(await number(['+919800000011', '+919800000012'], lastCall: '+919800000012'), '+919800000012');
+      });
+      test('a number abroad with calls comes before a mobile without', () async {
+        expect(await number(['+9715000000001', '+919800000011'], lastCall: '+9715000000001'), '+9715000000001');
+      });
+      test('the landline when there is nothing else', () async {
+        expect(await number(['+912200000001']), '+912200000001');
+      });
+    });
+
     test('a draft nobody asked for does not stand in for the answer', () async {
       h.llm
         ..enqueueToolCalls([

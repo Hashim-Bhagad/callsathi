@@ -544,6 +544,12 @@ class TrustSession {
     _requeue = false;
     _endedAtMs = clock.nowMs();
     _cancelChallenge();
+    for (final h in _hits) {
+      if (h.status == _HitStatus.pending) {
+        h.status = h.fromUser ? _HitStatus.cancelled : _HitStatus.unconfirmed;
+      }
+    }
+    _recompute();
     _alerter.endCall();
     _runner?.endCall();
     _event(TrustEventKind.level, _state.level.dbValue, {'final': true});
@@ -576,7 +582,8 @@ class TrustSession {
       return;
     }
     final pending = _hits.where((h) => h.status == _HitStatus.pending).toList();
-    if (confirmer == null || !_online) {
+    // Call audio turned off: the words heard before it stay on the phone.
+    if (confirmer == null || !_online || _noAudio == TrustReasons.audioOff) {
       if (pending.isNotEmpty) {
         _event(TrustEventKind.llm, 'skipped', {'online': _online});
         _fallback();
@@ -883,9 +890,11 @@ class TrustSession {
     List<TrustReason> reasons;
     if (pending &&
         callActive &&
+        computed.level.rank < TrustLevel.beCareful.rank &&
         _floor?.level != TrustLevel.likelyScam &&
         (_state.level != TrustLevel.looksReal || _floor?.level == TrustLevel.looksReal)) {
-      // Freeze pending checks, but let an established red return on reconnect.
+      // Freeze pending checks, but show a warning from another check at once
+      // and let an established red return on reconnect.
       level = _state.level;
       reasons = _state.reasons
           .where((r) => r != TrustReasons.checkingWhatWasSaid && r != TrustReasons.offline)

@@ -5,6 +5,7 @@ import 'dart:ui';
 import 'package:callsathi_core/brain.dart' show SmsSignal;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../overlay/overlay_protocol.dart';
 import '../platform/adapters/notifier.dart';
@@ -19,6 +20,7 @@ import 'daily_digest_job.dart';
 import 'guard_brain.dart';
 import 'guard_brain_binding.dart';
 import 'guard_protocol.dart';
+import 'guard_service.dart';
 import 'sms_listener.dart';
 
 /// Owns the Android event sources. Only the core can request mic capture.
@@ -192,14 +194,16 @@ class GuardTaskHandler extends TaskHandler {
       IsolateNameServer.removePortNameMapping(guardPortName);
       _port!.close();
     }
+    var turnedOff = false;
     try {
       try {
+        turnedOff = await SharedPreferencesAsync().getBool(GuardService.wantedPrefKey) == false;
         await _calls?.cancel();
         await _sms?.cancel();
         await _whatsApp?.stop();
         await _detector.stop();
       } finally {
-        await _brain?.dispose();
+        await _brain?.dispose(closeCall: turnedOff);
       }
     } catch (_) {
       _log.log('Guard', LogLevel.warn, 'Guard shutdown failed');

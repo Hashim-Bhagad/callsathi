@@ -15,6 +15,7 @@ import 'package:material_ui/material_ui.dart';
 import 'helpers.dart';
 
 FakePlatformApi _allowed({bool accessibility = false}) => FakePlatformApi()
+  ..statuses[PermissionItem.phone] = PermissionStatusView.granted
   ..statuses[PermissionItem.microphone] = PermissionStatusView.granted
   ..statuses[PermissionItem.callScreening] = PermissionStatusView.granted
   ..statuses[PermissionItem.overlay] = PermissionStatusView.granted
@@ -91,6 +92,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Call protection is on'), findsOneWidget);
       expect(find.text('Allow Accessibility to see the Trust check during calls.'), findsOneWidget);
+    });
+
+    testWidgets('without Phone permission, strip never says Protecting and offers Fix', (tester) async {
+      final api = _allowed(accessibility: true)..statuses[PermissionItem.phone] = PermissionStatusView.denied;
+      final (prefs, _) = await pumpApp(tester, platform: api);
+      await prefs.setBool(ProfileKeys.recordingOptIn, true);
+      _container(tester).invalidate(profileProvider);
+      await tester.pumpAndSettle();
+      expect(find.text('Protecting your calls'), findsNothing);
+      expect(find.text('Call protection is on'), findsOneWidget);
+      expect(find.text('Allow Phone and call log so CallSathi can check your calls.'), findsOneWidget);
+      expect(find.widgetWithText(TextButton, 'Fix'), findsOneWidget);
+      expectNoFakeWord(tester);
     });
 
     testWidgets('stopped without the Microphone, and off when the User turned it off', (tester) async {
@@ -282,6 +296,59 @@ void main() {
       await mistake(3);
       expect(rows(tester), isEmpty);
       expect(find.byKey(const Key('toDoEmpty')), findsOneWidget);
+    });
+
+    testWidgets('right after a Likely scam call with overlay missing, Home keeps the scam warning instead of a neutral brief', (
+      tester,
+    ) async {
+      final db = _memoryWithCalls([('likely_scam', 0)]);
+      addTearDown(db.close);
+      // Overlay is denied by default on FakePlatformApi, so overlayMissingProvider is non-empty.
+      await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+      expect(find.byKey(const Key('toDoScam-1')), findsOneWidget);
+      expect(find.textContaining('Never share an OTP'), findsOneWidget);
+      expect(find.byKey(const Key('toDoEmpty')), findsNothing);
+      expect(find.text('CALLER BRIEF'), findsNothing);
+
+      // Once marked a mistake, it is no longer a Likely scam and the recent brief can show.
+      _container(tester).read(memoryActionsProvider).run((r) => r.setTrustMistake(1, true));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('toDoScam-1')), findsNothing);
+      expect(find.text('CALLER BRIEF'), findsOneWidget);
+    });
+
+    testWidgets('recent normal call with overlay missing still shows Caller brief and hides only its callback row', (
+      tester,
+    ) async {
+      final db = _memoryWithCalls([('looks_real', 0)]);
+      addTearDown(db.close);
+      // A Promise due now, and a message after the call that wants other terms for it.
+      final now = DateTime.now().millisecondsSinceEpoch;
+      db.db.execute(
+        'INSERT INTO promise(id, call_id, person_id, owed_by, what, amount_paise, due_at, confidence, user_confirmed, extraction_key) '
+        "VALUES (1, 1, 1, 'user', 'pay for the tiles', 600000, ?, 0.95, 1, 'p1')",
+        [now],
+      );
+      db.db.execute(
+        'INSERT INTO chat_source(id, kind, account_id, external_id, name, type, created_at) '
+        "VALUES (1, 'whatsapp', 'me', 'c', 'Caller', 'dm', 0)",
+      );
+      db.db.execute(
+        'INSERT INTO chat_person(id, kind, account_id, external_id, display_name, person_id, state, updated_at) '
+        "VALUES (1, 'whatsapp', 'me', 'c', 'Caller', 1, 'linked', 0)",
+      );
+      db.db.execute(
+        'INSERT INTO chat_fact(id, source_id, chat_person_id, message_id, sent_at, kind, owed_by, what, amount_paise, quote, '
+        "confidence, extraction_key) VALUES (1, 1, 1, 'm1', ?, 'change', 'user', 'pay for the tiles', 500000, 'Make it 5000', "
+        "0.95, 'f1')",
+        [now + 1000],
+      );
+      db.db.execute("INSERT INTO fact_match(fact_id, promise_id, state) VALUES (1, 1, 'differs')");
+      await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+      expect(rows(tester).map((r) => r.$1), [ToDoKind.newTerms, ToDoKind.person]);
+      expect(find.text('CALLER BRIEF'), findsOneWidget);
+      expect(find.byKey(const Key('today-1')), findsNothing, reason: 'callback row is not duplicated');
+      expect(find.byKey(const Key('toDoTerms-1')), findsOneWidget, reason: 'New terms stays visible');
     });
   });
 }

@@ -18,14 +18,14 @@ import '../chat/chat_store.dart';
 import '../chat/overview.dart' show hiddenNames;
 import '../chat/settle.dart' show DealRef;
 import '../chat/stand_ins.dart';
-import '../memory/ask_history.dart' show evidenceOwners;
+import '../memory/ask_history.dart' show evidenceOwners, noteEvidence;
 import '../memory/database.dart';
 import '../memory/values.dart' show formatDayWithWeekday, istIsoDate, istOffset, istWallClock;
 import '../ports/ports.dart';
 import '../retrieval/call_search.dart';
 import '../retrieval/models.dart';
 import 'drafts.dart';
-import 'guardrails.dart' show numbersIn;
+import 'guardrails.dart' show numberReadingsIn, numbersIn;
 import 'scope.dart' show asksWhatIsOwed, hasCode;
 
 /// What one Ask turn has seen. Citations are checked against it.
@@ -664,7 +664,7 @@ class AskTools {
         for (final h in search.loadPassages([
           for (final r in db.db.select(
             'SELECT p.id FROM passage p JOIN call c ON c.id = p.call_id JOIN entity e ON e.passage_id = p.id '
-            "WHERE c.person_id = ? AND e.kind = 'amount' ORDER BY c.started_at DESC, p.idx LIMIT 1",
+            "WHERE c.person_id = ? AND e.kind = 'amount' ORDER BY c.started_at DESC, c.id DESC, p.idx DESC LIMIT 1",
             [person],
           ))
             r['id'] as int,
@@ -1098,8 +1098,12 @@ class AskTools {
       throw ToolArgumentError('body_en uses a name that is not confirmed. Write it without a name.');
     }
     ctx.personIds.add(personId);
-    final phone = db.db.select('SELECT e164 FROM person_phone WHERE person_id = ? ORDER BY e164 LIMIT 1', [personId])
-        .firstOrNull?['e164'] as String?;
+    // The number of the latest call, but an Indian landline gets no messages.
+    final phone = db.db.select(
+      "SELECT e164 FROM person_phone pp WHERE person_id = ?1 ORDER BY e164 GLOB '+91[^6-9]*', "
+      '(SELECT max(started_at) FROM call c WHERE c.person_id = ?1 AND c.e164 = pp.e164) DESC, e164 LIMIT 1',
+      [personId],
+    ).firstOrNull?['e164'] as String?;
     if (phone == null) return ToolOutcome.error('Person $personId has no number', label: '$start: no number');
     final raw = a['passage_ids'];
     if (raw != null && raw is! List) throw ToolArgumentError('passage_ids must be a list of integers');
@@ -1135,11 +1139,14 @@ class AskTools {
     ..remove('body');
 
   /// What the model wrote for a draft: no code, and no amount that neither
-  /// the User nor a call of this turn gave.
+  /// the User nor a call, message or Note of this turn gave.
   void _checkDraft(String field, String text, TurnContext ctx, {required int max}) {
     if (text.length > max) throw ToolArgumentError('$field is too long');
     if (hasCode(text)) throw ToolArgumentError('$field holds code. Write plain words only.');
-    final odd = numbersIn(text).where((n) => n >= 100 && !(n >= 1900 && n <= 2100)).toSet();
+    final odd = [
+      for (final n in numberReadingsIn(text))
+        if (n.any((n) => n >= 100 && !(n >= 1900 && n <= 2100))) n,
+    ];
     if (odd.isEmpty) return;
     final known = {for (final s in [ctx.question, ...ctx.earlier, ...?ctx.standIns?.realWords]) ...numbersIn(s)};
     final ids = jsonEncode(ctx.passageIds.toList());
@@ -1159,10 +1166,19 @@ class AskTools {
       known.addAll(numbersIn(r['what'] as String));
       if (r['amount_paise'] case final int p) known.add(p / 100);
     }
-    final made = odd.difference(known);
+    for (final h in _chats.byKeys(ctx.chatKeys).values) {
+      known
+        ..addAll(numbersIn(h.text))
+        ..addAll(numbersIn(h.found))
+        ..addAll(h.numbers);
+    }
+    for (final e in noteEvidence(db, ctx.noteSectionIds.toList()).values) {
+      known.addAll(numbersIn(e.content));
+    }
+    final made = {for (final n in odd) if (!n.any(known.contains)) n.last};
     if (made.isNotEmpty) {
       throw ToolArgumentError('$field has an amount nobody said: ${made.take(3).map((n) => n.toStringAsFixed(n == n.roundToDouble() ? 0 : 2)).join(', ')}. '
-          'Use only amounts from the calls or the User.');
+          'Use only amounts from the calls, messages, Notes or the User.');
     }
   }
 

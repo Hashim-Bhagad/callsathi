@@ -31,7 +31,13 @@ void main() {
     expect(offScope(said, heard: true), isNull);
     expect(offScope('So tell me about yourself', heard: true), OffScope.study);
     expect(offScope('Can you write a program to reverse a linked list?', heard: true), OffScope.code);
-    for (final q in ['What is the price of the matte tiles?', 'Can you explain the warranty?', 'When will it be delivered?']) {
+    for (final q in [
+      'What is the price of the matte tiles?',
+      'Can you explain the warranty?',
+      'When will it be delivered?',
+      'Can you build the website by Friday?',
+      'How much stock can you pick up tomorrow?',
+    ]) {
       expect(offScope(q, heard: true), isNull, reason: q);
     }
   });
@@ -52,6 +58,10 @@ void main() {
       '<b>Ramesh</b>',
       'SELECT name FROM users',
       'for (int i = 0; i < 5; i++) {}',
+      'for x in items:\n    total += x',
+      'for x in range(10): print(x)',
+      '  return total;',
+      'if (ok) return true;',
       'const x = 5;',
       'x => x + 1',
       '(a, b) => a + b',
@@ -70,6 +80,9 @@ void main() {
       'Print 10 copies (A4) for Anita.',
       'The code is 4471. I <3 it',
       'He will return the tiles; import duty is extra.',
+      'Ramesh will return Monday; Suresh pays the rest',
+      'The rate for tiles in Pune: ₹62 per sq ft [[p:12]]',
+      'Meetings for Ravi in March: 3 and 5',
       'Select 5 boxes from the shop',
       'Rate 62 => 65 per kg',
       'Delivery => 3 days',

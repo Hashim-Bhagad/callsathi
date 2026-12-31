@@ -122,7 +122,7 @@ class IngestCommitter {
           num? value = e.valueNum;
           var unit = e.unit;
           String? date = e.valueDate;
-          if (e.kind == EntityKind.amount) {
+          if (e.kind == EntityKind.amount && e.unit != otherCurrencyUnit) {
             value = parseAmountPaise(e.rawText) ?? e.valueNum;
             unit = 'paise';
           } else if (e.kind == EntityKind.date) {

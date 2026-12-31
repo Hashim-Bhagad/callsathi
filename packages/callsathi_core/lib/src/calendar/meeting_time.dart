@@ -6,7 +6,7 @@
 /// tomorrow. Times are read in IST.
 library;
 
-import '../memory/values.dart' show asciiDigits, istDate, istDayTimeMs, resolveDuePhrase;
+import '../memory/values.dart' show asciiDigits, calendarDate, devanagariMonths, istDate, istDayTimeMs, resolveDuePhrase, spellSlashDates;
 
 /// One time found in what was said.
 class MeetingTime {
@@ -58,7 +58,8 @@ const Map<String, String> _devanagari = {
   'लोग': 'log', 'आदमी': 'aadmi', 'मिनट': 'minute', 'घंटे': 'ghante', 'घंटा': 'ghanta', 'दिन': 'din',
   'हफ्ते': 'hafte', 'हफ़्ते': 'hafte', 'महीने': 'mahine', 'साल': 'saal', 'बार': 'baar', 'किलो': 'kilo',
   'सौ': 'sau', 'हजार': 'hazaar', 'हज़ार': 'hazaar', 'लाख': 'lakh', 'करोड़': 'crore', 'करोड': 'crore',
-  'रुपये': 'rupaye', 'रुपए': 'rupaye',
+  'रुपये': 'rupaye', 'रुपए': 'rupaye', 'तारीख': 'tarikh', 'को': 'ko', 'की': 'ki',
+  ...devanagariMonths,
 };
 
 const Map<String, int> _hourWords = {
@@ -88,7 +89,7 @@ const List<String> _dayWords = [
 /// Lowercase ASCII words and digits with single spaces, padded with one
 /// space at each end. ":" and "." between digits are kept ("4:30").
 String _normalise(String text) {
-  var s = asciiDigits(text).replaceAllMapped(
+  var s = spellSlashDates(asciiDigits(text)).replaceAllMapped(
     RegExp(r'[\p{L}\p{M}]+', unicode: true),
     (m) => _devanagari[m[0]!] ?? m[0]!.toLowerCase(),
   );
@@ -115,7 +116,7 @@ const _counted =
     r'log|logon|aadmi|people|persons|guests|din|days|ghante|ghanta|hours|minute|minutes|hafte|weeks|mahine|months|saal|years|baar|times|bag|bags|box|boxes|piece|pieces|pcs|packet|packets|kilo|kg|ton|sau|hundred|hazaar|hazar|thousand|lakh|crore|percent|rupaye|rupees';
 
 final _range = RegExp(
-  ' (?:between |from )?($_hourAlt)(?::(\\d\\d))? ?(am|pm)? (?:se|to|till|until|and) ($_hourAlt)(?::(\\d\\d))?'
+  ' (?:between |from )?$_fraction($_hourAlt)(?::(\\d\\d))? ?(am|pm)? (?:se|to|till|until|and) $_fraction($_hourAlt)(?::(\\d\\d))?'
   '(?: ?($_units)(?= )|(?= )(?! (?:$_counted) ))',
 );
 final _single = RegExp(' (?:($_fractions) )?($_hourAlt)(?::(\\d\\d))? ?($_units)(?= )');
@@ -123,6 +124,9 @@ final _at = RegExp(r' at (\d{1,2})(?::(\d\d))?(?= )');
 final _clock24 = RegExp(r' (\d{1,2}):(\d\d)(?= )');
 
 final _fractions = _fractionMinutes.keys.join('|');
+
+/// "saadhe " before an hour with no minutes of its own.
+final _fraction = '(?:($_fractions) (?!\\d+:))?';
 const _partOfDay =
     'subah|subha|savere|sawere|morning|dopahar|dopehar|dupahar|afternoon|shaam|sham|evening|raat|night';
 final _partOfDayBefore = RegExp(' (?:$_partOfDay)(?: ko)?\$');
@@ -244,17 +248,17 @@ MeetingTime? parseMeetingTime(String text, {required int nowMs}) {
           _partOfDayBefore.hasMatch(p.substring(0, r.start)) ||
           _partOfDayAfter.hasMatch(p.substring(r.end)) ||
           !_single.hasMatch(p));
-  if (r != null && (r[6] != null || r[3] != null || bareRange)) {
-    final sh = _hourValue(r[1]!), eh = _hourValue(r[4]!);
-    final unit = r[6] == 'am' || r[6] == 'pm' ? r[6] : null;
+  if (r != null && (r[8] != null || r[4] != null || bareRange)) {
+    final sh = _hourValue(r[2]!), eh = _hourValue(r[6]!);
+    final unit = r[8] == 'am' || r[8] == 'pm' ? r[8] : null;
     if (sh != null && eh != null) {
       final said = unit == null ? halfAt(r, {sh, eh}) : half;
-      final e = _minutes(eh, int.tryParse(r[5] ?? '') ?? 0, unit, said);
-      final s = _minutes(sh, int.tryParse(r[2] ?? '') ?? 0, r[3] ?? unit, said);
+      final e = _minutes(eh, int.tryParse(r[7] ?? '') ?? 0, unit, said);
+      final s = _minutes(sh, int.tryParse(r[3] ?? '') ?? 0, r[4] ?? unit, said);
       if (s != null && e != null) {
-        var sm = s.$1, em = e.$1;
+        var sm = s.$1 + (_fractionMinutes[r[1]] ?? 0), em = e.$1 + (_fractionMinutes[r[5]] ?? 0);
         // "11 se 1 baje": the end is after noon; "3 to 4 pm": the start is too.
-        if (r[3] == null && unit != null && sm > em && sm - 12 * 60 < em && sm >= 12 * 60) sm -= 12 * 60;
+        if (r[4] == null && unit != null && sm > em && sm - 12 * 60 < em && sm >= 12 * 60) sm -= 12 * 60;
         // "raat 11 se 1 baje" runs past midnight.
         if (said == _Half.night && em <= sm && em + 12 * 60 <= sm) em += 24 * 60;
         if (em <= sm && em + 12 * 60 < 24 * 60 && em + 12 * 60 > sm) em += 12 * 60;
@@ -307,6 +311,8 @@ MeetingTime? parseMeetingTime(String text, {required int nowMs}) {
   final near = cut(p.substring(0, used.start)).split('|').last + cut(p.substring(used.end)).split('|').first;
   final nearDay = resolveDuePhrase(near, nowMs);
   final day = nearDay ?? resolveDuePhrase(p, nowMs);
+  // "15 December ko 4 baje mile the": a day that is over.
+  if (day == null && (calendarDate(p, istDate(nowMs))?.isBefore(istDate(nowMs)) ?? false)) return null;
   final int start;
   if (day != null) {
     start = istDayTimeMs(day, startMin);
@@ -342,7 +348,9 @@ String _phrase(String p, RegExpMatch m) {
 /// 11" count, "the 4 o'clock batch was late" does not.
 MeetingTime? detectMeetingTime(String text, {required int nowMs}) {
   final p = _normalise(text);
-  final intent = _intentWords.any((w) => p.contains(' $w ')) || _dayWords.any((w) => p.contains(' $w '));
+  final intent = _intentWords.any((w) => p.contains(' $w ')) ||
+      _dayWords.any((w) => p.contains(' $w ')) ||
+      calendarDate(p, istDate(nowMs)) != null;
   if (!intent) return null;
   return parseMeetingTime(text, nowMs: nowMs);
 }

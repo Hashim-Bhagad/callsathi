@@ -42,6 +42,45 @@ void main() {
       expect(cats('OTP aa gaya'), isEmpty);
     });
 
+    test('postal PIN code is not a credential request, while banking PIN code still is', () {
+      for (final safe in [
+        'apna PIN code bata dijiye',
+        'delivery ke liye area pin code batao',
+        'पिनकोड बताइए',
+        'अपना पिन कोड बता दीजिए',
+        'pincode share karo sir',
+        'courier wala bol raha hoon, parcel ke liye pin code bataiye',
+        'credit card delivery ke liye address ka pin code bataiye',
+        'aapka credit card deliver karna hai, pin code bataiye',
+        'आपका डेबिट कार्ड घर भेजना है, पिन कोड बताइए',
+        'UPI se payment kar dijiye aur pin code bata dijiye address ke liye',
+        'payment ho gaya, ab apna pin code bhej do',
+        'please tell me your area PIN code',
+        'share your PIN code for the delivery',
+        'डिलीवरी के लिए अपना पिन कोड बताइए',
+        'अपने एरिया का पिनकोड बता दो',
+      ]) {
+        expect(cats(safe), isNot(contains('credential_request')), reason: safe);
+      }
+      for (final risky in [
+        'apna UPI PIN code bata dijiye',
+        'ATM PIN code batao',
+        'bank card ka PIN code share karo',
+        'apna MPIN code bataiye',
+        'अपना यूपीआई पिन कोड बताइए',
+        'Main SBI bank se bol raha hoon, apna PIN code bataiye',
+        'bank se bol raha hoon, address verify karna hai, ATM ka PIN code batao',
+        'PIN code bataiye apne ATM ka',
+        'tell me your debit card PIN code',
+        'अपने एटीएम का पिन कोड बताइए',
+        'बैंक से बोल रहा हूं, अपना पिन कोड बताइए',
+        'अपना पिन बताइए',
+        'apna pin batao',
+      ]) {
+        expect(cats(risky), contains('credential_request'), reason: risky);
+      }
+    });
+
     test('long segments quote the match with context, exactly as said', () {
       const text = 'namaste ji main bank se nahi bol raha hoon bas ek kaam tha aap mujhe woh OTP bata dijiye na please abhi';
       final h = ScamLexicon.scan(text).firstWhere((h) => h.category == ScamCategory.credentialRequest);

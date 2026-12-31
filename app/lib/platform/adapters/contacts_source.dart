@@ -24,11 +24,17 @@ class DeviceContactsSource implements ContactsSource {
   final Log log;
   bool _warned = false;
 
+  /// The last full read. [lookupByNumber] uses it for a few seconds, since a
+  /// call-log scan looks up many numbers in a row.
+  ({List<SavedContactInfo> contacts, DateTime at})? _lastRead;
+
   @override
   Future<List<SavedContactInfo>> all() async {
     if (!await _allowed()) return const [];
-    final contacts = await _guarded(() => FlutterContacts.getAll(properties: _props));
-    return [for (final c in contacts ?? const <Contact>[]) ?_toInfo(c)];
+    final found = await _guarded(() => FlutterContacts.getAll(properties: _props));
+    final contacts = [for (final c in found ?? const <Contact>[]) ?_toInfo(c)];
+    _lastRead = (contacts: contacts, at: DateTime.now());
+    return contacts;
   }
 
   @override
@@ -40,6 +46,13 @@ class DeviceContactsSource implements ContactsSource {
     for (final c in matches ?? const <Contact>[]) {
       final info = _toInfo(c);
       if (info != null && info.numbersE164.contains(e164)) return info;
+    }
+    // The filter compares text. "98765 43210" saved without an Indian SIM has
+    // no E.164 form in Android, so only our own reading of it matches.
+    final last = _lastRead;
+    final fresh = last != null && DateTime.now().difference(last.at).abs() < const Duration(seconds: 5);
+    for (final info in fresh ? last.contacts : await all()) {
+      if (info.numbersE164.contains(e164)) return info;
     }
     return null;
   }

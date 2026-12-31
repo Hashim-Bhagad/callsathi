@@ -181,6 +181,9 @@ void main() {
       expect(dueTimeOfDayMinutes('kal 5 pm'), 17 * 60);
       expect(dueTimeOfDayMinutes('by 10:30 am'), 10 * 60 + 30);
       expect(dueTimeOfDayMinutes('subah das baje'), 10 * 60);
+      expect(dueTimeOfDayMinutes('कल शाम 5 बजे'), 17 * 60);
+      expect(dueTimeOfDayMinutes('कल शाम साढ़े पांच बजे'), 17 * 60 + 30);
+      expect(dueTimeOfDayMinutes('நாளை காலை 9 மணிக்கு'), 9 * 60);
     });
 
     test('no time, or one that is not clear, gives null (end of day)', () {
@@ -191,6 +194,9 @@ void main() {
       expect(dueTimeOfDayMinutes('12 baje nahi, shaam 7 baje'), isNull, reason: 'negated');
       expect(dueTimeOfDayMinutes('subah ya shaam 7 baje'), isNull);
       expect(dueTimeOfDayMinutes('5 pm or 7 pm'), isNull);
+      for (final s in ['कल 5 बजे', 'रात 12 बजे', 'शाम 5 बजे नहीं', 'शाम को 5 लोग', 'सुबह दस से दो बजे तक', 'காலை 9 மணி நேரம்']) {
+        expect(dueTimeOfDayMinutes(s), isNull, reason: s);
+      }
     });
 
     test('the time lands on that IST day', () {
@@ -206,6 +212,12 @@ void main() {
       expect(resolveDueAtMs('subah 9 baje', null, call), istDayTimeMs(DateTime.utc(2026, 12, 16), 9 * 60));
       expect(resolveDueAtMs('12 baje', '2026-12-17', call), istDayTimeMs(DateTime.utc(2026, 12, 17), 12 * 60));
       expect(resolveDueAtMs('aaj 5 baje', null, call), endOfIstDayMs(day));
+      expect(resolveDueAtMs('कल शाम 5 बजे', null, call), istDayTimeMs(DateTime.utc(2026, 12, 16), 17 * 60));
+      expect(resolveDueAtMs('நாளை காலை 9 மணிக்கு', null, call), istDayTimeMs(DateTime.utc(2026, 12, 16), 9 * 60));
+      expect(resolveDueAtMs('நாளை மறுநாள் மாலை 5 மணிக்கு', null, call), istDayTimeMs(DateTime.utc(2026, 12, 17), 17 * 60));
+      // A Monday that is not read: no date, never today.
+      expect(resolveDueAtMs('திங்கட்கிழமை மாலை 5 மணிக்கு', null, call), isNull);
+      expect(resolveDueAtMs('shaam 7 baje – pakka', null, call), istDayTimeMs(day, 19 * 60));
       expect(resolveDueAtMs(null, null, call), isNull);
     });
   });
@@ -222,6 +234,21 @@ void main() {
       expect(resolveDuePhrase('agle hafte', call), d(2025, 12, 13));
       expect(resolveDuePhrase('3 din mein', call), d(2025, 12, 9));
       expect(resolveDuePhrase('naalai', call), d(2025, 12, 7));
+      expect(resolveDuePhrase('aaj se 10 din mein', call), d(2025, 12, 16));
+      expect(resolveDuePhrase('3 days from today', call), d(2025, 12, 9));
+      expect(resolveDuePhrase('kal se 5 din', call), d(2025, 12, 12));
+      expect(resolveDuePhrase('आज से 10 दिन में', call), d(2025, 12, 16));
+      expect(resolveDuePhrase('aaj se do hafte mein', call), d(2025, 12, 20));
+    });
+
+    test('a span from a day that is not a due day', () {
+      for (final s in ['aaj se 10 din pehle', 'kal se 5 din tak', 'aaj se 2 mahine mein', 'aaj se 3 working days mein', '3 दिन पहले', 'उद्या नको']) {
+        expect(resolveDuePhrase(s, call), isNull, reason: s);
+      }
+      expect(resolveDueAtMs('aaj se 2 mahine mein', '2026-02-06', call), endOfIstDayMs(d(2026, 2, 6)));
+      expect(resolveDuePhrase('kal se 5 din ki chutti', call), d(2025, 12, 7));
+      expect(resolveDuePhrase('aaj se kaam shuru', call), d(2025, 12, 6));
+      expect(resolveDuePhrase('उद्या देतो', call), d(2025, 12, 7));
     });
 
     test('weekdays are the next one, never today', () {
@@ -233,6 +260,47 @@ void main() {
     test('a day of the month already past rolls to next month', () {
       expect(resolveDuePhrase('10 tarikh', call), d(2025, 12, 10));
       expect(resolveDuePhrase('5 tarikh ko', call), d(2026, 1, 5));
+    });
+
+    test('next month with a day number resolves in the following month', () {
+      final dec3 = istDayTimeMs(d(2026, 12, 3), 10 * 60);
+      expect(resolveDuePhrase('agle mahine ki 10 tarikh ko de dunga', dec3), d(2027, 1, 10));
+      expect(resolveDuePhrase('next month 10 tarikh', dec3), d(2027, 1, 10));
+      expect(resolveDuePhrase('the 10th of next month', dec3), d(2027, 1, 10));
+      expect(resolveDuePhrase('अगले महीने की 10 तारीख', dec3), d(2027, 1, 10));
+      final dec30 = istDayTimeMs(d(2026, 12, 30), 10 * 60);
+      expect(resolveDuePhrase('agle mahine ki 31 tarikh', dec30), d(2027, 1, 31));
+      expect(resolveDuePhrase('10 tarikh', dec3), d(2026, 12, 10));
+      expect(resolveDuePhrase('agle mahine ki 31 tarikh', istDayTimeMs(d(2027, 1, 5), 0)), isNull, reason: 'no 31 February');
+      for (final s in ['next month', 'next month Monday', 'next to next month 10 tarikh']) {
+        expect(resolveDuePhrase(s, dec3), isNull, reason: s);
+      }
+    });
+
+    test('plain calendar dates with a month name or slash resolve directly', () {
+      final dec16 = istDayTimeMs(d(2026, 12, 16), 10 * 60);
+      expect(resolveDuePhrase('25 December ko shaam 4 baje milte hain', dec16), d(2026, 12, 25));
+      expect(resolveDuePhrase('25/12 ko 4 baje milte hain', dec16), d(2026, 12, 25));
+      expect(resolveDuePhrase('December 25', dec16), d(2026, 12, 25));
+      expect(resolveDuePhrase('5 March', dec16), d(2027, 3, 5));
+      expect(resolveDuePhrase('25 दिसंबर तक', dec16), d(2026, 12, 25));
+      expect(resolveDuePhrase('25/12/2026', dec16), d(2026, 12, 25));
+      expect(resolveDuePhrase('5 March 2028', dec16), d(2028, 3, 5));
+      expect(resolveDuePhrase('the 5th of March 2028', dec16), d(2028, 3, 5));
+      expect(resolveDuePhrase('फरवरी महीने की 15 तारीख को', dec16), d(2027, 2, 15));
+      expect(resolveDueAtMs('3 Dec', '2026-12-03', dec16), endOfIstDayMs(d(2026, 12, 3)), reason: 'just gone, not next year');
+      expect(resolveDueAtMs('25 December', '2027-12-25', dec16), endOfIstDayMs(d(2027, 12, 25)), reason: 'the model read the rest');
+    });
+
+    test('numbers that only look like a date are not one', () {
+      final dec16 = istDayTimeMs(d(2026, 12, 16), 10 * 60);
+      for (final s in [
+        '24/7', '24/7 available', '2/3 log', '1/2 inch', 'by 10/12 boxes', '3/4 kaam ho gaya', '5 mar gaye', '5 may be late', //
+        '3 ya 4 March', '3-4 March', 'March 5 to 7', 'March 20 percent', '20 March se 25 March', 'दिसंबर में', '25 December 2025', //
+        '3 Dec', 'Friday, 3 Dec', '3 तारीख दिसंबर 2025 को',
+      ]) {
+        expect(resolveDuePhrase(s, dec16), isNull, reason: s);
+      }
     });
 
     test('"next week" with a weekday is that day of next week', () {

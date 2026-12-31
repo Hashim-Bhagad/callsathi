@@ -138,6 +138,33 @@ void main() {
       expect(liveUnit('₹500 per bag, nahi ₹500 per kg'), 'kg');
       expect(quoteChange(past, 'TMT 65 rupaye, haan 65 rupaye kilo'), QuoteChangeKind.changed);
     });
+    test('sizes of 100 mm and up and decimal sizes are kept distinct', () {
+      expect(gradesIn('110 mm pipe'), ['110 mm']);
+      expect(gradesIn('100 mm and 300 mm'), ['100 mm', '300 mm']);
+      expect(gradesIn('1.5 mm sheet'), ['1.5 mm']);
+      expect(gradesIn('2.5 mm sheet'), ['2.5 mm']);
+      expect(gradesConflict(gradesIn('1.5 mm sheet'), gradesIn('2.5 mm sheet')), isTrue);
+      expect(gradesConflict(gradesIn('100 mm pipe'), gradesIn('300 mm pipe')), isTrue);
+      expect(gradesIn('1100 mm length'), isEmpty);
+      const sheet = LastQuote(callId: 1, calledAtMs: 0, atMs: 0, amountPaise: 8500, unit: 'kg', line: 'The 1.5 mm sheet is ₹85 per kg.');
+      expect(quoteChange(sheet, '2.5 mm sheet 95 rupaye kilo'), QuoteChangeKind.otherGrade);
+      expect(quoteChange(sheet, '1.5 mm sheet 95 rupaye kilo'), QuoteChangeKind.changed);
+      final pipe = detectResearch('110 mm pipe ka rate check karke batata hoon')!;
+      expect((pipe.item, pipe.grade), ('pipe', '110 mm'));
+    });
+
+    test('a newer size on the current line wins over an earlier size', () {
+      const tenMm = LastQuote(callId: 1, calledAtMs: 0, atMs: 0, amountPaise: 6200, unit: 'kg', line: 'TMT 10 mm is ₹62 per kg.');
+      expect(quoteChange(tenMm, '12 mm TMT 60 rupaye kilo', earlier: ['10 mm TMT 62 rupaye kilo']), QuoteChangeKind.otherGrade);
+      expect(quoteChange(tenMm, '10 mm TMT 60 rupaye kilo', earlier: ['12 mm TMT 62 rupaye kilo']), QuoteChangeKind.changed);
+      // Earlier line still supplies a kind the current line did not name.
+      const tenFe = LastQuote(callId: 1, calledAtMs: 0, atMs: 0, amountPaise: 6200, unit: 'kg', line: 'TMT 10 mm Fe500 is ₹62 per kg.');
+      expect(quoteChange(tenFe, '10 mm TMT 60 rupaye kilo', earlier: ['Fe550 TMT ka rate']), QuoteChangeKind.otherGrade);
+      expect(quoteChange(tenFe, '10 mm TMT 60 rupaye kilo', earlier: ['Fe500 TMT ka rate']), QuoteChangeKind.changed);
+      // Two earlier sizes, none on current line: the newest earlier size wins.
+      expect(quoteChange(tenMm, '60 rupaye kilo', earlier: ['10 mm TMT 62 rupaye kilo', '12 mm kitna hai?']), QuoteChangeKind.otherGrade);
+    });
+
     test('another price never lends its unit', () {
       expect(liveUnit('TMT 62 rupaye kilo'), 'kg');
       expect(liveUnit('cement 400 rupaye bag, TMT 62 rupaye kilo'), 'kg');
@@ -254,6 +281,50 @@ void main() {
       expect(a.text, 'Deliver 200 boxes of vitrified tiles');
       expect(a.detail, 'They promised this · by Friday');
       expect(a.label, startsWith('Promise · '));
+    });
+
+    test('Possible Promises (low confidence or needs review) are not stated as fact', () async {
+      final call = tiles();
+      final person = h.store.calls.byId(call)!.personId;
+      h.db.db.execute(
+        "INSERT INTO promise(call_id,person_id,owed_by,what,confidence,needs_review,user_confirmed,extraction_key) "
+        "VALUES (?,?,'other','Deliver 200 boxes of tiles',0.4,0,0,'low1')",
+        [call, person],
+      );
+      h.db.db.execute(
+        "INSERT INTO promise(call_id,person_id,owed_by,what,confidence,needs_review,user_confirmed,extraction_key) "
+        "VALUES (?,?,'user','Send tiles sample',0.9,1,0,'rev1')",
+        [call, person],
+      );
+      await h.active();
+      await say('tiles ki delivery kab hogi?');
+      expect(kind(LiveAssistKind.answer).where((x) => x.answer!.source == AssistSource.promise), isEmpty);
+      // Confirming a Possible Promise lets it answer as fact.
+      h.db.db.execute("UPDATE promise SET user_confirmed = 1 WHERE extraction_key = 'low1'");
+      await h.advance(CallBrain.assistWindowMs);
+      await say('tiles ki delivery kab hogi?');
+      final a = kind(LiveAssistKind.answer).last.answer!;
+      expect(a.source, AssistSource.promise);
+      expect(a.text, 'Deliver 200 boxes of tiles');
+    });
+
+    test('rate questions skip advances/payments and prefer the Other party quote over a User counter-offer', () async {
+      // Older real rate from the Other party.
+      past(first, original: 'tiles 62 rupaye square foot', rewrite: 'Tiles are ₹62 per sq ft.', keywords: 'tiles rate',
+          items: ['tiles'], amounts: [('62 rupaye', 62)], daysAgo: 10);
+      // Newer advance payment for the same item.
+      past(first, original: 'tiles ka 50000 advance bhej diya', rewrite: 'He paid a ₹50,000 advance for the tiles.',
+          keywords: 'tiles advance', items: ['tiles'], amounts: [('50000', 50000)], daysAgo: 2);
+      // Newer counter-offer said by the User.
+      final userCall = past(first, original: 'tiles 58 rupaye square foot mein de do',
+          rewrite: 'User asked for tiles at ₹58 per sq ft.', keywords: 'tiles rate',
+          items: ['tiles'], amounts: [('58 rupaye', 58)], daysAgo: 1);
+      h.db.db.execute("UPDATE turn SET speaker = 'user' WHERE call_id = ?", [userCall]);
+      await h.active();
+      await say('tile ka rate kya hai?');
+      final a = kind(LiveAssistKind.answer).single.answer!;
+      expect(a.source, AssistSource.quote);
+      expect(a.text, '₹62 per sq ft');
     });
 
     test('never another Person’s Memory', () async {

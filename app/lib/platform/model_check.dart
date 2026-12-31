@@ -121,9 +121,15 @@ Future<ModelCheckResult> runVoiceModelCheck({
 
 /// Downloads the model this phone uses (the NPU model when [plan] wants it,
 /// else XLS-R int8) and says how it went, without loading or timing it.
+/// [fetch] returns true when a file was downloaded, false when it was already
+/// on the phone (or not configured).
 Future<ModelFetchResult> fetchVoiceModel({
   required Future<NpuPlan> Function() plan,
-  required ModelFetch fetch,
+  required Future<bool> Function({
+    required bool npu,
+    required bool allowMobileData,
+    void Function(ModelDownloadProgress)? onProgress,
+  }) fetch,
   required bool allowMobileData,
   void Function(ModelDownloadProgress)? onProgress,
 }) async {
@@ -135,14 +141,14 @@ Future<ModelFetchResult> fetchVoiceModel({
   }
   final mb = ModelDownload.megabytesFor(npu: npu);
   try {
-    await fetch(npu: npu, allowMobileData: allowMobileData, onProgress: onProgress);
-    return ModelFetchResult(megabytes: mb);
+    final downloaded = await fetch(npu: npu, allowMobileData: allowMobileData, onProgress: onProgress);
+    return ModelFetchResult(megabytes: mb, downloaded: downloaded);
   } on ModelDownloadNeedsWifi {
-    return ModelFetchResult(megabytes: mb, needsWifi: true);
+    return ModelFetchResult(megabytes: mb, needsWifi: true, downloaded: false);
   } on ModelDownloadException catch (e) {
-    return ModelFetchResult(megabytes: mb, error: e.message);
+    return ModelFetchResult(megabytes: mb, error: e.message, downloaded: false);
   } on Object catch (e) {
-    return ModelFetchResult(megabytes: mb, error: 'The download stopped (${e.runtimeType})');
+    return ModelFetchResult(megabytes: mb, error: 'The download stopped (${e.runtimeType})', downloaded: false);
   }
 }
 

@@ -197,11 +197,9 @@ object CalendarBridge {
         val id = eventId.toLongOrNull() ?: return false
         val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, id)
         val projection = arrayOf(CalendarContract.Events._ID, CalendarContract.Events.DELETED)
-        context.contentResolver.query(uri, projection, null, null, null)?.use { c ->
-            // A deleted event stays until it syncs, with DELETED set.
-            return c.moveToFirst() && (c.isNull(1) || c.getInt(1) == 0)
-        }
-        return false
+        val rows = context.contentResolver.query(uri, projection, null, null, null) ?: error("no calendar provider")
+        // A deleted event stays until it syncs, with DELETED set.
+        return rows.use { c -> c.moveToFirst() && (c.isNull(1) || c.getInt(1) == 0) }
     }
 
     private fun busy(context: Context, fromMs: Long, toMs: Long): List<Map<String, Any?>> {

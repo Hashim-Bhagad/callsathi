@@ -1,4 +1,7 @@
 import 'package:callsathi/platform/adapters/notifier.dart';
+import 'package:callsathi/platform/adapters/warning_alerts.dart';
+import 'package:callsathi/platform/chat_notice.dart';
+import 'package:callsathi_core/chat.dart' show ChatApp;
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart' show CallNotificationSpec;
 import 'package:flutter/foundation.dart';
@@ -62,6 +65,16 @@ void main() {
     expect(android(posted.single)['groupKey'], LocalNotifier.callsGroupKey);
     expect(android(posted.single)['setAsGroupSummary'], isFalse);
     expect(calls.where((c) => c.method == 'cancel'), isEmpty);
+  });
+
+  test('news from a chat never takes the place of the voice warning or a call', () async {
+    for (final app in ChatApp.values) {
+      await showChatNotice(app, changed: 1, newTerms: 0);
+    }
+    final ids = [for (final s in shown()) s['id']! as int];
+    expect(ids.toSet(), hasLength(ChatApp.values.length));
+    expect(ids, isNot(contains(WarningNotice.id)));
+    expect(ids, everyElement(predicate((int id) => id % 10 == 0, 'is no id of a call')));
   });
 
   test('two calls get a summary that says how many and opens Calls', () async {

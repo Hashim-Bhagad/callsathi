@@ -29,9 +29,10 @@ enum OverlayPath {
 /// - The normal overlay needs "Display over other apps" permission; otherwise the
 ///   Caller brief then shows on Home (user story 16).
 /// - The OTP code itself is never passed here.
-/// - Buzzes when the OTP shield opens. Each rise to Be careful or Likely
-///   scam buzzes in that level's pattern and posts a heads-up notice
-///   ([WarningAlerter]), even when the window cannot open.
+/// - Buzzes for the OTP shield, and posts a notice when its window cannot open.
+/// - Each rise to Be careful or Likely scam buzzes in that level's pattern and
+///   posts a heads-up notice ([WarningAlerter]), even when the window cannot
+///   open.
 class OverlayWindowSink implements OverlaySink {
   OverlayWindowSink({
     this.minInterval = const Duration(milliseconds: 200),
@@ -258,11 +259,15 @@ class OverlayWindowSink implements OverlaySink {
 
   @override
   Future<void> showOtpShield() async {
-    if (!await _ensureShown(full: true)) return;
+    final opened = await _ensureShown(full: true);
+    unawaited(buzzer.buzz());
+    if (!opened) {
+      await warnings.notices.show(title: 'A code just arrived', body: 'Do not read it out. Banks never ask for it.');
+      throw StateError('OTP shield did not open');
+    }
     _shield = true;
     _shieldId++;
     _send(_shieldMsg());
-    unawaited(buzzer.buzz());
   }
 
   /// [full]: the window opens full screen, for the OTP shield after

@@ -1,4 +1,5 @@
 import 'package:callsathi/features/settings/on_phone_ai_screen.dart';
+import 'package:callsathi/platform/model_files.dart';
 import 'package:callsathi/platform/platform_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -57,5 +58,32 @@ void main() {
     expect(find.byKey(const Key('npuNumbers')), findsNothing);
     await tester.scrollUntilVisible(find.text('No call yet'), 200, scrollable: find.byType(Scrollable).last);
     expect(find.text('No call yet'), findsOneWidget);
+  });
+
+  testWidgets('On the v0.4 pair NPU build, On-phone AI shows its 73 ms speed and not the older NPU test numbers', (
+    tester,
+  ) async {
+    final api = FakePlatformApi()
+      ..aiFacts = const OnPhoneAiFacts(
+        modelId: ModelFiles.pairV04NpuId,
+        executionProvider: 'QNN_HTP',
+        msPerWindow: 71,
+        lastWindowMs: 70,
+      );
+    await pumpApp(tester, platform: api);
+    await _openOnPhoneAi(tester);
+    expect(find.text('VoiceGuard Pair v0.4 on the NPU is checking voices'), findsOneWidget);
+    expect(find.text('Runs on the NPU.'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('pairV04NpuNumbers')),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    expect(find.byKey(const Key('pairV04NpuNumbers')), findsOneWidget);
+    expect(find.textContaining('73 ms a window'), findsOneWidget);
+    expect(find.byKey(const Key('npuNumbers')), findsNothing);
+    expect(find.textContaining('60 ms a window'), findsNothing);
+    expect(find.textContaining('27 test windows'), findsNothing);
+    expectNoFakeWord(tester);
   });
 }

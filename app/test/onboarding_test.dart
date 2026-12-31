@@ -50,7 +50,8 @@ void main() {
     expect(find.descendant(of: use, matching: find.byType(FilledButton)), findsOneWidget);
     expect(find.descendant(of: skip, matching: find.byType(OutlinedButton)), findsOneWidget);
     expect(find.text("Don't use call audio"), findsOneWidget);
-    expect(find.text('No voice checks. Memory keeps only who called and when.'), findsOneWidget);
+    expect(find.text('Call protection stays off. You can turn it on later in Settings.'), findsOneWidget);
+    expect(find.textContaining('Memory keeps only who called'), findsNothing);
     expect(prefs.getBool(ProfileKeys.recordingOptIn), isNull);
     await tapKey(tester, 'consentUseAudio');
     expect(prefs.getBool(ProfileKeys.recordingOptIn), isTrue);
@@ -148,8 +149,9 @@ void main() {
     expect(prefs.getBool(ProfileKeys.recordingOptIn), isFalse);
     await tapAction(tester, 'Continue');
 
-    // Permissions: nothing that serves only call audio.
+    // Permissions: nothing that serves only call audio, and the intro says protection stays off.
     expect(find.text('Permissions'), findsOneWidget);
+    expect(find.textContaining('Call protection stays off until you turn it on in Settings.'), findsOneWidget);
     for (final p in PermissionsList.callAudioOnly) {
       expect(find.byKey(ValueKey('perm-${p.name}')), findsNothing, reason: p.name);
     }
@@ -166,7 +168,7 @@ void main() {
     expect(find.text('Emergency contact'), findsNothing);
     expect(find.text('Voice check'), findsOneWidget);
     expect(find.bySemanticsLabel('Step 5 of 5'), findsOneWidget, reason: 'the cells count only these steps');
-    expect(find.textContaining('turn on call audio in Settings'), findsOneWidget);
+    expect(find.textContaining('Call protection stays off until you turn on call audio in Settings.'), findsOneWidget);
     expect(api.downloads, isEmpty, reason: 'no 356 MB model without call audio');
 
     // Back skips the steps this User never saw.
@@ -182,6 +184,7 @@ void main() {
     expect(find.byKey(const Key('protectionOffNotice')), findsNothing);
     expect(find.byKey(const Key('micMissingSnack')), findsNothing, reason: 'no nudge towards the Microphone');
     expect(find.byType(HomeScreen), findsOneWidget);
+    expect(find.text('Call protection is off'), findsOneWidget);
   });
 
   testWidgets('the choice can be changed by going back to the first step', (tester) async {

@@ -70,6 +70,9 @@ class ChatActions {
   /// The Promise takes the terms this message states.
   Future<void> accept(int factId) => _write((s) => s.accept(factId));
 
+  /// The New terms are not used; what else the message changed stays.
+  Future<void> keep(int factId) => _write((s) => s.keep(factId));
+
   /// The Promise stays, or goes back to, what it was without this message.
   Future<void> decline(int factId) => _write((s) => s.decline(factId));
   Future<void> undo(int factId) => _write((s) => s.undo(factId));

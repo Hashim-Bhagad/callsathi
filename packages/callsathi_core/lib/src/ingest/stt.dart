@@ -90,9 +90,11 @@ String _audioContentType(String fileName) => switch (p.extension(fileName).toLow
 };
 
 /// Stream a raw PUT with backpressure and a known length for signed URLs.
-class _AudioPut extends http.BaseRequest {
-  _AudioPut(Uri url, this.file) : super('PUT', url);
+class _AudioPut extends http.BaseRequest with http.Abortable {
+  _AudioPut(Uri url, this.file, this.abortTrigger) : super('PUT', url);
   final File file;
+  @override
+  final Future<void> abortTrigger;
 
   @override
   http.ByteStream finalize() {
@@ -112,6 +114,7 @@ class SarvamBatchClient implements SttBatch {
     http.Client? client,
     this.baseUrl = 'https://api.sarvam.ai',
     this.timeout = const Duration(seconds: 60),
+    this.uploadTimeout = const Duration(minutes: 10),
     this._readFile,
   }) : _client = client ?? http.Client();
 
@@ -119,6 +122,10 @@ class SarvamBatchClient implements SttBatch {
   final http.Client _client;
   final String baseUrl;
   final Duration timeout;
+
+  /// For the audio itself: 10 minutes of WAV is 19 MB, over two and a half
+  /// minutes at 1 Mbps.
+  final Duration uploadTimeout;
   final Future<Uint8List> Function(String path)? _readFile;
 
   /// Output file per job, from the last [status] that listed one. The
@@ -159,15 +166,23 @@ class SarvamBatchClient implements SttBatch {
     // Signed URLs are usually Azure blob URLs, which need
     // `x-ms-blob-type: BlockBlob` on PUT; the SDK also sends the audio type.
     final headers = {'x-ms-blob-type': 'BlockBlob', 'content-type': _audioContentType(name)};
-    final put = await _send(() async {
-      final uri = Uri.parse(url);
-      if (read != null) return _client.put(uri, headers: headers, body: await read(filePath));
-      final file = File(filePath);
-      final request = _AudioPut(uri, file)
-        ..headers.addAll(headers)
-        ..contentLength = await file.length();
-      return http.Response.fromStream(await _client.send(request));
-    }, 'stt upload');
+    // The next try sends it all again: a late upload must not share the uplink.
+    final late = Completer<void>();
+    final http.Response put;
+    try {
+      put = await _send(() async {
+        final uri = Uri.parse(url);
+        if (read != null) return _client.put(uri, headers: headers, body: await read(filePath));
+        final file = File(filePath);
+        final request = _AudioPut(uri, file, late.future)
+          ..headers.addAll(headers)
+          ..contentLength = await file.length();
+        return http.Response.fromStream(await _client.send(request));
+      }, 'stt upload', uploadTimeout);
+    } on ApiTimeout {
+      late.complete();
+      rethrow;
+    }
     if (put.statusCode < 200 || put.statusCode >= 300) {
       throw ApiError(put.statusCode, 'stt upload failed', retryable: true);
     }
@@ -249,9 +264,9 @@ class SarvamBatchClient implements SttBatch {
     return _decode(res, what);
   }
 
-  Future<http.Response> _send(Future<http.Response> Function() call, String what) async {
+  Future<http.Response> _send(Future<http.Response> Function() call, String what, [Duration? limit]) async {
     try {
-      return await call().timeout(timeout);
+      return await call().timeout(limit ?? timeout);
     } on TimeoutException {
       throw ApiTimeout(what);
     } on http.ClientException catch (e) {

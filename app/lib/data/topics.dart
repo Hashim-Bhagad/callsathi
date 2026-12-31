@@ -4,7 +4,8 @@ library;
 
 import 'dart:convert';
 
-import 'package:callsathi_core/memory.dart' show Topic, TopicBit, WordRecord, readTopics, wordRecordFor;
+import 'package:callsathi_core/memory.dart'
+    show QuoteComparison, Topic, TopicBit, WordRecord, compareQuotes, readTopics, wordRecordFor;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../platform/providers.dart' show privateGateProvider;
@@ -51,6 +52,7 @@ Topic? _without(Topic t, Set<int> hidden) {
       for (final id in t.quoteCallIds)
         if (!hidden.contains(id)) id,
     ],
+    quoteTurnRanges: t.quoteTurnRanges,
     isSample: t.isSample,
   );
 }
@@ -59,6 +61,19 @@ Topic? _without(Topic t, Set<int> hidden) {
 final topicProvider = Provider.family<Topic?, String>(
   (ref, key) => ref.watch(topicsProvider).where((t) => t.holds(key)).firstOrNull,
 );
+
+/// The quotes on topic [key], or null when it is no longer there.
+final topicQuotesProvider = Provider.family<QuoteComparison?, String>((ref, key) {
+  final topic = ref.watch(topicProvider(key));
+  if (topic == null) return null;
+  final gate = ref.watch(privateGateProvider).value;
+  return compareQuotes(
+    ref.watch(memoryRepoProvider).memory,
+    topic.quoteCallIds,
+    isPrivate: gate?.isPrivate,
+    turnRanges: topic.quoteTurnRanges,
+  );
+});
 
 /// "Kept 4 of the last 5 dates" for a Person; null until enough is known.
 final wordRecordProvider = Provider.family<WordRecord?, int>((ref, personId) {

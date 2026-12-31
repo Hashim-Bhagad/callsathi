@@ -858,20 +858,55 @@ final _notExact = RegExp(
   r'\b(?:average|avg|approx(?:\.|imately)?|around|about|estimated|expected|forecast)\b',
   caseSensitive: false,
 );
+final _deltaBefore = RegExp(
+  r'(?:(?:\b(?:rose|risen|rises?|rising|increased?|increasing|decreased?|decreasing|jumped|jumps?|jumping|'
+  r'surged?|surging|climbed|climbs?|climbing|hiked|hikes?|hiking|raised|raises?|raising|gained|gains?|gaining|'
+  r'fell|fallen|falls?|falling|dropped|drops?|dropping|declined|declines?|declining|dipped|dips?|dipping|'
+  r'slipped|slips?|slipping|reduced|reduces?|reducing|slashed|slashes?|slashing|cut|cuts?|cutting|'
+  r'lost|loses?|losing|changed|changes?|changing|moved|moves?|moving|up|down|higher|lower|cheaper|'
+  r'costlier|dearer|more|less)\s+(?:[a-z]+\s+){0,2}by|'
+  r'\b(?:rose|increased?|decreased?|jumped|surged?|climbed|hiked|raised|gained|fell|dropped|declined|'
+  r'dipped|slipped|reduced|slashed|cut|lost|up|down|save|saves?|saving|savings|discount|rebate|cashback|'
+  r'off|extra|surcharge|hike|rise|increase|fall|drop|decline|dip|reduction|difference|margin)(?:\s+(?:of|by))?|'
+  r'\b(?:delivery|freight|transport|transportation|shipping|loading|unloading|handling|cutting|bending|'
+  r'packing|making)\s+(?:charges?|costs?|fees?)(?:\s+(?:of|is|at))?)\s*(?:[:\-]\s*)?|[+-])$',
+  caseSensitive: false,
+);
+final _deltaAfter = RegExp(
+  r'^\s*(?:hike|increase|rise|jump|surge|gain|fall|drop|decline|dip|cut|reduction|discount|rebate|'
+  r'cashback|off|up|down|higher|lower|cheaper|costlier|dearer|more|less|extra|surcharge|difference|margin|'
+  r'(?:delivery|freight|transport|loading|unloading|cutting)\s+(?:charges?|costs?|fees?))\b',
+  caseSensitive: false,
+);
+final _deltaSpan = RegExp(
+  r'\b(?:rose|risen|fell|fallen|increased?|decreased?|jumped|dropped|declined|slipped|dipped|surged|'
+  r'climbed|hiked|reduced|slashed|cut|up|down|cheaper|costlier|dearer|higher|lower)\s+by\b|'
+  r'\b(?:price\s+)?(?:hike|increase|rise|jump|surge|drop|fall|decline|dip|cut|reduction|discount|rebate|'
+  r'cashback|surcharge)\s+of\b',
+  caseSensitive: false,
+);
 final _gstIncluded = RegExp(
-  r'\b(?:incl(?:\.|uding|usive)?\s*(?:of\s+)?gst|gst\s+(?:incl(?:\.|uded|usive)?)|with\s+gst)\b',
+  r'(?<!\b(?:not|no|non)[-\s]+)\b(?:incl(?:\.|uding|usive)?\s*(?:of\s+)?gst|gst\s+(?:incl(?:\.|uded|usive)?)|with\s+gst)\b',
   caseSensitive: false,
 );
 final _gstExtra = RegExp(
-  r'(?:\+\s*(?:\d+\s*%\s*)?gst|\bplus\s+gst|\bgst\s+(?:@\s*\d+\s*%\s*)?extra|\bexcl(?:\.|uding|usive)?\s*(?:of\s+)?gst|\bwithout\s+gst)',
+  r'(?:\+\s*(?:\d+\s*%\s*)?gst|\bplus\s+gst|\bgst\s+(?:@\s*\d+\s*%\s*)?extra|'
+  r'\bexcl(?:\.|uding|usive)?\s*(?:of\s+)?gst|\bgst\s+excl(?:\.|uded|usive)?\b|'
+  r'\bwithout\s+gst|\bnot\s+incl(?:\.|uding|usive|uded)?\s*(?:of\s+)?gst\b|'
+  r'\bgst\s+not\s+incl(?:\.|uded|usive)\b|\b(?:do|does)\s+not\s+include\s+gst\b|'
+  r"\b(?:don't|doesn't)\s+include\s+gst\b|\bnon[-\s]?inclusive\s+of\s+gst\b)",
   caseSensitive: false,
 );
 final _freightIncluded = RegExp(
-  r'\b(?:incl(?:\.|uding|usive)?\s*(?:of\s+)?(?:freight|delivery|transport)|free\s+delivery|delivered\s+price)\b',
+  r'(?<!\b(?:not|no|non)[-\s]+)\b(?:incl(?:\.|uding|usive)?\s*(?:of\s+)?(?:freight|delivery|transport)|free\s+delivery|delivered\s+price)\b',
   caseSensitive: false,
 );
 final _freightExtra = RegExp(
-  r'(?:\b(?:freight|delivery|transport)(?:\s+charges?)?\s+(?:extra|separate(?:ly)?|charged\s+separately)'
+  r'(?:\b(?:freight|delivery|transport)(?:\s+charges?)?\s+(?:extra|separate(?:ly)?|charged\s+separately|'
+  r'not\s+incl(?:\.|uded|usive)|excl(?:\.|uded|usive)?)\b'
+  r'|\b(?:not\s+incl(?:\.|uding|usive|uded)?|excl(?:\.|uding|usive)?)\s*(?:of\s+)?(?:freight|delivery|transport)\b'
+  r'|\b(?:without\s+(?:freight|delivery|transport)|(?:no|not)\s+free\s+delivery|'
+  r"(?:do|does)\s+not\s+include\s+(?:freight|delivery|transport)|(?:don't|doesn't)\s+include\s+(?:freight|delivery|transport))\b"
   r'|\bex[- ]?(?:works|godown|factory|warehouse|yard)\b|\+\s*freight|\bplus\s+freight)',
   caseSensitive: false,
 );
@@ -899,6 +934,17 @@ final _dateDayMonth = RegExp(
 final _dateMonthDay = RegExp(r'\b([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b', caseSensitive: false);
 final _dateNumeric = RegExp(r'\b(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})\b');
 final _dateIso = RegExp(r'\b(\d{4})-(\d{2})-(\d{2})\b');
+final _partialNumericDate = RegExp(r'(?<![\d/.\-])(\d{1,2})([/.\-])(\d{1,2})\2(\d{2})(?![\d/.\-])');
+final _partialDayMonth = RegExp(r'\b(\d{1,2})(?:st|nd|rd|th)?[\s\-/]+([a-z]{3,9})\b', caseSensitive: false);
+final _partialMonthDay = RegExp(
+  r'\b([a-z]{3,9})\.?[\s\-/]+(\d{1,2})(?:st|nd|rd|th)?\b(?!\s*(?:mm|cm|kg|kgs|ft|inch|inches|mt|tonnes?|tons?|bags?|%|₹))',
+  caseSensitive: false,
+);
+final _partialMonthYear = RegExp(r"\b([a-z]{3,9})\.?[\s\-/']+(?:20\d{2}|'\d{2})\b", caseSensitive: false);
+final _partialKeywordDayMonth = RegExp(
+  r'\b(?:on|dated|as\s+on|as\s+of|updated|since|w\.?e\.?f\.?)\s+(\d{1,2})[/.\-](\d{1,2})(?![\d/.\-])',
+  caseSensitive: false,
+);
 
 DateTime? _date(int year, int month, int day) {
   if (month < 1 || month > 12 || day < 1 || day > 31 || year < 2000 || year > 2100) return null;
@@ -945,6 +991,39 @@ List<DateTime> _datesIn(String text) {
   return found;
 }
 
+/// True when [text] carries a two-digit year or a date without a year, so
+/// we never fall back to the page's newer date.
+bool _hasPartialDate(String text) {
+  for (final m in _partialNumericDate.allMatches(text)) {
+    final a = int.parse(m[1]!), b = int.parse(m[3]!);
+    if ((a >= 1 && a <= 31 && b >= 1 && b <= 12) || (a >= 1 && a <= 12 && b >= 1 && b <= 31)) return true;
+  }
+  for (final m in _partialDayMonth.allMatches(text)) {
+    final day = int.parse(m[1]!);
+    if (day >= 1 && day <= 31 && _month(m[2]!) != null) return true;
+  }
+  for (final m in _partialMonthDay.allMatches(text)) {
+    final day = int.parse(m[2]!);
+    if (day >= 1 && day <= 31 && _month(m[1]!) != null) return true;
+  }
+  for (final m in _partialMonthYear.allMatches(text)) {
+    if (_month(m[1]!) != null) return true;
+  }
+  for (final m in _partialKeywordDayMonth.allMatches(text)) {
+    final a = int.parse(m[1]!), b = int.parse(m[2]!);
+    if ((a >= 1 && a <= 31 && b >= 1 && b <= 12) || (a >= 1 && a <= 12 && b >= 1 && b <= 31)) return true;
+  }
+  return false;
+}
+
+String _stripDates(String text) {
+  var s = text;
+  for (final r in [_dateIso, _dateNumeric, _dateDayMonth, _dateMonthDay]) {
+    s = s.replaceAll(r, ' ');
+  }
+  return s;
+}
+
 DateTime? _latest(Iterable<DateTime> dates) =>
     dates.isEmpty ? null : dates.reduce((a, b) => a.isAfter(b) ? a : b);
 
@@ -961,6 +1040,17 @@ RegExp _word(String word) =>
     RegExp('(?<![\\p{L}\\p{N}])${RegExp.escape(word)}s?(?![\\p{L}\\p{N}])', caseSensitive: false, unicode: true);
 
 bool _hasWord(String text, String word) => _word(word).hasMatch(text);
+
+final _neutralSpanWords = RegExp(
+  r'(?<![\p{L}\p{N}])(?:updated|update|as|on|of|dated|effective|price|prices|rate|rates|cost|costs|'
+  r'today|current|latest|local|market|mandi|apmc|depot|dealer|dealers|wholesale|retail|mrp|'
+  r'for|in|at|by|from|to|per|the|a|an|and|or|is|are|only|net|list|daily|grade|size|gst|freight|'
+  r'delivery|transport|plus|extra|incl|excl|included|including|inclusive|excluded|excluding|'
+  r'without|with|charges|charge|free|delivered|separately|ex|works|godown|factory|warehouse|yard|'
+  r'w|e|f|rs|inr|rupees|bar|bars|rod|rods)(?![\p{L}\p{N}])',
+  caseSensitive: false,
+  unicode: true,
+);
 
 class _RowMatcher {
   _RowMatcher(this.request)
@@ -983,9 +1073,19 @@ class _RowMatcher {
   }
 
   static final _feGrade = RegExp(r'\bfe\s*-?\s*(\d{3})\s*(d|sd|crs)?\b', caseSensitive: false);
+  static final _otherGrade = RegExp(
+    r'\b(?:grade\s*-?\s*(\d{2,3})|(\d{2,3})\s*-?\s*grade|(?:opc|ppc|psc)\s*-?\s*(\d{2,3}))\b',
+    caseSensitive: false,
+  );
   static final _mmSize = RegExp(r'(?<![\d.])(\d+(?:\.\d+)?)\s?mm\b', caseSensitive: false);
+  static final _unitSize = RegExp(
+    r'(?<![\p{L}\p{N}.])(\d+(?:\.\d+)?)\s*(mm|cm|inches|inch|ft|feet|foot|kilograms?|kilos?|kgs?|grams?|gms?|g|ml|litres?|liters?|ltrs?|metres?|meters?|mtrs?)(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
   static final _bareGrade = RegExp(r'^\d{3}(?:d|sd|crs)?$');
   static final _plainSize = RegExp(r'^(\d+(?:\.\d+)?)(?:mm)?$');
+  static final _specPart = RegExp(r'\d+(?:\.\d+)?|[\p{L}]+|[^\p{L}\p{N}\s\-_]+', unicode: true);
 
   bool _hasOtherCity(String text) {
     final elsewhere = _cities.fold(text, (t, c) => t.replaceAll(_word(c), ''));
@@ -997,6 +1097,55 @@ class _RowMatcher {
 
   static Set<String> _mmSizesIn(String text) =>
       {for (final m in _mmSize.allMatches(text)) '${_plain(num.parse(m[1]!))}mm'};
+
+  static String? _sizeUnitFamily(String raw) {
+    final u = raw.toLowerCase();
+    if (u == 'mm') return 'mm';
+    if (u == 'cm') return 'cm';
+    if (u == 'inch' || u == 'inches') return 'inch';
+    if (u == 'ft' || u == 'feet' || u == 'foot') return 'ft';
+    if (RegExp(r'^(?:kgs?|kilos?|kilograms?)$').hasMatch(u)) return 'kg';
+    if (RegExp(r'^(?:g|gms?|grams?)$').hasMatch(u)) return 'g';
+    if (u == 'ml') return 'ml';
+    if (RegExp(r'^(?:litres?|liters?|ltrs?)$').hasMatch(u)) return 'litre';
+    if (RegExp(r'^(?:metres?|meters?|mtrs?)$').hasMatch(u)) return 'metre';
+    return null;
+  }
+
+  static Set<String> _sizesForFamily(String text, String family) => {
+        for (final m in _unitSize.allMatches(text))
+          if (_sizeUnitFamily(m[2]!) == family) '${_plain(num.parse(m[1]!))}$family',
+      };
+
+  static bool _hasSpec(String text, String spec) {
+    final parts = [for (final m in _specPart.allMatches(spec)) RegExp.escape(m[0]!)];
+    if (parts.isEmpty) return false;
+    final body = parts.join(r'[\s\-_]*');
+    return RegExp(
+      '(?<![\\p{L}\\p{N}.])$body(?![\\p{L}\\p{N}]|\\.\\d)',
+      caseSensitive: false,
+      unicode: true,
+    ).hasMatch(text);
+  }
+
+  bool _hasOtherWords(String span, int priceStart, int priceUnitEnd) {
+    var rest = '${span.substring(0, priceStart)} ${span.substring(priceUnitEnd)}';
+    rest = _stripDates(rest);
+    for (final r in [_gstExtra, _gstIncluded, _freightExtra, _freightIncluded, _feGrade, _unitSize]) {
+      rest = rest.replaceAll(r, ' ');
+    }
+    for (final c in _cities) {
+      rest = rest.replaceAll(_word(c), ' ');
+    }
+    for (final field in [request.item, request.size, request.grade]) {
+      if (field == null) continue;
+      for (final part in field.split(RegExp(r'[^\p{L}\p{N}]+', unicode: true))) {
+        if (part.isNotEmpty) rest = rest.replaceAll(_word(part), ' ');
+      }
+    }
+    rest = rest.replaceAll(_neutralSpanWords, ' ');
+    return RegExp(r'\p{L}', unicode: true).hasMatch(rest);
+  }
 
   _Outcome? check(
     ResearchSource source,
@@ -1012,6 +1161,7 @@ class _RowMatcher {
     final prices = _money.allMatches(span).toList();
     if (prices.isEmpty) return null;
     final price = prices.first;
+    final before = span.substring(0, price.start);
     final after = span.substring(price.end);
 
     if (_multiplier.hasMatch(after)) return const _Outcome.reject(RejectReason.conversion);
@@ -1021,11 +1171,20 @@ class _RowMatcher {
     if (_unitOf(unitMatch[1]!) != request.unit) return const _Outcome.reject(RejectReason.unitMismatch);
     if (_startingAt.hasMatch(span)) return const _Outcome.reject(RejectReason.startingAt);
     if (_bulk.hasMatch(span)) return const _Outcome.reject(RejectReason.bulkOnly);
-    if (_notExact.hasMatch(span)) return const _Outcome.reject(RejectReason.notExact);
+    final afterUnit = after.substring(unitMatch.end);
+    if (_notExact.hasMatch(span) ||
+        _deltaBefore.hasMatch(before) ||
+        _deltaAfter.hasMatch(afterUnit) ||
+        _deltaSpan.hasMatch(before)) {
+      return const _Outcome.reject(RejectReason.notExact);
+    }
 
     final title = source.title;
+    var itemFromTitle = false;
     for (final token in _itemTokens) {
-      if (!_hasWord(span, token) && !_hasWord(title, token)) return const _Outcome.reject(RejectReason.itemMissing);
+      if (_hasWord(span, token)) continue;
+      if (!_hasWord(title, token)) return const _Outcome.reject(RejectReason.itemMissing);
+      itemFromTitle = true;
     }
 
     // Without our own city's name: "Navi Mumbai" does not name Mumbai.
@@ -1035,6 +1194,8 @@ class _RowMatcher {
       if (!_cities.any((c) => _hasWord(title, c))) return const _Outcome.reject(RejectReason.cityMissing);
     }
 
+    final specSpan = _stripDates('$before $afterUnit');
+
     final grade = request.grade == null ? null : _squash(ResearchRequest._clean(request.grade!));
     if (grade != null && grade.isNotEmpty) {
       // "500D" is Fe500D.
@@ -1043,28 +1204,42 @@ class _RowMatcher {
       if (stated.isNotEmpty && (stated.length > 1 || !grades.contains(stated.first))) {
         return const _Outcome.reject(RejectReason.gradeMismatch);
       }
-      if (stated.isEmpty && !_squash(span).contains(grade)) {
+      if (stated.isEmpty && !grades.any((g) => _hasSpec(specSpan, g))) {
         if (split && _feGradesIn(passage).any((g) => !grades.contains(g))) {
           return const _Outcome.reject(RejectReason.gradeMismatch);
         }
-        if (!_squash(title).contains(grade)) return const _Outcome.reject(RejectReason.gradeMissing);
+        if (!grades.any((g) => _hasSpec(title, g))) return const _Outcome.reject(RejectReason.gradeMissing);
+        if (_otherGrade.allMatches(specSpan).any((m) => !grades.contains(m[1] ?? m[2] ?? m[3]))) {
+          return const _Outcome.reject(RejectReason.gradeMismatch);
+        }
       }
     }
 
     final size = request.size == null ? null : _squash(ResearchRequest._clean(request.size!));
     if (size != null && size.isNotEmpty) {
-      // "10" and "10.0 mm" are 10 mm.
+      // "10" and "10.0 mm" are 10 mm; unit-bearing sizes like "6 inch" check
+      // all sizes in the same unit family so "16 inch" never passes for "6 inch".
       final number = _plainSize.firstMatch(size)?[1];
-      final sizes = {size, if (number != null) '${_plain(num.parse(number))}mm'};
-      final stated = _mmSizesIn(span);
+      final rawSize = ResearchRequest._clean(request.size!);
+      final unitSizeMatch = _unitSize.firstMatch(rawSize);
+      final unitFamily = unitSizeMatch != null && unitSizeMatch.start == 0 && unitSizeMatch.end == rawSize.length
+          ? _sizeUnitFamily(unitSizeMatch[2]!)
+          : null;
+      final sizes = {
+        size,
+        if (number != null) '${_plain(num.parse(number))}mm',
+        if (unitFamily != null) '${_plain(num.parse(unitSizeMatch![1]!))}$unitFamily',
+      };
+      final stated = unitFamily != null ? _sizesForFamily(specSpan, unitFamily) : _mmSizesIn(span);
       if (stated.isNotEmpty && (stated.length > 1 || !sizes.contains(stated.first))) {
         return const _Outcome.reject(RejectReason.sizeMismatch);
       }
-      if (stated.isEmpty && !sizes.any((s) => _squash(span).contains(s))) {
-        if (split && _mmSizesIn(passage).any((s) => !sizes.contains(s))) {
+      if (stated.isEmpty && !sizes.any((s) => _hasSpec(specSpan, s))) {
+        final passageStated = unitFamily != null ? _sizesForFamily(passage, unitFamily) : _mmSizesIn(passage);
+        if (split && passageStated.any((s) => !sizes.contains(s))) {
           return const _Outcome.reject(RejectReason.sizeMismatch);
         }
-        if (!sizes.any((s) => _squash(title).contains(s))) return const _Outcome.reject(RejectReason.sizeMissing);
+        if (!sizes.any((s) => _hasSpec(title, s))) return const _Outcome.reject(RejectReason.sizeMissing);
       }
     }
 
@@ -1072,10 +1247,17 @@ class _RowMatcher {
     // then the date the search provider read. Never the check date.
     DateTime? date = _latest(_datesIn(span));
     var from = DateSource.line;
+    if (date == null && _hasPartialDate(span)) {
+      return const _Outcome.reject(RejectReason.undated);
+    }
     if (date == null && split) {
       final lineDates = _datesIn(passage).toSet();
       if (lineDates.length > 1) return const _Outcome.reject(RejectReason.undated);
-      if (lineDates.length == 1) date = lineDates.single;
+      if (lineDates.length == 1) {
+        date = lineDates.single;
+      } else if (_hasPartialDate(passage)) {
+        return const _Outcome.reject(RejectReason.undated);
+      }
     }
     if (date == null) {
       date = pageDate;
@@ -1090,6 +1272,10 @@ class _RowMatcher {
     final age = checkedDay.difference(date).inDays;
     if (age < 0) return const _Outcome.reject(RejectReason.futureDate);
     if (age > request.category.maxAgeDays) return const _Outcome.reject(RejectReason.stale);
+
+    if (itemFromTitle && _hasOtherWords(span, price.start, price.end + unitMatch.end)) {
+      return const _Outcome.reject(RejectReason.itemMissing);
+    }
 
     final whole = (price[1] ?? price[3])!.replaceAll(',', '');
     final fraction = (price[2] ?? price[4] ?? '').padRight(2, '0');

@@ -5,6 +5,8 @@ library;
 import 'dart:math' as math;
 
 import '../dto/live.dart';
+import '../retrieval/quote_words.dart' show cleanText;
+import 'chips.dart';
 
 /// Digit words in English, Hindi, Marathi and Tamil, in both scripts
 /// (extends `challenge.py`'s DIGIT_WORD_MAP, which covers English and Hindi).
@@ -292,9 +294,39 @@ class _Segment {
   /// between them.
   static const maxGap = 1;
 
+  /// Numbers of ordinary talk. A challenge has four digits from 1 to 9, never
+  /// "5,000", "10:30", "1245 baje", a year, a longer number or one with a 0.
+  static final _ordinaryNumber = RegExp(
+    r'\d{1,3}(?:,\d{2,3})+|\d{1,2}[:.]\d{2}(?!\d)|\d{3,4}(?=\s*(?:baje|बजे|[ap]m\b))|(?<!\d)(?:19|20)\d{2}(?!\d)|\d*0\d*|\d{5,}',
+    caseSensitive: false,
+  );
+
   factory _Segment.parse(String text, String colour) {
     final hasColour = colourHeard(colour, text);
-    // (digit, ambiguous, word index)
+    final need = hasColour ? LivenessChallenge.minDigitsInOrder : 4;
+    final digits = [
+      for (final run in _runs(text))
+        for (final t in run)
+          if (run.length >= need || !t.$2) t.$1,
+    ];
+    // Amounts, quantities, phone numbers and times are no attempt. Two words
+    // in their place keep the numbers around them apart.
+    var talk = cleanText(text);
+    for (final c in ChipExtractor.extract(talk, nowMs: 0)) {
+      talk = talk.replaceFirst(c.rawText, ' x x ');
+    }
+    // A run of only everyday words ("mujhe do din do, no no") is talk, not
+    // an attempt: it may still match, but it never fails the challenge. More
+    // than twice the digits is a phone number read out.
+    final attempt = _runs(
+      talk.replaceAll(_ordinaryNumber, ' x x '),
+    ).any((run) => run.length >= need && run.length <= 8 && (hasColour || run.any((t) => !t.$2)));
+    return _Segment(digits, colour: hasColour, attempt: attempt);
+  }
+
+  /// The digits of [text] that stand close together, each as (digit,
+  /// ambiguous, word index).
+  static List<List<(int, bool, int)>> _runs(String text) {
     final tokens = <(int, bool, int)>[];
     var index = 0;
     for (final m in _wordRe.allMatches(text.toLowerCase())) {
@@ -322,18 +354,6 @@ class _Segment {
         runs.add([t]);
       }
     }
-    final need = hasColour ? LivenessChallenge.minDigitsInOrder : 4;
-    final digits = <int>[];
-    var attempt = false;
-    for (final run in runs) {
-      final real = run.length >= need;
-      // A run of only everyday words ("mujhe do din do, no no") is talk, not
-      // an attempt: it may still match, but it never fails the challenge.
-      attempt = attempt || (real && (hasColour || run.any((t) => !t.$2)));
-      for (final t in run) {
-        if (real || !t.$2) digits.add(t.$1);
-      }
-    }
-    return _Segment(digits, colour: hasColour, attempt: attempt);
+    return runs;
   }
 }

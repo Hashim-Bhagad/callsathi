@@ -127,6 +127,51 @@ void main() {
     expect(ingestor.lastRun[CallLogOutcome.excluded], 2);
   });
 
+  test('Private gate: a contact sharing one number with a Private contact is kept on their other number', () async {
+    const momMobile = '+919800000011';
+    const shopLandline = '+912226000022';
+    const shopMobile = '+919800000033';
+    const momNew = '+919800000044';
+    const mom = SavedContactInfo(lookupKey: 'lk:mom', displayName: 'Mom', numbersE164: [momMobile, shopLandline, momNew]);
+    const shop = SavedContactInfo(lookupKey: 'lk:shop', displayName: 'Shop', numbersE164: [shopLandline, shopMobile]);
+    h.gate.addContact(const SavedContactInfo(lookupKey: 'lk:mom', displayName: 'Mom', numbersE164: [momMobile, shopLandline]));
+    h.store.people.ensureForNumber(shopMobile, contact: shop);
+    final scan = MissedCallIngestor(
+      store: h.store,
+      callLog: log,
+      contacts: FakeContactsSource([mom, shop]),
+      pipeline: h.pipeline,
+    );
+    final t = h.now - 3600000;
+    log.entries.addAll([
+      entry(shopLandline, t, durationS: 20, direction: CallDirection.incoming),
+      entry(shopMobile, t + 1000, durationS: 20, direction: CallDirection.incoming),
+      entry(momNew, t + 2000, durationS: 20, direction: CallDirection.incoming),
+    ]);
+    final ids = await scan.run();
+    expect(ids, hasLength(1));
+    expect(h.call(ids.single).e164, shopMobile);
+    expect(h.gate.isPrivate(shopMobile), isFalse, reason: 'non-Private contact number must not be added to the gate');
+    expect(h.gate.isPrivate(shopLandline), isTrue);
+    expect(h.gate.isPrivate(momNew), isTrue, reason: 'new number on a Private contact is gated');
+  });
+
+  test('Private gate: a contact with a Private number who is not in Memory is left out, and nothing is added to the gate', () async {
+    const savedLater = SavedContactInfo(lookupKey: 'lk:later', displayName: 'Later', numbersE164: [ramesh, '+919800000044']);
+    const renamed = SavedContactInfo(lookupKey: 'lk:renamed', displayName: 'Renamed', numbersE164: [raju, '+919800000055']);
+    h.gate.addNumbers([ramesh]);
+    h.gate.addContact(const SavedContactInfo(lookupKey: 'lk:before', displayName: 'Before', numbersE164: [raju]));
+    final scan = MissedCallIngestor(
+      store: h.store,
+      callLog: log,
+      contacts: FakeContactsSource([savedLater, renamed]),
+      pipeline: h.pipeline,
+    );
+    log.entries.addAll([entry('+919800000044', h.now - 60000), entry('+919800000055', h.now - 50000)]);
+    expect(await scan.run(), isEmpty);
+    expect((h.count('call'), h.count('person'), h.count('private_number')), (0, 0, 2));
+  });
+
   group('watermark', () {
     test('never moves backward', () async {
       final t = h.now - 3600000;
@@ -261,6 +306,21 @@ void main() {
       log.entries.add(entry(raju, h.now, durationS: 0));
       expect(await ingestor.run(), hasLength(1));
       expect(h.count('person'), 1);
+    });
+
+    test('covers a number they called from that is saved as someone else now', () async {
+      const before = SavedContactInfo(lookupKey: 'lk:before', displayName: 'Before', numbersE164: [ramesh, raju]);
+      const now = SavedContactInfo(lookupKey: 'lk:now', displayName: 'Now', numbersE164: [ramesh]);
+      final contacts = FakeContactsSource([before]);
+      final scan = MissedCallIngestor(store: h.store, callLog: log, contacts: contacts, pipeline: h.pipeline);
+      log.entries.add(entry(ramesh, h.now - 60000, durationS: 0));
+      final person = h.call((await scan.run()).single).personId;
+      contacts.contacts
+        ..clear()
+        ..add(now);
+      expect(h.store.people.ensureForNumber(ramesh, contact: now), isNot(person));
+      await h.lifecycle.deletePerson(person);
+      expect(await scan.run(), isEmpty);
     });
   });
 }

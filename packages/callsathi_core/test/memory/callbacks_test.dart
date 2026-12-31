@@ -65,6 +65,25 @@ void main() {
     expect(row.inquiryCallIds, [c]);
   });
 
+  test('an inquiry goes once they have talked since, not for a call nobody answered', () {
+    final b = TodayMem();
+    final p = b.person(saved: false);
+    final c = b.call(p, istMs(2026, 12, 18, 17));
+    b.inquiry(c);
+    final back = b.call(p, istMs(2026, 12, 18, 18), direction: 'out');
+    void talked(int seconds) => b.m.db.execute('UPDATE call SET duration_s = ? WHERE id = ?', [seconds, back]);
+
+    talked(0);
+    expect(b.today().single.primary.reason, endsWith('Not called back yet'));
+    talked(300);
+    expect(b.today(), isEmpty);
+    expect(b.inquiryState(c), 'new');
+
+    // They asked for something else on that call.
+    b.inquiry(back, want: 'A sample tile');
+    expect(b.today().single.primary.callId, back);
+  });
+
   test('"Call back today" at a time: due today, then overdue once the time passes', () {
     final b = TodayMem();
     final p = b.person(name: 'Gupta Traders');

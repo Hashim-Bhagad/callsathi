@@ -75,8 +75,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> with WidgetsBin
   Widget build(BuildContext context) {
     final profile = ref.watch(profileProvider);
     final running = ref.watch(protectionRunningProvider).value ?? false;
-    // True totals over all of Memory, not the first page of the Calls feed.
-    final storage = ref.watch(memoryRepoProvider).storageCounts();
+    ref.watch(memoryRevisionProvider);
+    // True totals over all of real Memory, never the Sample preview.
+    final storage = ref.watch(realMemoryRepoProvider).storageCounts();
     final api = ref.read(platformApiProvider);
     final t = Theme.of(context).textTheme;
     final lockedAudio = ref.watch(lockedAudioFilesProvider).value ?? const <String>[];

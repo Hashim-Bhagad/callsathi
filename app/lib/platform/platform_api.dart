@@ -95,13 +95,17 @@ class ModelDownloadProgress {
 /// downloaded, it waits for Wi-Fi, or it failed ([error], the download's own
 /// message, shown through `modelDownloadProblem`).
 class ModelFetchResult {
-  const ModelFetchResult({required this.megabytes, this.needsWifi = false, this.error});
+  const ModelFetchResult({required this.megabytes, this.needsWifi = false, this.error, this.downloaded = true});
 
   /// Size of the model this phone downloads (`ModelDownload.megabytesFor`):
   /// 989 for the v0.4 NPU build, 635 for v0.4 int8.
   final int megabytes;
   final bool needsWifi;
   final String? error;
+
+  /// False when the model was already on the phone (or no download is
+  /// configured) and nothing was fetched.
+  final bool downloaded;
   bool get ok => !needsWifi && error == null;
 }
 

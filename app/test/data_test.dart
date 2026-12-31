@@ -61,6 +61,45 @@ void main() {
     expect(after.userConfirmed, isTrue);
   });
 
+  group('a Task confirmed in Ask', () {
+    PromiseRow mine() => repo
+        .promises(callId: callId(SampleKeys.ramesh), includeClosed: true)
+        .singleWhere((p) => p.owedBy == OwedBy.user);
+    Map<String, Object?> saved() =>
+        db.db.select('SELECT title, due_at, state FROM task WHERE promise_id = ?', [mine().id]).single;
+    final friday = endOfIstDayMs(DateTime.utc(2026, 12, 18));
+
+    for (final existing in [true, false]) {
+      test('is saved as shown, ${existing ? 'over its draft' : 'with no Task yet'}', () {
+        db.db.execute('UPDATE promise SET due_at = NULL WHERE id = ?', [mine().id]);
+        if (!existing) db.db.execute('DELETE FROM task WHERE promise_id = ?', [mine().id]);
+        repo.confirmTask(mine().id, toCalendar: false, task: (title: 'Send the advance', dueAt: friday));
+        expect(saved(), {'title': 'Send the advance', 'due_at': friday, 'state': 'confirmed'});
+        expect(mine().due, friday);
+        expect(mine().dueAt, isNull, reason: 'no day was agreed on the call');
+      });
+    }
+
+    test('one with no day clears the old one; any other confirm keeps what is there', () {
+      repo.confirmTask(mine().id, toCalendar: false, task: (title: 'Send it', dueAt: null));
+      expect(saved(), {'title': 'Send it', 'due_at': null, 'state': 'confirmed'});
+      repo.confirmTask(mine().id, toCalendar: true);
+      expect(saved()['title'], 'Send it');
+    });
+
+    test('the day agreed on the call stays the one the lists show', () {
+      db.db.execute('UPDATE promise SET due_at = ? WHERE id = ?', [friday, mine().id]);
+      repo.confirmTask(mine().id, toCalendar: false, task: (title: 'Send it', dueAt: friday + 86400000));
+      expect(mine().due, friday);
+    });
+
+    test('its day puts it in order among the others', () {
+      db.db.execute('UPDATE promise SET due_at = NULL WHERE id = ?', [mine().id]);
+      repo.confirmTask(mine().id, toCalendar: false, task: (title: 'Send it', dueAt: 1000));
+      expect(repo.promises().first.id, mine().id);
+    });
+  });
+
   test('Undo after "Mark done" reopens the Promise and restores its Task', () {
     PromiseRow mine() => repo
         .promises(callId: callId(SampleKeys.ramesh), includeClosed: true)

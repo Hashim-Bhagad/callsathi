@@ -9,9 +9,11 @@ import 'package:callsathi/platform/deep_links.dart';
 import 'package:callsathi/ui/overlay/overlay_widgets.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/testing.dart' as fx;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import 'helpers.dart';
 
@@ -260,7 +262,39 @@ void main() {
       await tester.pumpAndSettle();
       expect(dialled, isEmpty);
       expect(find.text('Pick from contacts'), findsOneWidget);
+      expect(find.textContaining('contact.'), findsNothing, reason: 'the User cancelled: nothing to explain');
       expectNoFakeWord(tester);
+    });
+
+    group('says why when there is nothing to dial:', () {
+      testWidgets('Contacts is not allowed', (tester) async {
+        const permissions = MethodChannel('flutter.baseflow.com/permissions/methods');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(
+          permissions,
+          (_) async => {Permission.contacts.value: PermissionStatus.denied.index},
+        );
+        addTearDown(() => messenger.setMockMethodCallHandler(permissions, null));
+        await tester.pumpWidget(const MaterialApp(home: CallBackScreen()));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('CallSathi needs Contacts to read the number you pick.'), findsOneWidget);
+        expectNoFakeWord(tester);
+      });
+
+      testWidgets('the contact has no number', (tester) async {
+        const reason = 'That contact has no phone number. Pick another one.';
+        await tester.pumpWidget(
+          MaterialApp(home: CallBackScreen(pick: () async => throw const NoNumberPicked(reason))),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(reason), findsOneWidget);
+      });
+
+      testWidgets('the picker fails', (tester) async {
+        await tester.pumpWidget(MaterialApp(home: CallBackScreen(pick: () async => throw StateError('no picker'))));
+        await tester.pumpAndSettle();
+        expect(find.text("Couldn't read that contact. Try again."), findsOneWidget);
+      });
     });
   });
 }

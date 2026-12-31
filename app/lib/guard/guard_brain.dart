@@ -299,6 +299,12 @@ class GuardBrain implements CaptureControl {
       } else {
         watchSpeaker();
       }
+      void lost() {
+        if (_capture != id) return;
+        _brain.onCaptureLost(token: token, audioEpoch: audioEpoch);
+        unawaited(stop(token: token, audioEpoch: audioEpoch));
+      }
+
       _frames = stream.listen(
         (frame) {
           final at = stamp();
@@ -314,17 +320,9 @@ class GuardBrain implements CaptureControl {
         },
         onError: (Object e) {
           log.log('Guard', LogLevel.warn, 'Microphone stream failed');
-          if (e is CaptureLost && _capture == id) {
-            _brain.onCaptureLost(token: token, audioEpoch: audioEpoch);
-            unawaited(stop(token: token, audioEpoch: audioEpoch));
-          }
+          if (e is CaptureLost) lost();
         },
-        onDone: () {
-          if (_capture == id) {
-            _frames = null;
-            _reportMic();
-          }
-        },
+        onDone: lost,
       );
       _reportMic();
     } catch (_) {
@@ -650,7 +648,8 @@ class GuardBrain implements CaptureControl {
     }
   }
 
-  Future<void> dispose() async {
+  /// [closeCall]: the User turned protection off, so an open call ends here.
+  Future<void> dispose({bool closeCall = false}) async {
     if (_disposed) return;
     _disposed = true;
     _cancelNotice?.call();
@@ -659,7 +658,8 @@ class GuardBrain implements CaptureControl {
     await _assistSub.cancel();
     await _researchSub.cancel();
     try {
-      await _brain.dispose();
+      await _brain.dispose(closeCall: closeCall);
+      if (closeCall) sendToApp({GuardMsg.type: GuardMsg.memoryChanged});
       await _settingsRead;
       await _stopping;
       // Join an already running ingest before closing its SQLite connection.

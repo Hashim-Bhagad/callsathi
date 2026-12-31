@@ -29,8 +29,8 @@ Map<int, List<String>> findClashes(List<PromiseRow> promises, {DateTime? now}) {
   final today = DateTime(n.year, n.month, n.day).millisecondsSinceEpoch;
   final byDay = <int, Map<int, String>>{};
   for (final p in promises) {
-    if (p.owedBy != OwedBy.user || !p.isOpen || p.dueAt == null || !p.isFirm) continue;
-    final d = DateTime.fromMillisecondsSinceEpoch(p.dueAt!);
+    if (p.owedBy != OwedBy.user || !p.isOpen || p.due == null || !p.isFirm) continue;
+    final d = DateTime.fromMillisecondsSinceEpoch(p.due!);
     final day = DateTime(d.year, d.month, d.day).millisecondsSinceEpoch;
     if (day < today) continue;
     (byDay[day] ??= {})[p.personId] = p.personName;
@@ -104,10 +104,10 @@ class _PromisesScreenState extends ConsumerState<PromisesScreen> {
     final plans = ref.watch(chatPlansProvider);
     final chatYouOwe = chats.where((f) => f.owedBy == OwedBy.user).length;
     final now = appNow().millisecondsSinceEpoch;
-    final overdue = list.where((p) => p.dueAt != null && p.dueAt! < now).length;
+    final overdue = list.where((p) => p.due != null && p.due! < now).length;
     final next = list
-        .where((p) => p.dueAt != null && p.dueAt! >= now)
-        .map((p) => p.dueAt!)
+        .where((p) => p.due != null && p.due! >= now)
+        .map((p) => p.due!)
         .fold<int?>(null, (a, b) => a == null || b < a ? b : a);
     final cited = [...list, ...check].any((p) => p.tStartMs != null);
     final t = Theme.of(context).textTheme;

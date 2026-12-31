@@ -27,6 +27,9 @@ class Attempt {
   String? number;
   CallDirection direction=CallDirection.incoming;
   void Function()? identityTimeout;
+
+  /// The phone state was heard on this call, so its hang-up will be too.
+  bool phoneHeard=false;
   void Function()? replayTimer;
   LiveSession? live;
 }

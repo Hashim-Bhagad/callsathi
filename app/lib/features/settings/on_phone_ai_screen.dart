@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../data/providers.dart';
+import '../../platform/model_files.dart' show ModelFiles;
 import '../../platform/platform_api.dart';
 import '../../platform/providers.dart' show vectorIndexProvider;
 import '../../router/router.dart';
@@ -122,12 +123,21 @@ class OnPhoneAiScreen extends ConsumerWidget {
                 style: t.bodyMedium?.copyWith(color: Palette.grey500),
               ),
             ],
-            if (isNpuProvider(f.executionProvider)) ...[
+            if (isNpuProvider(f.executionProvider) && f.modelId == ModelFiles.npuId) ...[
               const SizedBox(height: Space.sm),
               Text(
                 "The NPU build (fp16), on Qualcomm AI Hub's hosted Snapdragon SM8975: 60 ms a window. "
                 'On 27 test windows it marked all 8 AI voices at 0.8 or above and none of 17 real people at 0.5.',
                 key: const Key('npuNumbers'),
+                style: t.bodyMedium?.copyWith(color: Palette.grey500),
+              ),
+            ],
+            if (isNpuProvider(f.executionProvider) && f.modelId == ModelFiles.pairV04NpuId) ...[
+              const SizedBox(height: Space.sm),
+              Text(
+                "The VoiceGuard Pair v0.4 NPU build (fp16), on Qualcomm AI Hub's hosted Snapdragon SM8975: "
+                '73 ms a window. Internal accuracy numbers are not in yet.',
+                key: const Key('pairV04NpuNumbers'),
                 style: t.bodyMedium?.copyWith(color: Palette.grey500),
               ),
             ],

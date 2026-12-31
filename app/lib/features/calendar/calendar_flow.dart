@@ -39,19 +39,23 @@ const _noCallWords = 'CallSathi adds no call words or quotes.';
 const calendarCloudNote = 'This event syncs to your Google account. $_noCallWords';
 
 /// Said once in the confirm card and the bulk list: where the event is kept
-/// and what is never in it. Only a Google calendar syncs to Google. With no
-/// calendar to write to ([target] is null) the calendar app's draft opens,
-/// and the User picks the calendar there.
+/// and what is never in it. Only a Google calendar syncs to Google, and only
+/// a LOCAL calendar stays on the phone. With no calendar to write to
+/// ([target] is null) the calendar app's draft opens, and the User picks the
+/// calendar there.
 String calendarNote(DeviceCalendarInfo? target) => target == null
     ? _noCallWords
     : target.isGoogle
     ? calendarCloudNote
-    : 'This event is saved on this phone, not to a Google account. $_noCallWords';
+    : target.isLocal
+    ? 'This event is saved on this phone, not to a Google account. $_noCallWords'
+    : 'This event syncs with ${target.accountName.isEmpty ? 'this account' : target.accountName}. $_noCallWords';
 
 /// The reason shown before Android's own permission dialog.
 const calendarRationale =
     'CallSathi adds the events you confirm to the calendar on this phone, and Google Calendar syncs them as it always does. '
-    'It reads your calendar only to show when you are free. Nothing from your calls goes into an event.';
+    'It reads your calendar only to show when you are free. '
+    'An event holds the short Promise line, the name and the call date, never the words said on the call.';
 
 /// The calendar permission, asked here the first time it is needed (never
 /// in onboarding), after CallSathi's own plain-word reason. False when it

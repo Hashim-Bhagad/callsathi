@@ -20,6 +20,9 @@ MemoryRepo _repo(ProviderContainer c) => c.read(memoryRepoProvider);
 int _callId(ProviderContainer c, String key) =>
     _repo(c).memory.db.select('SELECT id FROM call WHERE source_key = ?', [key]).single['id'] as int;
 
+int _promiseId(ProviderContainer c, String what) =>
+    _repo(c).memory.db.select('SELECT id FROM promise WHERE what = ?', [what]).single['id'] as int;
+
 Map<String, Object?> _state(MemoryRepo repo, int promiseId) {
   final p = repo.memory.db.select('SELECT status, user_confirmed, needs_review FROM promise WHERE id = ?', [promiseId]);
   final t = repo.memory.db.select('SELECT state, target FROM task WHERE promise_id = ?', [promiseId]);
@@ -58,7 +61,49 @@ void main() {
       expect(_state(_repo(c), id), containsPair('status', 'open'));
       expect(_state(_repo(c), id)['task'], 'draft/local');
       expect(find.text(what), findsOneWidget);
+      expect(find.descendant(of: tile, matching: find.widgetWithText(ActionChip, 'Add to calendar')), findsOneWidget);
       expectNoFakeWord(tester);
+    });
+
+    testWidgets('Undo after Mark done on a confirmed Task does not offer Add to calendar again', (tester) async {
+      await pumpApp(tester);
+      final c = _container(tester);
+      final id = _promiseId(c, 'Send ₹5,000 advance to Ramesh');
+      _repo(c).confirmTask(id, toCalendar: true);
+      c.read(memoryActionsProvider).refresh();
+      await _openPromises(tester);
+      expect(find.byKey(ValueKey('addToCalendar-$id')), findsNothing);
+
+      await tester.tap(find.byKey(ValueKey('done-$id')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Undo'));
+      await tester.pumpAndSettle();
+      expect(_state(_repo(c), id)['task'], 'confirmed/calendar');
+      expect(find.byKey(ValueKey('addToCalendar-$id')), findsNothing);
+    });
+
+    testWidgets('Keep on a Possible Promise the User owes then offers Add to calendar', (tester) async {
+      await pumpApp(tester);
+      final c = _container(tester);
+      final db = _repo(c).memory.db;
+      final id = _promiseId(c, 'Send ₹5,000 advance to Ramesh');
+      db.execute('UPDATE promise SET confidence = 0.4, user_confirmed = 0 WHERE id = ?', [id]);
+      db.execute('DELETE FROM task WHERE promise_id = ?', [id]);
+      c.read(memoryActionsProvider).refresh();
+      c.read(routerProvider).push(Routes.call(_callId(c, SampleKeys.ramesh)));
+      await tester.pumpAndSettle();
+      final possible = find.textContaining('Possible Promises (2)');
+      await dragUntilFound(tester, possible, find.byType(Scrollable).first);
+      await tester.ensureVisible(possible);
+      await tester.pumpAndSettle();
+      await tester.tap(possible);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(ValueKey('keep-$id')));
+      await tester.tap(find.byKey(ValueKey('keep-$id')));
+      await tester.pumpAndSettle();
+      expect(_state(_repo(c), id)['task'], 'draft/local');
+      expect(find.byKey(ValueKey('addToCalendar-$id'), skipOffstage: false), findsOneWidget);
     });
 
     testWidgets('Add to calendar keeps the re-check: Cancel changes nothing', (tester) async {

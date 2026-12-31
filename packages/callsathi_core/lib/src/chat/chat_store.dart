@@ -4,6 +4,7 @@ library;
 
 import 'package:sqlite3/sqlite3.dart' show Row;
 
+import '../calendar/calendar_sync.dart' show carryCalendarLinks;
 import '../dto/enums.dart';
 import '../memory/ask_history.dart' show AskHistory;
 import '../memory/database.dart';
@@ -98,6 +99,7 @@ class ChatFactRow {
     : id = r['id'] as int,
       kind = r['kind'] as String,
       isPlan = r['is_plan'] == 1,
+      aboutCall = r['about_call'] == 1,
       owedBy = OwedBy.fromWire(r['owed_by'] as String),
       what = r['what'] as String,
       amountPaise = r['amount_paise'] as int?,
@@ -123,6 +125,9 @@ class ChatFactRow {
 
   /// The two do it together, so nobody owes it; [owedBy] is only who wrote it.
   final bool isPlan;
+
+  /// It is about a Promise from a call, which has the terms and the status.
+  final bool aboutCall;
   final OwedBy owedBy;
   final String what;
   final int? amountPaise;
@@ -339,7 +344,7 @@ class NewChatFact {
     this.duePhrase,
     this.permalink,
     this.about,
-    this.aboutKey,
+    this.aboutMessage,
     this.isPlan = false,
     this.summary,
   });
@@ -364,8 +369,68 @@ class NewChatFact {
   /// The Promise it is about, as the AI read it.
   final DealRef? about;
 
-  /// Or the [key] of an earlier message in the same read that made it.
-  final String? aboutKey;
+  /// Or the [messageId] of an earlier message in the same read that made it.
+  final String? aboutMessage;
+}
+
+/// A fact as it was saved, when its message is read again. The terms are the
+/// message's own, not the ones later messages gave its Promise.
+class _SavedFact {
+  _SavedFact.fromRow(Row r)
+    : id = r['id'] as int,
+      messageId = r['message_id'] as String,
+      chatPersonId = r['chat_person_id'] as int,
+      personId = r['person_id'] as int?,
+      isSlack = r['source_kind'] == 'slack',
+      kind = r['kind'] as String,
+      isPlan = r['is_plan'] == 1,
+      follows = r['follows'] == 1,
+      decided = r['decided'] == 1,
+      isOpen = r['status'] == 'open',
+      owedBy = OwedBy.fromWire(r['owed_by'] as String),
+      what = (r['start_what'] ?? r['what']) as String,
+      amountPaise = (r['start_what'] == null ? r['amount_paise'] : r['start_amount']) as int?,
+      dueAt = (r['start_what'] == null ? r['due_at'] : r['start_due']) as int?,
+      duePhrase = (r['start_what'] == null ? r['due_phrase'] : r['start_phrase']) as String?,
+      quote = r['quote'] as String,
+      sentAt = r['sent_at'] as int;
+  final int id;
+  final String messageId;
+  final int chatPersonId;
+  final int? personId;
+  final bool isSlack;
+  final String kind;
+  final bool isPlan;
+
+  /// It is about an earlier message's Promise.
+  final bool follows;
+
+  /// The User took its terms, or refused them.
+  final bool decided;
+  final bool isOpen;
+  final OwedBy owedBy;
+  final String what;
+  final int? amountPaise;
+  final int? dueAt;
+  final String? duePhrase;
+  final String quote;
+  final int sentAt;
+
+  bool sameTerms(NewChatFact f) =>
+      f.amountPaise == amountPaise && f.dueAt == dueAt && (!isPlan || normaliseName(f.duePhrase ?? '') == normaliseName(duePhrase ?? ''));
+
+  /// One message can hold facts about two people, or for both sides.
+  bool couldBe(NewChatFact f) =>
+      f.messageId == messageId && f.chatPersonId == chatPersonId && (isPlan ? f.isPlan || follows : !f.isPlan && f.owedBy == owedBy);
+}
+
+/// "Send logo" and "Send the logo to Riya" name one thing, "Meet at 8" and
+/// "Meet at 9" too; "Send invoice" is another.
+bool _sameThing(String a, String b) {
+  Set<String> words(String s) =>
+      s.toLowerCase().split(RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true)).where((w) => !w.startsWith(RegExp(r'\d'))).toSet()..removeAll(const {'', 'the', 'a', 'an'});
+  final x = words(a), y = words(b);
+  return x.isNotEmpty && y.isNotEmpty && (x.containsAll(y) || y.containsAll(x));
 }
 
 /// An open Promise a message, or a later call, may be about.
@@ -458,11 +523,32 @@ class ChatStore {
       m.db.execute('DELETE FROM chat_source WHERE kind = ?', [app.name]);
       m.db.execute('DELETE FROM chat_person WHERE kind = ?', [app.name]);
     });
-    // Overview lines that rest on those messages go too. The rest is built again.
-    m.db.execute('DELETE FROM person_overview WHERE person_id IN (SELECT person_id FROM overview_line WHERE chat_kind = ? AND by_user = 0)', [app.name]);
-    m.db.execute('DELETE FROM overview_line WHERE chat_kind = ? AND by_user = 0', [app.name]);
+    people.addAll(_clearChatOverview(app));
     people.forEach(_refresher.refresh);
   });
+
+  /// Deletes unedited Overview lines from [app] and clears message source
+  /// fields on edited ones, invalidating `person_overview` so the rest rebuilds.
+  Set<int> _clearChatOverview(ChatApp app, {Iterable<int>? personIds}) {
+    final ids = personIds?.toSet();
+    if (ids != null && ids.isEmpty) return const {};
+    final where = ids == null ? 'chat_kind = ?' : 'chat_kind = ? AND person_id IN (${ids.join(',')})';
+    final affected = {
+      for (final r in m.db.select('SELECT DISTINCT person_id FROM overview_line WHERE $where', [app.name]))
+        r['person_id'] as int,
+    };
+    if (affected.isEmpty) return const {};
+    m.db.execute(
+      'DELETE FROM person_overview WHERE person_id IN (SELECT person_id FROM overview_line WHERE $where AND by_user = 0)',
+      [app.name],
+    );
+    m.db.execute('DELETE FROM overview_line WHERE $where AND by_user = 0', [app.name]);
+    m.db.execute(
+      'UPDATE overview_line SET chat_kind = NULL, message_id = NULL, source_at = NULL, source_quote = NULL WHERE $where AND by_user = 1',
+      [app.name],
+    );
+    return affected;
+  }
 
   /// Runs [delete], which takes away the facts that match [where] (on
   /// `chat_fact f`), and settles the Promises they were about.
@@ -504,11 +590,20 @@ class ChatStore {
 
   /// Unticking a channel deletes what came from it.
   void removeSource(String channelId) => inTx(m, () {
-    final rows = m.db.select('SELECT id FROM chat_source WHERE kind = ? AND external_id = ?', [_kind, channelId]);
+    final rows = m.db.select('SELECT id, other_user_id FROM chat_source WHERE kind = ? AND external_id = ?', [_kind, channelId]);
     if (rows.isNotEmpty) AskHistory(m).forgetChats();
     for (final r in rows) {
       final people = _linkedPeople(r['id'] as int);
+      if (r['other_user_id'] case final String other) {
+        for (final cp in m.db.select(
+          'SELECT person_id FROM chat_person WHERE kind = ? AND account_id = ? AND external_id = ? AND person_id IS NOT NULL',
+          [_kind, account?.teamId, other],
+        )) {
+          people.add(cp['person_id'] as int);
+        }
+      }
       _removing('f.source_id = ?', [r['id']], () => m.db.execute('DELETE FROM chat_source WHERE id = ?', [r['id']]));
+      _clearChatOverview(ChatApp.slack, personIds: people);
       people.forEach(_refresher.refresh);
     }
     _pruneGroupless();
@@ -568,7 +663,10 @@ class ChatStore {
     );
     for (final r in rows) {
       _removing('f.chat_person_id = ?', [r['id']], () => m.db.execute('DELETE FROM chat_person WHERE id = ?', [r['id']]));
-      if (r['person_id'] case final int id) _refresher.refresh(id);
+      if (r['person_id'] case final int id) {
+        _clearChatOverview(ChatApp.slack, personIds: [id]);
+        _refresher.refresh(id);
+      }
     }
   });
 
@@ -618,6 +716,7 @@ class ChatStore {
 
   static const _fact =
       'SELECT f.*, EXISTS (SELECT 1 FROM chat_plan pl WHERE pl.fact_id = f.id) AS is_plan, '
+      'EXISTS (SELECT 1 FROM fact_match x WHERE x.fact_id = f.id) AS about_call, '
       '(SELECT cm.text FROM chat_message cm WHERE cm.source_id = f.source_id AND cm.external_id = f.message_id) AS full_text, cp.person_id, COALESCE(p.display_name, cp.display_name) AS person_name, '
       's.kind AS source_kind, s.name AS source_name, s.type AS source_type FROM chat_fact f JOIN chat_person cp ON cp.id = f.chat_person_id '
       'JOIN chat_source s ON s.id = f.source_id LEFT JOIN person p ON p.id = cp.person_id';
@@ -677,7 +776,9 @@ class ChatStore {
 
   /// Saves what was found in one read of a channel and moves its marker, all
   /// or nothing. [rereadIds] are messages read again because they were edited
-  /// or deleted: what they said before goes, except where the User decided.
+  /// or deleted: what they say now takes the place of what they said, so the
+  /// User's answers and the messages about it stay. The rest goes, except
+  /// where the User decided.
   void commitRead(
     int sourceId, {
     required List<NewChatFact> facts,
@@ -687,13 +788,24 @@ class ChatStore {
   }) => inTx(m, () {
     if (!hasSource(sourceId)) return; // Unticked while it was read.
     final touched = <int>{};
-    for (final id in rereadIds) {
-      _forgetFacts(sourceId, id, touched);
+    final saved = [for (final id in rereadIds) ..._savedFacts(sourceId, id)];
+    final again = _paired(facts, saved);
+    for (final o in saved) {
+      if (!o.decided && !again.containsValue(o)) _forgetFact(o, touched);
+    }
+    // An edited message can hold the same facts in another order.
+    for (final o in saved) {
+      m.db.execute("UPDATE chat_fact SET extraction_key = 're:' || id WHERE id = ?", [o.id]);
     }
     _keepLooseTerms(sourceId);
     for (final f in facts) {
       // Deleted or made Private while the AI read it.
       if (m.db.select('SELECT 1 FROM chat_person WHERE id = ?', [f.chatPersonId]).isEmpty) continue;
+      if (again[f] case final o?) {
+        _rewrite(sourceId, o, f, comparedUpto, touched);
+        _keepLooseTerms(sourceId);
+        continue;
+      }
       m.db.execute(
         'INSERT OR IGNORE INTO chat_fact(source_id, chat_person_id, message_id, thread_id, sent_at, by_user, kind, owed_by, what, amount_paise, '
         'due_at, due_phrase, quote, permalink, confidence, linked_upto, extraction_key, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -706,13 +818,96 @@ class ChatStore {
       final id = m.db.lastInsertRowId;
       if (f.isPlan) m.db.execute('INSERT INTO chat_plan(fact_id) VALUES (?)', [id]);
       if (fact(id)?.personId case final p?) touched.add(p);
-      final about = f.about ?? (f.aboutKey == null ? null : _dealOfKey(f.aboutKey!)) ?? (f.isPlan ? _samePlan(id) : null);
-      if (about != null) _link(id, about, touched);
+      if (_aboutOf(id, sourceId, f) case final about?) _link(id, about, touched);
       _keepLooseTerms(sourceId);
     }
     markRead(sourceId, readTo);
     touched.forEach(_refresher.refresh);
   });
+
+  List<_SavedFact> _savedFacts(int sourceId, String messageId) => [
+    for (final r in m.db.select(
+      'SELECT f.*, cp.person_id, s.kind AS source_kind, cf.fact_id IS NOT NULL AS follows, '
+      'COALESCE(fm.decided_at, cf.decided_at) IS NOT NULL AS decided, EXISTS (SELECT 1 FROM chat_plan pl WHERE pl.fact_id = f.id) AS is_plan, '
+      'ps.what AS start_what, ps.amount_paise AS start_amount, ps.due_at AS start_due, ps.due_phrase AS start_phrase '
+      'FROM chat_fact f JOIN chat_person cp ON cp.id = f.chat_person_id JOIN chat_source s ON s.id = f.source_id '
+      'LEFT JOIN fact_match fm ON fm.fact_id = f.id LEFT JOIN chat_follow cf ON cf.fact_id = f.id LEFT JOIN promise_start ps ON ps.fact_id = f.id '
+      'WHERE f.source_id = ? AND f.message_id = ? ORDER BY f.id',
+      [sourceId, messageId],
+    ))
+      _SavedFact.fromRow(r),
+  ];
+
+  /// Which of [facts] is what a message read again already said. Only pairs
+  /// that are sure: the surest ones first, and never one of two.
+  static Map<NewChatFact, _SavedFact> _paired(List<NewChatFact> facts, List<_SavedFact> saved) {
+    final out = <NewChatFact, _SavedFact>{};
+    for (final fits in <bool Function(NewChatFact, _SavedFact)>[
+      (f, o) => o.sameTerms(f) && _sameThing(o.what, f.what),
+      (f, o) => o.sameTerms(f) && (f.amountPaise != null || f.dueAt != null),
+      // Other terms: an answer the User gave was about the old ones.
+      (f, o) => !o.decided && _sameThing(o.what, f.what),
+      (f, o) => !o.decided && (o.isOpen || o.sameTerms(f)),
+    ]) {
+      final left = [for (final f in facts) if (!out.containsKey(f)) f], free = [for (final o in saved) if (!out.containsValue(o)) o];
+      for (final f in left) {
+        final mine = [for (final o in free) if (o.couldBe(f) && fits(f, o)) o];
+        if (mine.length == 1 && left.where((g) => mine.single.couldBe(g) && fits(g, mine.single)).length == 1) out[f] = mine.single;
+      }
+    }
+    return out;
+  }
+
+  /// The edited message says [f] where it said [o].
+  void _rewrite(int sourceId, _SavedFact o, NewChatFact f, int comparedUpto, Set<int> touched) {
+    final former = dealsOf(m, 'f.id = ?', [o.id]).firstOrNull;
+    final changed = !o.sameTerms(f);
+    // An edit changes the terms when it is made. Not when a message after
+    // this one has a detail the edit left alone, or the User's answer.
+    final sentAt = changed && !_followersStand(o, f) ? f.sentAtMs : o.sentAt;
+    if (o.quote != f.quote) {
+      _forgetWords(o);
+      m.db.execute('DELETE FROM person_overview WHERE person_id = ?', [o.personId]);
+    }
+    m.db.execute(
+      'UPDATE chat_fact SET sent_at = ?, kind = ?, what = ?, amount_paise = ?, due_at = ?, due_phrase = ?, quote = ?, permalink = ?, confidence = ?, '
+      'extraction_key = ?, summary = ? WHERE id = ?',
+      [
+        sentAt, o.kind == 'promise' ? o.kind : f.kind, f.what, f.amountPaise, f.dueAt, f.duePhrase, f.quote, f.permalink, f.confidence, //
+        f.key, f.summary, o.id,
+      ],
+    );
+    m.db.execute('DELETE FROM promise_start WHERE fact_id = ?', [o.id]);
+    if (changed) {
+      m.db.execute('UPDATE chat_fact SET linked_upto = ? WHERE id = ?', [comparedUpto, o.id]);
+      m.db.execute('DELETE FROM fact_match WHERE fact_id = ?', [o.id]);
+      m.db.execute('DELETE FROM chat_follow WHERE fact_id = ?', [o.id]);
+      if (!f.isPlan) m.db.execute('DELETE FROM chat_plan WHERE fact_id = ?', [o.id]);
+    }
+    if (former != null) settleDeal(m, former);
+    settleDeal(m, DealRef.chat(o.id));
+    if (former == null ? o.isOpen : changed) {
+      // The AI is never offered a call from after the message.
+      final about = _aboutOf(o.id, sourceId, f) ?? (_calledAfter(former, o.sentAt) ? former : null);
+      if (about != null) _link(o.id, about, touched);
+    }
+    if (o.personId case final p?) touched.add(p);
+  }
+
+  bool _followersStand(_SavedFact o, NewChatFact f) => m.db.select(
+    'SELECT 1 FROM chat_follow cf JOIN chat_fact g ON g.id = cf.fact_id WHERE cf.root_id = ?1 AND g.sent_at <= ?2 '
+    'AND (cf.decided_at IS NOT NULL OR (?3 AND g.amount_paise IS NOT NULL) OR (?4 AND g.due_at IS NOT NULL))',
+    [o.id, f.sentAtMs, f.amountPaise == o.amountPaise ? 1 : 0, f.dueAt == o.dueAt ? 1 : 0],
+  ).isNotEmpty;
+
+  bool _calledAfter(DealRef? deal, int atMs) => m.db.select(
+    'SELECT 1 FROM promise pr JOIN call c ON c.id = pr.call_id WHERE pr.id = ? AND c.started_at >= ?',
+    [deal?.promiseId, atMs],
+  ).isNotEmpty;
+
+  /// The Promise a fact just read is about.
+  DealRef? _aboutOf(int factId, int sourceId, NewChatFact f) =>
+      f.about ?? (f.aboutMessage == null ? null : _dealOfMessage(factId, sourceId, f)) ?? (f.isPlan ? _samePlan(factId) : null);
 
   /// Terms for something CallSathi never heard about ("the fee we settled on
   /// was 4 lakhs") are a Promise of their own, or no list would show them. A
@@ -735,18 +930,21 @@ class ChatStore {
     return null;
   }
 
-  /// The Promise an earlier message in the same read made or was about.
-  DealRef? _dealOfKey(String key) {
-    final rows = m.db.select(
-      'SELECT f.id, fm.promise_id, cf.root_id FROM chat_fact f LEFT JOIN fact_match fm ON fm.fact_id = f.id '
-      'LEFT JOIN chat_follow cf ON cf.fact_id = f.id WHERE f.extraction_key = ?',
-      [key],
-    );
-    if (rows.isEmpty) return null;
-    final r = rows.first;
-    if (r['promise_id'] case final int id) return DealRef.call(id);
-    return DealRef.chat(r['root_id'] as int? ?? r['id'] as int);
+  /// The Promise an earlier message in the same read made or was about. When
+  /// that message has more than one it could be, the one for the same thing;
+  /// null when that is not clear.
+  DealRef? _dealOfMessage(int factId, int sourceId, NewChatFact f) {
+    final said = [
+      for (final o in _savedFacts(sourceId, f.aboutMessage!))
+        if (o.id != factId && o.chatPersonId == f.chatPersonId && (o.isPlan || (!f.isPlan && o.owedBy == f.owedBy))) o,
+    ];
+    var deals = {for (final o in said) _dealOf(o.id)};
+    if (deals.length > 1) deals = {for (final o in said) if (_sameThing(o.what, f.what)) _dealOf(o.id)};
+    return deals.length == 1 ? deals.single : null;
   }
+
+  /// The Promise a fact is about: its own when it is about no other.
+  DealRef _dealOf(int factId) => dealsOf(m, 'f.id = ?', [factId]).firstOrNull ?? DealRef.chat(factId);
 
   /// The writer deleted this message: its words go, its Promise stays and
   /// says so.
@@ -761,15 +959,34 @@ class ChatStore {
   });
 
   void _forgetFacts(int sourceId, String messageId, Set<int> touched) {
-    for (final r in m.db.select(
-      'SELECT f.id, cp.person_id FROM chat_fact f JOIN chat_person cp ON cp.id = f.chat_person_id LEFT JOIN fact_match fm ON fm.fact_id = f.id '
-      'LEFT JOIN chat_follow cf ON cf.fact_id = f.id '
-      'WHERE f.source_id = ? AND f.message_id = ? AND fm.decided_at IS NULL AND cf.decided_at IS NULL',
-      [sourceId, messageId],
-    )) {
-      _removing('f.id = ?', [r['id']], () => m.db.execute('DELETE FROM chat_fact WHERE id = ?', [r['id']]));
-      if (r['person_id'] case final int p) touched.add(p);
+    for (final o in _savedFacts(sourceId, messageId)) {
+      if (!o.decided) _forgetFact(o, touched);
     }
+  }
+
+  void _forgetFact(_SavedFact o, Set<int> touched) {
+    _removing('f.id = ?', [o.id], () => m.db.execute('DELETE FROM chat_fact WHERE id = ?', [o.id]));
+    _forgetWords(o);
+    if (o.personId case final p?) touched.add(p);
+  }
+
+  /// The Overview lines from a Slack message go with its words.
+  void _forgetWords(_SavedFact o) {
+    final p = o.personId;
+    if (p == null || !o.isSlack) return;
+    m.db.execute(
+      'DELETE FROM person_overview WHERE person_id = ? AND EXISTS (SELECT 1 FROM overview_line WHERE person_id = ? AND chat_kind = ? AND source_at = ? AND by_user = 0)',
+      [p, p, _kind, o.sentAt],
+    );
+    m.db.execute(
+      'DELETE FROM overview_line WHERE person_id = ? AND chat_kind = ? AND source_at = ? AND by_user = 0',
+      [p, _kind, o.sentAt],
+    );
+    m.db.execute(
+      'UPDATE overview_line SET chat_kind = NULL, message_id = NULL, source_at = NULL, source_quote = NULL '
+      'WHERE person_id = ? AND chat_kind = ? AND source_at = ? AND by_user = 1',
+      [p, _kind, o.sentAt],
+    );
   }
 
   // ------------------------------------------------------------- matching
@@ -839,7 +1056,8 @@ class ChatStore {
     final touched = <int>{};
     for (final e in links.entries) {
       m.db.execute('UPDATE chat_fact SET linked_upto = ? WHERE id = ?', [comparedUpto, e.key]);
-      if (e.value case final deal?) _link(e.key, deal, touched);
+      // The User can tick it done while the AI compares.
+      if (e.value case final deal? when fact(e.key)?.status == 'open') _link(e.key, deal, touched);
     }
     touched.forEach(_refresher.refresh);
   });
@@ -887,12 +1105,31 @@ class ChatStore {
         }
       }
       m.db.execute('INSERT OR IGNORE INTO promise_follow(promise_id, old_promise_id) VALUES (?, ?)', [e.key, old]);
-      if (m.db.updatedRows > 0 && old != null) {
-        m.db.execute("UPDATE promise SET status = 'cancelled' WHERE id = ?", [old]);
-        syncTaskForPromise(m.db, old);
+      final saidAgain = m.db.updatedRows > 0 && old != null;
+      if (saidAgain) {
+        // Messages from after this call are about its Promise now.
+        final was = DealRef.call(old), chosen = _chosen(was);
+        m.db.execute(
+          'UPDATE fact_match SET promise_id = ? WHERE promise_id = ? AND fact_id IN (SELECT id FROM chat_fact WHERE sent_at > ?)',
+          [e.key, old, p.saidAtMs],
+        );
+        settleDeal(m, was);
+        _syncConfirmed(was, before: chosen);
       }
       if (e.value?.rootId case final root?) _link(root, DealRef.call(e.key), touched);
       settleDeal(m, DealRef.call(e.key));
+      _syncConfirmed(DealRef.call(e.key), before: false);
+      if (saidAgain) {
+        // What the User put on a list or the calendar stays there.
+        m.db.execute(
+          'UPDATE task SET state = o.state, target = o.target, external_ref = o.external_ref '
+          "FROM task o WHERE o.promise_id = ? AND o.state = 'confirmed' AND task.promise_id = ? AND task.state = 'draft'",
+          [old, e.key],
+        );
+        m.db.execute("UPDATE promise SET status = 'cancelled' WHERE id = ?", [old]);
+        syncTaskForPromise(m.db, old);
+        carryCalendarLinks(m);
+      }
       touched.add(p.personId!);
     }
     touched.forEach(_refresher.refresh);
@@ -905,12 +1142,12 @@ class ChatStore {
     if (f == null) return;
     var plan = f.isPlan;
     var deal = about;
+    var chosen = false;
     if (deal.rootId case final rootId?) {
       final root = fact(rootId);
       if (root == null || root.chatPersonId != f.chatPersonId || root.kind != 'promise' || root.status != 'open') return;
       // That message may be about another Promise by now.
-      final rows = m.db.select('SELECT extraction_key FROM chat_fact WHERE id = ?', [rootId]);
-      deal = _dealOfKey(rows.first['extraction_key'] as String)!;
+      deal = _dealOf(rootId);
     }
     if (deal.rootId case final rootId?) {
       final root = fact(rootId)!;
@@ -929,6 +1166,7 @@ class ChatStore {
       final p = _fromCall(rows.first);
       if (p.personId != f.personId || p.owedBy != f.owedBy) return;
       final before = p.saidAtMs >= f.sentAt;
+      chosen = _chosen(deal);
       // A message from before the call only counts when it made the Promise.
       if (before && f.kind != 'promise') return;
       if (!before) {
@@ -948,16 +1186,20 @@ class ChatStore {
       // The messages about it that came after the call are about the call's
       // Promise now.
       final later = m.db.select(
-        'SELECT cf.fact_id FROM chat_follow cf JOIN chat_fact f ON f.id = cf.fact_id WHERE cf.root_id = ? AND f.sent_at > ?',
+        'SELECT cf.* FROM chat_follow cf JOIN chat_fact f ON f.id = cf.fact_id WHERE cf.root_id = ? AND f.sent_at > ?',
         [factId, p.saidAtMs],
       );
       for (final r in later) {
         m.db.execute('DELETE FROM chat_follow WHERE fact_id = ?', [r['fact_id']]);
-        m.db.execute("INSERT OR IGNORE INTO fact_match(fact_id, promise_id, state) VALUES (?, ?, 'agrees')", [r['fact_id'], deal.promiseId]);
+        m.db.execute(
+          'INSERT OR IGNORE INTO fact_match(fact_id, promise_id, state, decided_at) VALUES (?, ?, ?, ?)',
+          [r['fact_id'], deal.promiseId, r['state'], r['decided_at']],
+        );
       }
       if (before && later.isNotEmpty) settleDeal(m, DealRef.chat(factId));
     }
     settleDeal(m, deal);
+    if (deal.promiseId != null) _syncConfirmed(deal, before: chosen);
     if (f.personId case final id?) touched.add(id);
   }
 
@@ -1158,11 +1400,14 @@ class ChatStore {
   /// The Promise takes the terms this message states.
   void accept(int factId) => _decide(factId, 'use_chat');
 
-  /// The Promise stays without them. Also takes back what a message changed
-  /// by itself.
+  /// The New terms are not used. What the message changed by itself, such as
+  /// the writer's own date, stays.
+  void keep(int factId) => _decide(factId, 'superseded');
+
+  /// Takes back everything a message changed by itself.
   void decline(int factId) => _decide(factId, 'use_call');
 
-  /// Undo of either.
+  /// Undo of any of them.
   void undo(int factId) => _decide(factId, null);
 
   void _decide(int factId, String? choice) => inTx(m, () {
@@ -1175,19 +1420,20 @@ class ChatStore {
       [choice ?? 'differs', choice == null ? null : clock.nowMs(), factId],
     );
     settleDeal(m, deal);
-    if (deal.promiseId case final id?) {
-      // Terms the User took are confirmed by them; Undo gives back what was.
-      final chosen = _chosen(deal);
-      if (chosen != before) {
-        m.db.execute(
-          'UPDATE promise SET user_confirmed = ${chosen ? '1' : 'COALESCE((SELECT user_confirmed FROM promise_start WHERE promise_id = ?1), user_confirmed)'} WHERE id = ?1',
-          [id],
-        );
-      }
-      syncTaskForPromise(m.db, id);
-    }
+    if (deal.promiseId != null) _syncConfirmed(deal, before: before);
     if (fact(factId)?.personId case final id?) _refresher.refresh(id);
   });
+
+  /// Terms the User took are confirmed by them; without them it is as it was.
+  void _syncConfirmed(DealRef deal, {required bool before}) {
+    final chosen = _chosen(deal);
+    if (chosen == before) return;
+    m.db.execute(
+      'UPDATE promise SET user_confirmed = ${chosen ? '1' : 'COALESCE((SELECT user_confirmed FROM promise_start WHERE promise_id = ?1), user_confirmed)'} WHERE id = ?1',
+      [deal.promiseId],
+    );
+    syncTaskForPromise(m.db, deal.promiseId!);
+  }
 
   /// Whether the User took the terms of a message about this call Promise.
   bool _chosen(DealRef deal) => m.db.select(

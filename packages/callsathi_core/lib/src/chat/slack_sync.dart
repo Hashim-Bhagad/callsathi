@@ -2,6 +2,7 @@
 /// terms out. Whole channels are never kept.
 library;
 
+import '../memory/tx.dart';
 import '../memory/values.dart';
 import '../ports/ports.dart';
 import 'chat_extract.dart';
@@ -145,15 +146,22 @@ class SlackSync {
     }
   }
 
-  /// Null for a bot and for a Private person, whose messages are dropped here
-  /// before anything else sees them.
+  /// Null for a bot, for someone Slack will not show, and for a Private
+  /// person, whose messages are dropped here before anything else sees them.
   Future<SlackUser?> _user(SlackAccount a, String id) async {
     if (_users.containsKey(id)) return _users[id];
     SlackUser? u;
     if (store.gate?.isPrivate(ChatStore.privateKey(a.teamId, id)) ?? false) {
       store.forgetPrivate(id);
     } else {
-      final found = await session.run((t) => session.api.user(t, id));
+      final SlackUser found;
+      try {
+        found = await session.run((t) => session.api.user(t, id));
+      } on SlackError catch (e) {
+        // Someone from another workspace: the rest of the channel still counts.
+        if (e.code != 'user_not_found' && e.code != 'user_not_visible') rethrow;
+        return _users[id] = null;
+      }
       final phone = found.phone == null ? null : normaliseE164(found.phone!);
       final private =
           (phone != null && (store.gate?.isPrivate(phone) ?? false)) ||
@@ -196,11 +204,21 @@ class SlackSync {
       return m.isPlain && slackTsAfter(stamp, readTo) && (newest == null || !slackTsAfter(stamp, newest));
     }
 
-    // The channel itself, then each thread that moved.
+    // The channel itself, then each thread that moved. One with something
+    // saved from a reply is read whole: nothing else tells that a reply was
+    // edited or deleted.
     final talks = <List<SlackMessage>>[page.messages.where((m) => m.threadTs == null || m.threadTs == m.ts).toList()];
     for (final m in page.messages) {
-      if (m.replyCount == 0 || !slackTsAfter(m.latestReply ?? m.ts, readTo)) continue;
-      talks.add(await _thread(s.externalId, m, readTo, lease));
+      final replies = {for (final f in saved) if (f.threadId == m.ts && f.messageId != m.ts) f.messageId};
+      if (replies.isEmpty && (m.replyCount == 0 || !slackTsAfter(m.latestReply ?? m.ts, readTo))) continue;
+      final thread = await _thread(s.externalId, m, replies.isEmpty ? readTo : null, lease);
+      talks.add(thread.messages);
+      if (thread.complete) gone.addAll(replies.difference({for (final r in thread.messages) r.ts}));
+      // An edit can be the newest thing here. One made after this read began
+      // waits, or a channel message from before it would be skipped.
+      for (final ts in [for (final r in thread.messages) ?r.editedTs]) {
+        if (slackTsAfter(ts, newest) && !slackTsAfter(ts, msToSlackTs(now))) newest = ts;
+      }
     }
 
     final lines = <List<ChatLine>>[];
@@ -290,7 +308,7 @@ class SlackSync {
             duePhrase: f.duePhrase,
             permalink: a.url == null ? null : slackPermalink(a.url!, s.externalId, ts, threadTs: f.line.threadId),
             about: f.about,
-            aboutKey: f.aboutLine == null ? null : keyOf(f.aboutLine!.id, 0),
+            aboutMessage: f.aboutLine?.id,
             key: keyOf(ts, n),
           ),
         );
@@ -300,7 +318,8 @@ class SlackSync {
     return (messages: sent, facts: found.length);
   }
 
-  Future<List<SlackMessage>> _thread(String channel, SlackMessage head, String? readTo, String lease) async {
+  /// The replies after [readTo], or all of them.
+  Future<({List<SlackMessage> messages, bool complete})> _thread(String channel, SlackMessage head, String? readTo, String lease) async {
     final messages = [head];
     final latest = head.latestReply;
     var oldest = readTo ?? head.ts;
@@ -310,7 +329,7 @@ class SlackSync {
       final page = await session.run((t) => session.api.replies(t, channel, head.ts, oldest: oldest));
       messages.addAll(page.messages.where((m) => m.ts != head.ts && slackTsAfter(m.ts, oldest)));
       final last = messages.last.ts;
-      if (page.complete || (latest != null && !slackTsAfter(latest, last))) return messages;
+      if (page.complete || (latest != null && !slackTsAfter(latest, last))) return (messages: messages, complete: page.complete);
       if (!slackTsAfter(last, oldest)) break;
       oldest = last;
     }
@@ -379,22 +398,34 @@ class SlackSync {
 
 /// A call Promise can reach Memory after the message about it was read, and
 /// the User can say later who someone is: those are compared now. Then the
-/// other way round: a later call that says a chat Promise again.
-Future<void> linkLate(ChatStore store, ChatExtractor extractor, {required StandIns standIns}) async {
+/// other way round: a later call that says a chat Promise again. False, with
+/// nothing more saved, when [stillOn] says the app was turned off meanwhile.
+Future<bool> linkLate(ChatStore store, ChatExtractor extractor, {required StandIns standIns, bool Function()? stillOn}) async {
+  bool on() => stillOn == null || stillOn();
+  bool save(void Function() write) => inTx(store.m, () {
+    if (!on()) return false;
+    write();
+    return true;
+  });
   final upto = store.newestPromiseId;
   final byPerson = <int, List<ChatFactRow>>{};
   for (final f in store.factsToLink()) {
     (byPerson[f.personId!] ??= []).add(f);
   }
   for (final e in byPerson.entries) {
+    if (!on()) return false;
     final promises = [for (final p in store.linkablePromises(personIds: [e.key])) if (p.deal.promiseId != null) p];
-    store.commitLinks(await extractor.link(e.value, promises, standIns: standIns), comparedUpto: upto);
+    final links = await extractor.link(e.value, promises, standIns: standIns);
+    if (!save(() => store.commitLinks(links, comparedUpto: upto))) return false;
   }
   final later = <int, List<LaterCallPromise>>{};
   for (final l in store.laterCallPromises()) {
     (later[l.promise.personId!] ??= []).add(l);
   }
   for (final l in later.values) {
-    store.commitLaterCalls(await extractor.again(l, standIns: standIns));
+    if (!on()) return false;
+    final again = await extractor.again(l, standIns: standIns);
+    if (!save(() => store.commitLaterCalls(again))) return false;
   }
+  return on();
 }

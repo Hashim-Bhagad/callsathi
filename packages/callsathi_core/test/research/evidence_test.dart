@@ -435,6 +435,177 @@ void main() {
       expect(reasons(e), [RejectReason.termsDiffer]);
       expect(e.high!.amount, '₹63');
     });
+
+    test('negated GST and delivery terms are read as extra, never included', () {
+      final e = evaluate([
+        page('a.example', ['10 mm Fe500 TMT ₹62/kg not including GST']),
+        page('b.example', ['10 mm Fe500 TMT ₹61/kg not inclusive of GST, not including delivery']),
+        page('c.example', ['10 mm Fe500 TMT ₹60/kg GST not included, delivery not included']),
+        page('d.example', ['10 mm Fe500 TMT ₹63/kg + GST']),
+        page('e.example', ['10 mm Fe500 TMT ₹73/kg including GST, free delivery']),
+      ]);
+      final byHost = {for (final r in e.rows) r.publisher: r};
+      expect(byHost.keys, containsAll(['a.example', 'b.example', 'c.example', 'd.example']));
+      expect(byHost.containsKey('e.example'), isFalse);
+      expect(byHost['a.example']!.terms.gst, TermBasis.extra);
+      expect(byHost['b.example']!.terms.gst, TermBasis.extra);
+      expect(byHost['b.example']!.terms.freight, TermBasis.extra);
+      expect(byHost['c.example']!.terms.gst, TermBasis.extra);
+      expect(byHost['c.example']!.terms.freight, TermBasis.extra);
+      expect(reasons(e), [RejectReason.termsDiffer]);
+
+      // Positive phrases still read as included.
+      final incl = evaluate([
+        page('f.example', ['10 mm Fe500 TMT ₹73/kg including GST, including delivery']),
+        page('g.example', ['10 mm Fe500 TMT ₹74/kg with GST, free delivery']),
+      ]);
+      for (final row in incl.rows) {
+        expect(row.terms.gst, TermBasis.included);
+        expect(row.terms.freight, TermBasis.included);
+      }
+    });
+  });
+
+  group('edge cases that must not pass as real prices', () {
+    test('rejects price changes, discounts and add-on charges while keeping plain prices', () {
+      const plainTmt = ResearchRequest(
+        category: ResearchCategory.steel,
+        item: 'TMT bar',
+        city: 'Pune',
+        unit: ResearchUnit.kg,
+      );
+      final e = evaluate(request: plainTmt, [
+        page('news.example', [
+          'TMT bar prices in Pune rose by ₹2 per kg',
+          'TMT bar prices in Pune fell by ₹3/kg',
+          'TMT bar in Pune up ₹2/kg today',
+          'TMT bar in Pune down by ₹1.50/kg',
+          'TMT bar Pune ₹2/kg hike this week',
+          'TMT bar Pune ₹3 per kg cheaper than Mumbai',
+          'TMT bar Pune discount of ₹2/kg',
+          'TMT bar Pune ₹2/kg off',
+          'TMT bar Pune delivery charges ₹2/kg',
+          'TMT bar Pune +₹2/kg',
+        ]),
+        page('dealer.example', ['TMT bar in Pune ₹62 per kg, GST extra']),
+      ]);
+      expect(e.rows.single.publisher, 'dealer.example');
+      expect(e.rows.single.amount, '₹62');
+      expect(e.rejected, hasLength(10));
+      expect(reasons(e).every((r) => r == RejectReason.notExact), isTrue);
+
+      // The price itself stays when the change comes after it.
+      final moved = evaluate(request: plainTmt, [
+        page('news.example', ['TMT bar in Pune ₹62/kg, up by 3% since last week']),
+      ]);
+      expect(reasons(moved), isEmpty);
+      expect(moved.rows.single.amount, '₹62');
+    });
+
+    test('rejects another product line even when the page title names the item', () {
+      const onion = ResearchRequest(
+        category: ResearchCategory.produce,
+        item: 'Onion',
+        city: 'Pune',
+        unit: ResearchUnit.kg,
+      );
+      final e = evaluate(request: onion, [
+        page(
+          'mandi.example',
+          [
+            'Tomato ₹30 per kg',
+            'Potato ₹25/kg',
+            'Onion ₹22 per kg',
+          ],
+          title: 'Onion, Potato, Tomato Price in Pune Today',
+          published: '2026-12-19',
+        ),
+        page(
+          'bare.example',
+          ['Pune | ₹23/kg'],
+          title: 'Onion Price in Pune Today',
+          published: '2026-12-19',
+        ),
+      ]);
+      expect(e.rows.map((r) => (r.publisher, r.amount)), [
+        ('mandi.example', '₹22'),
+        ('bare.example', '₹23'),
+      ]);
+      expect(reasons(e), [RejectReason.itemMissing, RejectReason.itemMissing]);
+    });
+
+    test('matches non-mm sizes and non-Fe grades on whole tokens, never inside prices or larger numbers', () {
+      const pipe = ResearchRequest(item: 'pipe', size: '6 inch', city: 'Pune', unit: ResearchUnit.piece);
+      final pipes = evaluate(request: pipe, [
+        page('a.example', ['16 inch pipe ₹900 per piece'], title: 'Pipe rates Pune'),
+        page('b.example', ['16 inch pipe ₹900 per piece'], title: '6 inch pipe rates Pune'),
+        page('c.example', ['6 inch pipe ₹400 per piece'], title: 'Pipe rates Pune'),
+      ]);
+      expect(pipes.rows.single.publisher, 'c.example');
+      expect(pipes.rows.single.amount, '₹400');
+      expect(reasons(pipes), [RejectReason.sizeMismatch, RejectReason.sizeMismatch]);
+
+      const pipe5 = ResearchRequest(item: 'pipe', size: '5 inch', city: 'Pune', unit: ResearchUnit.piece);
+      final decimalPipe = evaluate(request: pipe5, [
+        page('a.example', ['1.5 inch pipe ₹200 per piece'], title: 'Pipe rates Pune'),
+        page('b.example', ['5 inch pipe ₹350 per piece'], title: 'Pipe rates Pune'),
+      ]);
+      expect(decimalPipe.rows.single.publisher, 'b.example');
+      expect(reasons(decimalPipe), [RejectReason.sizeMismatch]);
+
+      const cement = ResearchRequest(item: 'cement', grade: '43', city: 'Pune', unit: ResearchUnit.bag);
+      final cements = evaluate(request: cement, [
+        page('a.example', ['UltraTech cement ₹343/bag'], title: 'Cement rates Pune'),
+        page('b.example', ['UltraTech cement ₹43/bag'], title: 'Cement rates Pune'),
+        page('c.example', ['UltraTech cement 53 grade ₹390/bag'], title: '43 grade cement Pune'),
+        page('d.example', ['UltraTech cement 43 grade ₹370/bag'], title: 'Cement rates Pune'),
+      ]);
+      expect(cements.rows.single.publisher, 'd.example');
+      expect(cements.rows.single.amount, '₹370');
+      expect(reasons(cements), [
+        RejectReason.gradeMissing,
+        RejectReason.gradeMissing,
+        RejectReason.gradeMismatch,
+      ]);
+    });
+
+    test('never falls back to the page date when a line has a two-digit year or a date without a year', () {
+      const plainTmt = ResearchRequest(
+        category: ResearchCategory.steel,
+        item: 'TMT bar',
+        city: 'Pune',
+        unit: ResearchUnit.kg,
+      );
+      final e = evaluate(request: plainTmt, [
+        page(
+          'history.example',
+          [
+            'Rates updated on 18 Dec 2026',
+            'TMT bar Pune ₹52/kg on 05/10/26',
+            'TMT bar Pune price on 5 Oct: ₹53 per kg',
+            'TMT bar Pune Oct 5: ₹54/kg',
+            'TMT bar Pune 5-Oct-26 ₹55/kg',
+            'TMT bar Pune Oct 2026 ₹56/kg',
+            'TMT bar Pune ₹57/kg on 05/10',
+          ],
+          title: 'TMT bar rates Pune',
+          published: '2026-12-18',
+        ),
+        page(
+          'current.example',
+          [
+            'Rates updated on 18 Dec 2026',
+            'TMT bar Pune ₹62/kg',
+          ],
+          title: 'TMT bar rates Pune',
+          published: null,
+        ),
+      ]);
+      expect(e.rows.single.publisher, 'current.example');
+      expect(e.rows.single.amount, '₹62');
+      expect(e.rows.single.effectiveDate, DateTime.utc(2026, 12, 18));
+      expect(reasons(e), List.filled(6, RejectReason.undated));
+    });
   });
 
   group('replies', () {

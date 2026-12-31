@@ -174,8 +174,11 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
 
   void _swap(CallRow c) {
     final actions = ref.read(memoryActionsProvider);
-    actions.run((r) => r.swapSpeakers(c.id));
-    _snack('Speakers swapped. Promises follow the new labels.', undo: () => actions.run((r) => r.swapSpeakers(c.id)));
+    final before = actions.run((r) => r.swapSpeakers(c.id));
+    _snack(
+      'Speakers swapped. Promises follow the new labels.',
+      undo: before == null ? null : () => actions.run((r) => r.undoSwapSpeakers(before)),
+    );
   }
 
   /// Makes the English lines once, the first time this Call is read in
@@ -1762,7 +1765,11 @@ class _ScamSignRow extends StatelessWidget {
         _ => null,
       };
     case 'otp':
-      return (text: 'OTP shield shown', icon: 'otp');
+      return switch (e.value) {
+        'not_fired' => null,
+        'not_shown' => (text: "OTP arrived, but the OTP shield couldn't open", icon: 'otp'),
+        _ => (text: 'OTP shield shown', icon: 'otp'),
+      };
     // Worded by what the SMS send returned: never "told" when it failed.
     case 'alert':
       return switch (e.value) {

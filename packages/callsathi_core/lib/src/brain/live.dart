@@ -115,6 +115,11 @@ extension _Live on CallBrain {
     final a=_current,live=a?.live;
     if(a==null || live==null || token!=key || epoch!=a.epoch || !_active(a) || live.captureFailed) return;
     live.audioDeclined=declined;
+    if(declined) {
+      live.liveText.clear();
+      live.liveLines.clear();
+      live.latestText.clear();
+    }
     // Nothing heard: no file. Else the part up to here is worth keeping.
     if(declined || live.bytes==0) _discard(live);
     _captureFailed(a,live);
@@ -703,11 +708,13 @@ extension _Live on CallBrain {
   }
 
   bool _fireShield(BrainStore store,CallRef ref,SmsSignal signal,OtpShieldDecision d,bool simulated) {
-    if(!d.fire || !store.otp(ref,TrustEventInput(kind:'otp',tMs:signal.receivedAtMs,value:'fired',detail:d.toJson()))) return false;
+    if(!d.fire) return false;
+    final event=store.otp(ref,TrustEventInput(kind:'otp',tMs:signal.receivedAtMs,value:'fired',detail:d.toJson()));
+    if(event==null) return false;
     if(simulated) {
       replay!.shields++;
     } else {
-      _overlay.showOtpShield();
+      _overlay.showOtpShield(onFailed:()=>store.otpNotShown(ref,event));
     }
     return true;
   }

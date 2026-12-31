@@ -31,8 +31,13 @@ class _CalendarImportScreenState extends ConsumerState<CalendarImportScreen> {
   @override
   void initState() {
     super.initState();
-    _items = ref.read(calendarSyncProvider).upcoming();
-    _picked = {for (final c in _items) c.promiseId};
+    final sync = ref.read(calendarSyncProvider);
+    final now = sync.clock.nowMs();
+    _items = sync.upcoming();
+    _picked = {
+      for (final c in _items)
+        if (c.spec.startMs > now) c.promiseId,
+    };
   }
 
   Future<void> _add() async {
@@ -141,6 +146,8 @@ Future<void> openCalendarImport(BuildContext context, WidgetRef ref) async {
     );
     return;
   }
+  if (await sync.dropMissing() > 0) ref.read(memoryActionsProvider).refresh();
+  if (!context.mounted) return;
   // An old "Added" note would sit over the Add button.
   ScaffoldMessenger.of(context).removeCurrentSnackBar();
   await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => CalendarImportScreen(target: target)));
