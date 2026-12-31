@@ -45,6 +45,11 @@ void _runPitchMatcherTests({required bool fts5}) {
     expect((await m.onFinalSegment('Is there a bulk discount?'))!.section.id, demo.noteSections[0]);
   });
 
+  test('an arrow in front of a price or a number of days does not hide a section', () async {
+    mdb.db.execute("UPDATE note_section SET heading = 'Discount', body = 'Bulk discount: 62 => 58. Delivery => 3 days' WHERE id = ?", [demo.noteSections[0]]);
+    expect((await matcher().onFinalSegment('Is there a bulk discount?'))!.section.id, demo.noteSections[0]);
+  });
+
   test('two shared words highlight a section without any network call', () async {
     final m = matcher(embeddings: emb);
     final hit = await m.onFinalSegment('Can you give a bulk discount on these boxes?');

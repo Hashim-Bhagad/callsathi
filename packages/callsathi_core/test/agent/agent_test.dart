@@ -829,6 +829,34 @@ void main() {
       });
     }
 
+    // Clock times the call itself says. It was said at 02:14 into the call.
+    for (final (said, answer, unverified) in [
+      ('5:30 baje aana', 'at 5:30', <String>[]),
+      ('5:30 baje aana', 'at 05:30 PM', <String>[]),
+      ('5:30 baje aana', 'at 5:30pm', <String>[]),
+      ('Come at 5:30pm', 'at 5:30 pm', <String>[]),
+      ('५:३० बजे आना', '5:30 बजे', <String>[]),
+      ('5:30 baje aana', 'at 6:30, not 5:45pm', ['6:30', '5:45pm']),
+      ('5 box, 30 rupees', 'at 5:30', ['5:30']),
+      ('5:30 baje aana', 'for 5 boxes', ['5']),
+    ]) {
+      test('the call says "$said", the answer "$answer"', () async {
+        h.mdb.db.execute("UPDATE passage SET text_original = text_original || ? WHERE id = ?", ['\n$said.', h.demo.pTileQuote]);
+        searchThen('$answer [[p:${h.demo.pTileQuote}]].');
+        expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, unverified);
+      });
+    }
+
+    test('a time is checked against the source cited for it', () async {
+      final d = h.demo;
+      h.mdb.db.execute("UPDATE passage SET text_original = text_original || ' 5:30 baje aana.' WHERE id = ?", [d.pTileDelivery]);
+      searchThen('Ramesh quoted at 5:30 [[p:${d.pTileQuote}]]. He asked you to come at 5:30 [[p:${d.pTileDelivery}]].');
+      final a = await h.service.ask('tile quote?').answer;
+      expect(a.citations, hasLength(2));
+      expect(a.unverifiedNumbers, ['5:30']);
+      expect(a.text, contains('to come at 5:30.'));
+    });
+
     test('a stored date that does not exist backs nothing', () async {
       h.mdb.db.execute("UPDATE entity SET value_date = '2026-02-31' WHERE passage_id = ?", [h.demo.pTileQuote]);
       searchThen('He comes on 2026-03-03 [[p:${h.demo.pTileQuote}]].');

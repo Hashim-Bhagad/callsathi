@@ -632,6 +632,35 @@ void main() {
       expect(history.conversation('c'), isEmpty);
     });
 
+    test('a sentence from a message is not compared with a call that has the same number', () async {
+      final a = r.amit();
+      r.take('Amit Shah', [('Paint the balcony cream, keep the kitchen cabinets white and buy brass handles from the market', ten)]);
+      final id = int.parse(ChatSearch(r.m).find().single.key.substring(2));
+      r.m.db.execute(
+        'INSERT INTO passage(id, call_id, person_id, idx, turn_from, turn_to, t_start_ms, t_end_ms, text_original) '
+        "SELECT ?, id, person_id, 0, 0, 0, 0, 1000, 'The website is ready by Thursday' FROM call WHERE person_id = ?",
+        [id, a.person],
+      );
+      final llm = FakeLlmClient();
+      final ask = AskService(db: r.m, index: BlobScanIndex(r.m), embeddings: FakeEmbeddingApi(), llm: llm, clock: r.clock, contacts: () async => r.contacts);
+      Future<String> answer(String text) async {
+        llm
+          ..enqueueToolCalls([
+            {'name': 'search_messages', 'args': {'query': 'balcony'}},
+            {'name': 'get_last_calls', 'args': {'person_id': a.person}},
+          ])
+          ..enqueueText(text);
+        return (await ask.ask('what did Amit say?').answer).text;
+      }
+
+      const website = 'The website is ready by Thursday';
+      const paint = 'He wants the balcony painted cream, white kitchen cabinets kept, and brass handles bought from the local market nearby';
+      expect(await answer('$website [[p:$id]]. $paint [[m:$id]].'), '$website. $paint.');
+      expect(await answer('$website [[p:$id]]. $paint [[p:$id]][[m:$id]].'), '$website. $paint.');
+      expect(await answer('$website [[p:$id]]. $paint [[p:$id]].'), '$website.');
+      expect(await answer('$website [[p:$id]]. $paint [[p:$id]][[m:999]].'), '$website.');
+    });
+
     test('with no messages, Ask works as before', () async {
       r.amit();
       final llm = FakeLlmClient()..enqueueText('I could not find that.');
