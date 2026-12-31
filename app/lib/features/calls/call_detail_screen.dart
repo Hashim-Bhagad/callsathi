@@ -1762,7 +1762,11 @@ class _ScamSignRow extends StatelessWidget {
         _ => null,
       };
     case 'otp':
-      return (text: 'OTP shield shown', icon: 'otp');
+      return switch (e.value) {
+        'not_fired' => null,
+        'not_shown' => (text: "OTP arrived, but the OTP shield couldn't open", icon: 'otp'),
+        _ => (text: 'OTP shield shown', icon: 'otp'),
+      };
     // Worded by what the SMS send returned: never "told" when it failed.
     case 'alert':
       return switch (e.value) {

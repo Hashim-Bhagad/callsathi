@@ -104,4 +104,88 @@ void main() {
     await flush();
     expect(h.store.calls.byId(1)!.ingestState, IngestState.metadataOnly);
   });
+
+  test('a screened ring with no phone state times out so later calls still work', () async {
+    h.ring(number: first, source: CallEventSource.screening);
+    await flush();
+    expect(h.brain.phase, BrainPhase.prepared);
+    expect(h.overlay.shows, hasLength(1));
+    await h.advance(75000);
+    expect(h.brain.phase, BrainPhase.idle);
+    expect(h.overlay.dismissals, 1);
+    expect(h.store.calls.byId(1)!.direction, CallDirection.missed);
+    expect(h.db.getMeta('guard.active.v1'), isNull);
+    // A second screened call gets its brief too.
+    h.ring(number: second, source: CallEventSource.screening);
+    await flush();
+    expect(h.brain.phase, BrainPhase.prepared);
+    expect(h.overlay.shows, hasLength(2));
+  });
+
+  test('a call whose phone state is heard does not time out, ringing or answered', () async {
+    h.ring(number: first, source: CallEventSource.screening);
+    h.ring(number: first, source: CallEventSource.phoneState);
+    await h.advance(90000);
+    expect(h.brain.phase, BrainPhase.prepared);
+    h.off();
+    await h.advance(90000);
+    expect(h.brain.phase, BrainPhase.active);
+  });
+
+  test('an open call left from before an unreadable phone state is closed, and later calls work', () async {
+    h.ring(number: first, source: CallEventSource.screening);
+    await flush();
+    await h.brain.dispose();
+    h.phoneStateUnknown = true;
+    await h.start();
+    await h.advance(75000);
+    expect(h.brain.phase, BrainPhase.idle);
+    expect(h.store.calls.byId(1)!.endedAt, isNotNull);
+    expect(h.db.getMeta('guard.active.v1'), isNull);
+    await h.advance(1000);
+    h.ring(number: second, source: CallEventSource.screening);
+    await flush();
+    expect(h.brain.phase, BrainPhase.prepared);
+  });
+
+  test('turning protection off closes the open call, a plain service stop does not', () async {
+    await h.active();
+    await h.brain.dispose();
+    expect(h.store.calls.byId(1)!.endedAt, isNull);
+    await h.start(snapshot: const PhoneSnapshot(offHook: true));
+    await h.brain.dispose(closeCall: true);
+    final call = h.store.calls.byId(1)!;
+    expect(call.endedAt, isNotNull);
+    expect(call.ingestState, IngestState.metadataOnly);
+    expect(h.db.getMeta('guard.active.v1'), isNull);
+  });
+
+  test('an OTP shield that cannot open is stored as not shown', () async {
+    await h.brain.dispose();
+    final blocked = _BlockedOverlay();
+    h.otherOverlay = blocked;
+    await h.start();
+    await h.active();
+    h.otp('blocked-1');
+    await flush();
+    await h.brain.dispose();
+    expect(blocked.attempts, 1);
+    final row = h.db.db.select("SELECT value FROM trust_event WHERE kind = 'otp'").single;
+    expect(row['value'], 'not_shown');
+  });
+}
+
+class _BlockedOverlay implements OverlaySink {
+  int attempts = 0;
+  @override
+  Future<void> show(LiveCallView view) async {}
+  @override
+  Future<void> update(LiveCallView view) async {}
+  @override
+  Future<void> dismiss() async {}
+  @override
+  Future<void> showOtpShield() async {
+    attempts++;
+    throw StateError('no window');
+  }
 }

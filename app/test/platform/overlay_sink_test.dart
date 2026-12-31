@@ -178,4 +178,15 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(buzzer.patterns, [BuzzPatterns.likelyScam]);
   });
+
+  test('OTP shield without overlay permission fails, but still buzzes and posts a notice', () async {
+    final binary = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    binary.setMockMethodCallHandler(channel, (call) async => call.method == 'checkPermission' ? false : true);
+    final buzzer = _CountingBuzzer();
+    final notices = _Notices();
+    final sink = _sink(buzzer, notices: notices);
+    await expectLater(sink.showOtpShield(), throwsStateError);
+    expect(buzzer.patterns, [BuzzPatterns.otpShield]);
+    expect(notices.shown, hasLength(1));
+  });
 }

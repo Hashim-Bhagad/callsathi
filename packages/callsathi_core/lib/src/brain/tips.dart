@@ -277,7 +277,7 @@ class InCallTips {
     final matcher = _others ??= QuoteMatcher.others(_m, personId: personId, callId: callId);
     final r = matcher.onPrice(text, earlier: earlier);
     if (r.paise == null) return null;
-    final live = gradesIn([...earlier, text].join(' '));
+    final live = liveGrades(text, earlier);
     final fits = [
       for (final q in r.quotes)
         // Another size or grade, or another unit, is another thing.

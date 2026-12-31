@@ -37,6 +37,8 @@ void main() {
     expect(timelineEntry(ev('liveness', 'passed'))!.text, 'Live check passed');
     expect(timelineEntry(ev('liveness', 'pending')), isNull);
     expect(timelineEntry(ev('otp', 'fired'))!.text, 'OTP shield shown');
+    expect(timelineEntry(ev('otp', 'not_shown'))!.text, "OTP arrived, but the OTP shield couldn't open");
+    expect(timelineEntry(ev('otp', 'not_fired')), isNull);
     expect(timelineEntry(ev('alert', 'sent'))!.text, 'SMS sent to your Emergency contact');
     expect(timelineEntry(ev('alert', 'failed'))!.text, "SMS to your Emergency contact didn't send");
     expect(timelineEntry(ev('alert', 'requested')), isNull);

@@ -106,4 +106,35 @@ void main() {
     expect(h.db.db.select('SELECT 1 FROM call WHERE id = ?', [id]), isEmpty);
     expect(h.db.db.select('SELECT 1 FROM call WHERE summary_en IS NOT NULL'), isEmpty);
   });
+
+  test('turning call audio off mid-call keeps nothing that was heard and writes no draft', () async {
+    await start();
+    await h.active();
+    await h.audio(3);
+    h.sockets.single.emitFinal('Ramesh bol raha hoon, 20 boxes ka 12,000 lagega', startS: 1);
+    await flush();
+    h.brain.onCaptureLost(token: h.brain.token!, audioEpoch: h.brain.audioEpoch!, declined: true);
+    await h.advance(1000);
+    h.hang();
+    await h.advance(10);
+    final id = h.db.db.select('SELECT id FROM call ORDER BY id DESC LIMIT 1').single['id'] as int;
+    expect(h.llm.requests.where(isDraftRequest), isEmpty);
+    expect(row(id)['summary_en'], isNull);
+    expect(readLiveTranscript(h.db, id), isEmpty);
+  });
+
+  test('unexpected mic loss mid-call still drafts from the live text already heard', () async {
+    await start();
+    await h.active();
+    await h.audio(3);
+    h.sockets.single.emitFinal('Ramesh bol raha hoon, 20 boxes ka 12,000 lagega', startS: 1);
+    await flush();
+    h.brain.onCaptureLost(token: h.brain.token!, audioEpoch: h.brain.audioEpoch!, declined: false);
+    await h.advance(1000);
+    h.hang();
+    await h.advance(10);
+    final id = h.db.db.select('SELECT id FROM call ORDER BY id DESC LIMIT 1').single['id'] as int;
+    expect(h.llm.requests.where(isDraftRequest), hasLength(1));
+    expect(row(id)['summary_is_draft'], 1);
+  });
 }

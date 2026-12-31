@@ -960,7 +960,7 @@ abstract final class ScamLexicon {
     for (var i = 0; i < tokens.length; i++) {
       final t = tokens[i];
       final noun = _credentialOf(t);
-      if (noun != null) nouns[i] = noun;
+      if (noun != null && !_isPostalPin(tokens, i)) nouns[i] = noun;
       if (_isVerb(t)) verbs.add(i);
     }
     if (nouns.isNotEmpty) {
@@ -1198,6 +1198,33 @@ abstract final class ScamLexicon {
 
   static _Token _makeToken(int start, int end, String s, bool textAscii) =>
       _Token(start, end, s, s.toLowerCase(), textAscii || isLatin(s));
+
+  static const _bankWords = <String>{
+    'upi', 'atm', 'card', 'debit', 'credit', 'bank', 'account', 'khata', 'khaata', 'transaction', //
+    'gpay', 'phonepe', 'paytm', 'bhim', 'wallet', 'otp', 'cvv',
+    'यूपीआई', 'एटीएम', 'कार्ड', 'डेबिट', 'क्रेडिट', 'बैंक', 'खाता', 'खाते', 'अकाउंट', 'फोनपे', 'पेटीएम', 'ओटीपी', 'सीवीवी',
+  };
+  static const _addressWords = <String>{
+    'address', 'pata', 'area', 'city', 'sheher', 'shehar', 'ghar', 'delivery', 'deliver', 'parcel', 'courier', 'order', 'location', //
+    'पता', 'पते', 'एड्रेस', 'एरिया', 'शहर', 'घर', 'डिलीवरी', 'डिलिवरी', 'डिलीवर', 'पार्सल', 'कूरियर', 'कोरियर', 'ऑर्डर', 'लोकेशन',
+  };
+
+  /// "PIN code" is the postal one, unless the nearest word that tells the two
+  /// apart is about a bank: "ATM ka PIN code".
+  static bool _isPostalPin(List<_Token> tokens, int i) {
+    final word = tokens[i].lower;
+    final next = i + 1 < tokens.length ? tokens[i + 1].lower : '';
+    final isPinCode =
+        word.contains('पिनकोड') ||
+        ((word == 'pin' || word.startsWith('पिन')) && (next == 'code' || next.startsWith('कोड')));
+    if (!isPinCode) return false;
+    for (var d = 1; d < tokens.length; d++) {
+      final near = {if (i >= d) tokens[i - d].lower, if (i + d < tokens.length) tokens[i + d].lower};
+      if (near.any(_bankWords.contains)) return false;
+      if (near.any(_addressWords.contains)) return true;
+    }
+    return true;
+  }
 
   static String? _credentialOf(_Token t) {
     if (t.latin) return credentialNouns[t.lower];

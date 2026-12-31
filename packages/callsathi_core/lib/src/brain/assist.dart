@@ -49,6 +49,7 @@ import 'dart:math' show Random, min;
 import '../dto/live.dart' show LastQuote;
 import '../memory/database.dart';
 import '../memory/models.dart' show PersonRow;
+import '../memory/tasks.dart' show firmPromiseConfidence;
 import '../memory/topics.dart' show shownPersonName;
 import '../memory/values.dart' show formatRupees;
 import '../retrieval/pitch_matcher.dart' show PitchSection;
@@ -613,7 +614,7 @@ const _unitTokens = {
 };
 
 final _feGrade = RegExp(r'\bfe\s*-?\s*(\d{3})\s*(d)?\b', caseSensitive: false);
-final _mmSize = RegExp(r'(\d{1,2})\s*(mm|एमएम|मिमी|sut|soot|सूत)', caseSensitive: false);
+final _mmSize = RegExp(r'(?<![\d.])(\d{1,3}(?:\.\d+)?)\s*(mm|एमएम|मिमी|sut|soot|सूत)', caseSensitive: false);
 final _cementGrade = RegExp(r'\b(\d{2})\s*(grade|ग्रेड)', caseSensitive: false);
 final _cementType = RegExp(r'\b(opc|ppc|psc)\b', caseSensitive: false);
 
@@ -628,19 +629,31 @@ List<String> gradesIn(String text) {
   ];
 }
 
+String _gradeKind(String g) => g.endsWith(' mm')
+    ? 'size'
+    : g.startsWith('Fe')
+    ? 'fe'
+    : g.endsWith(' grade')
+    ? 'grade'
+    : 'type';
+
+/// The grades and sizes [text] is about: its own, and for a kind it does not
+/// name, those of the last of the [earlier] lines that does.
+Set<String> liveGrades(String text, List<String> earlier) {
+  final out = <String>{};
+  for (final line in [text, ...earlier.reversed]) {
+    final known = {...out.map(_gradeKind)};
+    out.addAll(gradesIn(line).where((g) => !known.contains(_gradeKind(g))));
+  }
+  return out;
+}
+
 /// Whether two sets from [gradesIn] name different things: a size, a steel
 /// grade, a cement grade or a cement type said on both sides, with no value
 /// in common. "10 mm" against "Fe500" is no conflict.
 bool gradesConflict(Iterable<String> a, Iterable<String> b) {
-  String kind(String g) => g.endsWith(' mm')
-      ? 'size'
-      : g.startsWith('Fe')
-      ? 'fe'
-      : g.endsWith(' grade')
-      ? 'grade'
-      : 'type';
-  for (final k in {...a.map(kind)}) {
-    final x = {for (final g in a) if (kind(g) == k) g}, y = {for (final g in b) if (kind(g) == k) g};
+  for (final k in {...a.map(_gradeKind)}) {
+    final x = {for (final g in a) if (_gradeKind(g) == k) g}, y = {for (final g in b) if (_gradeKind(g) == k) g};
     if (y.isNotEmpty && x.intersection(y).isEmpty) return true;
   }
   return false;
@@ -762,7 +775,7 @@ enum QuoteChangeKind {
 /// Whether [quote] (QuoteMatcher's match for the price in [text]) is a
 /// verified change. [earlier] are the finals before [text], for the grade.
 QuoteChangeKind quoteChange(LastQuote quote, String text, {List<String> earlier = const []}) {
-  final live = {...gradesIn([...earlier, text].join(' '))};
+  final live = liveGrades(text, earlier);
   final past = {...gradesIn(quote.line ?? '')};
   if (gradesConflict(live, past)) return QuoteChangeKind.otherGrade;
   if (quote.same) return QuoteChangeKind.same;
@@ -882,8 +895,9 @@ class AssistLookup {
     final rows = _m.db.select(
       'SELECT p.id, p.call_id, p.owed_by, p.what, p.amount_paise, p.due_phrase, p.turn_idx, c.started_at '
       "FROM promise p JOIN call c ON c.id = p.call_id WHERE $_whose AND p.person_id = c.person_id AND p.status = 'open' "
+      'AND (p.user_confirmed = 1 OR (p.confidence >= ?3 AND p.needs_review = 0)) '
       'AND p.call_id <> ?2 ORDER BY c.started_at DESC, p.id DESC LIMIT 50',
-      [personId, callId],
+      [personId, callId, firmPromiseConfidence],
     );
     final need = min(2, q.length);
     for (final r in rows) {
@@ -925,54 +939,59 @@ class AssistLookup {
       _Past(r),
   ];
 
-  late final Map<int, List<({String kind, String raw, num? value})>> _entities = () {
-    final out = <int, List<({String kind, String raw, num? value})>>{};
+  late final Map<int, List<({String kind, String raw, num? value, bool byUser})>> _entities = () {
+    final out = <int, List<({String kind, String raw, num? value, bool byUser})>>{};
     if (_past.isEmpty) return out;
     for (final e in _m.db.select(
-      'SELECT passage_id, kind, raw_text, value_num FROM entity WHERE passage_id IN '
-      "(SELECT value FROM json_each(?)) AND (kind = 'item' OR (kind = 'amount' AND unit = 'paise' AND value_num > 0)) "
-      'ORDER BY t_ms, id',
+      'SELECT e.passage_id, e.kind, e.raw_text, e.value_num, t.speaker FROM entity e '
+      'LEFT JOIN turn t ON t.call_id = e.call_id AND t.idx = e.turn_idx WHERE e.passage_id IN '
+      "(SELECT value FROM json_each(?)) AND (e.kind = 'item' OR (e.kind = 'amount' AND e.unit = 'paise' AND e.value_num > 0)) "
+      'ORDER BY e.t_ms, e.id',
       ['[${_past.map((p) => p.id).join(',')}]'],
     )) {
       out.putIfAbsent(e['passage_id'] as int, () => []).add((
         kind: e['kind'] as String,
         raw: e['raw_text'] as String,
         value: e['value_num'] as num?,
+        byUser: e['speaker'] == 'user',
       ));
     }
     return out;
   }();
 
   /// The latest quote for what is asked about: the amount as recorded, its
-  /// unit when the rewrite says it, and the rewrite's line as detail. Old
-  /// quotes stay old: the label carries the date.
+  /// unit when the words say it, and the rewrite's line as detail. Old quotes
+  /// stay old: the label carries the date. Among equal matches the Other
+  /// party's price comes before one the User named.
   AssistAnswer? _quote(List<Term> q, Set<String> grades) {
     _Past? best;
-    var bestScore = 0;
+    var bestScore = 0, bestByUser = false, paise = 0;
+    String? unit;
     for (final p in _past) {
       final entities = _entities[p.id] ?? const [];
-      final amounts = {for (final e in entities) if (e.kind == 'amount') e.value!.round()};
+      final said = [for (final e in entities) if (e.kind == 'amount') e];
+      final amounts = {for (final e in said) e.value!.round()};
       if (amounts.isEmpty) continue;
       final items = [for (final e in entities) if (e.kind == 'item') ..._terms(e.raw)];
       final naming = [...items, ...p.keywords];
       final score = _shared(q, naming);
-      if (score == 0) continue;
+      final byUser = said.every((e) => e.byUser);
+      if (score == 0 || score < bestScore || (score == bestScore && (byUser || !bestByUser))) continue;
       // Several amounts and several items: which price is whose is unclear.
       if (amounts.length > 1) continue;
+      // What the User offers one supplier is not a supplier's price.
+      if (others && byUser) continue;
       final past = {...gradesIn('${p.original} ${p.rewrite}')};
       if (gradesConflict(grades, past)) continue;
-      if (score > bestScore) {
-        best = p;
-        bestScore = score;
-      }
+      final basis = _priceBasis(p, amounts.single);
+      if (basis == null) continue;
+      best = p;
+      bestScore = score;
+      bestByUser = byUser;
+      paise = amounts.single;
+      unit = basis.perUnit;
     }
     if (best == null) return null;
-    final paise = _entities[best.id]!.firstWhere((e) => e.kind == 'amount').value!.round();
-    final english = Talk(best.rewrite, rupeesIn(best.rewrite, {paise}));
-    String? unit;
-    for (final a in english.amounts) {
-      if (a.paise == paise) unit = english.basis(a, english.ownWords(a)).perUnit;
-    }
     final line = _sentenceWith(best.rewrite, (s) => rupeesIn(s, {paise}).any((a) => a.paise == paise));
     return AssistAnswer(
       source: AssistSource.quote,
@@ -983,6 +1002,21 @@ class AssistLookup {
       atMs: best.startMs,
       passageId: best.id,
     );
+  }
+
+  /// What [paise] was for in [p], or null when it was a payment.
+  static PriceBasis? _priceBasis(_Past p, int paise) {
+    final bases = <PriceBasis>[];
+    var payment = false;
+    for (final talk in [QuoteMatcher.talkOf(p.original), Talk(p.rewrite, rupeesIn(p.rewrite, {paise}))]) {
+      for (final a in talk.amounts.where((a) => a.paise == paise)) {
+        final own = talk.ownWords(a);
+        bases.add(talk.basis(a, own));
+        payment |= talk.followsPayment(a, own);
+      }
+    }
+    final basis = PriceBasis.agreed(bases);
+    return payment && basis.perUnit == null ? null : basis;
   }
 
   /// The past Passage that shares the most words with the question: at

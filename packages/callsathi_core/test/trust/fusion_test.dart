@@ -797,5 +797,72 @@ void main() {
       final level = h.session.eventLog.lastWhere((e) => e.kind == TrustEventKind.level);
       expect(level.value, 'likely_scam');
     });
+
+    test('hang-up with a pending scam hit saves Be careful without Checking what was said', () {
+      final h = Harness();
+      h.llm.responder = (_) => Completer<ChatResult>().future;
+      h.windows(humanLogit, 3);
+      expect(h.level, TrustLevel.looksReal);
+      h.say('OTP bataiye');
+      expect(h.level, TrustLevel.looksReal);
+      h.session.endCall(freeze: true);
+      expect(h.level, TrustLevel.beCareful);
+      expect(h.codes, contains('credential_request'));
+      expect(h.codes, isNot(contains('checking_what_was_said')));
+      expect(h.sms.sent, isEmpty);
+    });
+
+    test('hang-up with a pending hit from the User stays Looks real', () {
+      final h = Harness();
+      h.llm.responder = (_) => Completer<ChatResult>().future;
+      h.windows(humanLogit, 3);
+      h.say('main OTP nahi bataunga', fromUser: true);
+      h.session.endCall(freeze: true);
+      expect(h.level, TrustLevel.looksReal);
+      expect(h.codes, isNot(contains('checking_what_was_said')));
+    });
+
+    test('confirmed Likely scam shows immediately while a newer strong hit is still pending', () async {
+      final h = Harness();
+      final first = Completer<ChatResult>();
+      final second = Completer<ChatResult>();
+      var calls = 0;
+      h.llm.responder = (_) => calls++ == 0 ? first.future : second.future;
+      h.say('OTP bata dijiye');
+      h.say('AnyDesk install karo');
+      expect(h.level, TrustLevel.checking);
+      first.complete(
+        ChatResult(
+          message: const {},
+          toolCalls: const [],
+          content: jsonEncode(Harness.answer(signals: [Harness.signal('credential_request', 'OTP bata dijiye')])),
+        ),
+      );
+      await pumpEventQueue();
+      expect(h.session.checkingWhatWasSaid, isTrue, reason: 'second hit is still in flight');
+      expect(h.level, TrustLevel.likelyScam);
+      expect(h.codes, contains('credential_request'));
+      // The 5 s Emergency-alert hold starts right away even while hit 2 is pending.
+      h.advance(const Duration(seconds: 5));
+      expect(h.sms.sent, hasLength(1));
+      // Hang-up while hit 2 is still pending keeps Likely scam and clears Checking what was said.
+      h.session.endCall(freeze: true);
+      expect(h.level, TrustLevel.likelyScam);
+      expect(h.codes, isNot(contains('checking_what_was_said')));
+    });
+
+    test('AI voice shows Be careful even while a strong hit is still pending', () {
+      final h = Harness();
+      h.llm.responder = (_) => Completer<ChatResult>().future;
+      h.windows(aiLogit, 2);
+      h.say('OTP bata dijiye');
+      expect(h.level, TrustLevel.checking);
+      // One more window (2 s < 4 s timeout) reaches AI while the hit is still pending.
+      h.windows(aiLogit, 1);
+      expect(h.session.checkingWhatWasSaid, isTrue);
+      expect(h.level, TrustLevel.beCareful);
+      expect(h.codes, contains('ai_voice'));
+      expect(h.codes, contains('checking_what_was_said'));
+    });
   });
 }

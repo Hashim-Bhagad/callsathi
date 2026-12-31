@@ -27,7 +27,7 @@ import '../memory/tasks.dart' show firmPromiseConfidence;
 import '../memory/values.dart';
 import '../retrieval/quote_words.dart';
 import '../trust/chips.dart';
-import 'assist.dart' show assistTokens, gradesConflict, gradesIn, isAssistQuestion;
+import 'assist.dart' show assistTokens, gradesConflict, gradesIn, isAssistQuestion, liveGrades;
 import 'tips.dart' show promisedDay;
 
 enum ChangedKind { date, gst, freight, advance, credit, quantity }
@@ -568,7 +568,7 @@ class ChangedTerms {
   ChangedTerm? _date(String text, List<String> earlier, int nowMs) {
     if (_promises.isEmpty) return null;
     final said = _dayClause(text, earlier, nowMs, _isName);
-    return said == null ? null : _dateFor(said.clause, said.day, said.before, [...earlier, text].join(' '), nowMs);
+    return said == null ? null : _dateFor(said.clause, said.day, said.before, liveGrades(text, earlier), nowMs);
   }
 
   /// The day [text] promises for all of one thing, the clause that says it and
@@ -668,7 +668,7 @@ class ChangedTerms {
   static bool isTradeWord(Term t) => _goodsNames.any((g) => g.any(t.same));
   static final _goodsNames = _names.take(_names.length - 5).toList();
 
-  ChangedTerm? _dateFor(String clause, DateTime day, List<String> before, String all, int nowMs) {
+  ChangedTerm? _dateFor(String clause, DateTime day, List<String> before, Set<String> grades, int nowMs) {
     final talk = Talk(clause, const []);
     final p = _promiseFor(clause, before);
     if (p == null) return null;
@@ -680,7 +680,7 @@ class ChangedTerms {
         if (c.kind == EntityKind.amount && c.valueNum != null) (c.valueNum! * 100).round(),
     ];
     if (amounts.isNotEmpty && (p.amountPaise == null || amounts.any((a) => a != p.amountPaise))) return null;
-    if (gradesConflict(gradesIn(all), gradesIn(p.what))) return null;
+    if (gradesConflict(grades, gradesIn(p.what))) return null;
     final later = day.difference(p.day).inDays;
     if (later <= 0 || later > maxLaterDays) return null;
     if (istDate(nowMs).difference(p.day).inDays > maxOverdueDays) return null;
@@ -744,7 +744,7 @@ class ChangedTerms {
       if (now == null || _terms.isEmpty) continue;
       final things = _topicOf(text, earlier);
       if (things.isEmpty) continue;
-      final grades = gradesIn([...earlier, text].join(' '));
+      final grades = liveGrades(text, earlier);
       final past = _terms.where((t) => t.kind == kind && t.passage.isAbout(things) && !gradesConflict(grades, t.passage.grades)).firstOrNull;
       if (past == null || past.value == now) continue;
       if (nowMs - past.calledAt > maxTermDays * 86400000) continue;
@@ -804,7 +804,7 @@ class ChangedTerms {
       ]);
       final last = p?.quantity;
       if (p == null || last == null || last.unit != now.unit || now.count >= last.count) continue;
-      if (gradesConflict(gradesIn([...earlier, text].join(' ')), gradesIn(p.what))) continue;
+      if (gradesConflict(liveGrades(text, earlier), gradesIn(p.what))) continue;
       return ChangedTerm(kind: ChangedKind.quantity, last: _amount(last), now: _amount(now), callId: p.callId,
           calledAtMs: p.calledAt, atMs: p.atMs, promiseId: p.id, about: p.what);
     }

@@ -151,6 +151,10 @@ final class CallBrain {
 
   /// After an outgoing call that heard nothing, read the call log again.
   static const lateReconcileMs=[2000,8000];
+
+  /// Without the Phone permission no hang-up is ever heard: a call with no
+  /// phone state for this long is over.
+  static const phoneSilentMs=75000;
   bool _tickIdle=false;
 
   Future<void> start({PhoneSnapshot? currentPhoneState}) async {
@@ -169,6 +173,7 @@ final class CallBrain {
       final at=currentPhoneState?.atMs;
       _current=Attempt(at!=null && at<=now ? at : now,false,++_generation);
       _phase=BrainPhase.ambiguous;
+      if(currentPhoneState==null) _endWhenSilent(_current!);
     }
     _queuedCaptures.addAll(_store.queuedCaptures());
     await _safe(() async {await files.sweep(keepPaths:_store.referencedCapturePaths());});
@@ -209,6 +214,12 @@ final class CallBrain {
     } finally {
       _reducing=false;
     }
+  }
+
+  void _endWhenSilent(Attempt a) {
+    scheduler.schedule(const Duration(milliseconds:phoneSilentMs),()=>_dispatch((){
+      if(_current==a && !a.phoneHeard) _hangUp(a,_wall.nowMs());
+    }));
   }
 
   Future<void> _safe(Future<void> Function() effect) async {
@@ -366,8 +377,10 @@ final class CallBrain {
       _current=a;
       _phase=BrainPhase.identifying;
       _wakeLoop();
+      if(e.source==CallEventSource.screening) _endWhenSilent(a);
     }
     final attempt=a;
+    a.phoneHeard|=e.source==CallEventSource.phoneState && e.kind!=CallEventKind.speaker;
     // A delayed screening callback may precede a numberless OFFHOOK.
     if(e.tsMs<a.start && !(e.kind==CallEventKind.detected && a.number==null &&
         a.start-e.tsMs<=_settings.correlationMs && e.tsMs>(_lastEnd??-1))) { return; }
@@ -596,7 +609,9 @@ final class CallBrain {
 
   /// Service destruction is not evidence of hang-up. Leave the durable
   /// checkpoint for recovery, but revoke every live resource immediately.
-  Future<void> dispose() async {
+  /// [closeCall]: the User turned protection off, so no later start recovers
+  /// the open Call. Close it now.
+  Future<void> dispose({bool closeCall=false}) async {
     if(_disposed) return;
     _disposed=true;
     _cancelTick?.call();
@@ -607,6 +622,7 @@ final class CallBrain {
     await _network?.cancel();
     await _commits?.cancel();
     await Future.wait([_mic,_overlay.idle,_model.dispose(),..._closing]);
+    if(closeCall) _store.recover(_wall.nowMs(),phoneActive:false);
     await _states.close();
     await _views.close();
     await _assists.close();

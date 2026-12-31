@@ -98,6 +98,15 @@ void main() {
       expect(prefillFromSuggestion(said(replay: true)).replay, isTrue);
     });
 
+    test('three-digit and decimal mm sizes prefill intact', () {
+      final pipe = prefillFromSuggestion(said(item: 'pipe', grade: '110 mm'));
+      expect(pipe.size, '110 mm');
+      expect(pipe.grade, isNull);
+      final sheet = prefillFromSuggestion(said(item: 'sheet', grade: '1.5 mm Fe500'));
+      expect(sheet.size, '1.5 mm');
+      expect(sheet.grade, 'Fe500');
+    });
+
     test('the launch link carries typed fields only and is checked again on the way in', () {
       final link = researchOpenLink(said(replay: true));
       expect(link, startsWith('/research?open=a1b2c3d4e5f6a7b8c9d0'));

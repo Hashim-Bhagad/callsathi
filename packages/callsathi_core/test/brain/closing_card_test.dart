@@ -142,6 +142,59 @@ void main() {
     expect(cards(['TMT 65 rupaye kilo', 'tension mat lo, 64 rupaye kilo', 'ok bye']).single.first, 'Said: ₹64 per kg', reason: 'not an item');
   });
 
+  test('two items in one line each keep their own price, and floor tiles are not wall tiles', () {
+    expect(
+      cards(['Tiles 45 rupaye box', 'Cement 380 rupaye bag aur TMT 65 rupaye kilo', 'ok bye']).single.first,
+      'Said: TMT ₹65 per kg · +2 more items',
+    );
+    expect(
+      cards(['Cement 380 rupaye bag aur TMT 65 rupaye kilo', 'Cement 50 bag chahiye', 'ok bye']).single.first,
+      'Said: Cement ₹380 per bag · 50 bags · +1 more item',
+    );
+    expect(
+      cards(['Cement 380 rupaye bag and TMT 65 rupaye kilo', 'ok bye']).single.first,
+      'Said: TMT ₹65 per kg · +1 more item',
+    );
+    expect(
+      cards(['Cement 380 rupaye bag TMT 65 rupaye kilo', 'ok bye']).single.first,
+      'Said: TMT ₹65 per kg · +1 more item',
+    );
+    expect(cards(['Cement aur TMT 65 rupaye kilo', 'ok bye']).single.first, 'Said: ₹65 per kg', reason: 'the TMT one');
+    final db = h.db.db;
+    final pastCall = h.store.calls.insertCall(personId: me, sourceKey: 'tiles-past', e164: first,
+        direction: CallDirection.incoming, startedAtMs: wed - 86400000, endedAtMs: wed - 86400000 + 60000,
+        durationS: 60, ingestState: IngestState.indexed);
+    db.execute("INSERT INTO passage(call_id,person_id,idx,turn_from,turn_to,t_start_ms,t_end_ms,text_original,rewrite_en,keywords_en) "
+        "VALUES (?,?,0,0,0,0,1000,'wall tiles and floor tiles','','tiles')", [pastCall, me]);
+    final pId = db.lastInsertRowId;
+    db.execute("INSERT INTO entity(passage_id,call_id,turn_idx,kind,raw_text,t_ms) VALUES (?,?,0,'item','wall tiles',0)", [pId, pastCall]);
+    db.execute("INSERT INTO entity(passage_id,call_id,turn_idx,kind,raw_text,t_ms) VALUES (?,?,0,'item','floor tiles',0)", [pId, pastCall]);
+    expect(
+      cards(['wall tiles 62 rupaye box', 'floor tiles 45 rupaye box', 'ok bye']).single.first,
+      'Said: Floor tiles ₹45 per box · +1 more item',
+    );
+  });
+
+  test('loading charges and per-unit discounts do not replace the item price', () {
+    String said(List<String> lines) => cards([...lines, 'ok bye']).single.first;
+    expect(said(['Cement 380 rupaye bag', 'loading 5 rupaye bag extra lagega']), 'Said: ₹380 per bag');
+    expect(said(['Cement 380 rupaye bag', '5 rupaye bag loading lagega']), 'Said: ₹380 per bag');
+    expect(said(['TMT 62 rupaye kilo', '2 rupaye kilo kam kar dunga']), 'Said: ₹62 per kg');
+    expect(said(['Cement 380 rupaye bag', '5 rupees per bag less']), 'Said: ₹380 per bag');
+    expect(said(['Cement 380 rupaye bag', '5 rupaye bag discount dunga']), 'Said: ₹380 per bag');
+    expect(said(['Cement 380 rupaye bag, loading 5 rupaye bag extra']), 'Said: ₹380 per bag');
+    expect(cards(['loading 5 rupaye bag extra lagega', 'ok bye']), isEmpty);
+    expect(cards(['2 rupaye kilo kam kar dunga', 'ok bye']), isEmpty);
+    // These words do not make a price any less of one.
+    expect(said(['GST included 62 rupaye kilo']), 'Said: ₹62 per kg · GST included');
+    expect(said(['62 rupaye kilo kam se kam 100 kilo']), startsWith('Said: ₹62 per kg'));
+    expect(said(['62 rupaye kilo, isse kam nahi hoga']), 'Said: ₹62 per kg');
+    expect(said(['TMT 62 rupaye kilo cash']), 'Said: ₹62 per kg');
+    expect(said(['Cement 380 rupaye bag GST extra']), 'Said: ₹380 per bag · GST extra');
+    expect(said(['Cement 380 rupaye bag GST included']), 'Said: ₹380 per bag · GST included');
+    expect(said(['Cement 380 rupaye bag delivery free']), 'Said: ₹380 per bag · freight included');
+  });
+
   test('counts that are not how many', () {
     String said(String line) => cards(['Cement 380 rupaye bag', line, 'ok bye']).single.first;
     for (final line in [

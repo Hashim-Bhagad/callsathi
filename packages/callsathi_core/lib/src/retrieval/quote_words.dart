@@ -80,6 +80,8 @@ final _atAfter = _set('mein me main pe par में पे पर');
 /// "50 rupaye kam": a change, not a price.
 final _change = _set('kam less off zyada jyada extra more upar badha badhega कम ज्यादा ऊपर बढ़ा');
 
+final _discount = _set('discount chhoot छूट डिस्काउंट');
+
 /// Charges on top of an item. They compare only with each other.
 final _extra = _set(
   'delivery transport transportation freight bhada bhaada kiraya loading unloading shipping courier fitting installation '
@@ -252,6 +254,7 @@ class Word {
   bool get isDemand => _demand.contains(text);
   bool get isPayment => _payment.contains(text);
   bool get isExtra => _extra.contains(text);
+  bool get isChange => _change.contains(text) || _discount.contains(text);
   bool get joins => _joins.contains(text);
   bool get links => _links.contains(text);
 
@@ -463,6 +466,19 @@ class Talk {
     if (_change.contains(after)) return true;
     final before = a.first == 0 ? null : words[a.first - 1].text;
     return own.any((w) => _giving.contains(w.text)) && !_atBefore.contains(before) && !_atAfter.contains(after);
+  }
+
+  /// [isPayment], or a bare amount right after a sentence about one.
+  bool followsPayment(AmountSpan a, List<Word> own) =>
+      isPayment(a, own) ||
+      (!own.any((w) => w.isContent || w.isPrice) && (sentencesBefore(a).firstOrNull?.any((w) => w.isPayment) ?? false));
+
+  /// "2 rupaye kilo kam", "5 rupaye bag discount": how much a price moves, not
+  /// the price. Not "62 rupaye kilo kam se kam 100 kilo".
+  bool isChange(AmountSpan a) {
+    final next = words.skip(a.last + 1).skipWhile((w) => w.inUnit || w.joins || _per.contains(w.text) || _money.contains(w.text)).take(2).toList();
+    if (next.isEmpty || !next.first.isChange) return false;
+    return next.length == 1 || !const {'se', 'से'}.contains(next.last.text);
   }
 
   /// False when the number just before [a] was not read as part of it ("1 lakh

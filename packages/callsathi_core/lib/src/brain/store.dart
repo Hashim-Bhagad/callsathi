@@ -94,10 +94,16 @@ class BrainStore {
         [result.name,eventId,ref.id]);
   });
 
-  bool otp(CallRef ref, TrustEventInput event) => memory.tx(() {
-    if(!valid(ref)) return false;
+  /// The id of the stored event, or null when the Call is gone.
+  int? otp(CallRef ref, TrustEventInput event) => memory.tx(() {
+    if(!valid(ref)) return null;
     memory.trustEvents.insertAll(ref.id,[event]);
-    return true;
+    return m.db.lastInsertRowId;
+  });
+
+  void otpNotShown(CallRef ref, int eventId) => memory.tx(() {
+    if(!valid(ref)) return;
+    m.db.execute("UPDATE trust_event SET value='not_shown' WHERE id=? AND call_id=?",[eventId,ref.id]);
   });
 
   /// Persist evidence as it arrives. An alert always has its own claim row.

@@ -29,6 +29,10 @@ final _thanks = RegExp(r'\b(thank you|thanks|dhanyavaad|dhanyawad|shukriya)\b|�
 /// One term and who said it.
 typedef _Said = ({String text, bool byUser});
 
+/// [rate]: the words call it a rate. [sure]: no talk of a charge, a payment or
+/// a change next to it.
+typedef _Price = ({int paise, String? unit, bool rate, bool sure});
+
 class _Item {
   final names = <Term>[];
 
@@ -57,7 +61,7 @@ class CallTerms {
   /// "Thank you" ends a call only after this long with no new term.
   static const quietMs = 20000;
 
-  /// A price with no unit this many times off the last one is another thing.
+  /// A doubtful price this many times off the last one is another thing.
   static const _maxRatio = 2;
 
   final _items = <_Item>[];
@@ -95,35 +99,82 @@ class CallTerms {
     final before = _state();
     final rateWas = _rateWas;
     _rateWas = null;
-    final said = cleanText(text);
-    // What this line is about. No item named: still the last one.
-    final named = <Word>[
-      for (final w in Talk(said, const []).words)
-        if ((w.isContent || ChangedTerms.isTradeWord(w.term)) && _isItem(w.term)) w,
-    ];
-    var item = _items.firstOrNull;
-    if (named.isNotEmpty) {
-      bool about(_Item i) => i.names.any((n) => named.any((w) => ChangedTerms.sameThing(n, w.term)));
-      final match = _items.where(about).firstOrNull;
-      if (match != null) {
-        item = match;
-      } else if (item == null || item.names.isNotEmpty) {
-        item = _Item();
+    var day = false;
+    final words = Talk(cleanText(text), const []).words;
+    if (_isOneItem(words)) {
+      day = _hearItem(text, earlier: earlier, byUser: byUser, nowMs: nowMs, rateWas: rateWas);
+    } else {
+      // "Cement 380 rupaye bag aur TMT 65 rupaye kilo": each its own.
+      for (final part in _clauses(text).expand((c) => c.split(_and))) {
+        final talk = QuoteMatcher.talkOf(part);
+        if (_isOneItem(talk.words)) {
+          day |= _hearItem(part, earlier: earlier, byUser: byUser, nowMs: nowMs);
+          continue;
+        }
+        for (final a in talk.amounts) {
+          final own = talk.ownWords(a);
+          if (_priceOf(talk, a, part) case final price? when _named(own).isNotEmpty && _isOneItem(own)) {
+            _setPrice(_itemFor(_named(own)), price, byUser);
+          }
+        }
       }
-      for (final w in named) {
-        if (!item.names.any(w.term.same)) item.names.add(w.term);
-      }
-      item.label ??= _label(named.first.text);
     }
-    item ??= _Item();
+    if (_state() != before) _lastTermAtMs = atMs;
+    return day;
+  }
 
-    final price = _priceIn(text);
-    if (price != null && _takes(item, price)) {
-      if (price.unit != null || item.unit == null) item.unit = price.unit;
-      item
-        ..paise = price.paise
-        ..priceByUser = byUser;
-      if (rateWas != null) item.rateWas = rateWas;
+  List<Word> _named(List<Word> words) => [
+    for (final w in words)
+      if ((w.isContent || ChangedTerms.isTradeWord(w.term)) && _isItem(w.term)) w,
+  ];
+
+  /// "Floor tiles", "TMT sariya" and "cement ka paint" are one item.
+  bool _isOneItem(List<Word> words) {
+    final named = _named(words);
+    for (var i = 1; i < named.length; i++) {
+      final a = named[i - 1], b = named[i];
+      final between = words.where((w) => w.index > a.index && w.index < b.index);
+      if (!ChangedTerms.sameThing(a.term, b.term) && (a.clause != b.clause || !between.every((w) => w.links))) return false;
+    }
+    return true;
+  }
+
+  static final _clauseEnd = RegExp(r',(?!\d)|;|\b(?:lekin|but|magar)\b|लेकिन|मगर', caseSensitive: false);
+  static final _and = RegExp(r'\b(?:aur|and)\b|(?<=\s)और(?=\s)', caseSensitive: false);
+
+  /// The clauses of [text], without questions and what was refused or is about
+  /// another time ("pehle 60 tha").
+  static List<String> _clauses(String text) => [
+    for (final sentence in cleanText(text).split(RegExp(r'(?<=[?!।\n])|(?<=\.)(?!\d)')))
+      if (!isAssistQuestion(sentence))
+        for (final clause in sentence.split(_clauseEnd))
+          if (!ChangedTerms.isAside(clause)) clause,
+  ];
+
+  /// The item [named] is about, now the last one talked about.
+  _Item _itemFor(List<Word> named) {
+    // "Wall tiles" are not the "floor tiles", but "tiles" may be either.
+    bool about(_Item i) =>
+        i.names.every((n) => named.any((w) => ChangedTerms.sameThing(n, w.term))) ||
+        named.every((w) => i.names.any((n) => ChangedTerms.sameThing(n, w.term)));
+    final last = _items.firstOrNull;
+    final item = _items.where((i) => i.names.isNotEmpty && about(i)).firstOrNull ?? (last != null && last.names.isEmpty ? last : _Item());
+    for (final w in named) {
+      if (!item.names.any(w.term.same)) item.names.add(w.term);
+    }
+    item.label ??= _label(named);
+    _items
+      ..remove(item)
+      ..insert(0, item);
+    return item;
+  }
+
+  /// What [text] says about the one item it names, or else the last one.
+  bool _hearItem(String text, {required List<String> earlier, required bool byUser, int? nowMs, LastQuote? rateWas}) {
+    final named = _named(Talk(cleanText(text), const []).words);
+    final item = named.isNotEmpty ? _itemFor(named) : _items.firstOrNull ?? _Item();
+    for (final price in _pricesIn(text)) {
+      _setPrice(item, price, byUser, rateWas);
     }
     final amounts = QuoteMatcher.talkOf(text);
     if (ChangedTerms.quantityIn(amounts, text) case final q? when !isAssistQuestion(text)) {
@@ -135,18 +186,12 @@ class CallTerms {
     var day = false;
     if (nowMs != null) {
       final d = ChangedTerms.deliveryDay(text, earlier: earlier, nowMs: nowMs, isName: _isName);
-      if (d != null && d.things.every((t) => item!.names.any((n) => ChangedTerms.sameThing(n, t)))) {
+      if (d != null && d.things.every((t) => item.names.any((n) => ChangedTerms.sameThing(n, t)))) {
         item.terms[ChangedKind.date] = (text: d.day, byUser: byUser);
         day = true;
       }
     }
-    // The one just talked about comes first.
-    if (named.isNotEmpty || item.priced || item.terms.isNotEmpty) {
-      _items
-        ..remove(item)
-        ..insert(0, item);
-    }
-    if (_state() != before) _lastTermAtMs = atMs;
+    if (_items.isEmpty && (item.priced || item.terms.isNotEmpty)) _items.add(item);
     return day;
   }
 
@@ -195,40 +240,62 @@ class CallTerms {
     ChangedKind.quantity => 'quantity was ${c.last}',
   };
 
-  /// The last price said in [text], with its unit label. [rate] is true when
-  /// the words call it one. Null for a payment, a question, a refused price,
-  /// or one from another time ("pehle 60 tha").
-  static ({int paise, String? unit, bool rate})? _priceIn(String text) {
-    for (final sentence in cleanText(text).split(RegExp(r'(?<=[?!।\n])|(?<=\.)(?!\d)')).reversed) {
-      if (isAssistQuestion(sentence)) continue;
-      for (final clause in sentence.split(RegExp(r',(?!\d)|;|\b(?:lekin|but|magar)\b|लेकिन|मगर', caseSensitive: false)).reversed) {
-        if (ChangedTerms.isAside(clause)) continue;
-        final talk = QuoteMatcher.talkOf(clause);
-        for (final a in talk.amounts.reversed) {
-          final own = talk.ownWords(a), basis = talk.basis(a, own);
-          if (basis.quantity != null || basis.total || !talk.isWhole(a)) continue;
-          if (basis.perUnit == null && (talk.isPayment(a, own) || own.any((w) => w.isExtra))) continue;
-          return (
-            paise: a.paise,
-            unit: basis.perUnit == null ? null : unitLabels[basis.perUnit],
-            rate: basis.perUnit != null || own.any((w) => w.isPrice),
-          );
-        }
-      }
+  /// The prices said in [text], in order.
+  static List<_Price> _pricesIn(String text) => [
+    for (final clause in _clauses(text))
+      if (QuoteMatcher.talkOf(clause) case final talk)
+        for (final a in talk.amounts) ?_priceOf(talk, a, clause),
+  ];
+
+  /// [a] of [clause] as a price, or null for a payment, a total, a charge or a
+  /// change ("2 rupaye kilo kam").
+  static _Price? _priceOf(Talk talk, AmountSpan a, String clause) {
+    final own = talk.ownWords(a), basis = talk.basis(a, own);
+    if (basis.quantity != null || basis.total || !talk.isWhole(a) || talk.isChange(a)) return null;
+    final extra = own.any((w) => w.isExtra), payment = own.any((w) => w.isPayment);
+    if (basis.perUnit == null && (extra || talk.isPayment(a, own))) return null;
+    // "Loading 5 rupaye bag", but not "GST included 62 rupaye kilo".
+    if (own.any((w) => w.isExtra && w.index < a.first) &&
+        !own.any((w) => w.isContent && !w.isExtra && !w.isChange) &&
+        ChangedTerms.termsIn(clause).isEmpty) {
+      return null;
     }
-    return null;
+    return (
+      paise: a.paise,
+      unit: basis.perUnit == null ? null : unitLabels[basis.perUnit],
+      rate: basis.perUnit != null || own.any((w) => w.isPrice),
+      sure: !extra && !payment && !own.any((w) => w.isChange),
+    );
+  }
+
+  static void _setPrice(_Item item, _Price p, bool byUser, [LastQuote? rateWas]) {
+    if (!_takes(item, p)) return;
+    if (p.unit != null || item.unit == null) item.unit = p.unit;
+    item
+      ..paise = p.paise
+      ..priceByUser = byUser;
+    if (rateWas != null) item.rateWas = rateWas;
   }
 
   /// A price without a unit ("65 final") needs a price to follow, and one near
-  /// it. "Rate 65" can start one.
-  static bool _takes(_Item item, ({int paise, String? unit, bool rate}) p) {
-    if (p.unit != null) return true;
+  /// it. "Rate 65" can start one. One that is not sure has to be near it too:
+  /// "5 rupaye bag loading" is not the new price of the bag.
+  static bool _takes(_Item item, _Price p) {
     final last = item.paise;
     if (last == null) return p.rate;
+    if (p.unit != null && p.sure) return true;
+    if (p.unit != null && item.unit != null && p.unit != item.unit) return false;
     return p.paise <= last * _maxRatio && last <= p.paise * _maxRatio;
   }
 
-  static String _label(String word) => word == 'tmt' ? 'TMT' : '${word[0].toUpperCase()}${word.substring(1)}';
+  static String _label(List<Word> named) {
+    final words = <String>[];
+    for (final (i, w) in named.indexed) {
+      if (!named.take(i).any((o) => ChangedTerms.sameThing(o.term, w.term))) words.add(w.text == 'tmt' ? 'TMT' : w.text);
+    }
+    final label = words.join(' ');
+    return '${label[0].toUpperCase()}${label.substring(1)}';
+  }
 
   String _state() => [
     for (final i in _items) '${i.label}|${i.paise}|${i.unit}|${[for (final e in i.terms.entries) '${e.key.name}:${e.value.text}'].join(',')}',

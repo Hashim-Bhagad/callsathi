@@ -48,6 +48,16 @@ void main() {
     expect(h.llm.requests, isEmpty);
   });
 
+  test('call audio turned off: the words heard before it are not sent', () async {
+    final h = Harness(periodic: true);
+    h.windows(humanLogit, 3);
+    h.say('haan ji boliye');
+    h.session.setNoAudio(TrustReasons.audioOff);
+    h.advance(const Duration(seconds: 40));
+    await pumpEventQueue();
+    expect(h.llm.requests, isEmpty);
+  });
+
   test('stays off when the setting is off', () async {
     final h = Harness();
     h.windows(humanLogit, 3);

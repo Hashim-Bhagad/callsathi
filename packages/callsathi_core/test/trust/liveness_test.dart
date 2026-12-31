@@ -203,6 +203,36 @@ void main() {
         final wrong = [for (final d in c.digits) (d % 9) + 1];
         expect(c.hear(wrong.join(' '), nowMs: 1000, aiVoice: false), LivenessStatus.pending);
       });
+
+      test('amounts, times, years and phone numbers during a challenge stay pending', () {
+        final c = read(make());
+        for (final talk in [
+          'pehle 5,000 rupaye bhejo',
+          '₹15000 dena hai',
+          '10:30 baje milte hain',
+          '12:45 pm pe aana',
+          '₹1255 dena hai',
+          '1255 rupaye lagte hain',
+          '1,255 rupaye bhejo',
+          '2026 mein shuru hua',
+          '1998 se chal raha hai',
+          '9876543210 pe call karna',
+          '1245 baje aana',
+          'mera number hai nau aath saat chhe paanch chaar teen do ek paanch',
+          'invoice number 48213579642 hai',
+          '5 box, 7 bag aur 3 kilo bhejo',
+        ]) {
+          expect(c.hear(talk, nowMs: 6000, aiVoice: false), LivenessStatus.pending, reason: talk);
+        }
+        expect(c.timeout(nowMs: 30000, aiVoice: false), LivenessStatus.inconclusive);
+      });
+
+      test('a real 4-digit numeral wrong attempt still fails', () {
+        final c = read(make());
+        final wrong = [for (final d in c.digits) (d % 9) + 1];
+        expect(c.hear(wrong.join(), nowMs: 6000, aiVoice: false), LivenessStatus.failed);
+        expect(c.detail, 'Said different numbers');
+      });
     });
 
     test('manual mode: "They repeated it" / "They didn\'t"', () {
