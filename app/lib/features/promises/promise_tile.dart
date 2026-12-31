@@ -279,7 +279,7 @@ class PromiseTile extends ConsumerWidget {
     final t = Theme.of(context).textTheme;
     final mono = CsType.of(context).mono.copyWith(fontSize: 12);
     final now = appNow().millisecondsSinceEpoch;
-    final overdue = p.isOpen && p.dueAt != null && p.dueAt! < now;
+    final overdue = p.isOpen && p.due != null && p.due! < now;
     final done = p.status == 'done';
     final cancelled = p.status == 'cancelled';
     final confirmed = p.taskState == 'confirmed' || p.taskState == 'done' || (p.taskState == null && p.userConfirmed);
@@ -304,7 +304,7 @@ class PromiseTile extends ConsumerWidget {
         !p.isSample && p.owedBy == OwedBy.other && p.isOpen && p.dueAt != null && link == null && !unsettled;
 
     final origin = p.isSample ? null : ref.watch(promiseOriginsProvider)[p.id];
-    final dueSoon = p.isOpen && p.dueAt != null && formatDueDay(p.dueAt!) == 'today';
+    final dueSoon = p.isOpen && p.due != null && formatDueDay(p.due!) == 'today';
     final Widget tick = unsettled
         // Its actions sit under the text: nothing to tick off yet.
         ? const SizedBox(width: Space.lg)
@@ -434,12 +434,12 @@ class PromiseTile extends ConsumerWidget {
                             ],
                           ),
                           if (p.amountPaise != null) Text(formatPaise(p.amountPaise!), style: mono),
-                          if (p.dueAt != null)
+                          if (p.due != null)
                             Text(
-                              dueLabel(p.dueAt!, p.duePhrase, overdue: overdue),
+                              dueLabel(p.due!, p.dueAt == null ? null : p.duePhrase, overdue: overdue),
                               style: t.bodySmall?.copyWith(color: overdue || dueSoon ? Palette.paper : Palette.grey500),
-                            )
-                          else if (p.duePhrase != null)
+                            ),
+                          if (p.dueAt == null && p.duePhrase != null)
                             Text('"${p.duePhrase}"', style: t.bodySmall),
                           if (markPossible && p.isPossible) const Tag('Possible'),
                           // Speakers were unsure on this call: who owes it may be swapped.

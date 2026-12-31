@@ -211,6 +211,7 @@ class PromiseRow {
     required this.callStartedAt,
     required this.taskState,
     required this.isSample,
+    this.taskDueAt,
   });
 
   final int id;
@@ -237,6 +238,12 @@ class PromiseRow {
   /// draft | confirmed | done, for Promises the User owes (Tasks).
   final String? taskState;
   final bool isSample;
+
+  /// The day the User confirmed for its Task in Ask.
+  final int? taskDueAt;
+
+  /// When it is due: as agreed, else the User's own day for it.
+  int? get due => dueAt ?? taskDueAt;
 
   /// Listed apart as "Possible Promises": below 0.6 and not confirmed by the
   /// User (the core's rule, so the widget and the screens agree).

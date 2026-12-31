@@ -1131,6 +1131,27 @@ void main() {
       }
     });
 
+    test('an amount from a message may be repeated in a draft, an invented one may not', () async {
+      final a = await moved();
+      for (final (tool, args) in [
+        ('search_messages', {'query': 'website price'}),
+        ('get_promises', {'person_id': a.person}),
+      ]) {
+        final llm = FakeLlmClient();
+        final ask = AskService(db: r.m, index: BlobScanIndex(r.m), embeddings: FakeEmbeddingApi(), llm: llm, clock: r.clock, contacts: () async => r.contacts);
+        Map<String, Object?> draft(String body) =>
+            {'name': 'draft_message', 'args': {'person_id': a.person, 'channel': 'whatsapp', 'body_en': body}};
+        llm
+          ..enqueueToolCalls([
+            {'name': tool, 'args': args},
+          ])
+          ..enqueueToolCalls([draft('You asked for ₹5,30,000.'), draft('You asked for ₹5,20,000.')])
+          ..enqueueText('Done.');
+        final answer = await ask.ask('Draft a message to Amit about the price he wrote').answer;
+        expect([for (final d in answer.drafts) (d as MessageDraft).body], ['You asked for ₹5,20,000.'], reason: tool);
+      }
+    });
+
     // Run with TZ=Asia/Singapore as well: the end of a day in India is past
     // midnight there.
     test("Ask gives the day a message set as India's, whatever the phone's zone", () async {

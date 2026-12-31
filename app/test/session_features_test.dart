@@ -8,8 +8,9 @@ import 'package:callsathi/features/memory/ask_screen.dart' show DraftCard;
 import 'package:callsathi/features/memory/ask_source_quote.dart' show AskSourceRow;
 import 'package:callsathi/features/memory/notes_screen.dart';
 import 'package:callsathi/features/memory/person_screen.dart';
-import 'package:callsathi/features/promises/promise_tile.dart' show PromiseTile;
+import 'package:callsathi/features/promises/promise_tile.dart' show PromiseTile, dueLabel;
 import 'package:callsathi_core/ask.dart' show ConfirmCheck;
+import 'package:callsathi_core/callsathi_core.dart' show OwedBy;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -186,7 +187,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Task added'), findsOneWidget);
     expect(api.calendarDrafts, isEmpty);
-    final task = repo.memory.db.select('SELECT state, target FROM task WHERE promise_id = ?', [_ScriptedBackend.promiseId(repo)]);
+    final task = repo.memory.db
+        .select('SELECT title, due_at, state, target FROM task WHERE promise_id = ?', [_ScriptedBackend.promiseId(repo)]);
+    // As the card showed it, not as the Promise has it.
+    expect(task.single['title'], 'Deliver tiles to Sunita');
+    expect(task.single['due_at'], _ScriptedBackend.taskDueAt);
     expect(task.single['state'], 'confirmed');
     expect(task.single['target'], 'local');
 
@@ -209,6 +214,21 @@ void main() {
     expect(find.byKey(const Key('notesFocused')), findsOneWidget);
     expect(find.text('CITED IN ASK'), findsOneWidget);
     expectNoFakeWord(tester);
+  });
+
+  testWidgets('Promises shows the day the User confirmed for a Task, apart from the words that were said', (tester) async {
+    await pumpApp(tester);
+    final container = ProviderScope.containerOf(tester.element(find.byType(Scaffold).first));
+    final repo = container.read(memoryRepoProvider);
+    final p = repo.promises().firstWhere((p) => p.owedBy == OwedBy.user && p.isFirm);
+    repo.memory.db.execute("UPDATE promise SET due_at = NULL, due_phrase = 'jaldi' WHERE id = ?", [p.id]);
+    final day = DateTime.now().add(const Duration(days: 40)).millisecondsSinceEpoch;
+    container.read(memoryActionsProvider).run((r) => r.confirmTask(p.id, toCalendar: false, task: (title: p.what, dueAt: day)));
+    await openList(tester, 'Promises');
+    final row = find.byKey(ValueKey('promise-${p.id}'));
+    await dragUntilFound(tester, row, find.byType(Scrollable).last);
+    expect(find.descendant(of: row, matching: find.text(dueLabel(day, null, overdue: false))), findsOneWidget);
+    expect(find.descendant(of: row, matching: find.text('"jaldi"')), findsOneWidget);
   });
 
   testWidgets('a Proof clip can be unpinned and pinned again from its Call (story 80)', (tester) async {
@@ -250,6 +270,7 @@ class _ScriptedBackend implements AskBackend {
 
   static const startAt = 1767600000000;
   static const endAt = startAt + 30 * 60000;
+  static const taskDueAt = startAt - 86400000;
 
   static int promiseId(MemoryRepo r) =>
       r.memory.db.select("SELECT id FROM promise WHERE owed_by = 'user' ORDER BY id LIMIT 1").first['id'] as int;
@@ -270,7 +291,12 @@ class _ScriptedBackend implements AskBackend {
       text: 'Your pitch says Kajaria GVT 2x2 is ₹48 per sq ft.',
       notes: [NoteSource(noteSectionId: sectionId, label: 'Note: Tile pitch')],
       drafts: [
-        DraftAction(kind: DraftKind.task, title: 'Deliver tiles to Sunita', promiseId: promiseId(repo)),
+        DraftAction(
+          kind: DraftKind.task,
+          title: 'Deliver tiles to Sunita',
+          promiseId: promiseId(repo),
+          dueAtMs: taskDueAt,
+        ),
         const DraftAction(kind: DraftKind.calendar, title: 'Deliver tiles to Sunita', dueAtMs: startAt),
       ],
     ));

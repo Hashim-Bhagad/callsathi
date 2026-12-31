@@ -461,14 +461,14 @@ class MemoryRepo {
     final sql =
         '''
       SELECT pr.*, $_personCols, c.started_at AS call_started_at, c.is_sample AS c_sample,
-             t.state AS task_state,
+             t.state AS task_state, t.due_at AS task_due_at,
              (SELECT tu.t_start_ms FROM turn tu WHERE tu.call_id = pr.call_id AND tu.idx = pr.turn_idx) AS t_start
       FROM promise pr
       JOIN person p ON p.id = pr.person_id
       JOIN call c ON c.id = pr.call_id
       LEFT JOIN task t ON t.promise_id = pr.id
       ${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'}
-      ORDER BY pr.due_at IS NULL, pr.due_at, pr.id''';
+      ORDER BY COALESCE(pr.due_at, t.due_at) IS NULL, COALESCE(pr.due_at, t.due_at), pr.id''';
     return [
       for (final r in memory.db.select(sql, args))
         PromiseRow(
@@ -490,6 +490,7 @@ class MemoryRepo {
           callStartedAt: r['call_started_at'] as int,
           taskState: r['task_state'] as String?,
           isSample: (r['c_sample'] as int) == 1,
+          taskDueAt: r['task_due_at'] as int?,
         ),
     ];
   }
@@ -759,7 +760,8 @@ class MemoryRepo {
   // ---------------------------------------------------------------- writes
 
   /// Confirms the Task for a Promise the User owes (draft -> confirmed).
-  void confirmTask(int promiseId, {required bool toCalendar}) {
+  /// [task] is the title and day the User confirmed in Ask, saved as shown.
+  void confirmTask(int promiseId, {required bool toCalendar, ({String title, int? dueAt})? task}) {
     memory.transaction(() {
       final rows = memory.db.select('SELECT what, due_at, owed_by, status FROM promise WHERE id = ?', [promiseId]);
       // Only an open Promise the User owes becomes a confirmed Task: a done or
@@ -770,8 +772,14 @@ class MemoryRepo {
       _core.promises.confirm(promiseId);
       memory.db.execute(
         '''INSERT INTO task(promise_id, title, due_at, state, target) VALUES (?, ?, ?, 'confirmed', ?)
-           ON CONFLICT(promise_id) DO UPDATE SET state = 'confirmed', target = excluded.target''',
-        [promiseId, rows.first['what'], rows.first['due_at'], toCalendar ? 'calendar' : 'local'],
+           ON CONFLICT(promise_id) DO UPDATE SET state = 'confirmed', target = excluded.target
+           ${task == null ? '' : ', title = excluded.title, due_at = excluded.due_at'}''',
+        [
+          promiseId,
+          task?.title ?? rows.first['what'],
+          task == null ? rows.first['due_at'] : task.dueAt,
+          toCalendar ? 'calendar' : 'local',
+        ],
       );
     });
   }

@@ -91,11 +91,20 @@ class _AskScreenState extends ConsumerState<AskScreen> {
   /// the location, so only a route list whose top is Memory itself counts.
   void _routeChanged() {
     final config = _router?.routerDelegate.currentConfiguration;
-    if (config == null || config.isEmpty || config.last is ImperativeRouteMatch || config.uri.path != Routes.memory) return;
+    if (config == null || config.isEmpty) return;
+    if (!_isTab(config)) {
+      // Another tab or a page on top: nobody is asking here any more.
+      if (ref.read(voiceAskAvailableProvider)) unawaited(ref.read(voiceAskProvider).cancel());
+      return;
+    }
     scheduleMicrotask(() {
       if (mounted) ref.read(askControllerProvider.notifier).opened();
     });
   }
+
+  /// Whether the Ask tab itself is on screen.
+  static bool _isTab(RouteMatchList config) =>
+      config.isNotEmpty && config.last is! ImperativeRouteMatch && config.uri.path == Routes.memory;
 
   @override
   void didUpdateWidget(AskScreen old) {
@@ -108,8 +117,12 @@ class _AskScreenState extends ConsumerState<AskScreen> {
     final id = widget.personId;
     if (id == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || ref.read(askPersonProvider) == id) return;
-      ref.read(askControllerProvider.notifier).newConversation(personId: id);
+      if (!mounted) return;
+      if (ref.read(askPersonProvider) != id) ref.read(askControllerProvider.notifier).newConversation(personId: id);
+      // The link is used: the same one later is a new one, also after the
+      // session became about someone else.
+      final router = _router;
+      if (router != null && _isTab(router.routerDelegate.currentConfiguration)) router.go(Routes.memory);
     });
   }
 
@@ -223,7 +236,12 @@ class _AskScreenState extends ConsumerState<AskScreen> {
                       controller: _scroll,
                       padding: const EdgeInsets.fromLTRB(Space.lg, Space.sm, Space.lg, Space.lg),
                       itemCount: turns.length,
-                      itemBuilder: (_, i) => AskTurnView(turn: turns[i]),
+                      // A turn that moves up (one above it was erased) keeps its own drafts.
+                      findChildIndexCallback: (key) {
+                        final i = turns.indexWhere((t) => ValueKey(t.id) == key);
+                        return i < 0 ? null : i;
+                      },
+                      itemBuilder: (_, i) => AskTurnView(key: ValueKey(turns[i].id), turn: turns[i]),
                     ),
             ),
             Column(
@@ -626,19 +644,16 @@ class _AnswerView extends StatelessWidget {
     // The answer leads the turn: the largest text of it, on the page.
     final style = Theme.of(context).textTheme.bodyLarge?.copyWith(fontSize: 18, height: 1.45);
     final spans = <InlineSpan>[];
-    var rest = answer.text;
-    while (rest.isNotEmpty) {
-      int? at;
-      String? hit;
-      for (final u in answer.unverified) {
-        final i = rest.indexOf(u);
-        if (i >= 0 && (at == null || i < at)) (at, hit) = (i, u);
-      }
-      if (at == null) {
-        spans.add(TextSpan(text: rest));
-        break;
-      }
-      spans.add(TextSpan(text: rest.substring(0, at + hit!.length)));
+    // A live answer says it in words after the number: the tag takes their
+    // place. A Sample answer only lists the numbers.
+    const words = ' (unverified)';
+    final text = answer.text;
+    final Pattern marks = text.contains(words)
+        ? words
+        : RegExp('(?<=(?<![\\d.,])(?:${answer.unverified.map(RegExp.escape).join('|')}))(?!\\d|[.,]\\d)');
+    var pos = 0;
+    for (final m in answer.unverified.isEmpty ? const <Match>[] : marks.allMatches(text)) {
+      spans.add(TextSpan(text: text.substring(pos, m.start)));
       spans.add(
         const WidgetSpan(
           alignment: PlaceholderAlignment.middle,
@@ -648,8 +663,9 @@ class _AnswerView extends StatelessWidget {
           ),
         ),
       );
-      rest = rest.substring(at + hit.length);
+      pos = m.end;
     }
+    spans.add(TextSpan(text: text.substring(pos)));
     return TextSpan(style: style, children: spans);
   }
 
@@ -688,7 +704,7 @@ class _AnswerView extends StatelessWidget {
             for (final n in answer.notes) NoteChip(source: n),
           ],
         ],
-        for (final d in answer.drafts) ...[const SizedBox(height: Space.md), DraftCard(draft: d)],
+        for (final d in answer.drafts) ...[const SizedBox(height: Space.md), DraftCard(key: ObjectKey(d), draft: d)],
         if (answer.canRetry && onRetry != null) ...[
           const SizedBox(height: Space.xs),
           Align(
@@ -1127,7 +1143,10 @@ class _DraftCardState extends ConsumerState<DraftCard> {
       // A Task lives in Memory. Putting it on the calendar is a separate
       // draft (an Event), so nothing leaves the app here.
       final promiseId = payload['promise_id'] as int? ?? d.promiseId;
-      if (promiseId != null) ref.read(memoryActionsProvider).run((r) => r.confirmTask(promiseId, toCalendar: false));
+      final task = (title: payload['title'] as String? ?? d.title, dueAt: payload['due_at'] as int? ?? d.dueAtMs);
+      if (promiseId != null) {
+        ref.read(memoryActionsProvider).run((r) => r.confirmTask(promiseId, toCalendar: false, task: task));
+      }
       setState(() => _done = true);
       return;
     }
@@ -1264,6 +1283,7 @@ class _VoiceButton extends ConsumerStatefulWidget {
 
 class _VoiceButtonState extends ConsumerState<_VoiceButton> {
   StreamSubscription<void>? _auto;
+  StreamSubscription<void>? _idle;
   bool _started = false;
 
   // Kept in a field: dispose() must not touch ref (Riverpod throws there).
@@ -1278,12 +1298,17 @@ class _VoiceButtonState extends ConsumerState<_VoiceButton> {
     _auto = _voice.autoStopped.listen((_) {
       if (_started && _voice.state == VoiceAskState.listening) _send();
     });
+    // Cancelled when Ask was left: the next clip may be the other button's.
+    _idle = _voice.states.listen((s) {
+      if (s == VoiceAskState.idle) _started = false;
+    });
   }
 
   @override
   void dispose() {
     _started = false;
     _auto?.cancel();
+    _idle?.cancel();
     unawaited(_voice.cancel());
     super.dispose();
   }

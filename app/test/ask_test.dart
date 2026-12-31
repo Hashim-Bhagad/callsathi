@@ -5,8 +5,10 @@ import 'package:callsathi/data/models.dart' show PersonRow;
 import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/features/calls/call_detail_screen.dart';
 import 'package:callsathi/features/memory/ask_controller.dart';
-import 'package:callsathi/features/memory/ask_screen.dart' show askSuggestions;
+import 'package:callsathi/features/memory/ask_screen.dart' show DraftCard, askSuggestions;
 import 'package:callsathi/features/memory/person_screen.dart';
+import 'package:callsathi/platform/platform_api.dart';
+import 'package:callsathi/router/router.dart';
 import 'package:callsathi_core/ask.dart' show ConfirmCheck;
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -86,6 +88,28 @@ class _LateBackend implements AskBackend {
   Future<ConfirmCheck> confirm(DraftAction draft, {String? editedBody, String? editedTitle}) => inner.confirm(draft);
 }
 
+/// Answers each question as the test wrote it.
+class _WrittenBackend implements AskBackend {
+  _WrittenBackend(this.answers);
+  final Map<String, AskAnswer> answers;
+
+  @override
+  bool get isSample => true;
+
+  @override
+  void newConversation() {}
+
+  @override
+  Stream<AskEvent> ask(String question, {int? personId}) => Stream.value(AskAnswerEvent(answers[question]!));
+
+  @override
+  Future<List<Citation>> sources(String question, {int? personId}) async => const [];
+
+  @override
+  Future<ConfirmCheck> confirm(DraftAction draft, {String? editedBody, String? editedTitle}) async =>
+      ConfirmCheck.ok({'body': editedBody ?? draft.body});
+}
+
 Future<void> openMemory(WidgetTester tester) async {
   await openTab(tester, 'Ask');
 }
@@ -158,6 +182,161 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.widgetWithText(OutlinedButton, 'Confirm'), findsOneWidget);
     expect(find.textContaining('Starts '), findsOneWidget);
+  });
+
+  for (final (what, answer, shown) in [
+    (
+      'a live answer: the tag takes the place of the words, and no other amount is split',
+      const AskAnswer(
+        text: 'Ramesh quoted ₹450 per box. You asked for 5 (unverified) boxes by 5:30.',
+        unverified: ['5'],
+      ),
+      'Ramesh quoted ₹450 per box. You asked for 5\uFFFC boxes by 5:30.',
+    ),
+    (
+      'a live answer with the same number checked in one place and not in another',
+      const AskAnswer(text: 'Raju said 500. Sunil said 500 (unverified) and 40kg (unverified).', unverified: ['500', '40kg']),
+      'Raju said 500. Sunil said 500\uFFFC and 40kg\uFFFC.',
+    ),
+    (
+      'a Sample answer lists the numbers only',
+      const AskAnswer(text: 'He quoted ₹450, 5.5 and 1,5 for 5 boxes, or 45.', unverified: ['5', '₹450']),
+      'He quoted ₹450\uFFFC, 5.5 and 1,5 for 5\uFFFC boxes, or 45.',
+    ),
+    ('nothing unverified', const AskAnswer(text: 'He wrote (unverified) himself.'), 'He wrote (unverified) himself.'),
+  ]) {
+    testWidgets('the unverified tag: $what', (tester) async {
+      await pumpApp(tester, overrides: [
+        askBackendProvider.overrideWithValue(_WrittenBackend({'q': answer})),
+      ]);
+      await openMemory(tester);
+      await ask(tester, 'q');
+      expect(visibleStrings(tester), contains(shown));
+      expect(find.text('UNVERIFIED'), findsNWidgets('\uFFFC'.allMatches(shown).length));
+    });
+  }
+
+  group('drafts of two turns, and the first turn is erased', () {
+    late ProviderContainer c;
+    late FakePlatformApi api;
+
+    Future<void> twoDrafts(WidgetTester tester) async {
+      final backend = _WrittenBackend({});
+      (_, api) = await pumpApp(tester, overrides: [askBackendProvider.overrideWithValue(backend)]);
+      c = ProviderScope.containerOf(tester.element(find.byType(MaterialApp)));
+      final sample = SampleAskBackend(c.read(memoryRepoProvider), stepDelay: Duration.zero);
+      for (final (question, name, e164) in [
+        ('What did the tile guy quote?', 'Ramesh', '+919800000001'),
+        ('When does Mehta ji pay?', 'Mehta ji', '+919800000002'),
+      ]) {
+        final cited = (await sample.ask(question).toList()).whereType<AskAnswerEvent>().single.answer.citations;
+        backend.answers[question] = AskAnswer(
+          text: 'Draft ready.',
+          // As many as the other turn: the two cards sit in the same place.
+          citations: [cited.first],
+          drafts: [
+            DraftAction(kind: DraftKind.whatsapp, title: 'WhatsApp to $name', recipientName: name, e164: e164, body: 'Hello $name.'),
+          ],
+        );
+      }
+      await openMemory(tester);
+      await ask(tester, 'What did the tile guy quote?');
+      await ask(tester, 'When does Mehta ji pay?');
+      expect(find.byType(DraftCard), findsNWidgets(2));
+    }
+
+    Future<void> confirm(WidgetTester tester, Finder card) async {
+      final button = find.descendant(of: card, matching: find.widgetWithText(OutlinedButton, 'Confirm'));
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, 'Open WhatsApp'));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> eraseRamesh(WidgetTester tester) async {
+      final ramesh = c.read(peopleProvider).firstWhere((p) => p.title.startsWith('Ramesh'));
+      await c.read(memoryActionsProvider).runAsync((r) => r.deletePerson(ramesh.id));
+      await tester.pumpAndSettle();
+      expect(find.byType(DraftCard), findsOneWidget);
+    }
+
+    testWidgets('the other card keeps its own message, and is not done', (tester) async {
+      await twoDrafts(tester);
+      await confirm(tester, find.byType(DraftCard).first);
+      await eraseRamesh(tester);
+      expect(find.text('Hello Mehta ji.'), findsOneWidget);
+      expect(find.text('Hello Ramesh.'), findsNothing);
+      expect(find.text('Opened. Finish it there.'), findsNothing);
+      await confirm(tester, find.byType(DraftCard));
+      expect(api.messages.last, (channel: 'whatsapp', e164: '+919800000002', text: 'Hello Mehta ji.'));
+    });
+
+    testWidgets('the other card stays done', (tester) async {
+      await twoDrafts(tester);
+      await confirm(tester, find.byType(DraftCard).last);
+      await eraseRamesh(tester);
+      expect(find.text('Hello Mehta ji.'), findsOneWidget);
+      expect(find.text('Opened. Finish it there.'), findsOneWidget);
+    });
+  });
+
+  group('a link to ask about one Person', () {
+    late ProviderContainer c;
+    late int ramesh, mehta;
+
+    Future<void> open(WidgetTester tester, String link) async {
+      c.read(routerProvider).go(link);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> start(WidgetTester tester) async {
+      await pumpApp(tester, overrides: instant);
+      c = ProviderScope.containerOf(tester.element(find.byType(MaterialApp)));
+      int named(String name) => c.read(peopleProvider).firstWhere((p) => p.title.startsWith(name)).id;
+      ramesh = named('Ramesh');
+      mehta = named('Mehta');
+      await open(tester, '/memory?person=$ramesh');
+      expect(c.read(askPersonProvider), ramesh);
+    }
+
+    testWidgets('works again after New question', (tester) async {
+      await start(tester);
+      await ask(tester, 'What did the tile guy quote?');
+      await tester.tap(find.byKey(const Key('askNewConversation')));
+      await tester.pumpAndSettle();
+      expect(c.read(askPersonProvider), isNull);
+      // Neither the tab nor Back is a link.
+      await openTab(tester, 'Ask');
+      await openTab(tester, 'Home');
+      await openTab(tester, 'Ask');
+      await tester.tap(find.byKey(const Key('askHistory')));
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(c.read(askPersonProvider), isNull);
+
+      await open(tester, '/memory?person=$ramesh');
+      expect(c.read(askPersonProvider), ramesh);
+      expect(find.byKey(const Key('askBoundPerson')), findsOneWidget);
+    });
+
+    testWidgets('works again after Ask was about someone else', (tester) async {
+      await start(tester);
+      unawaited(c.read(routerProvider).push(Routes.askAbout(mehta)));
+      await tester.pumpAndSettle();
+      expect(c.read(askPersonProvider), mehta);
+      await open(tester, '/memory?person=$ramesh');
+      expect(c.read(askPersonProvider), ramesh);
+    });
+
+    testWidgets('keeps a session about the same Person', (tester) async {
+      await start(tester);
+      await ask(tester, 'What did the tile guy quote?');
+      await open(tester, '/memory?person=$ramesh');
+      expect(c.read(askPersonProvider), ramesh);
+      expect(c.read(askControllerProvider), hasLength(1));
+    });
   });
 
   testWidgets('an example question asks itself when tapped; public rates are one labelled tap away', (tester) async {

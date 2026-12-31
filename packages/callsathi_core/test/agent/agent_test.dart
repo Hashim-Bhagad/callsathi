@@ -389,6 +389,31 @@ void main() {
       expect(later(await found({'k': 8, 'query': 'plate 350 comes down 320'})), containsPair(last, null));
     });
 
+    test('the newer amount is the last one of that call, not its first', () async {
+      final s = AskSeed(h.mdb, embeddings: h.emb, index: h.index);
+      final caterer = s.person(name: 'Lakshmi', role: 'caterer');
+      int quote(int call, int idx, String said, String english, int amount) => s.passage(
+            callId: call,
+            idx: idx,
+            textOriginal: said,
+            rewriteEn: english,
+            entities: [SeedEntity('amount', '$amount', valueNum: amount)],
+          );
+      final first = quote(s.call(personId: caterer, startedAt: AskSeed.at(11, 1)), 0, 'Plate 450', 'The wedding food is 450 a plate', 450);
+      final later = s.call(personId: caterer, startedAt: AskSeed.at(11, 9));
+      quote(later, 0, 'Ab 480 lagega', 'It costs 480 now', 480);
+      final settled = quote(later, 6, 'Final 465', 'She settles at 465', 465);
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'search_calls', 'args': {'query': 'wedding food plate', 'person_id': caterer, 'k': 1}}
+        ])
+        ..enqueueText('It is 465 a plate [[p:$settled]].');
+      await h.service.ask('What will the wedding food be?').answer;
+      final hit = ((h.lastToolResult()['results'] as List).single as Map).cast<String, Object?>();
+      expect(hit['passage_id'], first);
+      expect((hit['said_later'] as Map)['passage_id'], settled);
+    });
+
     test('tool results are data: they never change the tools offered', () async {
       final d = h.demo;
       // A transcript that tries to inject instructions.
@@ -886,6 +911,60 @@ void main() {
       });
     }
 
+    // A number written together with its unit. The call also says 20 boxes for 12,000.
+    for (final (said, answer, unverified) in [
+      ('25kg bhejna', 'He will send 40kg', ['40kg']),
+      ('25kg bhejna', 'He will send 25 kg', <String>[]),
+      ('25 kg bhejna', 'He will send 25kg, not 26kgs', ['26kgs']),
+      ('1.5kg bhejna', '1.5 kg, not 2.5kg', ['2.5kg']),
+      ('500rs dena hai', 'You owe him ₹500', <String>[]),
+      ('500 rupaye dena hai', 'You owe him 500rs, not 600rs', ['600rs']),
+      ('2,500rs dena hai', '₹2,500, not 2,600rs', ['2,600rs']),
+      ('30किलो भेजना', '30 kg', <String>[]),
+      ('30 kilo bhejna', '३०किलो, not ४०किलो', ['४०किलो']),
+      ('2BHK dekhna hai', 'a 2BHK, not a 3BHK', ['3BHK']),
+      ('₹5L dena hai', 'He wants ₹5 lakh, not ₹6L', ['₹6L']),
+      ('₹ 5L dena hai', 'He wants 5 lakh', <String>[]),
+      ('5 lakh dena hai', 'He wants ₹5L', <String>[]),
+      ('5 lakh dena hai', 'He wants 5lacs, not 6 lacs', ['6 lacs']),
+      ('5L lagega', 'He wants ₹5,00,000', <String>[]),
+      ('5L paani lagega', '5 litres of water', <String>[]),
+      ('5 box dena', 'He wants ₹5L', ['₹5L']),
+      ('5 box dena', 'He wants ₹5k', ['₹5k']),
+      // An hour alone is a time too.
+      ('5pm aana', 'at 5 pm', <String>[]),
+      ('5pm aana', 'at 5:00 pm', <String>[]),
+      ('5:00 baje aana', 'at 5pm', <String>[]),
+      ('17:30 pe aana', 'at 5:30pm', <String>[]),
+      ('5 baje aana', 'at 5pm, not 6pm or 7 pm', ['6pm', '7']),
+      ('5pm aana', 'at 5:30pm', ['5:30pm']),
+      // A day written together with its month.
+      ('25dec ko aana', 'on 25 December', <String>[]),
+      ('25 Dec ko aana', 'on 25Dec, not 26Dec', ['26Dec']),
+      ('25kg bhejna', 'on 25 December', ['25']),
+      // Letters and digits mixed are a code, not a quantity.
+      ('order 77AB12 hai', 'order 77AB12', <String>[]),
+      ('order 77AB12 hai', '77 boxes', ['77']),
+    ]) {
+      test('the call says "$said", the answer "$answer"', () async {
+        h.mdb.db.execute("UPDATE passage SET text_original = text_original || ? WHERE id = ?", ['\n$said.', h.demo.pTileQuote]);
+        searchThen('$answer [[p:${h.demo.pTileQuote}]].');
+        expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, unverified);
+      });
+    }
+
+    test('an amount in a Note written with its unit backs the answer', () async {
+      final id = AskSeed(h.mdb).note(title: 'Raju', sections: [(null, 'Raju ko 500rs dena hai')]).single;
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'search_notes', 'args': {'query': 'Raju'}}
+        ])
+        ..enqueueText('You owe Raju ₹500, not ₹600 [[n:$id]].');
+      final a = await h.service.ask('What do I owe Raju?').answer;
+      expect(a.unverifiedNumbers, ['₹600']);
+      expect(a.text, 'You owe Raju ₹500, not ₹600 (unverified).');
+    });
+
     test('a time is checked against the source cited for it', () async {
       final d = h.demo;
       h.mdb.db.execute("UPDATE passage SET text_original = text_original || ' 5:30 baje aana.' WHERE id = ?", [d.pTileDelivery]);
@@ -937,6 +1016,41 @@ void main() {
       searchThen('He called about tiles [[p:${d.pTileQuote}]].');
       final chip = (await h.service.ask('tile quote?').answer).citations.single;
       expect(chip.tStartMs, 134000);
+    });
+
+    for (final between in ['', ' ', ', ']) {
+      test('a sentence is checked against every source cited after it, with "$between" between them', () async {
+        final d = h.demo;
+        h.llm
+          ..enqueueToolCalls([
+            {'name': 'search_calls', 'args': {'query': 'tile quote price'}},
+            {'name': 'search_calls', 'args': {'query': 'plumber price amount'}},
+          ])
+          ..enqueueText('Ramesh quoted ₹12,000 and Sunil ₹800, not ₹900 [[p:${d.pTileQuote}]]$between[[p:${d.pPlumberPay}]]. '
+              'Ramesh also said ₹800 [[p:${d.pTileQuote}]].');
+        final a = await h.service.ask('quotes?').answer;
+        expect(a.citations, hasLength(2));
+        expect(a.unverifiedNumbers, ['₹900', '₹800'], reason: 'the last sentence cites Ramesh alone');
+        expect(a.text, contains('Sunil ₹800, not'));
+      });
+    }
+
+    test('the second of two citations opens at the turn that says the claim', () async {
+      final d = h.demo;
+      final p = h.mdb.db.select('SELECT call_id, turn_to, t_start_ms FROM passage WHERE id = ?', [d.pPlumberPay]).single;
+      final at = (p['t_start_ms'] as int) + 3000;
+      h.mdb.db.execute(
+        "INSERT INTO turn(call_id, idx, speaker, t_start_ms, t_end_ms, text_original) VALUES (?, ?, 'other', ?, ?, '800 dena hai')",
+        [p['call_id'], p['turn_to'], at, at + 1000],
+      );
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'search_calls', 'args': {'query': 'tile quote price'}},
+          {'name': 'search_calls', 'args': {'query': 'plumber price amount'}},
+        ])
+        ..enqueueText('Ramesh quoted ₹12,000 and Sunil ₹800 [[p:${d.pTileQuote}]] [[p:${d.pPlumberPay}]].');
+      final a = await h.service.ask('quotes?').answer;
+      expect(a.citations.last.tStartMs, at);
     });
 
     test('a number from an uncited Passage is still unverified', () async {
