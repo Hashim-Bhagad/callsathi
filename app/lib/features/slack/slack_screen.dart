@@ -114,7 +114,7 @@ class _ConnectState extends ConsumerState<_Connect> {
               _point(Icons.visibility_outlined, 'CallSathi can only read. It cannot post, change or delete anything in Slack.'),
               _point(
                 Icons.cloud_outlined,
-                'New messages from what you pick go to Fireworks AI to find promises, like the text of your calls does.',
+                "New messages from what you pick go to online AI hosts that say they don't store them to find promises, like the text of your calls does.",
               ),
               _point(Icons.format_quote, 'Only the short quote with a promise is kept on this phone, not whole chats.'),
               _point(Icons.shield_outlined, 'Messages from Private people are dropped on this phone before that.'),

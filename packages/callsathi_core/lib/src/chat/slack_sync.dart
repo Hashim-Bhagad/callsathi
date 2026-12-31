@@ -2,6 +2,7 @@
 /// terms out. Whole channels are never kept.
 library;
 
+import '../memory/tx.dart';
 import '../memory/values.dart';
 import '../ports/ports.dart';
 import 'chat_extract.dart';
@@ -379,22 +380,34 @@ class SlackSync {
 
 /// A call Promise can reach Memory after the message about it was read, and
 /// the User can say later who someone is: those are compared now. Then the
-/// other way round: a later call that says a chat Promise again.
-Future<void> linkLate(ChatStore store, ChatExtractor extractor, {required StandIns standIns}) async {
+/// other way round: a later call that says a chat Promise again. False, with
+/// nothing more saved, when [stillOn] says the app was turned off meanwhile.
+Future<bool> linkLate(ChatStore store, ChatExtractor extractor, {required StandIns standIns, bool Function()? stillOn}) async {
+  bool on() => stillOn == null || stillOn();
+  bool save(void Function() write) => inTx(store.m, () {
+    if (!on()) return false;
+    write();
+    return true;
+  });
   final upto = store.newestPromiseId;
   final byPerson = <int, List<ChatFactRow>>{};
   for (final f in store.factsToLink()) {
     (byPerson[f.personId!] ??= []).add(f);
   }
   for (final e in byPerson.entries) {
+    if (!on()) return false;
     final promises = [for (final p in store.linkablePromises(personIds: [e.key])) if (p.deal.promiseId != null) p];
-    store.commitLinks(await extractor.link(e.value, promises, standIns: standIns), comparedUpto: upto);
+    final links = await extractor.link(e.value, promises, standIns: standIns);
+    if (!save(() => store.commitLinks(links, comparedUpto: upto))) return false;
   }
   final later = <int, List<LaterCallPromise>>{};
   for (final l in store.laterCallPromises()) {
     (later[l.promise.personId!] ??= []).add(l);
   }
   for (final l in later.values) {
-    store.commitLaterCalls(await extractor.again(l, standIns: standIns));
+    if (!on()) return false;
+    final again = await extractor.again(l, standIns: standIns);
+    if (!save(() => store.commitLaterCalls(again))) return false;
   }
+  return on();
 }

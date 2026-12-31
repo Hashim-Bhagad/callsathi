@@ -94,6 +94,30 @@ class _BackupAccess implements WhatsAppBackupAccess {
   bool get clean => dir.listSync(recursive: true).whereType<File>().isEmpty;
 }
 
+/// Holds the next AI call on [release] so tests can run actions mid-check.
+class _SlowLlm implements LlmClient {
+  final entered = Completer<void>();
+  final release = Completer<ChatResult>();
+  int calls = 0;
+
+  @override
+  Future<ChatResult> chat({
+    required String model,
+    required List<Map<String, dynamic>> messages,
+    List<Map<String, dynamic>>? tools,
+    Map<String, dynamic>? jsonSchema,
+    String schemaName = 'output',
+    double temperature = 0.2,
+    int? maxTokens,
+    String? reasoningEffort,
+    Duration? timeout,
+  }) {
+    calls++;
+    if (!entered.isCompleted) entered.complete();
+    return release.future;
+  }
+}
+
 /// Amit agreed on the 15th to deliver the website by Thu 17 Dec for 4.5 lakh.
 class _Rig {
   _Rig() {
@@ -121,6 +145,8 @@ class _Rig {
   BuildVariant variant = BuildVariant.full;
   late FakePlatformApi platform;
 
+  LlmClient? llmOverride;
+
   Future<ProviderContainer> pump(WidgetTester tester) async {
     pinAppClock(() => DateTime(2026, 12, 16, 12));
     addTearDown(() => pinAppClock(null));
@@ -134,7 +160,7 @@ class _Rig {
         contactsSourceProvider.overrideWithValue(contacts),
         whatsAppInboxProvider.overrideWithValue(inbox),
         whatsAppBackupAccessProvider.overrideWithValue(backup),
-        whatsAppLlmProvider.overrideWithValue(llm),
+        whatsAppLlmProvider.overrideWithValue(llmOverride ?? llm),
       ],
     );
     platform = api;
@@ -183,7 +209,8 @@ void main() {
       await tester.pumpAndSettle();
       await dragUntilFound(tester, find.byKey(const Key('whatsAppTile')), find.byType(Scrollable).last);
       await r.tap(tester, find.byKey(const Key('whatsAppTile')));
-      expect(find.textContaining('go to Fireworks AI'), findsOneWidget);
+      expect(find.textContaining('go to online AI hosts'), findsOneWidget);
+      expect(find.textContaining('Fireworks AI'), findsNothing);
       expect(find.textContaining('Groups are left out'), findsOneWidget);
       expectNoFakeWord(tester);
 
@@ -229,6 +256,8 @@ void main() {
       await r.tap(tester, find.byKey(const Key('whatsAppTurnOff')));
       expect(r.inbox.on, isFalse);
       expect(r.count('chat_message'), 1);
+      // Setup page still shows the Delete button while WhatsApp data remains.
+      expect(find.byKey(const Key('whatsAppDelete')), findsOneWidget);
 
       await c.read(whatsAppProvider.notifier).turnOn();
       await tester.pumpAndSettle();
@@ -240,6 +269,102 @@ void main() {
       }
       expect(r.promise['due_at'], endOfIstDayMs(DateTime.utc(2026, 12, 17)), reason: 'only a message had moved it');
       expect(find.byKey(const Key('whatsAppTurnOn')), findsOneWidget);
+      expect(find.byKey(const Key('whatsAppDelete')), findsNothing);
+    });
+
+    testWidgets('delete everything erases rows and backup key immediately without waiting for a running check', (tester) async {
+      final slow = _SlowLlm();
+      addTearDown(() {
+        if (!slow.release.isCompleted) {
+          slow.release.complete(const ChatResult(message: {}, toolCalls: [], content: '{"facts":[]}'));
+        }
+      });
+      final r = _Rig()..llmOverride = slow;
+      final c = await r.on(tester);
+      r.inbox.post('Amit Shah', 'Friday ko dunga', _ms(16, 10));
+      r.backup.saved = Uint8List(32);
+      r.db.setMeta('chat:whatsapp_backup_on', '1');
+      final orphan = File('${r.backup.dir.path}/wa_backup/leftover.db')..createSync(recursive: true)..writeAsStringSync('plain');
+
+      final checking = c.read(whatsAppProvider.notifier).check();
+      await tester.pump();
+      expect(slow.entered.isCompleted, isTrue);
+      expect(r.count('chat_message'), 1);
+
+      // Start delete while the AI call is still in flight.
+      final deleting = c.read(whatsAppProvider.notifier).deleteAll();
+      await tester.pump();
+      // Even before the AI call returns, rows, backup key and temp file must already be gone.
+      expect(r.count('chat_message'), 0);
+      expect(r.count('chat_source'), 0);
+      expect(r.backup.saved, isNull);
+      expect(orphan.existsSync(), isFalse);
+
+      // Finish the in-flight AI call: nothing may be saved and no second call may start.
+      slow.release.complete(
+        ChatResult(
+          message: const {},
+          toolCalls: const [],
+          content: jsonEncode({
+            'facts': [
+              {
+                'm': 0, 'kind': 'change', 'owed_by': 'other', 'with': 'P1', 'what': 'Deliver the website', 'quote': 'Friday ko dunga', //
+                'amount_text': null, 'amount_paise': null, 'due_phrase': 'Friday', 'due_date': '2026-12-18', //
+                'confidence': 0.9, 'about': 1, 'about_m': null, 'about_confidence': 0.95,
+              },
+            ],
+          }),
+        ),
+      );
+      await tester.pump();
+      await Future.wait([checking, deleting]);
+      await tester.pumpAndSettle();
+      expect(slow.calls, 1);
+      expect(r.count('chat_fact'), 0);
+      expect(r.count('chat_message'), 0);
+      expect(WhatsAppStore.isDeletePendingIn(r.db), isFalse);
+    });
+
+    testWidgets('an interrupted delete finishes on next app open even with WhatsApp off', (tester) async {
+      final r = _Rig();
+      final c = await r.on(tester);
+      r.inbox.post('Amit Shah', 'Friday ko dunga', _ms(16, 10));
+      r.finds('Friday ko dunga', due: 'Friday', date: '2026-12-18');
+      await c.read(whatsAppProvider.notifier).check();
+      r.backup.saved = Uint8List(32);
+      r.db.setMeta('chat:whatsapp_backup_on', '1');
+      // Simulate process kill after setting delete pending + off.
+      WhatsAppStore.setDeletePendingIn(r.db, true);
+      WhatsAppStore.setOnIn(r.db, false);
+
+      await tester.runAsync(() => c.read(whatsAppProvider.notifier).checkOnOpen());
+      await tester.pumpAndSettle();
+      expect(r.count('chat_message'), 0);
+      expect(r.count('chat_fact'), 0);
+      expect(r.backup.saved, isNull);
+      expect(WhatsAppStore.isDeletePendingIn(r.db), isFalse);
+    });
+
+    testWidgets('an edited WhatsApp Overview line stops showing its quote after delete everything', (tester) async {
+      final r = _Rig();
+      final c = await r.on(tester);
+      r.inbox.post('Amit Shah', 'Friday ko secret quote', _ms(16, 10));
+      r.llm.enqueueJson({'facts': <Object>[]});
+      r.overview([('change', 'They say Friday', 'M1')]);
+      await c.read(whatsAppProvider.notifier).check();
+
+      c.read(routerProvider).push(Routes.person(1));
+      await tester.pumpAndSettle();
+      await r.tap(tester, find.byTooltip('Edit or remove this line').first);
+      await r.tap(tester, find.text('Edit'));
+      await tester.enterText(find.byKey(const Key('overviewEdit')), 'My edited note');
+      await r.tap(tester, find.text('Save'));
+
+      await c.read(whatsAppProvider.notifier).deleteAll();
+      await tester.pumpAndSettle();
+      expect(find.text('My edited note'), findsOneWidget);
+      await r.tap(tester, find.text('My edited note'));
+      expect(find.textContaining('Friday ko secret quote'), findsNothing);
     });
   });
 
@@ -600,6 +725,29 @@ void main() {
       expect(r.backup.saved, isNull);
       expect(c.read(whatsAppBackupProvider).isOn, isFalse);
       expect(r.count('chat_message'), 0);
+    });
+
+    testWidgets('an opened backup left by a kill is swept on app open even when backup is off, and on disconnect', (tester) async {
+      final r = _Rig();
+      final c = await r.pump(tester);
+      final orphan = File('${r.backup.dir.path}/wa_backup/killed.db')..createSync(recursive: true)..writeAsStringSync('plain chat copy');
+      final opening = File('${r.backup.dir.path}/wa_backup/opening.db')..writeAsStringSync('being opened');
+      orphan.setLastModifiedSync(DateTime.now().subtract(const Duration(minutes: 6)));
+      expect(r.backup.clean, isFalse);
+
+      // App opens with WhatsApp and backup both off: leftover file must still be deleted.
+      await tester.runAsync(() => c.read(whatsAppProvider.notifier).checkOnOpen());
+      expect(orphan.existsSync(), isFalse);
+      // A backup that is being opened for the first time is not touched.
+      expect(opening.existsSync(), isTrue);
+
+      // Disconnect also sweeps any file in wa_backup immediately.
+      final orphan2 = File('${r.backup.dir.path}/wa_backup/killed2.db')..createSync(recursive: true)..writeAsStringSync('plain chat copy');
+      r.backup.saved = Uint8List(32);
+      await tester.runAsync(() => c.read(whatsAppBackupProvider).disconnect());
+      expect(orphan2.existsSync(), isFalse);
+      expect(r.backup.clean, isTrue);
+      expect(r.backup.saved, isNull);
     });
   });
 

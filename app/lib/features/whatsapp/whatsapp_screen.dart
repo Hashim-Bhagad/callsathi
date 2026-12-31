@@ -138,7 +138,7 @@ class _Setup extends ConsumerWidget {
               point(Icons.hourglass_empty, 'If you never had a call with someone, their messages wait on this phone and are not sent anywhere.'),
               point(
                 Icons.cloud_outlined,
-                'The rest go to Fireworks AI to find promises and write a short Overview. First the names, phone numbers, addresses '
+                "The rest go to online AI hosts that say they don't store them, to find promises and write a short Overview. First the names, phone numbers, addresses "
                 'and account numbers CallSathi can find are hidden. Amounts, dates and cities are not.',
               ),
               point(Icons.auto_delete_outlined, 'Full messages are deleted after 30 days. Promises, Overviews and short quotes stay.'),
@@ -153,6 +153,10 @@ class _Setup extends ConsumerWidget {
         ),
         const SizedBox(height: 8),
         Text('After that, your phone asks you to allow notification access for CallSathi.', style: t.bodySmall),
+        if (ref.watch(whatsAppHasDataProvider)) ...[
+          const SizedBox(height: 16),
+          const WhatsAppDeleteButton(),
+        ],
       ],
     );
   }

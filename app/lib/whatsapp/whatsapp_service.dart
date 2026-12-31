@@ -34,12 +34,13 @@ const _tag = 'CallSathiChat';
 Future<int> takeInbox(WhatsAppInbox inbox, WhatsAppStore store, List<SavedContactInfo> saved, {Log log = const NullLog()}) async {
   if (!store.isOn) return 0;
   final (:upTo, :notices) = await inbox.pending();
-  if (upTo == 0) return 0;
+  if (upTo == 0 || !store.isOn) return 0;
   var changed = 0;
   for (final n in notices) {
+    if (!store.isOn) return changed;
     changed += store.take(n, saved);
   }
-  await inbox.done(upTo);
+  if (store.isOn) await inbox.done(upTo);
   log.log(
     _tag,
     LogLevel.info,
@@ -78,6 +79,13 @@ Future<({int stored, bool changed})> runBackgroundWhatsApp({
   final secrets = KeystoreSecretStore();
   final db = await openMemoryDatabase(secrets);
   try {
+    final backup = WhatsAppBackup(db, const DeviceWhatsAppBackupAccess(), log: log);
+    if (WhatsAppStore.isDeletePendingIn(db) && !WhatsAppStore.isOnIn(db)) {
+      await backup.disconnect();
+      ChatStore(db).clearChats(ChatApp.whatsapp);
+      WhatsAppStore.setDeletePendingIn(db, false);
+    }
+    await backup.sweep();
     if (!WhatsAppStore.isOnIn(db)) return (stored: 0, changed: false);
     final gate = await PrivateGate.open(db, secrets);
     final store = WhatsAppStore(db, gate: gate);
@@ -85,17 +93,18 @@ Future<({int stored, bool changed})> runBackgroundWhatsApp({
     // Without Contacts, no name is known to keep Private or to hide from the
     // AI. Everything waits in the inbox.
     final saved = await contacts.all();
-    if (saved.isEmpty) return (stored: 0, changed: false);
+    if (saved.isEmpty || !store.isOn) return (stored: 0, changed: false);
     var stored = await takeInbox(inbox, store, saved, log: log);
-    if (read) stored += await WhatsAppBackup(db, const DeviceWhatsAppBackupAccess(), log: log).check(store, saved);
-    if (!read || !ApiKeys.hasFireworks) return (stored: stored, changed: stored > 0);
+    if (!store.isOn) return (stored: stored, changed: stored > 0);
+    if (read) stored += await backup.check(store, saved);
+    if (!store.isOn || !read || !ApiKeys.hasFireworks) return (stored: stored, changed: stored > 0);
     final llm = CloudClients.fireworks();
     try {
       final r = await buildWhatsAppSync(db, gate: gate, llm: llm, contacts: () async => saved, log: log).run();
       log.log(_tag, LogLevel.info, 'background WhatsApp check: ${r.status.name}, ${r.messages} new messages, ${r.facts} found');
       // A message can move a Promise by itself, and the widget shows them.
       if (r.facts > 0) await MemoryStore(db, gate: gate).promises.refreshWidget(HomeScreenWidgetRefresher());
-      await showChatNotice(ChatApp.whatsapp, changed: r.changed, newTerms: r.newTerms);
+      if (store.isOn) await showChatNotice(ChatApp.whatsapp, changed: r.changed, newTerms: r.newTerms);
       return (stored: stored, changed: stored > 0 || r.facts > 0 || r.overviews > 0);
     } finally {
       llm.close();
@@ -201,6 +210,11 @@ final whatsAppOnProvider = Provider<bool>((ref) {
   ref.watch(memoryRevisionProvider);
   return WhatsAppStore.isOnIn(ref.watch(memoryDatabaseProvider));
 });
+final whatsAppHasDataProvider = Provider<bool>((ref) {
+  ref.watch(memoryRevisionProvider);
+  final db = ref.watch(memoryDatabaseProvider);
+  return WhatsAppStore.hasDataIn(db) || ref.watch(whatsAppBackupProvider).isOn;
+});
 final whatsAppWaitingProvider = Provider<int>((ref) => ref.watch(whatsAppStoreProvider)?.waitingCount ?? 0);
 
 /// Whether the phone lets CallSathi read notifications.
@@ -260,28 +274,45 @@ class WhatsAppController extends Notifier<WhatsAppState> {
 
   /// Starts keeping messages. Notification access is the phone's own switch.
   Future<void> turnOn() async {
-    (await _store()).setOn(true);
+    final db = ref.read(memoryDatabaseProvider);
+    WhatsAppStore.setDeletePendingIn(db, false);
+    WhatsAppStore.setOnIn(db, true);
     await ref.read(whatsAppInboxProvider).setOn(true);
     if (ref.mounted) _changed();
   }
 
   /// Stops at once. What is already in Memory stays.
   Future<void> turnOff() async {
-    (await _store()).setOn(false);
+    WhatsAppStore.setOnIn(ref.read(memoryDatabaseProvider), false);
     await ref.read(whatsAppInboxProvider).setOn(false);
     if (ref.mounted) _changed();
   }
 
   /// "Delete everything from WhatsApp". Also turns it off.
   Future<void> deleteAll() async {
-    await turnOff();
-    // A check that is running could still write what it read.
+    final db = ref.read(memoryDatabaseProvider);
+    final backup = ref.read(whatsAppBackupProvider);
+    WhatsAppStore.setDeletePendingIn(db, true);
+    WhatsAppStore.setOnIn(db, false);
+    await ref.read(whatsAppInboxProvider).setOn(false);
+    await backup.disconnect();
+    Future<void> clear() async {
+      if (ref.mounted) {
+        await ref.read(memoryActionsProvider).runRealAsync((_) async => ChatStore(db, clock: const AppClock()).clearChats(ChatApp.whatsapp));
+      } else {
+        ChatStore(db, clock: const AppClock()).clearChats(ChatApp.whatsapp);
+      }
+    }
+
+    await clear();
+    // Wait for any running check to end, then clear once more in case it wrote
+    // right before seeing turnOff.
     await _last;
-    final store = await _store();
-    if (!ref.mounted) return;
-    await ref.read(whatsAppBackupProvider).disconnect();
-    if (!ref.mounted) return;
-    await ref.read(memoryActionsProvider).runRealAsync((_) async => store.deleteAll());
+    if (!WhatsAppStore.isOnIn(db)) {
+      await backup.disconnect();
+      await clear();
+      WhatsAppStore.setDeletePendingIn(db, false);
+    }
   }
 
   Future<void> openFilesAccess() => ref.read(whatsAppBackupAccessProvider).openSettings();
@@ -301,7 +332,7 @@ class WhatsAppController extends Notifier<WhatsAppState> {
     final trouble = await ref.read(whatsAppBackupProvider).connect(key, store, saved);
     if (!ref.mounted) return trouble;
     _changed();
-    if (trouble == null) unawaited(check());
+    if (trouble == null && store.isOn) unawaited(check());
     return trouble;
   }
 
@@ -323,8 +354,21 @@ class WhatsAppController extends Notifier<WhatsAppState> {
 
   /// On app open and resume: quiet, and at most every 2 minutes.
   Future<void> checkOnOpen() async {
+    final db = ref.read(memoryDatabaseProvider);
+    final backup = ref.read(whatsAppBackupProvider);
+    if (WhatsAppStore.isDeletePendingIn(db) && !WhatsAppStore.isOnIn(db)) {
+      await backup.disconnect();
+      if (ref.mounted) {
+        await ref.read(memoryActionsProvider).runRealAsync((_) async => ChatStore(db, clock: const AppClock()).clearChats(ChatApp.whatsapp));
+      } else {
+        ChatStore(db, clock: const AppClock()).clearChats(ChatApp.whatsapp);
+      }
+      WhatsAppStore.setDeletePendingIn(db, false);
+    }
+    await backup.sweep();
+    if (!ref.mounted) return;
     // Off costs nothing: no Keystore, no Contacts.
-    if (!WhatsAppStore.isOnIn(ref.read(memoryDatabaseProvider))) return;
+    if (!WhatsAppStore.isOnIn(db)) return;
     ref.invalidate(whatsAppAccessProvider);
     // Android can forget it when the app's data is restored.
     await ref.read(whatsAppInboxProvider).setOn(true);
@@ -346,19 +390,19 @@ class WhatsAppController extends Notifier<WhatsAppState> {
       final store = await _store();
       if (!ref.mounted || !store.isOn) return;
       final saved = await _contactsOf(ref)();
-      if (!ref.mounted) return;
+      if (!ref.mounted || !store.isOn) return;
       if (saved.isEmpty) {
         // No name is known to keep Private or to hide from the AI.
         state = const WhatsAppState(problem: 'Allow Contacts, so CallSathi knows who writes and who is Private.');
         return;
       }
       var changed = await takeInbox(ref.read(whatsAppInboxProvider), store, saved, log: log) > 0;
-      if (!ref.mounted) return;
+      if (!ref.mounted || !store.isOn) return;
       final backup = ref.read(whatsAppBackupProvider);
       if (backup.isOn) {
         final before = backup.trouble;
         changed = await backup.check(store, saved) > 0 || changed || backup.trouble != before;
-        if (!ref.mounted) return;
+        if (!ref.mounted || !store.isOn) return;
       }
       final llm = ref.read(whatsAppLlmProvider);
       if (llm == null) {
@@ -382,7 +426,7 @@ class WhatsAppController extends Notifier<WhatsAppState> {
         log: log,
       ).run(personId: personId);
       log.log(_tag, LogLevel.info, 'WhatsApp check: ${r.status.name}, ${r.messages} new messages, ${r.facts} found');
-      if (r.status == WhatsAppCheck.failed) {
+      if (r.status == WhatsAppCheck.failed && store.isOn) {
         problem = "The check didn't finish. Nothing is lost; it goes on from the same place next time.";
       }
       changed = changed || r.messages > 0 || r.facts > 0 || r.overviews > 0;
@@ -391,7 +435,9 @@ class WhatsAppController extends Notifier<WhatsAppState> {
       if (changed) await ref.read(memoryActionsProvider).runRealAsync((_) async {});
     } on Object catch (e) {
       log.log(_tag, LogLevel.warn, 'WhatsApp check failed: ${e.runtimeType}');
-      problem = "The check didn't finish. Try again.";
+      if (WhatsAppStore.isOnIn(ref.read(memoryDatabaseProvider))) {
+        problem = "The check didn't finish. Try again.";
+      }
       // What it saved before that is on the screens now.
       if (ref.mounted) _changed();
     }
@@ -402,14 +448,15 @@ class WhatsAppController extends Notifier<WhatsAppState> {
 
   OverviewStore get _overviews => OverviewStore(ref.read(memoryDatabaseProvider), clock: const AppClock());
 
-  void editLine(int id, String text) {
-    _overviews.edit(id, text);
+  void editLine(OverviewLine line, String text) {
+    _overviews.edit(line, text);
     _changed();
   }
 
-  void removeLine(int id) {
-    _overviews.remove(id);
+  int? removeLine(OverviewLine line) {
+    final id = _overviews.remove(line);
     _changed();
+    return id;
   }
 
   void undoRemoveLine(int id) {

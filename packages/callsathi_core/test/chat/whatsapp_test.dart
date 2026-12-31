@@ -111,6 +111,43 @@ void main() {
       expect((r.count('chat_message'), r.count('chat_source')), (0, 0));
     });
 
+    test('real messages that start with call, backup or Hindi words are kept; system notices are not', () {
+      final kept = [
+        'Calling you at 6, I will pay 5000 on Friday',
+        'Missed call from you, I will pay 5000 on Friday',
+        'Ringing you in 5 minutes about the bill',
+        'Backup plan: deliver on Saturday',
+        'आपका missed call देखा, कल 5000 भेज दूंगा',
+        'कल calling you about 5000',
+        'यह मैसेज हटा दो, 5000 नहीं 6000 है',
+      ];
+      expect(
+        r.take('Kavita', [for (final (i, t) in kept.indexed) (t, ten + i * 1000)]),
+        kept.length,
+      );
+      expect(
+        r.m.db.select('SELECT text FROM chat_message ORDER BY sent_at').map((x) => x['text']),
+        kept,
+      );
+      final dropped = [
+        'Calling…',
+        'Ringing...',
+        'Missed call',
+        '📞 Missed voice call',
+        'Backup in progress',
+        'Backup paused',
+        'Waiting for this message. This may take a while.',
+      ];
+      expect(
+        r.take('Kavita', [for (final (i, t) in dropped.indexed) (t, ten + (kept.length + i) * 1000)]),
+        0,
+      );
+      expect(r.count('chat_message'), kept.length);
+      // Hindi deletion notice still erases the matching message.
+      expect(r.take('Kavita', [('🚫 यह मैसेज मिटाया गया था', ten)]), 1);
+      expect(r.m.db.select('SELECT text, deleted_at FROM chat_message WHERE sent_at = ?', [ten]).single['text'], isNull);
+    });
+
     test('nothing is kept while it is turned off', () {
       final off = Rig(on: false);
       expect(off.take('Kavita', [('hello', ten)]), 0);
@@ -225,13 +262,45 @@ void main() {
         final x = Rig();
         final a = x.amit();
         x.take('Amit Shah', [('5 lakh kal', ten)]);
-        final life = PersonLifecycle(store: MemoryStore(x.m, gate: x.gate), files: const IoAudioFiles(), vectors: RecordingVectorIndex());
+        final life = PersonLifecycle(store: MemoryStore(x.m, gate: x.gate, clock: x.clock), files: const IoAudioFiles(), vectors: RecordingVectorIndex());
         await (private ? life.markPrivate(a.person) : life.deletePerson(a.person));
         for (final t in ['chat_message', 'chat_person', 'chat_source']) {
           expect(x.count(t), 0, reason: t);
         }
-        expect(x.take('Amit Shah', [('again', ten)]), private ? 0 : 1);
+        // Messages from at or before the deletion never come back.
+        expect(x.take('Amit Shah', [('5 lakh kal', ten), ('at cutoff', x.clock.nowMs())]), 0);
+        for (final t in ['chat_message', 'chat_person', 'chat_source']) {
+          expect(x.count(t), 0, reason: 'old messages after delete: $t');
+        }
+        // Only a genuinely newer message after a plain delete is kept.
+        expect(x.take('Amit Shah', [('again', x.clock.nowMs() + 1000)]), private ? 0 : 1);
       }
+    });
+
+    test('a backup read after deleting a Person does not bring back messages from before the delete', () async {
+      final a = r.amit();
+      r.take('Amit Shah', [('old promise 5 lakh', ten)]);
+      final life = PersonLifecycle(store: MemoryStore(r.m, gate: r.gate, clock: r.clock), files: const IoAudioFiles(), vectors: RecordingVectorIndex());
+      await life.deletePerson(a.person);
+      // A new answered call creates a fresh Person for the same number.
+      r.clock.advance(const Duration(hours: 1));
+      final p2 = r.mem.person(name: 'Amit Shah');
+      r.m.db.execute("INSERT INTO person_phone(e164, person_id) VALUES ('+919800000000', ?)", [p2]);
+      final c2 = r.mem.call(p2, r.clock.nowMs(), e164: '+919800000000');
+      r.m.db.execute('UPDATE call SET ended_at = started_at + 60000, duration_s = 60 WHERE id = ?', [c2]);
+      final afterDelete = r.clock.nowMs() + 1000;
+      final added = r.store.takeBackup([
+        WhatsAppNotice(
+          title: 'Amit Shah',
+          chatId: '919800000000@s.whatsapp.net',
+          lines: [
+            WhatsAppLine(text: 'old promise 5 lakh', sentAtMs: ten),
+            WhatsAppLine(text: 'new message after call', sentAtMs: afterDelete, byUser: true),
+          ],
+        ),
+      ], r.contacts);
+      expect(added, 1);
+      expect(r.m.db.select('SELECT text FROM chat_message').map((x) => x['text']), ['new message after call']);
     });
   });
 
@@ -434,6 +503,155 @@ void main() {
       expect(r.overviews.lines(a.person).map((l) => l.kind), [OverviewKind.who]);
     });
 
+    test('edited Overview lines lose deleted message words on message erase, delete all, and Slack disconnect', () async {
+      final a = r.amit();
+      r.take('Amit Shah', [('secret quote Friday', ten), ('second quote Saturday', ten + 60000)]);
+      r.facts([]);
+      r.overview([
+        ('who', 'Makes the website', 'C1'),
+        ('status', 'Says Friday', 'M1'),
+        ('change', 'Says Saturday', 'M2'),
+      ]);
+      await r.sync.run();
+      final lines = r.overviews.lines(a.person);
+      r.overviews.edit(lines[0], 'Our web developer');
+      r.overviews.edit(lines[1], 'Delivering Friday');
+      r.overviews.edit(lines[2], 'Delivering Saturday');
+
+      // Writer deletes the first message for everyone: edited text stays, quote goes.
+      r.take('Amit Shah', [('🚫 This message was deleted', ten)]);
+      final afterErase = r.overviews.lines(a.person);
+      expect(afterErase[1].text, 'Delivering Friday');
+      expect(afterErase[1].sourceQuote, isNull);
+      expect(afterErase[1].app, ChatApp.whatsapp);
+      expect(afterErase[2].sourceQuote, 'second quote Saturday');
+
+      // Delete everything from WhatsApp: edited text stays, WhatsApp source and quote go; call source stays.
+      r.store.deleteAll();
+      final afterDeleteAll = r.overviews.lines(a.person);
+      expect(afterDeleteAll.map((l) => l.text), ['Our web developer', 'Delivering Friday', 'Delivering Saturday']);
+      expect(afterDeleteAll[0].callId, isNotNull);
+      expect((afterDeleteAll[1].app, afterDeleteAll[1].sourceAtMs, afterDeleteAll[1].sourceQuote), (null, null, null));
+      expect((afterDeleteAll[2].app, afterDeleteAll[2].sourceAtMs, afterDeleteAll[2].sourceQuote), (null, null, null));
+
+      // Slack disconnect does the same for an edited Slack line.
+      r.m.db.execute(
+        "INSERT INTO overview_line(person_id, idx, kind, text, by_user, chat_kind, source_at, source_quote) VALUES (?, 3, 'change', 'My Slack note', 1, 'slack', ?, 'slack secret words')",
+        [a.person, ten],
+      );
+      r.chats.disconnect();
+      final slackEdited = r.overviews.lines(a.person).where((l) => l.text == 'My Slack note').single;
+      expect((slackEdited.app, slackEdited.sourceAtMs, slackEdited.sourceQuote), (null, null, null));
+    });
+
+    test('unticking a Slack channel, making a Slack user Private, and deleting a Slack message clear their Overview lines', () async {
+      final a = r.amit();
+      r.chats.connect(const SlackAccount(teamId: 'T1', teamName: 'Team', userId: 'U0'));
+      r.chats.addSource(const SlackChannel(id: 'C1', name: 'general', type: SlackChannelType.channel), name: 'general');
+      final cp = r.chats.savePerson(const SlackUser(id: 'U1', name: 'Amit Shah'), e164: '+919800000000');
+      final srcId = r.chats.sources().single.id;
+      r.chats.commitRead(
+        srcId,
+        facts: [
+          NewChatFact(
+            chatPersonId: cp.id,
+            messageId: '1700.1',
+            sentAtMs: ten,
+            byUser: false,
+            kind: 'change',
+            owedBy: OwedBy.other,
+            what: 'Deliver the website',
+            dueAt: endOfIstDayMs(DateTime.utc(2026, 12, 18)),
+            quote: 'Moving delivery to Friday on Slack',
+            confidence: 0.9,
+            about: DealRef.call(a.promise),
+            key: 'slack:T1:C1:1700.1:0',
+          ),
+        ],
+        rereadIds: const {},
+        readTo: '1700.1',
+        comparedUpto: 0,
+      );
+      r.overview([
+        ('who', 'Makes the website', 'C1'),
+        ('change', 'They moved delivery to Friday', 'P1'),
+      ]);
+      await OverviewBuilder(r.m, r.llm, clock: r.clock).build(a.person, StandIns(names: hiddenNames(r.m, r.contacts)));
+      expect(r.overviews.lines(a.person).map((l) => (l.app, l.sourceQuote)), [
+        (null, null),
+        (ChatApp.slack, 'Moving delivery to Friday on Slack'),
+      ]);
+      expect(briefForNumber(r.m, '9800000000').lastCallLine, 'They moved delivery to Friday');
+
+      // Untick the Slack channel.
+      r.chats.removeSource('C1');
+      expect(r.overviews.lines(a.person).map((l) => l.text), ['Makes the website']);
+      expect(briefForNumber(r.m, '9800000000').lastCallLine, isNot('They moved delivery to Friday'));
+      expect(r.m.db.select('SELECT 1 FROM person_overview WHERE person_id = ?', [a.person]), isEmpty);
+
+      // Re-add and test forgetPrivate.
+      r.chats.addSource(const SlackChannel(id: 'C1', name: 'general', type: SlackChannelType.channel), name: 'general');
+      final cp2 = r.chats.savePerson(const SlackUser(id: 'U1', name: 'Amit Shah'), e164: '+919800000000');
+      final srcId2 = r.chats.sources().single.id;
+      r.chats.commitRead(
+        srcId2,
+        facts: [
+          NewChatFact(
+            chatPersonId: cp2.id,
+            messageId: '1700.2',
+            sentAtMs: ten + 1000,
+            byUser: false,
+            kind: 'change',
+            owedBy: OwedBy.other,
+            what: 'Deliver the website',
+            dueAt: endOfIstDayMs(DateTime.utc(2026, 12, 18)),
+            quote: 'Private Slack quote',
+            confidence: 0.9,
+            about: DealRef.call(a.promise),
+            key: 'slack:T1:C1:1700.2:0',
+          ),
+        ],
+        rereadIds: const {},
+        readTo: '1700.2',
+        comparedUpto: 0,
+      );
+      r.overview([('who', 'Makes the website', 'C1'), ('change', 'Private Slack update', 'P1')]);
+      await OverviewBuilder(r.m, r.llm, clock: r.clock).build(a.person, StandIns(names: hiddenNames(r.m, r.contacts)));
+      expect(r.overviews.lines(a.person), hasLength(2));
+      r.chats.forgetPrivate('U1');
+      expect(r.overviews.lines(a.person).map((l) => l.text), ['Makes the website']);
+
+      // Deleted Slack message via commitRead rereadIds.
+      final cp3 = r.chats.savePerson(const SlackUser(id: 'U1', name: 'Amit Shah'), e164: '+919800000000');
+      r.chats.commitRead(
+        srcId2,
+        facts: [
+          NewChatFact(
+            chatPersonId: cp3.id,
+            messageId: '1700.3',
+            sentAtMs: ten + 2000,
+            byUser: false,
+            kind: 'change',
+            owedBy: OwedBy.other,
+            what: 'Deliver the website',
+            dueAt: endOfIstDayMs(DateTime.utc(2026, 12, 18)),
+            quote: 'Soon deleted Slack quote',
+            confidence: 0.9,
+            about: DealRef.call(a.promise),
+            key: 'slack:T1:C1:1700.3:0',
+          ),
+        ],
+        rereadIds: const {},
+        readTo: '1700.3',
+        comparedUpto: 0,
+      );
+      r.overview([('who', 'Makes the website', 'C1'), ('change', 'Soon deleted update', 'P1')]);
+      await OverviewBuilder(r.m, r.llm, clock: r.clock).build(a.person, StandIns(names: hiddenNames(r.m, r.contacts)));
+      expect(r.overviews.lines(a.person), hasLength(2));
+      r.chats.commitRead(srcId2, facts: const [], rereadIds: {'1700.3'}, readTo: '1700.3', comparedUpto: 0);
+      expect(r.overviews.lines(a.person).map((l) => l.text), ['Makes the website']);
+    });
+
     test('the call read again keeps what a later message changed', () async {
       final a = r.amit();
       r.take('Amit Shah', [('Friday now', ten)]);
@@ -481,6 +699,70 @@ void main() {
       expect((await r.sync.run()).messages, 1);
       expect((await r.sync.run()).messages, 0);
     });
+
+    test('turning WhatsApp off during a check stops remaining chats, linkLate, Overviews and writes', () async {
+      final a = r.amit();
+      final kp = r.mem.person(name: 'Kavita');
+      r.m.db.execute("INSERT INTO person_phone(e164, person_id) VALUES ('+919811111111', ?)", [kp]);
+      final kc = r.mem.call(kp, istMs(2026, 12, 15, 19), e164: '+919811111111');
+      r.m.db.execute('UPDATE call SET ended_at = started_at + 60000, duration_s = 60 WHERE id = ?', [kc]);
+
+      r.take('Amit Shah', [('Friday now, 5.2 lakh', ten)]);
+      r.take('Kavita', [('Monday 3 lakh', ten + 1000)]);
+
+      var calls = 0;
+      r.llm.responder = (q) {
+        calls++;
+        r.store.setOn(false);
+        return ChatResult(
+          message: const {},
+          toolCalls: const [],
+          content: jsonEncode({
+            'facts': [r.fact(0, 'Friday now, 5.2 lakh', due: 'Friday', date: '2026-12-18', about: a.promise)],
+          }),
+        );
+      };
+      final res = await r.sync.run();
+      expect(res.status, WhatsAppCheck.off);
+      expect(calls, 1, reason: 'second chat, linkLate and Overviews must not be sent');
+      expect(r.count('chat_fact'), 0, reason: 'in-flight answer must not be committed after turn off');
+      expect(r.overviews.lines(a.person), isEmpty);
+      expect(r.store.chatsToRead(), hasLength(2), reason: 'messages were not marked read');
+    });
+
+    test('turning WhatsApp off during Overview build stops before the next Person and saves nothing', () async {
+      final a = r.amit();
+      final kp = r.mem.person(name: 'Kavita');
+      r.m.db.execute("INSERT INTO person_phone(e164, person_id) VALUES ('+919811111111', ?)", [kp]);
+      final kc = r.mem.call(kp, istMs(2026, 12, 15, 19), e164: '+919811111111');
+      r.m.db.execute("UPDATE call SET ended_at = started_at + 60000, duration_s = 60, summary_en = ? WHERE id = ?", [
+        jsonEncode(['Kavita, tiles', 'Red tiles', 'Send sample']),
+        kc,
+      ]);
+      // Mark messages already read so sync goes straight to Overviews.
+      r.take('Amit Shah', [('ok', ten)]);
+      r.take('Kavita', [('ok', ten)]);
+
+      var calls = 0;
+      r.llm.responder = (q) {
+        calls++;
+        r.store.setOn(false);
+        return ChatResult(
+          message: const {},
+          toolCalls: const [],
+          content: jsonEncode({
+            'lines': [
+              {'kind': 'who', 'text': 'Web designer', 'source': 'C1'},
+            ],
+          }),
+        );
+      };
+      final res = await r.sync.run();
+      expect(res.status, WhatsAppCheck.off);
+      expect(calls, 1);
+      expect(r.overviews.lines(a.person), isEmpty);
+      expect(r.overviews.lines(kp), isEmpty);
+    });
   });
 
   group('Overview', () {
@@ -525,14 +807,73 @@ void main() {
       final a = r.amit();
       await build([('who', 'Web designer', 'C1'), ('topics', 'You talk about the website', 'C1')]);
       final l = r.overviews.lines(a.person);
-      r.overviews.edit(l[0].id, 'Old school friend');
-      r.overviews.remove(l[1].id);
+      r.overviews.edit(l[0], 'Old school friend');
+      r.overviews.remove(l[1]);
       r.clock.advance(const Duration(minutes: 20));
       r.take('Amit Shah', [('logo bhi bana dunga', ten + 1000)]);
       r.facts([]);
       r.overview([('who', 'Old school friend', 'C1'), ('topics', 'You talk about the website.', 'C1'), ('change', 'They will make the logo too', 'M2')]);
       await r.sync.run();
       expect(r.overviews.lines(a.person).map((x) => x.text), ['Old school friend', 'They will make the logo too']);
+    });
+
+    test('removing or editing a line while the Overview is being rebuilt still wins', () async {
+      final a = r.amit();
+      await build([('who', 'Web designer', 'C1'), ('topics', 'You talk about the website', 'C1')]);
+      final before = r.overviews.lines(a.person);
+      r.clock.advance(const Duration(minutes: 20));
+      r.take('Amit Shah', [('logo bhi bana dunga', ten + 1000)]);
+      // First AI call extracts facts; second builds the Overview while the User edits line 0 and removes line 1.
+      var step = 0;
+      r.llm.responder = (q) {
+        if (step++ == 0) return ChatResult(message: const {}, toolCalls: const [], content: jsonEncode({'facts': <Object>[]}));
+        r.overviews.edit(before[0], 'Old school friend');
+        r.overviews.remove(before[1]);
+        return ChatResult(
+          message: const {},
+          toolCalls: const [],
+          content: jsonEncode({
+            'lines': [
+              {'kind': 'who', 'text': 'Web designer', 'source': 'L1'},
+              {'kind': 'topics', 'text': 'You talk about the website.', 'source': 'C1'},
+              {'kind': 'change', 'text': 'They will make the logo too', 'source': 'M2'},
+            ],
+          }),
+        );
+      };
+      await r.sync.run();
+      expect(r.overviews.lines(a.person).map((x) => x.text), ['Old school friend', 'They will make the logo too']);
+    });
+
+    test('editing a line after a rebuild replaced its row id still saves the edit', () async {
+      final a = r.amit();
+      await build([('who', 'Web designer', 'C1'), ('topics', 'You talk about the website', 'C1')]);
+      // Keep a user line so SQLite allocates fresh ids on the rebuild.
+      final initial = r.overviews.lines(a.person);
+      r.overviews.edit(initial[1], 'Website project');
+      final staleLine = initial[0];
+      // A rebuild finishes while the edit dialog is open, replacing the unedited row's id.
+      r.clock.advance(const Duration(minutes: 20));
+      r.take('Amit Shah', [('logo bhi bana dunga', ten + 1000)]);
+      r.facts([]);
+      r.overview([('who', 'Web designer', 'C1'), ('change', 'They will make the logo too', 'M2')]);
+      await r.sync.run();
+      expect(r.overviews.lines(a.person).where((l) => l.id == staleLine.id), isEmpty);
+      // Saving the edit from the open dialog must still keep the User's words without duplicating the old line.
+      r.overviews.edit(staleLine, 'Our web developer');
+      final after = r.overviews.lines(a.person);
+      expect(after.map((l) => l.text), ['Our web developer', 'Website project', 'They will make the logo too']);
+      expect(after.first.byUser, isTrue);
+
+      // Also when the rebuild removed the old wording completely (no matching AI line left).
+      final third = after.last;
+      r.clock.advance(const Duration(minutes: 20));
+      r.take('Amit Shah', [('invoice bhej diya', ten + 2000)]);
+      r.facts([]);
+      r.overview([('status', 'Invoice sent', 'M3')]);
+      await r.sync.run();
+      r.overviews.edit(third, 'Will send the logo');
+      expect(r.overviews.lines(a.person).map((l) => l.text), contains('Will send the logo'));
     });
 
     test('is built from saved call summaries alone, once', () async {

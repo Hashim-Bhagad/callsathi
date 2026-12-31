@@ -146,7 +146,8 @@ void main() {
     await tester.pumpAndSettle();
     await dragUntilFound(tester, find.byKey(const Key('slackTile')), find.byType(Scrollable).last);
     await r.tap(tester, find.byKey(const Key('slackTile')));
-    expect(find.textContaining('go to Fireworks AI'), findsOneWidget);
+    expect(find.textContaining('go to online AI hosts'), findsOneWidget);
+    expect(find.textContaining('Fireworks AI'), findsNothing);
     expect(tester.widget<FilledButton>(find.byType(FilledButton)).onPressed, isNull);
     expectNoFakeWord(tester);
     await r.tap(tester, find.byKey(const Key('slackHelp')));
@@ -168,7 +169,8 @@ void main() {
     final c = await r.pump(tester);
     c.read(routerProvider).push(Routes.slack);
     await tester.pumpAndSettle();
-    expect(find.textContaining('go to Fireworks AI'), findsOneWidget);
+    expect(find.textContaining('go to online AI hosts'), findsOneWidget);
+    expect(find.textContaining('Fireworks AI'), findsNothing);
     expect(find.byKey(const Key('slackClientId')), findsNothing);
     expect(find.byKey(const Key('slackHelp')), findsNothing);
     expect(find.byKey(const Key('copyManifest')), findsNothing);

@@ -458,11 +458,32 @@ class ChatStore {
       m.db.execute('DELETE FROM chat_source WHERE kind = ?', [app.name]);
       m.db.execute('DELETE FROM chat_person WHERE kind = ?', [app.name]);
     });
-    // Overview lines that rest on those messages go too. The rest is built again.
-    m.db.execute('DELETE FROM person_overview WHERE person_id IN (SELECT person_id FROM overview_line WHERE chat_kind = ? AND by_user = 0)', [app.name]);
-    m.db.execute('DELETE FROM overview_line WHERE chat_kind = ? AND by_user = 0', [app.name]);
+    people.addAll(_clearChatOverview(app));
     people.forEach(_refresher.refresh);
   });
+
+  /// Deletes unedited Overview lines from [app] and clears message source
+  /// fields on edited ones, invalidating `person_overview` so the rest rebuilds.
+  Set<int> _clearChatOverview(ChatApp app, {Iterable<int>? personIds}) {
+    final ids = personIds?.toSet();
+    if (ids != null && ids.isEmpty) return const {};
+    final where = ids == null ? 'chat_kind = ?' : 'chat_kind = ? AND person_id IN (${ids.join(',')})';
+    final affected = {
+      for (final r in m.db.select('SELECT DISTINCT person_id FROM overview_line WHERE $where', [app.name]))
+        r['person_id'] as int,
+    };
+    if (affected.isEmpty) return const {};
+    m.db.execute(
+      'DELETE FROM person_overview WHERE person_id IN (SELECT person_id FROM overview_line WHERE $where AND by_user = 0)',
+      [app.name],
+    );
+    m.db.execute('DELETE FROM overview_line WHERE $where AND by_user = 0', [app.name]);
+    m.db.execute(
+      'UPDATE overview_line SET chat_kind = NULL, message_id = NULL, source_at = NULL, source_quote = NULL WHERE $where AND by_user = 1',
+      [app.name],
+    );
+    return affected;
+  }
 
   /// Runs [delete], which takes away the facts that match [where] (on
   /// `chat_fact f`), and settles the Promises they were about.
@@ -504,11 +525,20 @@ class ChatStore {
 
   /// Unticking a channel deletes what came from it.
   void removeSource(String channelId) => inTx(m, () {
-    final rows = m.db.select('SELECT id FROM chat_source WHERE kind = ? AND external_id = ?', [_kind, channelId]);
+    final rows = m.db.select('SELECT id, other_user_id FROM chat_source WHERE kind = ? AND external_id = ?', [_kind, channelId]);
     if (rows.isNotEmpty) AskHistory(m).forgetChats();
     for (final r in rows) {
       final people = _linkedPeople(r['id'] as int);
+      if (r['other_user_id'] case final String other) {
+        for (final cp in m.db.select(
+          'SELECT person_id FROM chat_person WHERE kind = ? AND account_id = ? AND external_id = ? AND person_id IS NOT NULL',
+          [_kind, account?.teamId, other],
+        )) {
+          people.add(cp['person_id'] as int);
+        }
+      }
       _removing('f.source_id = ?', [r['id']], () => m.db.execute('DELETE FROM chat_source WHERE id = ?', [r['id']]));
+      _clearChatOverview(ChatApp.slack, personIds: people);
       people.forEach(_refresher.refresh);
     }
     _pruneGroupless();
@@ -568,7 +598,10 @@ class ChatStore {
     );
     for (final r in rows) {
       _removing('f.chat_person_id = ?', [r['id']], () => m.db.execute('DELETE FROM chat_person WHERE id = ?', [r['id']]));
-      if (r['person_id'] case final int id) _refresher.refresh(id);
+      if (r['person_id'] case final int id) {
+        _clearChatOverview(ChatApp.slack, personIds: [id]);
+        _refresher.refresh(id);
+      }
     }
   });
 
@@ -762,13 +795,32 @@ class ChatStore {
 
   void _forgetFacts(int sourceId, String messageId, Set<int> touched) {
     for (final r in m.db.select(
-      'SELECT f.id, cp.person_id FROM chat_fact f JOIN chat_person cp ON cp.id = f.chat_person_id LEFT JOIN fact_match fm ON fm.fact_id = f.id '
+      'SELECT f.id, f.sent_at, cp.person_id, s.kind FROM chat_fact f JOIN chat_person cp ON cp.id = f.chat_person_id '
+      'JOIN chat_source s ON s.id = f.source_id LEFT JOIN fact_match fm ON fm.fact_id = f.id '
       'LEFT JOIN chat_follow cf ON cf.fact_id = f.id '
       'WHERE f.source_id = ? AND f.message_id = ? AND fm.decided_at IS NULL AND cf.decided_at IS NULL',
       [sourceId, messageId],
     )) {
       _removing('f.id = ?', [r['id']], () => m.db.execute('DELETE FROM chat_fact WHERE id = ?', [r['id']]));
-      if (r['person_id'] case final int p) touched.add(p);
+      if (r['person_id'] case final int p) {
+        if (r['kind'] == _kind) {
+          final at = r['sent_at'] as int;
+          m.db.execute(
+            'DELETE FROM person_overview WHERE person_id = ? AND EXISTS (SELECT 1 FROM overview_line WHERE person_id = ? AND chat_kind = ? AND source_at = ? AND by_user = 0)',
+            [p, p, _kind, at],
+          );
+          m.db.execute(
+            'DELETE FROM overview_line WHERE person_id = ? AND chat_kind = ? AND source_at = ? AND by_user = 0',
+            [p, _kind, at],
+          );
+          m.db.execute(
+            'UPDATE overview_line SET chat_kind = NULL, message_id = NULL, source_at = NULL, source_quote = NULL '
+            'WHERE person_id = ? AND chat_kind = ? AND source_at = ? AND by_user = 1',
+            [p, _kind, at],
+          );
+        }
+        touched.add(p);
+      }
     }
   }
 
