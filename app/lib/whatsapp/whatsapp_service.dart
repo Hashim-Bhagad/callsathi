@@ -287,7 +287,14 @@ class WhatsAppController extends Notifier<WhatsAppState> {
   Future<void> openFilesAccess() => ref.read(whatsAppBackupAccessProvider).openSettings();
 
   /// Null when [key] opened the backup and is kept.
-  Future<BackupTrouble?> connectBackup(Uint8List key) async {
+  Future<BackupTrouble?> connectBackup(Uint8List key) {
+    final opening = _connectBackup(key);
+    // "Delete everything" waits for this too, or the key would be kept after it.
+    _last = Future.wait([_last, opening.then((_) {}, onError: (Object _) {})]);
+    return opening;
+  }
+
+  Future<BackupTrouble?> _connectBackup(Uint8List key) async {
     final store = await _store();
     final saved = await _contactsOf(ref)();
     if (!ref.mounted) return null;

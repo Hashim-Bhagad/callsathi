@@ -26,7 +26,7 @@ class Rig {
   final llm = FakeLlmClient();
   final clock = FakeClock(istMs(2026, 12, 17, 12));
   final tokens = FakeSlackTokenStore();
-  Set<String> privateNames = {};
+  List<SavedContactInfo> contacts = [];
   MemoryDatabase get m => mem.m;
   late final gate = PrivateGate.withKey(m, Uint8List(32));
   late final store = ChatStore(m, gate: gate, clock: clock);
@@ -35,7 +35,7 @@ class Rig {
     store: store,
     session: session,
     extractor: ChatExtractor(llm),
-    privateNames: () async => privateNames,
+    contacts: () async => contacts,
     clock: clock,
   );
 
@@ -389,6 +389,31 @@ void main() {
       expect(briefForNumber(r.m, '9800000000').owedToYou.join(), isNot(contains('Slack')));
     });
 
+    test('an edited message keeps what it said after the check stops reading that far back', () async {
+      await change();
+      final ts = r.slack.messages['DAMIT']!.single['ts']! as String;
+      r.clock.advance(const Duration(hours: 24));
+      r.slack.edit('DAMIT', ts, 'Final is 5L', r.clock.nowMs() - 1000);
+      r.answer([r.fact(0, amount: '5L', paise: 5 * lakh, about: amit.promise)]);
+      await r.sync.run();
+      // The message is more than 3 days old now, its edit is not.
+      r.clock.advance(const Duration(hours: 60));
+      await r.sync.run();
+      expect(r.store.newTerms().single.fact.amountPaise, 5 * lakh);
+    });
+
+    test('an edited message deleted in Slack is forgotten', () async {
+      await change();
+      final ts = r.slack.messages['DAMIT']!.single['ts']! as String;
+      r.clock.advance(const Duration(hours: 24));
+      r.slack.edit('DAMIT', ts, 'Final is 5L', r.clock.nowMs() - 1000);
+      r.answer([r.fact(0, amount: '5L', paise: 5 * lakh, about: amit.promise)]);
+      await r.sync.run();
+      r.slack.delete('DAMIT', ts);
+      await r.sync.run();
+      expect(r.count('chat_fact'), 0);
+    });
+
     test('a failed AI request skips nothing', () async {
       r.slack.post('DAMIT', 'UAMIT', 'Final is 5.2L', istMs(2026, 12, 17, 10));
       r.llm.enqueueError(ApiError(412, 'no credit', retryable: false));
@@ -496,9 +521,31 @@ void main() {
     });
 
     test('by the name of a Private contact', () async {
-      r.privateNames = {'priya'};
+      const priya = SavedContactInfo(lookupKey: 'lk-priya', displayName: 'Priya', numbersE164: []);
+      r.gate.addContact(priya);
+      r.contacts = [priya];
       await r.sync.run();
       expectDropped();
+    });
+
+    test('waits, and skips nothing, while Contacts cannot be read', () async {
+      const priya = SavedContactInfo(lookupKey: 'lk-priya', displayName: 'Priya', numbersE164: []);
+      r.gate.addContact(priya);
+      final callsBefore = r.slack.calls.length;
+      expect((await r.sync.run()).status, SlackCheck.contactsNeeded);
+      expect(r.slack.calls, hasLength(callsBefore));
+      expect(r.store.sources().every((s) => s.readTo == null), isTrue);
+
+      r.contacts = [priya];
+      expect((await r.sync.run()).status, SlackCheck.done);
+      expectDropped();
+    });
+
+    test('a Private contact deleted from the phone does not stop Slack', () async {
+      r.gate.addContact(const SavedContactInfo(lookupKey: 'lk-gone', displayName: 'Gone', numbersE164: []));
+      r.contacts = [const SavedContactInfo(lookupKey: 'lk-amit', displayName: 'Amit Shah', numbersE164: [])];
+      r.llm.responder = (_) => _nothing;
+      expect((await r.sync.run()).status, SlackCheck.done);
     });
 
     test('marked Private later: what was kept goes, and it stays so without a phone number', () async {
@@ -508,6 +555,7 @@ void main() {
       final life = PersonLifecycle(store: MemoryStore(r.m, gate: r.gate), files: const IoAudioFiles(), vectors: RecordingVectorIndex());
       await life.markPrivate(p);
       r.slack.addUser('UPRI', 'P.');
+      r.contacts = [const SavedContactInfo(lookupKey: 'lk:Priya', displayName: 'Priya', numbersE164: [])];
       r.llm.requests.clear();
       r.m.db.execute('UPDATE chat_source SET read_to = NULL');
       await r.sync.run();
@@ -563,6 +611,120 @@ void main() {
       ];
       expect(r.llm.requests, hasLength(3));
       expect(fresh, [for (var i = 0; i < 95; i++) 'line $i']);
+    });
+
+    test('a thread too long for one check is read to its newest reply, even 6 days old with another thread', () async {
+      r.slack.replyPageSize = 8;
+      final a = r.slack.post('C1', 'UAMIT', 'the logo', istMs(2026, 12, 11, 9));
+      for (var i = 0; i < 450; i++) {
+        r.slack.post('C1', 'UAMIT', 'reply $i', istMs(2026, 12, 11, 9, 1) + i * 60000, thread: a);
+      }
+      final b = r.slack.post('C1', 'UAMIT', 'the bill', istMs(2026, 12, 11, 10));
+      r.slack.post('C1', 'UAMIT', 'I will pay 5 lakh', istMs(2026, 12, 12, 10), thread: b);
+      r.llm.responder = (_) => _nothing;
+      await r.sync.run();
+      await r.sync.run();
+      final fresh = [
+        for (var i = 0; i < r.llm.requests.length; i++)
+          for (final m in (r.asked(i)['messages'] as List).cast<Map<String, dynamic>>())
+            if (m['new'] == true) m['text'],
+      ];
+      expect(fresh, [for (var i = 151; i < 450; i++) 'reply $i', 'I will pay 5 lakh']);
+    });
+
+    test('WhatsApp facts and promises are hidden with Stand-ins during a Slack check', () async {
+      final amit = r.amit();
+      r.m.db.execute('DELETE FROM promise');
+      r.contacts = [
+        const SavedContactInfo(lookupKey: 'lk-amit', displayName: 'Amit Shah', numbersE164: ['+919800000000']),
+        const SavedContactInfo(lookupKey: 'lk-suresh', displayName: 'Suresh', numbersE164: ['+919811111111']),
+      ];
+      final waStore = WhatsAppStore(r.m, gate: r.gate, clock: r.clock)..setOn(true);
+      const waText = 'A/c 123456789012 IFSC HDFC0001234 Suresh ke naam, kal tak 40,000 bhej dena';
+      waStore.take(
+        WhatsAppNotice(title: 'Amit Shah', lines: [WhatsAppLine(text: waText, sentAtMs: istMs(2026, 12, 16, 10))]),
+        r.contacts,
+      );
+      final waSync = WhatsAppSync(
+        store: waStore,
+        chats: r.store,
+        extractor: ChatExtractor(r.llm),
+        overviews: OverviewBuilder(r.m, r.llm, clock: r.clock),
+        contacts: () async => r.contacts,
+        clock: r.clock,
+      );
+      r.llm
+        ..enqueueJson({
+          'facts': [
+            {
+              'm': 0,
+              'kind': 'promise',
+              'owed_by': 'other',
+              'with': 'P1',
+              'what': 'Pay [Person 1] [Account 1]',
+              'summary': 'They will pay 40,000 to [Person 1].',
+              'quote': 'A/c [Account 1] IFSC [ID 1] [Person 1] ke naam, kal tak 40,000 bhej dena',
+              'amount_text': '40,000',
+              'amount_paise': 40000 * 100,
+              'due_phrase': 'kal',
+              'due_date': '2026-12-17',
+              'confidence': 0.9,
+              'about': null,
+              'about_m': null,
+              'about_confidence': 0,
+            },
+          ],
+        })
+        ..enqueueJson({'lines': []});
+      await waSync.run();
+      final waFactId = r.store.openPromises().single.id;
+      r.llm.requests.clear();
+
+      // Call summary lands later (before WhatsApp message) -> factsToLink picks up the WhatsApp fact.
+      final earlierCall = r.mem.call(amit.person, istMs(2026, 12, 16, 9));
+      r.mem.promise(earlierCall, amit.person, owedBy: 'other', what: 'Pay 40,000', amountPaise: 40000 * 100);
+
+      // A later call Promise -> laterCallPromises includes the WhatsApp Promise.
+      final laterCall = r.mem.call(amit.person, istMs(2026, 12, 16, 18));
+      r.mem.promise(laterCall, amit.person, owedBy: 'other', what: 'Pay 40,000', amountPaise: 40000 * 100);
+
+      // Slack DM with the same Person -> earlier_promises includes the WhatsApp Promise.
+      r.pickDm();
+      r.slack.post('DAMIT', 'UAMIT', 'make it 50,000', istMs(2026, 12, 17, 10));
+
+      r.llm.responder = (q) {
+        final content = q.messages.last['content'] as String;
+        if (content.contains('"new_promises"') || !content.contains('"people"')) {
+          return const ChatResult(message: {}, toolCalls: [], content: '{"links": []}');
+        }
+        // The AI copies Stand-ins from earlier_promises into what and summary.
+        return ChatResult(
+          message: const {},
+          toolCalls: const [],
+          content: jsonEncode({
+            'facts': [
+              {
+                ...r.fact(0, quote: 'make it 50,000', amount: '50,000', paise: 50000 * 100, about: -waFactId),
+                'what': 'Pay [Person 1] [Account 1]',
+                'summary': 'They say 50,000 to [Person 1].',
+              },
+            ],
+          }),
+        );
+      };
+      await r.sync.run();
+
+      expect(r.llm.requests, hasLength(3), reason: 'Slack facts, late link, and later-call again');
+      final allSent = r.llm.requests.map((q) => jsonEncode(q.messages)).join('\n');
+      expect(allSent, isNot(contains('123456789012')));
+      expect(allSent, isNot(contains('HDFC0001234')));
+      expect(allSent, isNot(contains('Suresh')));
+      expect(allSent, contains('[Account 1]'));
+      expect(allSent, contains('[ID 1]'));
+      expect(allSent, contains('[Person 1]'));
+      final slackRow = r.m.db.select("SELECT what, summary FROM chat_fact WHERE extraction_key LIKE 'slack:%'").single;
+      expect(slackRow['what'], 'Pay Suresh 123456789012');
+      expect(slackRow['summary'], 'They say 50,000 to Suresh.');
     });
 
     test('a channel that is gone does not stop the others; a pause and no network do, without losing anything', () async {

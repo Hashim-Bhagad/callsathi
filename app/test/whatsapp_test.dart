@@ -558,6 +558,49 @@ void main() {
       });
       expect(r.backup.clean, isTrue);
     });
+
+    testWidgets('the warning goes when the same backup can be opened again', (tester) async {
+      final r = _Rig();
+      final c = await r.on(tester);
+      final store = c.read(whatsAppStoreProvider)!, backup = c.read(whatsAppBackupProvider);
+      await tester.runAsync(() async {
+        r.backup.allowed = true;
+        final saved = await r.contacts.all();
+        await backup.connect(parseBackupKey(key)!, store, saved);
+        final at = backup.readAtMs;
+        for (final (allowed, exists) in [(false, true), (true, false)]) {
+          r.backup
+            ..allowed = allowed
+            ..exists = exists;
+          await backup.check(store, saved);
+          expect(backup.trouble, isNotNull);
+          r.backup
+            ..allowed = true
+            ..exists = true;
+          expect(await backup.check(store, saved), 0);
+          expect((backup.trouble, backup.readAtMs), (null, at));
+        }
+      });
+    });
+
+    testWidgets('delete everything takes the key too, while the backup is still opening', (tester) async {
+      final r = _Rig();
+      final c = await r.on(tester);
+      final whatsApp = c.read(whatsAppProvider.notifier);
+      r.backup.allowed = true;
+      var done = false;
+      unawaited(Future.wait([whatsApp.connectBackup(parseBackupKey(key)!), whatsApp.deleteAll()]).whenComplete(() => done = true));
+      // Real files and a real isolate, step by step with the test's clock.
+      for (var i = 0; i < 100 && !done; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+      expect(done, isTrue);
+      expect(r.backup.saved, isNull);
+      expect(c.read(whatsAppBackupProvider).isOn, isFalse);
+      expect(r.count('chat_message'), 0);
+    });
   });
 
   group('the Guard', () {

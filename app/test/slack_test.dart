@@ -8,11 +8,12 @@ import 'package:callsathi/data/clock.dart';
 import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/features/slack/slack_screen.dart' show slackManifest;
 import 'package:callsathi/platform/platform_api.dart';
+import 'package:callsathi/platform/providers.dart' show privateGateProvider, widgetRefresherProvider;
 import 'package:callsathi/router/router.dart';
 import 'package:callsathi/slack/slack_service.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/chat.dart';
-import 'package:callsathi_core/memory.dart' show endOfIstDayMs;
+import 'package:callsathi_core/memory.dart' show PromiseRowsWidget, WidgetPromise, endOfIstDayMs;
 import 'package:callsathi_core/src/testing/fake_slack.dart';
 import 'package:callsathi_core/testing.dart';
 import 'package:flutter/services.dart';
@@ -27,10 +28,27 @@ import 'helpers.dart';
 const _lakh = 100000 * 100;
 int _ms(int d, int h) => DateTime(2026, 12, d, h).millisecondsSinceEpoch;
 
+class _FailingTokenStore extends FakeSlackTokenStore {
+  @override
+  Future<void> write(SlackTokens? t) async => throw StateError('keystore down');
+}
+
+class _WidgetRows extends RecordingWidgetRefresher implements PromiseRowsWidget {
+  List<WidgetPromise> rows = [];
+
+  @override
+  Future<void> setRows(List<WidgetPromise> rows, {required int newInquiries}) async => this.rows = rows;
+}
+
 /// Amit agreed on the 15th to 4.5 lakh by the 17th, then writes "5.2L" in a
 /// direct message on the 17th.
 class _Rig {
-  _Rig({this.name = 'Amit Shah', this.phone = '+91 98000 00000', this.builtInId = ''}) {
+  _Rig({
+    this.name = 'Amit Shah',
+    this.phone = '+91 98000 00000',
+    this.builtInId = '',
+    String initialMessage = 'Final is 5.2L',
+  }) {
     db.db.execute("INSERT INTO person(display_name, name_source, contact_lookup_key, updated_at) VALUES (?, 'saved', 'lk', 0)", [name]);
     db.db.execute("INSERT INTO person_phone(e164, person_id) VALUES ('+919800000000', 1)");
     db.db.execute(
@@ -47,7 +65,7 @@ class _Rig {
       ..addUser('UAMIT', 'Amit Shah', phone: phone)
       ..addDm('DAMIT', 'UAMIT')
       ..addChannel('C1', 'website')
-      ..post('DAMIT', 'UAMIT', 'Final is 5.2L', _ms(17, 10));
+      ..post('DAMIT', 'UAMIT', initialMessage, _ms(17, 10));
   }
   final String name;
   final String? phone;
@@ -58,7 +76,7 @@ class _Rig {
   final db = MemoryDatabase.inMemory();
   final slack = FakeSlack();
   final llm = FakeLlmClient();
-  final tokens = FakeSlackTokenStore();
+  FakeSlackTokenStore tokens = FakeSlackTokenStore();
   final opened = <String>[];
   bool deny = false;
 
@@ -72,7 +90,7 @@ class _Rig {
     ],
   });
 
-  Future<ProviderContainer> pump(WidgetTester tester) async {
+  Future<ProviderContainer> pump(WidgetTester tester, {WidgetRefresher? widget}) async {
     pinAppClock(() => DateTime(2026, 12, 17, 12));
     addTearDown(() => pinAppClock(null));
     SharedPreferencesAsyncPlatform.instance = InMemorySharedPreferencesAsync.empty();
@@ -80,6 +98,7 @@ class _Rig {
       tester,
       overrides: [
         memoryDatabaseProvider.overrideWithValue(db),
+        if (widget != null) widgetRefresherProvider.overrideWithValue(widget),
         slackApiProvider.overrideWithValue(slack.api),
         slackTokenStoreProvider.overrideWithValue(tokens),
         slackBuiltInClientIdProvider.overrideWithValue(builtInId),
@@ -104,8 +123,8 @@ class _Rig {
     await tester.pumpAndSettle();
   }
 
-  Future<ProviderContainer> connected(WidgetTester tester, {bool check = true}) async {
-    final c = await pump(tester);
+  Future<ProviderContainer> connected(WidgetTester tester, {bool check = true, WidgetRefresher? widget}) async {
+    final c = await pump(tester, widget: widget);
     c.read(routerProvider).push(Routes.slack);
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('slackClientId')), '1.2');
@@ -183,6 +202,34 @@ void main() {
     await r.tap(tester, find.byKey(const Key('connectSlack')));
     expect(find.text('You said no in Slack, so nothing is connected.'), findsOneWidget);
     expect(r.tokens.tokens, isNull);
+  });
+
+  testWidgets('a sign-in that fails half way leaves nothing behind, here or in Slack', (tester) async {
+    final r = _Rig(builtInId: '111.222')..slack.down = 'auth.test';
+    final c = await r.pump(tester);
+    c.read(routerProvider).push(Routes.slack);
+    await tester.pumpAndSettle();
+    await r.tap(tester, find.byKey(const Key('connectSlack')));
+    expect(find.text("Couldn't reach Slack. Check your internet and try again."), findsOneWidget);
+    expect(r.tokens.tokens, isNull);
+    expect(r.slack.revoked, isTrue);
+
+    r.slack.down = null;
+    await r.tap(tester, find.byKey(const Key('connectSlack')));
+    expect(find.text('Demo'), findsOneWidget);
+    expect(ChatStore(r.db).account!.url, 'https://demo.slack.com/');
+  });
+
+  testWidgets('a Keystore write failure during sign-in revokes the token at Slack', (tester) async {
+    final r = _Rig(builtInId: '111.222')..tokens = _FailingTokenStore();
+    final c = await r.pump(tester);
+    c.read(routerProvider).push(Routes.slack);
+    await tester.pumpAndSettle();
+    await r.tap(tester, find.byKey(const Key('connectSlack')));
+    expect(find.text("The sign-in didn't work. Try again."), findsOneWidget);
+    expect(r.tokens.tokens, isNull);
+    expect(r.slack.revoked, isTrue);
+    expect(ChatStore(r.db).account, isNull);
   });
 
   testWidgets('New terms: nothing changes until the User says so, and Undo', (tester) async {
@@ -311,6 +358,43 @@ void main() {
     expect(r.llm.requests, hasLength(1));
     expect(c.read(newTermsProvider), hasLength(1));
     expect(r.slack.calls.where((c) => c.method == 'conversations.history'), hasLength(1));
+  });
+
+  testWidgets('Slack waits for Contacts access when it cannot read a Private contact', (tester) async {
+    final r = _Rig(phone: null);
+    final c = await r.connected(tester, check: false);
+    final gate = await c.read(privateGateProvider.future);
+    gate.addContact(const SavedContactInfo(lookupKey: 'lk', displayName: 'Amit Shah', numbersE164: []));
+
+    await r.tap(tester, find.byKey(const Key('slackCheckNow')));
+
+    expect(find.text('Allow Contacts access to check Slack and leave out Private people.'), findsOneWidget);
+    expect(r.llm.requests, isEmpty);
+    expect(r.slack.calls.where((call) => call.method == 'conversations.history'), isEmpty);
+  });
+
+  testWidgets('checking Slack and unticking a source both update the widget due date', (tester) async {
+    final r = _Rig(initialMessage: 'I will pay on Monday');
+    final widget = _WidgetRows();
+    await r.connected(tester, check: false, widget: widget);
+    final initialDue = r.promise['due_at'];
+    r.llm.enqueueJson({
+      'facts': [
+        {
+          'm': 0, 'kind': 'change', 'owed_by': 'other', 'with': 'P1', 'what': 'Pay for the website',
+          'quote': 'I will pay on Monday', 'due_phrase': 'Monday', 'due_date': '2026-12-21',
+          'confidence': 0.9, 'about': 1, 'about_confidence': 0.9,
+        },
+      ],
+    });
+
+    await r.tap(tester, find.byKey(const Key('slackCheckNow')));
+    expect(r.promise['due_at'], endOfIstDayMs(DateTime.utc(2026, 12, 21)));
+    expect(widget.rows.single.dueAt, r.promise['due_at']);
+
+    await r.tap(tester, find.byKey(const Key('slack-DAMIT')));
+    expect(r.promise['due_at'], initialDue);
+    expect(widget.rows.single.dueAt, initialDue);
   });
 
   test('the setup text asks for reading only, and PKCE', () {

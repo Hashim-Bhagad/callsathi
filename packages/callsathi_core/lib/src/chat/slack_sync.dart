@@ -7,6 +7,7 @@ import '../ports/ports.dart';
 import 'chat_extract.dart';
 import 'chat_store.dart';
 import 'compare.dart';
+import 'overview.dart' show hiddenNames;
 import 'slack_api.dart';
 import 'slack_session.dart';
 import 'stand_ins.dart';
@@ -26,6 +27,9 @@ enum SlackCheck {
 
   /// Slack asked for a pause.
   paused,
+
+  /// Someone in Contacts is Private, and Contacts could not be read.
+  contactsNeeded,
 }
 
 class SlackSyncResult {
@@ -46,7 +50,7 @@ class SlackSync {
     required this.store,
     required this.session,
     required this.extractor,
-    this._privateNames,
+    this._contacts,
     this.clock = const SystemClock(),
     this.log = const NullLog(),
     this.batchSize = 40,
@@ -57,9 +61,9 @@ class SlackSync {
   final SlackSession session;
   final ChatExtractor extractor;
 
-  /// Names of the Private Saved contacts, for a Slack user whose profile has
-  /// no phone number.
-  final Future<Set<String>> Function()? _privateNames;
+  /// Saved contacts: for the names of the Private ones (a Slack profile often
+  /// has no phone number), and for the Stand-ins.
+  final Future<List<SavedContactInfo>> Function()? _contacts;
   final Clock clock;
   final Log log;
   final int batchSize;
@@ -75,7 +79,7 @@ class SlackSync {
   static const _leaseTime = Duration(minutes: 5);
 
   final _users = <String, SlackUser?>{};
-  Set<String>? _private;
+  var _private = <String>{};
 
   Future<SlackSyncResult> run() async {
     final account = store.account;
@@ -98,11 +102,16 @@ class SlackSync {
 
     try {
       _users.clear();
-      _private = {for (final n in await _privateNames?.call() ?? const <String>{}) normaliseName(n)}..remove('');
+      final saved = await _contacts?.call() ?? const <SavedContactInfo>[];
+      final privateKeys = {for (final r in store.m.db.select('SELECT lookup_key FROM private_contact')) r['lookup_key']};
+      // A Private contact deleted from the phone later must not stop Slack for good.
+      if (saved.isEmpty && privateKeys.isNotEmpty) return result(SlackCheck.contactsNeeded);
+      _private = {for (final c in saved) if (privateKeys.contains(c.lookupKey)) normaliseName(c.displayName)}..remove('');
+      final standIns = StandIns(names: hiddenNames(store.m, saved));
       for (final s in store.sources()) {
         _lease.renew(lease, _leaseTime);
         try {
-          final r = await _channel(account, s);
+          final r = await _channel(account, s, standIns, lease);
           messages += r.messages;
           facts += r.facts;
         } on SlackError catch (e) {
@@ -112,7 +121,7 @@ class SlackSync {
         }
       }
       _lease.renew(lease, _leaseTime);
-      await linkLate(store, extractor);
+      await linkLate(store, extractor, standIns: standIns);
       store.markChecked();
       return result(SlackCheck.done);
     } on SlackError catch (e) {
@@ -148,14 +157,14 @@ class SlackSync {
       final phone = found.phone == null ? null : normaliseE164(found.phone!);
       final private =
           (phone != null && (store.gate?.isPrivate(phone) ?? false)) ||
-          [found.name, ...found.otherNames].any((n) => _private!.contains(normaliseName(n)));
+          [found.name, ...found.otherNames].any((n) => _private.contains(normaliseName(n)));
       if (private) store.forgetPrivate(id);
       if (!private && !found.isBot) u = found;
     }
     return _users[id] = u;
   }
 
-  Future<({int messages, int facts})> _channel(SlackAccount a, ChatSourceRow s) async {
+  Future<({int messages, int facts})> _channel(SlackAccount a, ChatSourceRow s, StandIns standIns, String lease) async {
     const nothing = (messages: 0, facts: 0);
     if (s.otherUserId case final other? when s.type == SlackChannelType.dm && await _user(a, other) == null) return nothing;
 
@@ -176,7 +185,10 @@ class SlackSync {
     final top = {for (final m in page.messages) m.ts};
     final saved = store.messagesWithFacts(s.id, slackTsToMs(oldest) + 1000);
     if (page.complete) {
-      gone.addAll([for (final f in saved) if (f.threadId == null || f.threadId == f.messageId) f.messageId].where((id) => !top.contains(id)));
+      // An edited message is saved under the time of its edit; the message itself can be older than this read.
+      gone.addAll(
+        [for (final f in saved) if (f.threadId == null || f.threadId == f.messageId) f.messageId].where((id) => slackTsAfter(id, oldest) && !top.contains(id)),
+      );
     }
 
     bool isNew(SlackMessage m) {
@@ -188,8 +200,7 @@ class SlackSync {
     final talks = <List<SlackMessage>>[page.messages.where((m) => m.threadTs == null || m.threadTs == m.ts).toList()];
     for (final m in page.messages) {
       if (m.replyCount == 0 || !slackTsAfter(m.latestReply ?? m.ts, readTo)) continue;
-      final thread = await session.run((t) => session.api.replies(t, s.externalId, m.ts, oldest: readTo ?? m.ts));
-      talks.add([m, for (final r in thread.messages) if (r.ts != m.ts) r]);
+      talks.add(await _thread(s.externalId, m, readTo, lease));
     }
 
     final lines = <List<ChatLine>>[];
@@ -236,7 +247,7 @@ class SlackSync {
     String keyOf(String ts, int n) => 'slack:${a.teamId}:${s.externalId}:$ts${editedOf[ts] == null ? '' : ':${editedOf[ts]}'}:$n';
     final found = <NewChatFact>[];
     var sent = 0;
-    for (final batch in _batches(lines)) {
+    for (final batch in _batches(lines, editedOf)) {
       final ids = {for (final l in batch) ?l.authorId};
       // In a channel where only the User wrote, the people they mention count.
       final inBatch = {
@@ -253,6 +264,7 @@ class SlackSync {
           promises: store.linkablePromises(personIds: inBatch.values.map((p) => p.personId).nonNulls, chatPersonIds: inBatch.keys),
           isDm: s.type == SlackChannelType.dm,
         ),
+        promiseStandIns: standIns,
       );
       final counts = <String, int>{};
       for (final f in facts) {
@@ -288,6 +300,23 @@ class SlackSync {
     return (messages: sent, facts: found.length);
   }
 
+  Future<List<SlackMessage>> _thread(String channel, SlackMessage head, String? readTo, String lease) async {
+    final messages = [head];
+    final latest = head.latestReply;
+    var oldest = readTo ?? head.ts;
+    // Replies arrive oldest first. Read through the newest reply from the
+    // channel snapshot before advancing the channel's read marker.
+    while (_lease.renew(lease, _leaseTime)) {
+      final page = await session.run((t) => session.api.replies(t, channel, head.ts, oldest: oldest));
+      messages.addAll(page.messages.where((m) => m.ts != head.ts && slackTsAfter(m.ts, oldest)));
+      final last = messages.last.ts;
+      if (page.complete || (latest != null && !slackTsAfter(latest, last))) return messages;
+      if (!slackTsAfter(last, oldest)) break;
+      oldest = last;
+    }
+    throw const SlackUnreachable('thread read interrupted');
+  }
+
   int _save(SlackUser u, Map<int, ChatPersonRow> people) {
     for (final e in people.entries) {
       if (e.value.externalId == u.id) return e.key;
@@ -299,16 +328,21 @@ class SlackSync {
 
   /// Up to [batchSize] new messages in one request, each part with the few
   /// messages before it and, for replies, the first message of the thread.
-  Iterable<List<ChatLine>> _batches(List<List<ChatLine>> talks) sync* {
-    var left = maxNewPerChannel;
+  Iterable<List<ChatLine>> _batches(List<List<ChatLine>> talks, Map<String, String?> editedOf) sync* {
+    // The newest ones across the whole channel when there are too many.
+    final allNew = [
+      for (final talk in talks)
+        for (final l in talk)
+          if (l.isNew) (id: l.id, stamp: editedOf[l.id] ?? l.id),
+    ]..sort((a, b) => a.stamp.compareTo(b.stamp));
+    final keep = allNew.length <= maxNewPerChannel ? null : {for (final e in allNew.sublist(allNew.length - maxNewPerChannel)) e.id};
     final cut = <List<ChatLine>>[];
     for (final talk in talks) {
-      final first = talk.indexWhere((l) => l.isNew);
-      if (first < 0 || left <= 0) continue;
-      // The newest ones when there are too many.
-      var news = [for (final (i, l) in talk.indexed) if (l.isNew) i];
-      if (news.length > left) news = news.sublist(news.length - left);
-      left -= news.length;
+      final news = [
+        for (final (i, l) in talk.indexed)
+          if (l.isNew && (keep == null || keep.contains(l.id))) i,
+      ];
+      if (news.isEmpty) continue;
       for (var i = 0; i < news.length; i += batchSize) {
         final from = news[i], to = news[i + batchSize > news.length ? news.length - 1 : i + batchSize - 1];
         final before = from < 4 ? 0 : from - 4;
@@ -317,7 +351,7 @@ class SlackSync {
         cut.add([
           if (isThread && before > 0) _context(head),
           for (final (j, l) in talk.indexed)
-            if (j >= before && j <= to) j < from ? _context(l) : l,
+            if (j >= before && j <= to) (j < from || (keep != null && !keep.contains(l.id))) ? _context(l) : l,
         ]);
       }
     }
@@ -346,7 +380,7 @@ class SlackSync {
 /// A call Promise can reach Memory after the message about it was read, and
 /// the User can say later who someone is: those are compared now. Then the
 /// other way round: a later call that says a chat Promise again.
-Future<void> linkLate(ChatStore store, ChatExtractor extractor, {StandIns? standIns}) async {
+Future<void> linkLate(ChatStore store, ChatExtractor extractor, {required StandIns standIns}) async {
   final upto = store.newestPromiseId;
   final byPerson = <int, List<ChatFactRow>>{};
   for (final f in store.factsToLink()) {

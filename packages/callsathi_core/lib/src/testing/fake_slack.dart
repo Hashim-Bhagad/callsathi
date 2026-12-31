@@ -44,6 +44,11 @@ class FakeSlack {
   int rateLimits = 0;
   bool offline = false;
 
+  int? replyPageSize;
+
+  /// The one method that cannot be reached.
+  String? down;
+
   late final client = MockClient(_answer);
   late final api = SlackApi(client: client);
 
@@ -117,7 +122,7 @@ class FakeSlack {
     final args = r.bodyFields;
     final token = r.headers['authorization']?.replaceFirst('Bearer ', '');
     calls.add((method: method, args: args, token: token));
-    if (offline) throw http.ClientException('no network');
+    if (offline || method == down) throw http.ClientException('no network');
     if (rateLimits > 0) {
       rateLimits--;
       return _json({'ok': false, 'error': 'ratelimited'}, 429, {'retry-after': '30'});
@@ -156,20 +161,19 @@ class FakeSlack {
           for (final m in messages[args['channel']] ?? const <Map<String, Object?>>[])
             if (m['thread_ts'] == null || m['thread_ts'] == m['ts'] || m['subtype'] == 'thread_broadcast')
               if ((m['ts']! as String).compareTo(args['oldest']!) > 0) m,
-        ], args);
+        ].reversed.toList(), args);
       case 'conversations.replies':
         return _page([
           for (final m in messages[args['channel']] ?? const <Map<String, Object?>>[])
             if (m['ts'] == args['ts'] || (m['thread_ts'] == args['ts'] && (m['ts']! as String).compareTo(args['oldest']!) > 0)) m,
-        ], args);
+        ], args, pageSize: replyPageSize);
     }
     return _error('unknown_method');
   }
 
-  http.Response _page(List<Map<String, Object?>> all, Map<String, String> args) {
-    // Newest first, as Slack answers.
-    final list = all.reversed.toList();
-    final from = int.tryParse(args['cursor'] ?? '') ?? 0, size = int.parse(args['limit']!);
+  /// As Slack answers: a channel newest first, a thread oldest first.
+  http.Response _page(List<Map<String, Object?>> list, Map<String, String> args, {int? pageSize}) {
+    final from = int.tryParse(args['cursor'] ?? '') ?? 0, size = pageSize ?? int.parse(args['limit']!);
     final to = from + size < list.length ? from + size : list.length;
     return _json({
       'ok': true,

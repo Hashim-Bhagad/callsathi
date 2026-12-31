@@ -544,6 +544,64 @@ void main() {
       expect(await b.build(a.person, names), isFalse, reason: 'nothing new costs nothing');
       expect(r.sent, isNot(contains('Amit')));
     });
+
+    group('an answer that cannot be used', () {
+      late int amit;
+      Future<bool> build() => OverviewBuilder(r.m, r.llm, clock: r.clock).build(amit, StandIns(names: hiddenNames(r.m, r.contacts)));
+      Future<bool> unusable() {
+        r.llm..enqueueText('sorry')..enqueueText('sorry');
+        return build();
+      }
+
+      setUp(() => amit = r.amit().person);
+
+      test('is tried again, and the old lines stay until then', () async {
+        r.overview([('who', 'Web designer', 'C1')]);
+        await build();
+        r.mem.call(amit, ten);
+        r.m.db.execute("UPDATE call SET summary_en = '[\"Logo\"]' WHERE started_at = ?", [ten]);
+        expect(await unusable(), isFalse);
+        expect(r.overviews.lines(amit).single.text, 'Web designer');
+        r.overview([('topics', 'You talk about the logo', 'C1')]);
+        expect(await build(), isTrue);
+        expect(r.overviews.lines(amit).single.text, 'You talk about the logo');
+        expect(await build(), isFalse);
+      });
+
+      test('is tried three times at most, until there is something new', () async {
+        for (var i = 0; i < 3; i++) {
+          await unusable();
+        }
+        expect(await build(), isFalse);
+        expect(r.llm.requests, hasLength(6));
+        r.mem.call(amit, ten);
+        r.m.db.execute("UPDATE call SET summary_en = '[\"Logo\"]' WHERE started_at = ?", [ten]);
+        await unusable();
+        r.overview([('topics', 'You talk about the logo', 'C1')]);
+        expect(await build(), isTrue);
+      });
+
+      test('something new starts a fresh set of three tries', () async {
+        for (var i = 0; i < 2; i++) {
+          await unusable();
+        }
+        r.mem.call(amit, ten);
+        r.m.db.execute("UPDATE call SET summary_en = '[\"Logo\"]' WHERE started_at = ?", [ten]);
+        for (var i = 0; i < 3; i++) {
+          expect(await unusable(), isFalse);
+        }
+        expect(r.llm.requests, hasLength(10));
+        expect(await build(), isFalse);
+        expect(r.llm.requests, hasLength(10));
+      });
+
+      test('is not an empty answer, which is final', () async {
+        r.overview([]);
+        expect(await build(), isTrue);
+        expect(await build(), isFalse);
+        expect(r.llm.requests, hasLength(1));
+      });
+    });
   });
 
   group('beside the calls', () {

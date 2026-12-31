@@ -189,9 +189,12 @@ class ChatExtractor {
 
   /// The facts in the new messages of [batch]. An answer that stays unusable
   /// after one retry gives none. [ApiError] and [ApiTimeout] propagate.
-  /// With [standIns], the AI sees Stand-ins, never the real details.
-  Future<List<ExtractedFact>> facts(ChatBatch batch, {StandIns? standIns}) async {
+  /// With [standIns], the AI sees Stand-ins for everything; with
+  /// [promiseStandIns], only `earlier_promises` are hidden (e.g. a Slack check
+  /// carrying a Promise made on WhatsApp).
+  Future<List<ExtractedFact>> facts(ChatBatch batch, {StandIns? standIns, StandIns? promiseStandIns}) async {
     if (batch.people.isEmpty || !batch.lines.any((l) => l.isNew)) return const [];
+    final pStandIns = standIns ?? promiseStandIns;
     final alias = {for (final (i, id) in batch.people.keys.indexed) id: 'P${i + 1}'};
     String? aliasOf(LinkablePromise p) => [
       for (final e in batch.people.entries)
@@ -230,7 +233,8 @@ class ChatExtractor {
       _aboutMessageRule,
       _shortRule,
       'about_confidence: from 0 to 1, how sure you are of about or about_m; 0 when both are null.',
-      if (standIns != null) 'Words like [Person 1] or [Phone 1] stand for real details. Copy them exactly as they are.',
+      if (standIns != null || (pStandIns != null && batch.promises.isNotEmpty))
+        'Words like [Person 1] or [Phone 1] stand for real details. Copy them exactly as they are.',
       'Most messages hold nothing: then answer {"facts": []}.',
     ].join('\n');
     final body = {
@@ -238,7 +242,7 @@ class ChatExtractor {
       if (batch.promises.isNotEmpty)
         'earlier_promises': [
           for (final p in batch.promises)
-            if (aliasOf(p) case final who?) _promiseJson(p, who, standIns),
+            if (aliasOf(p) case final who?) _promiseJson(p, who, pStandIns),
         ],
       'messages': [
         for (final (i, l) in batch.lines.indexed)
@@ -256,7 +260,7 @@ class ChatExtractor {
     final personOf = {for (final e in alias.entries) e.value: e.key};
     final out = <ExtractedFact>[];
     for (final f in answer) {
-      if (_checked(_real(f, standIns, hidden), batch, personOf) case final fact?) out.add(fact);
+      if (_checked(_real(f, standIns, hidden, pStandIns), batch, personOf) case final fact?) out.add(fact);
     }
     return out;
   }
@@ -265,15 +269,28 @@ class ChatExtractor {
 
   /// An answer with the real words back where the Stand-ins were. A quote is
   /// taken from the real message, never from what the AI wrote.
-  static Map<String, dynamic> _real(Map<String, dynamic> f, StandIns? standIns, List<HiddenText>? hidden) {
-    final i = f['m'];
-    if (standIns == null || hidden == null || i is! int || i < 0 || i >= hidden.length) return f;
-    String? copied(Object? s) => s is String ? hidden[i].originalOf(s) : null;
+  static Map<String, dynamic> _real(
+    Map<String, dynamic> f,
+    StandIns? standIns,
+    List<HiddenText>? hidden,
+    StandIns? restoreWith,
+  ) {
+    if (restoreWith == null) return f;
     final what = f['what'], summary = f['summary'];
+    if (standIns == null || hidden == null) {
+      return {
+        ...f,
+        'summary': summary is String ? restoreWith.restore(summary) : summary,
+        'what': what is String ? restoreWith.restore(what) : what,
+      };
+    }
+    final i = f['m'];
+    if (i is! int || i < 0 || i >= hidden.length) return f;
+    String? copied(Object? s) => s is String ? hidden[i].originalOf(s) : null;
     return {
       ...f,
-      'summary': summary is String ? standIns.restore(summary) : summary,
-      'what': what is String ? standIns.restore(what) : what,
+      'summary': summary is String ? restoreWith.restore(summary) : summary,
+      'what': what is String ? restoreWith.restore(what) : what,
       'quote': copied(f['quote']),
       'amount_text': copied(f['amount_text']),
       'due_phrase': copied(f['due_phrase']),

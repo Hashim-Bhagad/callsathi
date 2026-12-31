@@ -151,6 +151,8 @@ class MemoryActions {
 
   void refresh() => _ref.read(memoryRevisionProvider.notifier).bump();
 
+  void refreshReal() => _afterWrite(_ref.read(realMemoryRepoProvider), real: true);
+
   /// Debug "Seed sample Memory": runs the core's Sample Memory through the
   /// real commit and embedding path into the real store, every row tagged
   /// `is_sample = 1`. Digests are canned. Embeddings come from Fireworks when
