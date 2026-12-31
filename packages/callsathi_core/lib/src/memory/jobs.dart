@@ -232,10 +232,11 @@ class JobQueue {
     if (_m.db.select('SELECT 1 FROM job WHERE $expired LIMIT 1', [now, ?kind]).isEmpty) return 0;
     const last = "job.kind != 'cleanup' AND job.attempts + 1 >= ?";
     return inTx(_m, () {
-      // An embed failure leaves the Call readable, as in the pipeline.
+      // An embed or inquiry failure leaves the Call readable, as in the pipeline.
       _m.db.execute(
         "UPDATE call SET ingest_state = 'failed' WHERE EXISTS (SELECT 1 FROM job WHERE job.call_id = call.id AND "
-        "$expired AND $last AND job.kind != 'embed' AND json_extract(job.payload_json, '\$.rev') = call.ingest_rev)",
+        "$expired AND $last AND job.kind NOT IN ('embed', 'inquiry') "
+        "AND json_extract(job.payload_json, '\$.rev') = call.ingest_rev)",
         [now, ?kind, maxAttempts],
       );
       _m.db.execute(

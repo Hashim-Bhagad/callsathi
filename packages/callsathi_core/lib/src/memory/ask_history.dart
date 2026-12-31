@@ -348,8 +348,9 @@ enum AskEvidence {
 final _marker = RegExp(r'\[\[\s*([pnmf])\s*:\s*(\d+)\s*\]\]');
 final _key = RegExp(r'^[pnmf]:\d+$');
 
-/// The `p:ID` / `n:ID` / `m:ID` / `f:ID` keys [s] cites, in order.
-List<String> citedKeys(String s) => [for (final mt in _marker.allMatches(s)) '${mt[1]}:${int.parse(mt[2]!)}'];
+/// The `p:ID` / `n:ID` / `m:ID` / `f:ID` keys [s] cites, in order. An id too
+/// big to be a row id reads as -1, which names no row.
+List<String> citedKeys(String s) => [for (final mt in _marker.allMatches(s)) '${mt[1]}:${int.tryParse(mt[2]!) ?? -1}'];
 
 /// Markers (and the spaces before them) that follow a sentence's end.
 final _trailingMarkers = RegExp(r'(?:[ \t]*\[\[\s*[pnmf]\s*:\s*\d+\s*\]\])+');

@@ -79,6 +79,35 @@ void main() {
       expect(englishLineHolds('main 5000 advance bhejta hoon', "I'll send the advance"), isFalse);
     });
 
+    test('a number inside another one is not that number', () {
+      expect(englishLineHolds('5 box, 15 rupaye each', '15 rupees each'), isFalse);
+      expect(englishLineHolds('2 din mein 20 box bhejo', 'Send 20 boxes soon'), isFalse);
+      expect(englishLineHolds('5 lakh lagenge, 15 box', '15 boxes'), isFalse);
+      expect(englishLineHolds('2 din mein 20 hazaar bhejo', 'Send 20,000 soon'), isFalse);
+      expect(englishLineHolds('500 rupaye, 25 hazaar advance', '25,000 advance'), isFalse);
+      expect(englishLineHolds('5 box, 1.5 lakh', '1.5 lakh'), isFalse);
+      expect(englishLineHolds('5 box, 15 rupaye each', '5 boxes, 15 rupees each'), isTrue);
+      expect(englishLineHolds('5 box, 15 rupaye each', '15 rupees each for 5 boxes'), isTrue);
+      expect(englishLineHolds('2 din mein 20 hazaar bhejo', 'Send 20,000 in 2 days'), isTrue);
+      expect(englishLineHolds('500 rupaye, 25 hazaar advance', '25,000 advance, 500 rupees'), isTrue);
+      expect(englishLineHolds('200 box, 12 hazaar rupaye', '12,000 rupees for 200 boxes'), isTrue);
+      expect(englishLineHolds('5-15 box', '5 to 15 boxes'), isTrue);
+    });
+
+    test('digits said with a multiplier may be written out', () {
+      expect(englishLineHolds('20 hazaar bhej do', 'Send 20,000'), isTrue);
+      expect(englishLineHolds('5 lakh 20 hazaar lagega', 'It will cost 5,20,000'), isTrue);
+      expect(englishLineHolds('teen sau 50 rupaye', '350 rupees'), isTrue);
+      expect(englishLineHolds('२० हज़ार भेज दो', 'Send 20 thousand'), isTrue);
+      expect(englishLineHolds('3 तारखेला 15 हजार रुपये पाठवतो', 'I will send 15,000 rupees on the 3rd'), isTrue);
+      expect(englishLineHolds('10 box-க்கு 2500 ரூபாய், 2 நாள்ல delivery', '2,500 rupees for 10 boxes, delivery in 2 days'), isTrue);
+      expect(englishLineHolds('1.5 lakh', '1.50 lakh'), isTrue);
+    });
+
+    test('a number said twice may be written once', () {
+      expect(englishLineHolds('20, haan 20 box chahiye', 'Yes, I need 20 boxes'), isTrue);
+    });
+
     test('a line far longer than what was said fails', () {
       expect(englishLineHolds('haan', 'Yes. ${'And then a long story nobody told. ' * 5}'), isFalse);
     });

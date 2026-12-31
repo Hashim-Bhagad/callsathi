@@ -591,6 +591,15 @@ void main() {
       expect(a.steps.map((s) => s.label), contains('Dropped 3 unknown citations'));
     });
 
+    test('a made-up id too big for an integer is dropped like any other', () async {
+      searchThen('Ramesh quoted 12,000 [[p:${h.demo.pTileQuote}]] [[p:99999999999999999999]].');
+      final a = await h.service.ask('tile quote?').answer;
+      expect(a.outcome, AskOutcome.answered);
+      expect(a.citations.map((c) => c.id), [h.demo.pTileQuote]);
+      expect(a.text, 'Ramesh quoted 12,000.');
+      expect(a.steps.map((s) => s.label), contains('Dropped 1 unknown citations'));
+    });
+
     test('no citation means no answer, plus the top 3 hits', () async {
       searchThen('Ramesh quoted 12,000 for the tiles.');
       final a = await h.service.ask('What did the tile guy quote?').answer;

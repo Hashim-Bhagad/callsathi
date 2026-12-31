@@ -144,6 +144,18 @@ void main() {
       }
     });
 
+    test('a merge answer with a wrongly typed summary keeps the parts, joined', () async {
+      final llm = FakeLlmClient(
+        responder: (r) => _isMerge(r) ? _answer({'summary_en': 'One line.', 'recap_draft': null}) : digestAnswer(r),
+      );
+      final r = await DigestRunner(llm).run(inputFor(longCall()));
+      expect(llm.requests.where(_isMerge), hasLength(1));
+      final out = (r as DigestOk).output;
+      expect(out.summary.first, 'Part line one.');
+      expect(out.summary.last, 'Part line three.');
+      expect(out.recapDraft, isNull);
+    });
+
     test('a part that times out is tried again at once, in halves, on the other model', () async {
       final input = inputFor(longCall());
       final runner = DigestRunner(FakeLlmClient());

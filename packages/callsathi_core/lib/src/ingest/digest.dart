@@ -680,12 +680,12 @@ DigestOutput validateDigest(String? content, DigestInput input) {
   if (!speakerIds.contains(userSpk)) errors.add('user_speaker_id must be one of ${speakerIds.join(', ')}');
   final speakerConfidence = conf(j, 'speaker_confidence', 'root');
 
-  final summary = [for (final s in (j['summary_en'] as List?) ?? const []) if (s is String) s];
+  final summary = [for (final s in field<List>(j, 'summary_en', 'root') ?? const []) if (s is String) s];
   if (summary.length != 3) errors.add('summary_en must have exactly 3 lines');
 
   final passages = <DigestPassage>[];
   final seen = <int>{};
-  for (final (i, raw) in ((j['passages'] as List?) ?? const []).indexed) {
+  for (final (i, raw) in (field<List>(j, 'passages', 'root') ?? const []).indexed) {
     if (raw is! Map) {
       errors.add('passages[$i] must be an object');
       continue;
@@ -711,14 +711,17 @@ DigestOutput validateDigest(String? content, DigestInput input) {
     passages.add(DigestPassage(
       id: id,
       rewriteEn: rewrite.trim(),
-      keywordsEn: [for (final k in (raw['keywords_en'] as List?) ?? const []) if (k is String && k.trim().isNotEmpty) k.trim()],
+      keywordsEn: [
+        for (final k in field<List>(raw, 'keywords_en', 'passages[$i]') ?? const [])
+          if (k is String && k.trim().isNotEmpty) k.trim(),
+      ],
     ));
   }
   final absent = passageIds.difference(seen);
   if (absent.isNotEmpty) errors.add('Passage ids missing: ${(absent.toList()..sort()).join(', ')}');
 
   final entities = <DigestEntity>[];
-  for (final (i, raw) in ((j['entities'] as List?) ?? const []).indexed) {
+  for (final (i, raw) in (field<List>(j, 'entities', 'root') ?? const []).indexed) {
     if (raw is! Map) continue;
     final where = 'entities[$i]';
     final pid = raw['passage_id'];
@@ -752,7 +755,7 @@ DigestOutput validateDigest(String? content, DigestInput input) {
     if (v != null) amountsByTurn.putIfAbsent(e.turnIdx, () => {}).add(v);
   }
   final promises = <DigestPromise>[];
-  for (final (i, raw) in ((j['promises'] as List?) ?? const []).indexed) {
+  for (final (i, raw) in (field<List>(j, 'promises', 'root') ?? const []).indexed) {
     if (raw is! Map) continue;
     final where = 'promises[$i]';
     final owed = raw['owed_by'];
@@ -810,7 +813,7 @@ DigestOutput validateDigest(String? content, DigestInput input) {
   }
 
   final scam = <DigestScamSignal>[];
-  for (final (i, raw) in ((j['scam_signals'] as List?) ?? const []).indexed) {
+  for (final (i, raw) in (field<List>(j, 'scam_signals', 'root') ?? const []).indexed) {
     if (raw is! Map) continue;
     final t = turnOf(raw, 'turn_idx', 'scam_signals[$i]');
     final raw0 = raw['category'];
@@ -1242,7 +1245,12 @@ class DigestRunner {
     } catch (_) {
       throw DigestInvalid(['the merge answer is not valid JSON']);
     }
-    final summary = [for (final s in (j['summary_en'] as List?) ?? const []) if (s is String && s.trim().isNotEmpty) s.trim()];
+    final lines = j['summary_en'];
+    final summary = [
+      if (lines is List)
+        for (final s in lines)
+          if (s is String && s.trim().isNotEmpty) s.trim(),
+    ];
     if (summary.length != 3) throw DigestInvalid(['summary_en must have exactly 3 lines']);
     final recap = j['recap_draft'];
     return (summary, recap is String ? recap : null);

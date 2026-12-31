@@ -61,6 +61,22 @@ void main() {
       expect(items[2].reason, 'Called once');
     });
 
+    test('a Promise whose owner needs a check counts only once the User confirmed it', () {
+      final b = Mem();
+      final raju = b.person(name: 'Raju');
+      final p = b.promise(b.call(raju, istMs(2026, 12, 10, 10)), raju, amountPaise: 800000, dueAt: istMs(2026, 12, 18, 23, 59));
+      b.m.db.execute('UPDATE promise SET needs_review = 1 WHERE id = ?', [p]);
+      b.call(raju, istMs(2026, 12, 15, 9), direction: 'missed');
+
+      final unsure = rankMissedCalls(b.m, nowMs: now).single;
+      expect(unsure.reason, 'Called once');
+      expect(unsure.openPromiseCount, 0);
+      expect(unsure.score, missedTriageScore(missedCount: 1));
+
+      b.m.db.execute('UPDATE promise SET user_confirmed = 1, confidence = 0.4 WHERE id = ?', [p]);
+      expect(rankMissedCalls(b.m, nowMs: now).single.reason, 'You owe ₹8,000, by Fri 18 Dec · called once');
+    });
+
     test('a later callback, in or out, removes the Person; old, sample and replay misses are ignored', () {
       final b = Mem();
       final anil = b.person(name: 'Anil');

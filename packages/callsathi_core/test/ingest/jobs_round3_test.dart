@@ -100,6 +100,23 @@ void main() {
       expect(jobs.recoverRunning(), 0);
     });
 
+    test('an optional step that loses its last lease fails alone: the Call keeps its summary', () async {
+      for (final kind in [JobKind.inquiry, JobKind.embed]) {
+        final h = Harness();
+        final callId = await h.ingest(contact: rameshContact);
+        final jobs = h.store.jobs;
+        final id = jobs.enqueue(kind, callId: callId, payload: {'rev': h.call(callId).ingestRev});
+        for (var i = 0; i < JobQueue.maxAttempts; i++) {
+          h.clock.now = jobs.byId(id)!.nextRunAt;
+          expect(jobs.claim(id), isNotNull);
+          h.clock.advance(JobQueue.lease + const Duration(seconds: 1));
+          expect(jobs.recoverRunning(), 1);
+        }
+        expect(jobs.byId(id)!.state, 'failed');
+        expect(h.call(callId).ingestState, IngestState.indexed, reason: kind);
+      }
+    });
+
     test('a live lease is left alone and recovery with nothing to do writes nothing', () {
       final h = Harness();
       final id = h.store.jobs.enqueue(JobKind.embedPerson, payload: {'person_id': 1});

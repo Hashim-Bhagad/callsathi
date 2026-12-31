@@ -336,6 +336,28 @@ class IngestCommitter {
     ];
   }
 
+  /// With the sides known: the stored row of its turn and side that each of
+  /// [said] is, found again. A row answers for one Promise per commitment it
+  /// holds, in the same words before any in other words.
+  Map<DigestPromise, PromiseRow> _foundAgain(Iterable<DigestPromise> said, List<PromiseRow> stored) {
+    final left = [
+      for (final q in stored) ...List.filled(_commitments(q).length, q),
+    ];
+    final found = <DigestPromise, PromiseRow>{};
+    for (final sameWords in [true, false]) {
+      for (final p in said) {
+        if (found.containsKey(p)) continue;
+        final i = left.indexWhere((q) =>
+            q.owedBy == p.owedBy &&
+            q.turnIdx == p.turnIdx &&
+            _samePromise(q, p) &&
+            (!sameWords || _commitments(q).any((w) => _normWhat(w) == _normWhat(p.what))));
+        if (i >= 0) found[p] = left.removeAt(i);
+      }
+    }
+    return found;
+  }
+
   void _writePromises(
     CallRow c,
     DigestOutput out,
@@ -345,17 +367,31 @@ class IngestCommitter {
   }) {
     final db = store.m.db;
     final stored = store.promises.forCall(c.id);
-    final settled = stored.where(_settled).toList();
-    final settledKeys = {for (final p in settled) p.extractionKey};
+    final settled = {for (final p in stored) if (_settled(p)) p.extractionKey: p};
     final said = promisesSaidOnce(out.promises, c.startedAt);
+    String turnKey(DigestPromise p) => extractionKey(c.id, p.turnIdx, p.owedBy);
+    final found = guessed ? const <DigestPromise, PromiseRow>{} : _foundAgain(said, stored);
+    // Whether [key] holds a row the User settled that is not [p]. On a guess
+    // the settled Promises are out already, so [p] is always another one.
+    // With the sides known the row may be [p] in other words, unless another
+    // Promise is that row or its turn now has more new ones than the row holds.
+    bool taken(String key, DigestPromise p) {
+      final q = settled[key];
+      if (q == null || q == found[p]) return false;
+      if (guessed || found.containsValue(q)) return true;
+      final fresh = said.where((s) => !found.containsKey(s) && turnKey(s) == turnKey(p));
+      return fresh.length > _commitments(q).length;
+    }
 
     // One row per extraction key; two commitments in one turn by one side merge.
     final merged = <String, DigestPromise>{};
     for (final p in guessed ? _notSettledYet(said, stored) : said) {
-      var key = extractionKey(c.id, p.turnIdx, p.owedBy);
-      // On a guess, never write over a row the User settled: what is left
-      // here is a different Promise, so it gets a row of its own.
-      if (guessed && settledKeys.contains(key)) key = '$key:2';
+      // A Promise found again keeps its row. Any other never goes over a
+      // different one the User settled: it gets a row of its own.
+      var key = found[p]?.extractionKey ?? turnKey(p);
+      for (var n = 2; taken(key, p); n++) {
+        key = '${turnKey(p)}:$n';
+      }
       final prev = merged[key];
       merged[key] = prev == null
           ? p
@@ -373,7 +409,7 @@ class IngestCommitter {
     // A new digest can move a Promise to another turn, or mention it
     // twice. Keep the User's decision even if the extraction key changed.
     // (On a guess the settled ones are out already, and their rows stay put.)
-    final actedOn = {if (!guessed) for (final p in settled) (p.owedBy, _normWhat(p.what)): p};
+    final actedOn = {if (!guessed) for (final p in settled.values) (p.owedBy, _normWhat(p.what)): p};
     // Move these rows before any upserts. A different commitment can
     // take the old turn, regardless of which one the model lists first.
     final matched = <int>{};

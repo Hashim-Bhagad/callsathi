@@ -23,7 +23,7 @@ import 'digest.dart' show DigestTurn;
 
 /// Bump when the translation prompt, schema or check changes. Independent of
 /// `digestPromptVersion` and `inquiryPromptVersion`; stored lines are kept.
-const int translatePromptVersion = 1;
+const int translatePromptVersion = 2;
 
 /// One request holds at most this many turns...
 const int translateMaxTurns = 40;
@@ -121,9 +121,21 @@ String _plainDigits(String s) => asciiDigits(s).replaceAllMapped(RegExp(r'(\d),(
 bool englishLineHolds(String original, String en) {
   final said = extractNumbers(original);
   if (!extractNumbers(en, skipAmbiguousStandalone: true).every(said.contains)) return false;
-  final english = _plainDigits(en);
-  for (final m in _digitRun.allMatches(_plainDigits(original))) {
-    if (!english.contains(m[0]!)) return false;
+  // Each number needs digits of its own: exact tokens first so "500" does not
+  // eat out of "25,000", then longest remaining so "5" is not found in "15"
+  // while "20 hazaar" may still read "20,000".
+  final written = {for (final m in _digitRun.allMatches(_plainDigits(original))) m[0]!}.toList()
+    ..sort((a, b) => b.length.compareTo(a.length));
+  final enRuns = [for (final m in _digitRun.allMatches(_plainDigits(en))) m[0]!];
+  final rest = <String>[];
+  for (final digits in written) {
+    if (!enRuns.remove(digits)) rest.add(digits);
+  }
+  var english = enRuns.join(' ');
+  for (final digits in rest) {
+    final at = english.indexOf(digits);
+    if (at < 0) return false;
+    english = english.replaceRange(at, at + digits.length, ' ');
   }
   return en.length <= 80 + original.length * 4;
 }
@@ -167,7 +179,7 @@ class TranslateRunner {
   final String model;
   final Duration timeout;
 
-  /// "translate:v1@deepseek-v4p1-flash"
+  /// "translate:v2@deepseek-v4p1-flash"
   String get version => 'translate:v$translatePromptVersion@${FireworksModels.short(model)}';
 
   /// One chunk: one call, one retry when the answer is not the contract, then

@@ -1254,7 +1254,9 @@ class AfterCallPipeline {
       );
     }
     final warned = before != null && before.scamSignals.isNotEmpty;
-    if (!warned && call.speakerOnS == 0 && call.scamSignals.isNotEmpty && committer.isCurrent(callId, rev)) {
+    // "This was a mistake" stands: a call the User cleared gets no warning.
+    final signs = call.scamSignals.isNotEmpty && !call.trustMistake;
+    if (!warned && call.speakerOnS == 0 && signs && committer.isCurrent(callId, rev)) {
       // Shown on the lock screen: fixed text only, never the Person or the call.
       await notifier.show(CallNotificationSpec.scamWarning(callId: callId, replay: call.isReplay));
     }

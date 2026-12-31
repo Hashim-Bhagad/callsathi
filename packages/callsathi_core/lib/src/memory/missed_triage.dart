@@ -168,7 +168,8 @@ List<TriageItem> rankMissedCalls(MemoryDatabase m,
     final promises = [
       for (final r in m.db.select(
         'SELECT pr.* FROM promise pr JOIN call c ON c.id = pr.call_id '
-        "WHERE pr.person_id = ? AND pr.status = 'open' AND (pr.confidence >= ? OR pr.user_confirmed = 1) "
+        "WHERE pr.person_id = ? AND pr.status = 'open' "
+        'AND (pr.user_confirmed = 1 OR (pr.confidence >= ? AND pr.needs_review = 0)) '
         'AND (c.is_sample = 0 OR $sample) AND c.is_replay = 0 ORDER BY pr.due_at IS NULL, pr.due_at, pr.id',
         [personId, firmPromiseConfidence],
       ))
