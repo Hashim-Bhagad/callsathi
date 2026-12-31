@@ -11,6 +11,7 @@ import '../chat/settle.dart' show DealRef;
 import '../dto/enums.dart';
 import '../dto/live.dart';
 import '../ports/ports.dart';
+import 'callbacks.dart' show formatIstClock;
 import 'database.dart';
 import 'models.dart';
 import 'tasks.dart';
@@ -296,7 +297,7 @@ class PersonRefresher {
   /// the User, else the soonest Promise made in a chat.
   (OwedBy, String)? _chatLine(ChatStore chats, int personId) {
     String terms(int? amount, int? due) =>
-        [if (amount != null) formatRupees(amount), if (due != null) 'by ${formatDay(due)}'].join(' ');
+        [if (amount != null) formatRupees(amount), if (due != null) 'by ${formatDay(due)}${due == endOfIstDayMs(istDate(due)) ? '' : ', ${formatIstClock(due)}'}'].join(' ');
     final waiting = chats.newTerms(personId: personId).firstOrNull;
     if (waiting != null) {
       final f = waiting.fact, d = waiting.difference;

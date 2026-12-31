@@ -11,6 +11,7 @@ import 'dart:typed_data';
 import 'package:callsathi/data/chats.dart';
 import 'package:callsathi/data/clock.dart';
 import 'package:callsathi/data/providers.dart';
+import 'package:callsathi/features/chats/chat_cards.dart' show ChatFactTile;
 import 'package:callsathi/features/home/to_do.dart';
 import 'package:callsathi/features/memory/ask_source_quote.dart';
 import 'package:callsathi/platform/build_variant.dart';
@@ -545,6 +546,72 @@ void main() {
       c.read(chatActionsProvider).decline(c.read(newTermsProvider).single.factId);
       await tester.pumpAndSettle();
       expect(c.read(newTermsProvider), isEmpty);
+    });
+
+    testWidgets('"Keep" is only about the amount on the card; their new date stays', (tester) async {
+      final r = _Rig();
+      final c = await moved(tester, r);
+      int due() => r.db.db.select('SELECT due_at FROM promise').single['due_at'] as int;
+      c.read(routerProvider).go(Routes.promises);
+      await tester.pumpAndSettle();
+      await r.tap(tester, find.text('Keep ₹4,50,000'));
+      expect(c.read(newTermsProvider), isEmpty);
+      expect(due(), endOfIstDayMs(DateTime.utc(2026, 12, 18)));
+    });
+
+    testWidgets('a message about a call Promise has no tick and is never late; a chat Promise has both', (tester) async {
+      final r = _Rig();
+      final c = await r.on(tester);
+      r.inbox.post('Amit Shah', 'Friday ko dunga, logo bhi', _ms(16, 10));
+      r.llm.enqueueJson({
+        'facts': [
+          for (final (what, about) in [('Deliver the website', 1), ('Send the logo', null)])
+            {
+              'm': 0, 'kind': 'promise', 'owed_by': 'other', 'with': 'P1', 'what': what, 'quote': 'Friday ko dunga, logo bhi', //
+              'amount_text': null, 'amount_paise': null, 'due_phrase': 'Friday', 'due_date': '2026-12-18', //
+              'confidence': 0.9, 'about': about, 'about_m': null, 'about_confidence': about == null ? 0 : 0.95,
+            },
+        ],
+      });
+      r.overview([]);
+      await c.read(whatsAppProvider.notifier).check();
+      pinAppClock(() => DateTime(2026, 12, 20, 11));
+      Finder tile(String what) => find.ancestor(of: find.text('Amit Shah will $what'), matching: find.byType(ChatFactTile));
+      Finder inTile(String what, Finder f) => find.descendant(of: tile(what), matching: f);
+      final facts = c.read(chatStoreProvider).forPerson(1);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: c,
+          child: MaterialApp(home: Scaffold(body: ListView(children: [for (final f in facts) ChatFactTile(fact: f)]))),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(inTile('send the logo', find.byTooltip('Mark done')), findsOneWidget);
+      expect(inTile('send the logo', find.textContaining('Was due')), findsOneWidget);
+      expect(tile('deliver the website'), findsOneWidget);
+      expect(inTile('deliver the website', find.byTooltip('Mark done')), findsNothing);
+      expect(inTile('deliver the website', find.textContaining('ue ')), findsNothing);
+    });
+
+    testWidgets('New terms for another time on the same day show both times', (tester) async {
+      final r = _Rig();
+      r.db.db.execute("UPDATE promise SET owed_by = 'user', due_at = ?, due_phrase = '8 pm'", [_ms(17, 20)]);
+      final c = await r.on(tester);
+      r.inbox.post('Amit Shah', 'Thursday 5 pm tak chahiye', _ms(16, 10));
+      r.llm.enqueueJson({
+        'facts': [
+          {
+            'm': 0, 'kind': 'change', 'owed_by': 'user', 'with': 'P1', 'what': 'Deliver the website', 'quote': 'Thursday 5 pm tak chahiye', //
+            'amount_text': null, 'amount_paise': null, 'due_phrase': 'Thursday 5 pm', 'due_date': '2026-12-17', //
+            'confidence': 0.9, 'about': 1, 'about_m': null, 'about_confidence': 0.95,
+          },
+        ],
+      });
+      await c.read(whatsAppProvider.notifier).check();
+      c.read(routerProvider).go(Routes.promises);
+      await tester.pumpAndSettle();
+      expect(find.text('by 17 Dec, 17:00'), findsOneWidget);
+      expect(find.text('Keep 17 Dec, 20:00'), findsOneWidget);
     });
 
     testWidgets('a moved date alone is on Home for a day', (tester) async {

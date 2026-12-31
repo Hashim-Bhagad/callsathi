@@ -91,6 +91,8 @@ _Table _table(DealRef d) =>
     final byUser = f['by_user'] == 1;
     final decided = f['decided_at'] != null;
     final kept = decided && f['state'] == 'use_call', taken = decided && f['state'] == 'use_chat';
+    // The User said no to what waited; what it changed by itself stays.
+    final refused = decided && f['state'] == 'superseded';
     // What waited before this message, and is said again or replaced here.
     final waiting = [for (final (i, s) in steps.indexed) if (s.waits) rows[i]];
     if (!kept) {
@@ -104,21 +106,26 @@ _Table _table(DealRef d) =>
           // A wording that repeats the old amount ("Pay 4.5 lakh") would now be wrong.
           if (firstAmount != null && amount != firstAmount && RegExp(r'\d').hasMatch(firstWhat)) now.what = '${f['what']}, ${formatRupees(amount)}';
         } else {
-          step.amountOffered = step.amountWaits = true;
+          step.amountOffered = true;
+          step.amountWaits = !refused;
         }
       }
       final old = now.due;
-      // "Make it 8" is the same day, in other words.
-      if (due != null && (old == null || !_sameDay(old, due) || (plan && f['due_phrase'] != now.phrase))) {
+      final phrase = f['due_phrase'] as String?;
+      // "8 pm" is a new time on the same day; "tomorrow" only says the day
+      // again. "Make it 8" moves a Plan, though it is no clear time.
+      final newTime = old != due && dueTimeOfDayMinutes(phrase) != null;
+      if (due != null && (old == null || !_sameDay(old, due) || newTime || (plan && phrase != now.phrase))) {
         // Whoever owes it moves their own date. The other side can only give
         // more time; less time is a demand, so it waits.
         final agreed = byUser && waiting.any((w) => w['by_user'] == 0 && w['due_at'] != null && _sameDay(w['due_at'] as int, due));
         if (taken || plan || byOwer || agreed || (old != null && due > old)) {
           now.due = due;
-          now.phrase = f['due_phrase'] as String?;
+          now.phrase = phrase;
           step.dueApplied = true;
         } else {
-          step.dueOffered = step.dueWaits = true;
+          step.dueOffered = true;
+          step.dueWaits = !refused;
         }
       }
       if (now.amount == firstAmount) now.what = firstWhat;

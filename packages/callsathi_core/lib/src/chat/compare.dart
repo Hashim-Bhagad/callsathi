@@ -19,6 +19,20 @@ FactDifference compareTerms({int? callAmountPaise, int? callDueAt, int? chatAmou
 
 final _foreign = RegExp(r'[$€£¥]|\b(usd|eur|gbp|aed|dollars?|euros?|pounds?|dirhams?)\b', caseSensitive: false);
 
+/// Where [words] first stand in [message] as a whole number, not as a part of
+/// a longer one ("5,000" in "15,000").
+int? _wholeAt(String message, String words) {
+  // The dot of "Rs.5000" is no decimal point; the one of " .5 lakh" is.
+  final cutBefore = RegExp(r'(?:\d[.,]?|(?<![\p{L}\p{M}])\.)$', unicode: true), cutAfter = RegExp(r'^[.,]?\d');
+  final startsInDigit = RegExp(r'^\d').hasMatch(words), endsInDigit = RegExp(r'\d$').hasMatch(words);
+  for (final m in words.toLowerCase().allMatches(message.toLowerCase())) {
+    if (startsInDigit && cutBefore.hasMatch(message.substring(0, m.start))) continue;
+    if (endsInDigit && cutAfter.hasMatch(message.substring(m.end))) continue;
+    return m.start;
+  }
+  return null;
+}
+
 /// The rupee amount in [said] (words copied from [message]), in paise, or
 /// null when it is not surely that: not in the message, another currency,
 /// not readable, or not what the AI read ([modelPaise], which some models
@@ -26,13 +40,9 @@ final _foreign = RegExp(r'[$€£¥]|\b(usd|eur|gbp|aed|dollars?|euros?|pounds?|
 int? chatAmountPaise({required String message, required String? said, required num? modelPaise}) {
   final words = said?.trim() ?? '';
   if (words.isEmpty || modelPaise == null) return null;
-  final at = message.toLowerCase().indexOf(words.toLowerCase());
-  if (at < 0) return null;
-  // A digit or decimal point touching the words means they were cut short.
-  final cut = RegExp(r'[\d.,]');
+  final at = _wholeAt(message, words);
+  if (at == null) return null;
   final end = at + words.length;
-  if (RegExp(r'^\d').hasMatch(words) && at > 0 && cut.hasMatch(message[at - 1])) return null;
-  if (RegExp(r'\d$').hasMatch(words) && end < message.length && RegExp(r'^[.,]?\d').hasMatch(message.substring(end))) return null;
   // The currency sign can sit just outside the copied words.
   final around = message.substring(at < 4 ? 0 : at - 4, end + 8 > message.length ? message.length : end + 8);
   if (_foreign.hasMatch(words) || _foreign.hasMatch(around)) return null;

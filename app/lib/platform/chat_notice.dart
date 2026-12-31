@@ -19,8 +19,8 @@ Future<void> showChatNotice(ChatApp app, {required int changed, required int new
   await LocalNotifications.init();
   await LocalNotifications.plugin.show(
     id: switch (app) {
-      ChatApp.slack => 4400,
-      ChatApp.whatsapp => 4401,
+      ChatApp.slack => LocalNotifier.slackNewsId,
+      ChatApp.whatsapp => LocalNotifier.whatsAppNewsId,
     },
     title: 'News on ${app.label}',
     body: chatNoticeText(changed: changed, newTerms: newTerms),

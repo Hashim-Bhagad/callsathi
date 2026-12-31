@@ -569,7 +569,7 @@ class OverviewBuilder {
         continue;
       }
       if (s.factId != null &&
-          m.db.select("SELECT 1 FROM chat_fact WHERE id = ? AND (quote <> '' OR ? IS NULL)", [s.factId, s.quote]).isEmpty) {
+          m.db.select('SELECT 1 FROM chat_fact WHERE id = ?1 AND (quote = ?2 OR ?2 IS NULL)', [s.factId, s.quote]).isEmpty) {
         continue;
       }
       if (s.callId != null && m.db.select('SELECT 1 FROM call WHERE id = ?', [s.callId]).isEmpty) continue;

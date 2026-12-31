@@ -182,7 +182,7 @@ class WhatsAppSync {
                 dueAt: f.dueAt,
                 duePhrase: f.duePhrase,
                 about: f.about,
-                aboutKey: f.aboutLine == null ? null : keyOf(byId[f.aboutLine!.id]!, 0),
+                aboutMessage: f.aboutLine?.id,
                 key: keyOf(byId[f.line.id]!, counts.update(f.line.id, (n) => n + 1, ifAbsent: () => 0)),
               ),
           ],
