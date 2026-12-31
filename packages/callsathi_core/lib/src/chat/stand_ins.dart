@@ -139,8 +139,15 @@ class StandIns {
   String restore(String answer) =>
       answer.replaceAllMapped(_standInRule, (m) => _real['[${m[1]} ${m[2]}]'] ?? m[0]!);
 
+  /// The real words behind every Stand-in given out so far.
+  Iterable<String> get realWords => _real.values;
+
   /// Whether a Stand-in is still in [text] (the AI made one up).
   static bool isIn(String text) => _standInRule.hasMatch(text);
+
+  /// Drops Stand-ins and their local indices from a query sent for embedding.
+  static String withoutStandIns(String text) =>
+      text.replaceAll(_standInRule, ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
 
   static final _standInRule = RegExp(r'\[(Person|Phone|Address|Account|ID|Code|Link) (\d+)\]');
 

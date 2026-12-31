@@ -20,7 +20,7 @@ import '../chat/settle.dart' show DealRef;
 import '../chat/stand_ins.dart';
 import '../memory/ask_history.dart' show evidenceOwners;
 import '../memory/database.dart';
-import '../memory/values.dart' show formatDayWithWeekday, istOffset, istWallClock;
+import '../memory/values.dart' show formatDayWithWeekday, istIsoDate, istOffset, istWallClock;
 import '../ports/ports.dart';
 import '../retrieval/call_search.dart';
 import '../retrieval/models.dart';
@@ -126,22 +126,30 @@ class CalendarCheck {
 
   /// The answer, made from the calendar alone (no model words):
   /// "Fri 18 Dec, 12:00 to 17:00: busy 14:00 to 15:00 (Site visit). Free 12:00 to 14:00 and 15:00 to 17:00."
-  String answer() {
+  /// Without [titles] the event names are left out, so the model may see it.
+  String answer({bool titles = true}) {
     if (!allowed) {
       return "CallSathi can't read your calendar yet. Allow Calendar in Settings and ask again.";
     }
+    final fromDay = formatDayWithWeekday(fromMs);
     final oneDay = toMs - fromMs <= Duration.millisecondsPerDay &&
-        formatDayWithWeekday(fromMs) == formatDayWithWeekday(toMs - 1);
-    String at(int ms) => oneDay ? clockLabel(ms) : '${formatDayWithWeekday(ms)} ${clockLabel(ms)}';
+        fromDay == formatDayWithWeekday(toMs - 1);
+    final endsAtMidnight = oneDay && formatDayWithWeekday(toMs) != fromDay;
+    // A range inside one day can end as the day does: "midnight", not the
+    // next day's "00:00". A whole day is named by its date alone.
+    String at(int ms) => oneDay
+        ? (ms == toMs && endsAtMidnight ? 'midnight' : clockLabel(ms))
+        : '${formatDayWithWeekday(ms)} ${clockLabel(ms)}';
+    final wholeDay = toMs - fromMs == Duration.millisecondsPerDay;
     final range = oneDay
-        ? '${formatDayWithWeekday(fromMs)}, ${clockLabel(fromMs)} to ${clockLabel(toMs)}'
+        ? '$fromDay${wholeDay ? '' : ', ${at(fromMs)} to ${at(toMs)}'}'
         : '${at(fromMs)} to ${at(toMs)}';
     final inRange = [for (final b in timed) if (b.overlaps(fromMs, toMs)) b];
     if (inRange.isEmpty) return "$range: you're free.";
     String clip(int ms) => at(ms < fromMs ? fromMs : (ms > toMs ? toMs : ms));
     final busyText = [
       for (final b in inRange)
-        '${clip(b.startMs)} to ${clip(b.endMs)}${b.title == null || b.title!.trim().isEmpty ? '' : ' (${b.title!.trim()})'}',
+        '${clip(b.startMs)} to ${clip(b.endMs)}${!titles || b.title == null || b.title!.trim().isEmpty ? '' : ' (${b.title!.trim()})'}',
     ].join(', ');
     final free = freeRanges(inRange, fromMs, toMs).where((r) => r.$2 - r.$1 >= Duration.millisecondsPerMinute * 15);
     final freeText = free.isEmpty ? 'No free time in it.' : 'Free ${[for (final r in free) '${at(r.$1)} to ${at(r.$2)}'].join(' and ')}.';
@@ -382,15 +390,22 @@ class AskTools {
   /// Runs one tool call. Never throws: problems come back as tool errors.
   Future<ToolOutcome> run(String name, String argumentsJson, TurnContext ctx) async {
     Map<String, dynamic> args;
+    final String start;
+    String? embeddingQuery;
     try {
       final decoded = argumentsJson.trim().isEmpty ? <String, dynamic>{} : jsonDecode(argumentsJson);
       if (decoded is! Map) throw const FormatException('arguments must be a JSON object');
       args = decoded.cast<String, dynamic>();
-      if (ctx.standIns case final s?) args = _restored(args, s) as Map<String, dynamic>;
+      start = startLabel(name, args);
+      if (ctx.standIns case final s?) {
+        if (args['query'] case final String query when StandIns.isIn(query)) {
+          embeddingQuery = StandIns.withoutStandIns(query);
+        }
+        args = _restored(args, s) as Map<String, dynamic>;
+      }
     } on FormatException catch (e) {
       return ToolOutcome.error('invalid arguments: ${e.message}', label: '${startLabel(name, null)}: invalid arguments');
     }
-    final start = startLabel(name, args);
     if (!names.contains(name) && !(name == messagesTool && ctx.standIns != null)) {
       return ToolOutcome.error('unknown tool "${name.length > 40 ? '${name.substring(0, 40)}...' : name}"', label: 'Unknown tool');
     }
@@ -402,7 +417,7 @@ class AskTools {
     if (++ctx.callsThisRound > maxCallsPerRound) {
       return ToolOutcome.error('too many calls at once, at most $maxCallsPerRound', label: '$start: too many at once');
     }
-    final out = _fit(await _run(name, args, ctx, start));
+    final out = _fit(await _run(name, args, ctx, start, embeddingQuery: embeddingQuery));
     if (!out.isError) ctx.done[key] = out;
     return out;
   }
@@ -413,11 +428,15 @@ class AskTools {
     // Not asked for in so many words: only a follow-up on a Promise, to that
     // Person, when the question itself is about what is owed.
     if (!asksWhatIsOwed(ctx.question)) return false;
-    return switch (name) {
-      'create_task' => ctx.promises.containsKey(args['promise_id']),
-      'draft_message' => ctx.promises.containsValue(args['person_id']),
-      _ => false,
-    };
+    try {
+      return switch (name) {
+        'create_task' => ctx.promises.containsKey(_int(args, 'promise_id')),
+        'draft_message' => ctx.promises.containsValue(_int(args, 'person_id')),
+        _ => false,
+      };
+    } on ToolArgumentError {
+      return false;
+    }
   }
 
   /// [out] with its longest list cut until it fits. The model is told.
@@ -450,16 +469,22 @@ class AskTools {
     return ToolOutcome(copy, label: out.label, count: out.count);
   }
 
-  Future<ToolOutcome> _run(String name, Map<String, dynamic> args, TurnContext ctx, String start) async {
+  Future<ToolOutcome> _run(
+    String name,
+    Map<String, dynamic> args,
+    TurnContext ctx,
+    String start, {
+    required String? embeddingQuery,
+  }) async {
     try {
       return switch (name) {
-        'search_calls' => await _searchCalls(args, ctx, start),
+        'search_calls' => await _searchCalls(args, ctx, start, embeddingQuery),
         'get_contact' => _getContact(args, ctx, start),
         'get_promises' => _getPromises(args, ctx, start),
         'get_call' => _getCall(args, ctx, start),
         'get_last_calls' => _getLastCalls(args, ctx, start),
         'get_clip' => _getClip(args, ctx, start),
-        'search_notes' => await _searchNotes(args, ctx, start),
+        'search_notes' => await _searchNotes(args, ctx, start, embeddingQuery),
         'create_task' => _createTask(args, ctx, start),
         'add_event' => await _addEvent(args, ctx, start),
         'draft_message' => _draftMessage(args, ctx, start),
@@ -478,7 +503,7 @@ class AskTools {
 
   // -------------------------------------------------------------------------
 
-  /// A draft or a search the AI wrote with "[Person 1]" gets the real words.
+  /// Drafts and local lookups use the real words behind Stand-ins.
   static Object? _restored(Object? v, StandIns s) => switch (v) {
         String() => s.restore(v),
         List() => [for (final x in v) _restored(x, s)],
@@ -548,7 +573,7 @@ class AskTools {
         if (t != null)
           t.fact.byUser ? 'user_wrote' : 'they_want': {
             if (t.difference.amount) 'amount_rupees': _rupees(t.fact.amountPaise!),
-            if (t.difference.due) 'due_date': isoDate(t.fact.dueAt!),
+            if (t.difference.due) 'due_date': istIsoDate(t.fact.dueAt!),
             'app': t.fact.app.label,
             'date': isoDate(t.fact.sentAt),
             'message_id': cite(t.factId),
@@ -571,7 +596,7 @@ class AskTools {
           if (!f.isPlan && f.owedBy.wire == 'user' && !f.byUser) 'only_they_say_so': true,
           'what': standIns.hide(f.what).text,
           if (f.amountPaise case final a?) 'amount_rupees': _rupees(a),
-          if (f.dueAt case final d?) 'due_date': isoDate(d),
+          if (f.dueAt case final d?) 'due_date': istIsoDate(d),
           'status': f.status,
           'person': {'id': f.personId, 'name': f.personName},
           'message_id': cite(f.id),
@@ -580,7 +605,7 @@ class AskTools {
     ];
   }
 
-  Future<ToolOutcome> _searchCalls(Map<String, dynamic> a, TurnContext ctx, String start) async {
+  Future<ToolOutcome> _searchCalls(Map<String, dynamic> a, TurnContext ctx, String start, String? embeddingQuery) async {
     final query = _str(a, 'query', required: true)!;
     final kind = _str(a, 'has_kind');
     if (kind != null && !entityKinds.contains(kind)) throw ToolArgumentError('has_kind must be one of $entityKinds');
@@ -588,6 +613,7 @@ class AskTools {
     Future<SearchResult> find({required bool filtered}) => search.search(SearchRequest(
           query: query,
           rawQuery: ctx.question,
+          embeddingQuery: embeddingQuery,
           personId: _int(a, 'person_id'),
           role: _str(a, 'role'),
           dateFrom: filtered ? from : null,
@@ -704,7 +730,7 @@ class AskTools {
       conds.add('pr.status = ?');
       args.add(status);
     }
-    final dueBefore = _date(a, 'due_before', endOfDay: true);
+    final dueBefore = _date(a, 'due_before', endOfDay: true, ist: true);
     if (dueBefore != null) {
       conds.add('pr.due_at IS NOT NULL AND pr.due_at <= ?');
       args.add(dueBefore);
@@ -724,7 +750,7 @@ class AskTools {
           'owed_by': r['owed_by'],
           'what': r['what'],
           if (r['amount_paise'] != null) 'amount_rupees': _rupees(r['amount_paise'] as int),
-          if (r['due_at'] != null) 'due_date': isoDate(r['due_at'] as int),
+          if (r['due_at'] != null) 'due_date': istIsoDate(r['due_at'] as int),
           if (r['due_phrase'] != null) 'due_phrase': r['due_phrase'],
           'status': r['status'],
           if ((r['confidence'] as num) < 0.6) 'possible': true,
@@ -922,9 +948,9 @@ class AskTools {
     );
   }
 
-  Future<ToolOutcome> _searchNotes(Map<String, dynamic> a, TurnContext ctx, String start) async {
+  Future<ToolOutcome> _searchNotes(Map<String, dynamic> a, TurnContext ctx, String start, String? embeddingQuery) async {
     final query = _str(a, 'query', required: true)!;
-    final res = await search.searchNotes(query, personId: _int(a, 'person_id'));
+    final res = await search.searchNotes(query, personId: _int(a, 'person_id'), embeddingQuery: embeddingQuery);
     for (final n in res.hits) {
       ctx.noteSectionIds.add(n.sectionId);
       if (n.personId != null) ctx.personIds.add(n.personId!);
@@ -962,12 +988,12 @@ class AskTools {
     final card = TaskDraft(
       promiseId: id,
       title: title,
-      dueAt: _date(a, 'due_at') ?? p['due_at'] as int?,
+      dueAt: _date(a, 'due_at', endOfDay: true, ist: true) ?? p['due_at'] as int?,
       existingTaskId: p['task_id'] as int?,
       personName: personShownName(p),
     );
     ctx.drafts.add(card);
-    return ToolOutcome({'draft': card.toToolJson(), 'note': 'Draft only. The User confirms it.'},
+    return ToolOutcome({'draft': _withoutWords(card), 'note': 'Draft only. The User confirms it.'},
         label: '$start, ready to confirm', count: 1);
   }
 
@@ -997,7 +1023,7 @@ class AskTools {
       slot = {'free': c.free, if (!c.free) 'busy_events': c.clashes.length};
     }
     return ToolOutcome({
-      'draft': card.toToolJson(),
+      'draft': _withoutWords(card),
       'slot': ?slot,
       'note': 'Draft only. The User confirms it.',
     }, label: '$start, ready to confirm', count: 1);
@@ -1098,9 +1124,15 @@ class AskTools {
       e164AtDraft: phone,
     );
     ctx.drafts.add(card);
-    return ToolOutcome({'draft': card.toToolJson(), 'note': 'Draft only. The User edits and confirms it.'},
+    return ToolOutcome({'draft': _withoutWords(card), 'note': 'Draft only. The User edits and confirms it.'},
         label: '$start, ready to confirm', count: 1);
   }
+
+  /// A draft for the model, without its words: the model wrote them, and here
+  /// its Stand-ins are the real names and numbers.
+  static Map<String, Object?> _withoutWords(DraftCard card) => card.toToolJson()
+    ..remove('title')
+    ..remove('body');
 
   /// What the model wrote for a draft: no code, and no amount that neither
   /// the User nor a call of this turn gave.
@@ -1109,7 +1141,7 @@ class AskTools {
     if (hasCode(text)) throw ToolArgumentError('$field holds code. Write plain words only.');
     final odd = numbersIn(text).where((n) => n >= 100 && !(n >= 1900 && n <= 2100)).toSet();
     if (odd.isEmpty) return;
-    final known = {for (final s in [ctx.question, ...ctx.earlier]) ...numbersIn(s)};
+    final known = {for (final s in [ctx.question, ...ctx.earlier, ...?ctx.standIns?.realWords]) ...numbersIn(s)};
     final ids = jsonEncode(ctx.passageIds.toList());
     for (final r in db.db.select(
         'SELECT text_original, rewrite_en FROM passage WHERE id IN (SELECT value FROM json_each(?))', [ids])) {
@@ -1160,8 +1192,9 @@ class AskTools {
     throw ToolArgumentError('$key must be an integer');
   }
 
-  /// YYYY-MM-DD, an ISO date-time, "+Nd" from today, or Unix ms.
-  int? _date(Map<String, dynamic> a, String key, {bool required = false, bool endOfDay = false}) {
+  /// YYYY-MM-DD, an ISO date-time, "+Nd" from today, or Unix ms. A day or
+  /// time with no zone is the phone's, or with [ist] India's, as a due day is.
+  int? _date(Map<String, dynamic> a, String key, {bool required = false, bool endOfDay = false, bool ist = false}) {
     final v = a[key];
     if (v == null || (v is String && v.trim().isEmpty)) {
       if (required) throw ToolArgumentError('$key is required');
@@ -1170,18 +1203,21 @@ class AskTools {
     if (v is int) return v;
     if (v is! String) throw ToolArgumentError('$key must be a date string');
     final s = v.trim();
+    // With [ist], the same day and clock time in India.
+    int wallMs(int y, int mo, int d, [int h = 0, int mi = 0, int sc = 0, int msc = 0]) => ist
+        ? DateTime.utc(y, mo, d, h, mi, sc, msc).subtract(istOffset).millisecondsSinceEpoch
+        : DateTime(y, mo, d, h, mi, sc, msc).millisecondsSinceEpoch;
     final rel = RegExp(r'^\+(\d{1,3})d$').firstMatch(s);
-    final now = DateTime.fromMillisecondsSinceEpoch(clock.nowMs());
     if (rel != null) {
-      final d = DateTime(now.year, now.month, now.day + int.parse(rel.group(1)!));
-      return endOfDay ? DateTime(d.year, d.month, d.day, 23, 59, 59, 999).millisecondsSinceEpoch : d.millisecondsSinceEpoch;
+      final now = ist ? istWallClock(clock.nowMs()) : DateTime.fromMillisecondsSinceEpoch(clock.nowMs());
+      final day = now.day + int.parse(rel.group(1)!);
+      return endOfDay ? wallMs(now.year, now.month, day, 23, 59, 59, 999) : wallMs(now.year, now.month, day);
     }
     final dt = DateTime.tryParse(s);
     if (dt == null) throw ToolArgumentError('$key must be YYYY-MM-DD or an ISO date-time');
     final dateOnly = RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(s);
-    if (dateOnly && endOfDay) {
-      return DateTime(dt.year, dt.month, dt.day, 23, 59, 59, 999).millisecondsSinceEpoch;
-    }
+    if (dateOnly && endOfDay) return wallMs(dt.year, dt.month, dt.day, 23, 59, 59, 999);
+    if (ist && !dt.isUtc) return wallMs(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, dt.millisecond);
     return dt.millisecondsSinceEpoch;
   }
 

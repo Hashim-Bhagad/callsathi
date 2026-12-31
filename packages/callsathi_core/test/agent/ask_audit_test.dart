@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:callsathi_core/ask.dart';
+import 'package:callsathi_core/testing.dart' show AskSeed;
 import 'package:test/test.dart';
 
 import 'agent_test.dart' show Harness;
@@ -71,6 +72,46 @@ void main() {
     expect(a.text, isNot(contains('SECRET')));
   });
 
+  test('a translated claim may cite a Note written in Devanagari', () async {
+    final id = AskSeed(h.mdb).note(
+      title: 'निर्माण',
+      sections: [('व्यवस्था', 'शुक्रवार सुबह सीमेंट की गाड़ी आएगी। माल उतारने के बाद ठेकेदार पूरा भुगतान करेगा।')],
+    ).single;
+    h.llm
+      ..enqueueToolCalls([
+        {'name': 'search_notes', 'args': {'query': 'सीमेंट'}},
+      ])
+      ..enqueueText(
+        'The contractor arranged for the cement truck to arrive early Friday morning '
+        'and will pay the complete balance after the workers unload the shipment [[n:$id]].',
+      );
+    final a = await h.service.ask('What does my Note say about cement delivery?').answer;
+    expect(a.outcome, AskOutcome.answered);
+    expect(a.citations.single.id, id);
+    expect(a.text, contains('the workers unload the shipment'));
+  });
+
+  test('Note row ids cannot support a separate claim', () async {
+    final id = AskSeed(h.mdb).note(
+      title: 'Cement',
+      sections: [('Delivery', 'The contractor will unload the cement on Friday.')],
+    ).single;
+    final noteId = h.mdb.db.select('SELECT note_id FROM note_section WHERE id = ?', [id]).single['note_id'];
+    h.llm
+      ..enqueueToolCalls([
+        {'name': 'search_notes', 'args': {'query': 'cement'}},
+      ])
+      ..enqueueText(
+        'The contractor will unload the cement on Friday [[n:$id]]. '
+        'Ancient astronomers across several remote mountain villages studied eclipses during '
+        'extended winter festivals using $noteId$id handmade telescopes [[n:$id]].',
+      );
+    final a = await h.service.ask('What does my Note say about cement delivery?').answer;
+    expect(a.outcome, AskOutcome.answered);
+    expect(a.text, contains('unload the cement on Friday'));
+    expect(a.text, isNot(contains('astronomers')));
+  });
+
   group('drafts', () {
     Map<String, Object?> message(String body, {int? to}) =>
         {'name': 'draft_message', 'args': {'person_id': to ?? h.demo.ramesh, 'channel': 'whatsapp', 'body_en': body}};
@@ -88,6 +129,27 @@ void main() {
       final a = await h.service.ask('What was the tile quote?').answer;
       expect(a.drafts, isEmpty);
       expect(a.text, contains('12,000'));
+    });
+
+    test('a draft for a Promise the question is about may give its id as text', () async {
+      final d = h.demo;
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'get_promises', 'args': {}},
+        ])
+        ..enqueueToolCalls([
+          {'name': 'create_task', 'args': {'promise_id': '${d.promiseUserOwes}'}},
+          {'name': 'draft_message', 'args': {'person_id': ' ${d.ramesh} ', 'channel': 'sms', 'body_en': 'Any news on the tiles?'}},
+          // Not a Promise or a Person of this turn, or no id at all.
+          {'name': 'create_task', 'args': {'promise_id': '999999'}},
+          {'name': 'create_task', 'args': {'promise_id': 'Sunil'}},
+          {'name': 'create_task', 'args': {}},
+          {'name': 'draft_message', 'args': {'person_id': '${d.dakiya}', 'channel': 'sms', 'body_en': 'Hello.'}},
+        ])
+        ..enqueueText('You owe 800 [[p:${d.pPlumberPay}]].');
+      final a = await h.service.ask('What is pending?').answer;
+      expect(a.drafts.map((x) => x.type), ['task', 'message']);
+      expect(results().skip(3).map((r) => r['error']), everyElement(contains('did not ask for a draft')));
     });
 
     test('no code in a message', () async {
@@ -114,7 +176,26 @@ void main() {
       h.llm
         ..enqueueToolCalls([message('I can pay 9,500.')])
         ..enqueueText('ok');
-      expect((await h.service.ask('Message Ramesh that I can pay 9500').answer).drafts, hasLength(1));
+      final a = await h.service.ask('Message Ramesh that I can pay 9500').answer;
+      expect(a.drafts, hasLength(1));
+      expect(a.outcome, AskOutcome.answered);
+      expect(a.text, 'Draft ready.');
+      expect(a.sources, isEmpty);
+      expect(spokenAnswer(a), contains('Check the screen'));
+    });
+
+    test('a draft nobody asked for does not stand in for the answer', () async {
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'get_promises', 'args': {}},
+        ])
+        ..enqueueToolCalls([
+          {'name': 'create_task', 'args': {'promise_id': h.demo.promiseUserOwes}},
+        ])
+        ..enqueueText('You owe the plumber.');
+      final a = await h.service.ask('What is pending?').answer;
+      expect(a.outcome, AskOutcome.notFound);
+      expect(a.drafts, hasLength(1), reason: 'still offered');
     });
 
     test('the same draft is made once', () async {

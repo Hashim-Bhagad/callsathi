@@ -81,6 +81,10 @@ String formatLongDate(int ms) => DateFormat('d MMM yyyy', 'en_US').format(istWal
 /// "2026-12-03"
 String isoDate(DateTime d) => DateFormat('yyyy-MM-dd', 'en_US').format(d);
 
+/// "2026-12-03": the IST calendar date of [ms]. A due day is India's,
+/// whatever zone the phone is set to.
+String istIsoDate(int ms) => isoDate(istDate(ms));
+
 /// Parses "yyyy-mm-dd" (strictly). Returns a UTC date or null.
 DateTime? parseIsoDate(String? s) {
   if (s == null) return null;
