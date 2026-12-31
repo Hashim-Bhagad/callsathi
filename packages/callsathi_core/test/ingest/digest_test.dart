@@ -386,6 +386,58 @@ void main() {
       expect(h.store.promises.openLists().youOwe.single.id, p.id);
     });
 
+    test('a spoken amount keeps all its number groups in Memory and Promises', () async {
+      final h = Harness();
+      final id = await h.ingest(
+        contact: rameshContact,
+        turns: const [
+          SttTurn(speakerId: '0', startMs: 0, endMs: 3000, text: 'Ramesh bhai, advance kitna?'),
+          SttTurn(speakerId: '1', startMs: 3600, endMs: 6000, text: 'आठ हजार पांच सौ रुपये भेज दो'),
+          SttTurn(speakerId: '0', startMs: 6600, endMs: 10000, text: 'Theek hai, shukravar tak bhejta hoon'),
+          SttTurn(speakerId: '1', startMs: 10600, endMs: 13000, text: 'Delivery costs a thousand five hundred rupees'),
+        ],
+        digests: [
+          standardDigest(
+            rewrite: 'The advance is ₹8,500 and the User will send it by Friday. Delivery costs ₹1,500.',
+            entities: [
+              {
+                'passage_id': 0,
+                'turn_idx': 1,
+                'kind': 'amount',
+                'raw_text': 'आठ हजार पांच सौ',
+                'value_num': 850000,
+                'unit': 'paise',
+                'value_date': null,
+              },
+              {
+                'passage_id': 0,
+                'turn_idx': 3,
+                'kind': 'amount',
+                'raw_text': 'a thousand five hundred rupees',
+                'value_num': 150000,
+                'unit': 'paise',
+                'value_date': null,
+              },
+            ],
+            promises: [
+              {
+                'owed_by': 'user',
+                'what': 'Send ₹8,500 advance',
+                'amount_paise': 850000,
+                'due_date': null,
+                'due_phrase': 'shukravar tak',
+                'turn_idx': 2,
+                'confidence': 0.9,
+              },
+            ],
+          ),
+        ],
+      );
+      final call = h.store.calls.detail(id)!;
+      expect(call.entities.where((e) => e.kind == EntityKind.amount).map((e) => e.valueNum), [850000, 150000]);
+      expect(call.firmPromises.single.amountPaise, 850000);
+    });
+
     test('Feat L3: a time said in the due phrase is kept; a date alone is due at the end of the day', () async {
       final h = Harness();
       final turns = [

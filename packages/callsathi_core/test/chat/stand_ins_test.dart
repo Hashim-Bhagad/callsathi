@@ -20,6 +20,7 @@ void main() {
   test('names that are not in Contacts but written as one', () {
     expect(hide('Ramesh bhai se baat karo'), '[Person 1] bhai se baat karo');
     expect(hide('Dr. Mehta at 5'), 'Dr. [Person 1] at 5');
+    expect(hide('Chawan bhai ko bolo'), '[Person 1] bhai ko bolo');
     expect(hide('Haan bhai, theek bhai, Thanks sir'), 'Haan bhai, theek bhai, Thanks sir');
   });
 

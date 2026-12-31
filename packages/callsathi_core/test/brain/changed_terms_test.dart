@@ -247,6 +247,26 @@ void main() {
       }
     });
 
+    test('English negation leaves GST or freight out of the price', () {
+      for (final (line, kind, label) in [
+        ("That price doesn't include GST", ChangedKind.gst, 'GST extra'),
+        ('GST won’t be included', ChangedKind.gst, 'GST extra'),
+        ("GST wasn't included", ChangedKind.gst, 'GST extra'),
+        ('GST was not included', ChangedKind.gst, 'GST extra'),
+        ('GST has not been included', ChangedKind.gst, 'GST extra'),
+        ("We don't include freight", ChangedKind.freight, 'freight extra'),
+        ('Freight is not included', ChangedKind.freight, 'freight extra'),
+        ("Delivery charges aren't included", ChangedKind.freight, 'freight extra'),
+      ]) {
+        expect(ChangedTerms.termsIn(line)[kind], label, reason: line);
+      }
+      expect(ChangedTerms.termsIn('GST is included'), {ChangedKind.gst: 'GST included'});
+      expect(ChangedTerms.termsIn("GST isn't included last time"), isEmpty);
+      expect(ChangedTerms.termsIn("GST isn't always included"), isEmpty);
+      expect(ChangedTerms.termsIn("We don't include the GST number on the bill"), isEmpty);
+      expect(ChangedTerms.termsIn("GST isn't included?"), isEmpty);
+    });
+
     test('advance and credit days', () {
       tmt('TMT ke liye 30% advance dena hoga, 30 din ka credit milega');
       expect((say('TMT ke liye 50% advance lagega')?.last, say('TMT ke liye 50% advance lagega')?.now), ('30% advance', '50% advance'));

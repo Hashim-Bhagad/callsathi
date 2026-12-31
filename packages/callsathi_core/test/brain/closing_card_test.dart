@@ -65,6 +65,13 @@ void main() {
     expect(all.last.spoken, isNull);
   });
 
+  test('negated GST and freight are extra on the card', () {
+    expect(
+      cards(['TMT 65 rupaye kilo', "That price doesn't include GST", 'Freight won’t be included', 'ok bye']).single.first,
+      'Said: ₹65 per kg · GST extra · freight extra',
+    );
+  });
+
   test('no price: no card', () {
     expect(cards(['Kal milte hain', 'Maal Monday tak bhej dunga', '20 box chahiye', 'ok bye']), isEmpty);
     expect(cards(['500 rupaye bhej do', 'Advance 5000 de dena', 'bye']), isEmpty);
@@ -90,6 +97,37 @@ void main() {
     expect(said(['TMT 68 rupaye kilo', 'pehle 60 rupaye kilo tha']), 'Said: ₹68 per kg');
     expect(said(['TMT 68 rupaye kilo', '5000 rupaye advance de dena']), 'Said: ₹68 per kg');
     expect(said(['TMT 68 rupaye kilo', 'U: 64 rupaye kilo final karo']), 'Said: ₹64 per kg (you)');
+  });
+
+  test('English "the" says nothing about the past; Hindi "the" (were) does', () {
+    String said(List<String> lines) => cards([...lines, 'ok bye']).single.first;
+    expect(said(['The rate is Rs 62 per kg']), 'Said: ₹62 per kg');
+    expect(said(['TMT at the ₹62 per kg rate']), 'Said: ₹62 per kg');
+    expect(said(['The रेट ₹62 per kg']), 'Said: ₹62 per kg');
+    expect(ChangedTerms.isAside('For a 20 kg box the rate is ₹62 per kg'), isFalse);
+    expect(ChangedTerms.isAside('65 rupaye kilo the rate includes delivery'), isFalse);
+    expect(said(['TMT 68 rupaye kilo', 'the भाव is ₹62']), 'Said: ₹62 per kg');
+    expect(said(['TMT 68 rupaye kilo', 'We will send the 200 kg']), 'Said: ₹68 per kg · 200 kg');
+    expect(said(['TMT 68 rupaye kilo', 'The advance will be 30 percent']), 'Said: ₹68 per kg · 30% advance');
+    expect(said(['TMT 68 rupaye kilo', '60 rupaye kilo the, 66 rupaye kilo final']), 'Said: ₹66 per kg');
+    expect(said(['TMT 68 rupaye kilo', 'aap 60 rupaye de rahe the lekin 65 rupaye kilo final']), 'Said: ₹65 per kg');
+    expect(ChangedTerms.isAside('aap 60 de rahe the lekin 65 lunga'), isTrue);
+    for (final old in [
+      '60 rupaye kilo the',
+      '60 rupaye kilo bole the.',
+      '60 rupaye kilo the na',
+      '60 rupaye the humare paas',
+      '60 rupaye kilo थे',
+      'The old rate was 60 rupaye kilo',
+      '200 kilo mangwaye the',
+      '30 percent advance the bhai',
+      'aap bol rahe the ki 64 rupaye kilo',
+      'wo log bole the 64 rupaye kilo',
+      '64 rupaye kilo the pichhle hafte',
+      'hum le rahe the 60 rupaye mein',
+    ]) {
+      expect(said(['TMT 68 rupaye kilo', old]), 'Said: ₹68 per kg', reason: old);
+    }
   });
 
   test('two items: the last one by name, and how many more', () {

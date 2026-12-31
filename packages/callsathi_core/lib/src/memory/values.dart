@@ -109,44 +109,85 @@ String formatRupees(int paise) {
 const Map<String, double> _numberWords = {
   // Hindi / Hinglish, 1 to 20
   'ek': 1, 'do': 2, 'teen': 3, 'tin': 3, 'char': 4, 'chaar': 4, 'paanch': 5, 'panch': 5, 'chhe': 6, 'chhah': 6,
-  'chhai': 6, 'saat': 7, 'aath': 8, 'nau': 9, 'das': 10, 'gyarah': 11, 'gyara': 11, 'barah': 12,
-  'baarah': 12, 'bara': 12, 'baara': 12, 'terah': 13, 'chaudah': 14, 'pandrah': 15, 'solah': 16, 'satrah': 17,
-  'atharah': 18, 'unnis': 19, 'bees': 20,
+  'chhai': 6, 'saat': 7, 'aath': 8, 'nau': 9, 'das': 10, 'dus': 10, 'gyarah': 11, 'gyara': 11, 'barah': 12,
+  'baarah': 12, 'bara': 12, 'baara': 12, 'terah': 13, 'chaudah': 14, 'chauda': 14, 'pandrah': 15, 'pandra': 15,
+  'solah': 16, 'sola': 16, 'satrah': 17, 'satra': 17, 'atharah': 18, 'attharah': 18, 'unnis': 19, 'unnees': 19,
+  'bees': 20,
   // 21 to 99
-  'ikkis': 21, 'ikkees': 21, 'bais': 22, 'baais': 22, 'baees': 22, 'teis': 23, 'chaubis': 24,
-  'chaubees': 24, 'pachees': 25, 'pachchis': 25, 'pacchis': 25, 'chhabbis': 26, 'chabbis': 26, 'sattais': 27,
-  'sattaees': 27, 'atthais': 28, 'athais': 28, 'untis': 29, 'unatees': 29, 'tees': 30, 'ikattis': 31,
-  'iktees': 31, 'battis': 32, 'battees': 32, 'taintis': 33, 'tetis': 33, 'chautis': 34, 'chauntees': 34,
-  'paintis': 35, 'pentees': 35, 'chhattis': 36, 'chattis': 36, 'saintis': 37, 'sentees': 37, 'adtis': 38,
-  'artees': 38, 'untalis': 39, 'untaalees': 39, 'chalis': 40, 'chaalis': 40, 'chalees': 40, 'iktalis': 41,
-  'bayalis': 42, 'tentalis': 43, 'taintalis': 43, 'chavalis': 44, 'chawalis': 44, 'paintalis': 45,
-  'chhiyalis': 46, 'saintalis': 47, 'adtalis': 48, 'unchas': 49, 'pachas': 50, 'pachaas': 50, 'ikyavan': 51,
-  'ikyaawan': 51, 'bavan': 52, 'baawan': 52, 'tirpan': 53, 'chauvan': 54, 'chauwan': 54, 'pachpan': 55,
-  'chhappan': 56, 'chappan': 56, 'sattavan': 57, 'sattawan': 57, 'atthavan': 58, 'atthawan': 58, 'unsath': 59,
-  'saath': 60, 'sath': 60, 'iksath': 61, 'basath': 62, 'tirsath': 63, 'chausath': 64, 'painsath': 65,
-  'chhiyasath': 66, 'sadsath': 67, 'adsath': 68, 'unhattar': 69, 'sattar': 70, 'ikhattar': 71, 'bahattar': 72,
-  'tihattar': 73, 'chauhattar': 74, 'pachattar': 75, 'pachhattar': 75, 'chhihattar': 76, 'sathattar': 77,
-  'athattar': 78, 'unasi': 79, 'assi': 80, 'ikyasi': 81, 'bayasi': 82, 'tirasi': 83, 'chaurasi': 84,
-  'pachasi': 85, 'chhiyasi': 86, 'sattasi': 87, 'athasi': 88, 'navasi': 89, 'nabbe': 90,
-  'ikyanve': 91, 'banve': 92, 'tiranve': 93, 'chauranve': 94, 'pachanve': 95, 'chhiyanve': 96,
-  'sattanve': 97, 'atthanve': 98, 'ninyanve': 99,
+  'ikkis': 21, 'ikkees': 21, 'bais': 22, 'baais': 22, 'baees': 22, 'teis': 23, 'chaubis': 24, 'chaubees': 24,
+  'pachees': 25, 'pachis': 25, 'pachchis': 25, 'pacchis': 25, 'pachchees': 25, 'chhabbis': 26, 'chabbis': 26,
+  'chhabees': 26, 'sattais': 27, 'sattaees': 27, 'satais': 27, 'atthais': 28, 'athais': 28, 'untis': 29, 'untees': 29,
+  'unatees': 29, 'tees': 30, 'ikattis': 31, 'iktees': 31, 'ikatees': 31, 'battis': 32, 'battees': 32, 'taintis': 33,
+  'taintees': 33, 'tetis': 33, 'chautis': 34, 'chauntees': 34, 'paintis': 35, 'paintees': 35, 'pentees': 35,
+  'chhattis': 36, 'chhattees': 36, 'chattis': 36, 'saintis': 37, 'saintees': 37, 'sentees': 37, 'adtis': 38,
+  'adtees': 38, 'artees': 38, 'untalis': 39, 'untalees': 39, 'untaalees': 39, 'chalis': 40, 'chaalis': 40,
+  'chalees': 40, 'iktalis': 41, 'iktalees': 41, 'bayalis': 42, 'bayalees': 42, 'tentalis': 43, 'taintalis': 43,
+  'taintalees': 43, 'chavalis': 44, 'chawalis': 44, 'chawalees': 44, 'paintalis': 45, 'paintalees': 45,
+  'chhiyalis': 46, 'chhiyalees': 46, 'saintalis': 47, 'saintalees': 47, 'adtalis': 48, 'adtalees': 48, 'unchas': 49,
+  'unchaas': 49, 'pachas': 50, 'pachaas': 50, 'ikyavan': 51, 'ikyawan': 51, 'ikyaawan': 51, 'bavan': 52, 'bawan': 52,
+  'baawan': 52, 'tirpan': 53, 'trepan': 53, 'chauvan': 54, 'chauwan': 54, 'pachpan': 55, 'chhappan': 56,
+  'chappan': 56, 'sattavan': 57, 'sattawan': 57, 'satavan': 57, 'atthavan': 58, 'atthawan': 58, 'athavan': 58,
+  'unsath': 59, 'unsaath': 59, 'saath': 60, 'sath': 60, 'iksath': 61, 'iksaath': 61, 'basath': 62, 'basaath': 62,
+  'tirsath': 63, 'chausath': 64, 'chausaath': 64, 'painsath': 65, 'painsaath': 65, 'chhiyasath': 66, 'sadsath': 67,
+  'sarsath': 67, 'adsath': 68, 'arsath': 68, 'unhattar': 69, 'unhatar': 69, 'sattar': 70, 'satar': 70, 'ikhattar': 71,
+  'bahattar': 72, 'tihattar': 73, 'chauhattar': 74, 'pachattar': 75, 'pachhattar': 75, 'pachatar': 75, 'chhihattar': 76,
+  'sathattar': 77, 'athattar': 78, 'atthattar': 78, 'unasi': 79, 'unnasi': 79, 'assi': 80, 'assee': 80, 'ikyasi': 81,
+  'ikyaasi': 81, 'bayasi': 82, 'bayaasi': 82, 'tirasi': 83, 'chaurasi': 84, 'chauraasi': 84, 'pachasi': 85,
+  'pachaasi': 85, 'chhiyasi': 86, 'sattasi': 87, 'sattaasi': 87, 'athasi': 88, 'atthasi': 88, 'navasi': 89,
+  'nawasi': 89, 'nabbe': 90, 'nabbey': 90, 'ikyanve': 91, 'ikyanbe': 91, 'banve': 92, 'banbe': 92, 'tiranve': 93,
+  'tiranbe': 93, 'chauranve': 94, 'chauranbe': 94, 'pachanve': 95, 'pachanbe': 95, 'chhiyanve': 96, 'chhiyanbe': 96,
+  'sattanve': 97, 'sattanbe': 97, 'atthanve': 98, 'atthanbe': 98, 'ninyanve': 99, 'ninyanbe': 99, 'ninnanve': 99,
+  'ninnanbe': 99,
   // Fractions said as one word
-  'dedh': 1.5, 'derh': 1.5, 'dhai': 2.5, 'adhai': 2.5, 'dhaai': 2.5,
+  'dedh': 1.5, 'derh': 1.5, 'dhedh': 1.5, 'dhai': 2.5, 'adhai': 2.5, 'dhaai': 2.5,
   // English
   'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10,
   'eleven': 11, 'twelve': 12, 'thirteen': 13, 'fourteen': 14, 'fifteen': 15, 'sixteen': 16, 'seventeen': 17,
   'eighteen': 18, 'nineteen': 19, 'twenty': 20, 'thirty': 30, 'forty': 40, 'fifty': 50, 'sixty': 60,
   'seventy': 70, 'eighty': 80, 'ninety': 90,
-  // Devanagari
-  'एक': 1, 'दो': 2, 'तीन': 3, 'चार': 4, 'पांच': 5, 'पाँच': 5, 'दस': 10, 'बारह': 12, 'बीस': 20, 'पचास': 50,
-  'साठ': 60, 'डेढ़': 1.5, 'डेढ': 1.5, 'ढाई': 2.5,
+  // Devanagari, 1 to 99 (normalised: chandrabindu as anusvara, nukta off)
+  'एक': 1, 'दो': 2, 'तीन': 3, 'चार': 4, 'पांच': 5, 'छह': 6, 'छः': 6, 'सात': 7, 'आठ': 8, 'नौ': 9,
+  'दस': 10, 'ग्यारह': 11, 'ग्यारा': 11, 'बारह': 12, 'बारा': 12, 'तेरह': 13, 'चौदह': 14, 'चौदा': 14, 'पंद्रह': 15,
+  'पन्द्रह': 15, 'पंदरा': 15, 'सोलह': 16, 'सोला': 16, 'सत्रह': 17, 'सतरा': 17, 'अठारह': 18, 'अट्ठारह': 18,
+  'अठारा': 18, 'उन्नीस': 19, 'उनीस': 19, 'बीस': 20, 'इक्कीस': 21, 'इकीस': 21, 'बाईस': 22, 'बाइस': 22, 'तेईस': 23,
+  'तेइस': 23, 'चौबीस': 24, 'चौबिस': 24, 'पच्चीस': 25, 'पचीस': 25, 'पच्चिस': 25, 'छब्बीस': 26, 'छबीस': 26,
+  'छब्बिस': 26, 'सत्ताईस': 27, 'सत्ताइस': 27, 'सताईस': 27, 'सताइस': 27, 'अट्ठाईस': 28, 'अट्ठाइस': 28,
+  'अठाईस': 28, 'अठाइस': 28, 'उनतीस': 29, 'उन्तीस': 29, 'तीस': 30, 'इकतीस': 31, 'इकत्तीस': 31, 'इक्तीस': 31,
+  'एकतीस': 31, 'बत्तीस': 32, 'बतीस': 32, 'तैंतीस': 33, 'तैतीस': 33, 'तेतीस': 33, 'चौंतीस': 34, 'चौतिस': 34,
+  'पैंतीस': 35, 'पैतीस': 35, 'पेंतीस': 35, 'छत्तीस': 36, 'छतीस': 36, 'सैंतीस': 37, 'सैतीस': 37, 'सेंतीस': 37,
+  'अडतीस': 38, 'अडतिस': 38, 'अरतीस': 38, 'उनतालीस': 39, 'उन्तालीस': 39, 'उनचालीस': 39, 'उनचालिस': 39,
+  'चालीस': 40, 'चालिस': 40, 'इकतालीस': 41, 'एकतालीस': 41, 'इकतालिस': 41, 'बयालीस': 42, 'ब्यालीस': 42,
+  'बयालिस': 42, 'तैंतालीस': 43, 'तैतालीस': 43, 'तेतालीस': 43, 'तैंतालिस': 43, 'चौवालीस': 44, 'चवालीस': 44,
+  'चौआलीस': 44, 'चवालिस': 44, 'पैंतालीस': 45, 'पैतालीस': 45, 'पेंतालीस': 45, 'पैंतालिस': 45, 'छियालीस': 46,
+  'छयालीस': 46, 'छियालिस': 46, 'सैंतालीस': 47, 'सैतालीस': 47, 'सेंतालीस': 47, 'सैंतालिस': 47, 'अडतालीस': 48,
+  'अडतालिस': 48, 'अरतालीस': 48, 'उनचास': 49, 'उन्चास': 49, 'पचास': 50, 'इक्यावन': 51, 'इक्याबन': 51,
+  'एक्यावन': 51, 'इकावन': 51, 'बावन': 52, 'बाबन': 52, 'तिरपन': 53, 'तिरेपन': 53, 'त्रेपन': 53, 'चौवन': 54,
+  'चौबन': 54, 'चव्वन': 54, 'पचपन': 55, 'पच्चपन': 55, 'छप्पन': 56, 'छपन': 56, 'सत्तावन': 57, 'सत्ताबन': 57,
+  'सतावन': 57, 'सताबन': 57, 'अट्ठावन': 58, 'अट्ठाबन': 58, 'अठावन': 58, 'अठाबन': 58, 'उनसठ': 59, 'उन्सठ': 59,
+  'उनसाठ': 59, 'साठ': 60, 'इकसठ': 61, 'एकसठ': 61, 'इकसाठ': 61, 'बासठ': 62, 'बासाठ': 62, 'तिरसठ': 63,
+  'तिरेसठ': 63, 'त्रेसठ': 63, 'चौंसठ': 64, 'चौसठ': 64, 'पैंसठ': 65, 'पैसठ': 65, 'पेंसठ': 65, 'छियासठ': 66,
+  'छयासठ': 66, 'सडसठ': 67, 'सरसठ': 67, 'सडसाठ': 67, 'अडसठ': 68, 'अरसठ': 68, 'अडसाठ': 68, 'उनहत्तर': 69,
+  'उनहतर': 69, 'उन्हत्तर': 69, 'सत्तर': 70, 'सतर': 70, 'इकहत्तर': 71, 'एकहत्तर': 71, 'इकहतर': 71, 'बहत्तर': 72,
+  'बहतर': 72, 'तिहत्तर': 73, 'तिहतर': 73, 'चौहत्तर': 74, 'चौहतर': 74, 'पचहत्तर': 75, 'पचत्तर': 75, 'पछत्तर': 75,
+  'पचहतर': 75, 'छिहत्तर': 76, 'छियत्तर': 76, 'छिहतर': 76, 'सतहत्तर': 77, 'सतत्तर': 77, 'सत्तहत्तर': 77,
+  'सतहतर': 77, 'अठहत्तर': 78, 'अठत्तर': 78, 'अट्ठहत्तर': 78, 'अठहतर': 78, 'उनासी': 79, 'उन्नासी': 79,
+  'उन्यासी': 79, 'अस्सी': 80, 'असी': 80, 'इक्यासी': 81, 'एक्यासी': 81, 'इकासी': 81, 'बयासी': 82, 'ब्यासी': 82,
+  'तिरासी': 83, 'त्रियासी': 83, 'चौरासी': 84, 'पचासी': 85, 'पिचासी': 85, 'पच्यासी': 85, 'छियासी': 86, 'छयासी': 86,
+  'सत्तासी': 87, 'सतासी': 87, 'अट्ठासी': 88, 'अठासी': 88, 'नवासी': 89, 'नवासि': 89, 'नब्बे': 90, 'नबे': 90,
+  'नव्वे': 90, 'इक्यानवे': 91, 'इक्यानबे': 91, 'एक्यानवे': 91, 'एक्यानबे': 91, 'इकानवे': 91, 'इकानबे': 91,
+  'बानवे': 92, 'बानबे': 92, 'ब्यानवे': 92, 'ब्यानबे': 92, 'तिरानवे': 93, 'तिरानबे': 93, 'चौरानवे': 94,
+  'चौरानबे': 94, 'पचानवे': 95, 'पचानबे': 95, 'पच्चानवे': 95, 'पच्चानबे': 95, 'पंचानवे': 95, 'पंचानबे': 95,
+  'छियानवे': 96, 'छियानबे': 96, 'छयानवे': 96, 'छयानबे': 96, 'सत्तानवे': 97, 'सत्तानबे': 97, 'सतानवे': 97,
+  'सतानबे': 97, 'अट्ठानवे': 98, 'अट्ठानबे': 98, 'अठानवे': 98, 'अठानबे': 98, 'निन्यानवे': 99, 'निन्यानबे': 99,
+  'निनानवे': 99, 'निनानबे': 99, 'निन्यान्नवे': 99, 'निन्यान्नबे': 99,
+  'डेढ': 1.5, 'ढाई': 2.5, 'अढाई': 2.5,
 };
 
 /// Words that change the next number: "saadhe teen" is 3.5, "sava do" is
 /// 2.25, "paune do" is 1.75. With no number before the multiplier they
 /// stand for 1: "sava sau" is 125, "paune sau" is 75.
 const Map<String, double> _fractionWords = {
-  'saadhe': 0.5, 'sadhe': 0.5, 'saade': 0.5, 'sade': 0.5, 'saarhe': 0.5, 'साढ़े': 0.5, 'साढे': 0.5,
+  'saadhe': 0.5, 'sadhe': 0.5, 'saade': 0.5, 'sade': 0.5, 'saarhe': 0.5, 'साढे': 0.5,
   'sava': 0.25, 'sawa': 0.25, 'savaa': 0.25, 'sawaa': 0.25, 'सवा': 0.25,
   'paune': -0.25, 'pone': -0.25, 'paone': -0.25, 'पौने': -0.25,
 };
@@ -156,15 +197,52 @@ const Map<String, double> _fractionWords = {
 const Set<String> _englishTens = {'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'};
 const Set<String> _englishUnits = {'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'};
 
+/// 6, but also "is" in Gujarati and Rajasthani and "of" in Marathi: a number
+/// only before a multiplier.
+const Set<String> _sixOrIs = {'che', 'छे', 'छै'};
+
+/// Marathi numbers the table does not have. An amount with one of them is not
+/// read at all, never without it.
+final _unreadNumber = RegExp(
+  r'^(?:शंभर|दोन|पाच|सहा|दहा|पंधरा|वीस|पंचवीस|चाळीस|पन्नास|ऐंशी|नव्वद|साडे|अडीच|दीड|\p{L}[\p{L}\p{M}]*शे|shambhar|pannas|pannaas|\w{2,}she)$',
+  unicode: true,
+);
+
+/// "paanch hazaar das din": the ten is days, not rupees.
+final _timeUnit = RegExp(
+  r'^(?:din|dino|days?|tarikh|tareekh|baje|bajkar|mahin\w*|months?|haft\w*|weeks?|ghant\w*|hours?|minutes?|saal|years?|percent|pratishat'
+  r'|दिन|दिनों|दिवस|दिवसात|तारीख|तारखेला|बजे|महीने|महीना|महिने|हफ्ते|घंटे|मिनट|साल|प्रतिशत|परसेंट)$',
+  unicode: true,
+);
+
+/// Words that can end a phrase after a finished amount. Any other last word
+/// right after "sau" or "hazaar" can be a number that was not read.
+final _afterAmount = RegExp(
+  r'^(?:tak|takriban|ka|ke|ki|ko|se|me|mein|main|par|pe|hai|hain|h|hi|bhi|tha|thi|the|hoga|honge|to|toh|na|ji|bhai|sir|only|max|final|total|advance|cash|online'
+  r'|per|each|for|in|at|on|by|is|was|as|a|of|from|plus|extra|approx|gst|baaki|baki|balance|deposit|token|rent|kiraya|udhaar|wala|wale|wali|vala|vale'
+  r'|de|dena|dene|denge|dega|dunga|doonga|diya|diye|bhej\w*|chahiye|lagega|lagenge|kam|zyada|jyada|che|kg|kilo|box|bag|bori|piece|foot|sqft|mahina|month|monthly'
+  r'|तक|का|के|की|को|से|में|पर|है|हैं|ही|भी|था|थे|थी|होगा|तो|ना|जी|भाई|कुल|एडवांस|बाकी|दे|देना|देंगे|दूंगा|दिया|दिए|भेज|भेजो|चाहिए|लगेगा|लगेंगे|कम|ज्यादा|वाला|वाले|किलो|महीना|छे|छै)$',
+  unicode: true,
+);
+
 /// 60, but also the everyday word for "with" ("Raju ke saath").
 const Set<String> _sixtyOrWith = {'saath', 'sath'};
 
 const Map<String, int> _multipliers = {
   'sau': 100, 'hundred': 100, 'सौ': 100,
-  'k': 1000, 'thousand': 1000, 'hazaar': 1000, 'hazar': 1000, 'hajar': 1000, 'हज़ार': 1000, 'हजार': 1000,
+  'k': 1000, 'thousand': 1000, 'hazaar': 1000, 'hazar': 1000, 'hajar': 1000, 'हजार': 1000,
   'lakh': 100000, 'lakhs': 100000, 'lac': 100000, 'lacs': 100000, 'लाख': 100000,
-  'crore': 10000000, 'crores': 10000000, 'cr': 10000000, 'करोड़': 10000000, 'करोड': 10000000,
+  'crore': 10000000, 'crores': 10000000, 'cr': 10000000, 'करोड': 10000000,
 };
+
+/// U+0958 to U+095F: the letters with their nukta built in, without it.
+const _nuktaBase = 'कखगजडढफय';
+
+String _normWord(String w) => w
+    .toLowerCase()
+    .replaceAll('\u093C', '')
+    .replaceAllMapped(RegExp('[\u0958-\u095F]'), (m) => _nuktaBase[m[0]!.codeUnitAt(0) - 0x0958])
+    .replaceAll('\u0901', '\u0902');
 
 /// Devanagari digits (०-९) as ASCII.
 String asciiDigits(String s) => s.replaceAllMapped(RegExp('[\u0966-\u096F]'), (m) => '${m[0]!.codeUnitAt(0) - 0x0966}');
@@ -177,14 +255,19 @@ String asciiDigits(String s) => s.replaceAllMapped(RegExp('[\u0966-\u096F]'), (m
 ///
 /// Returns null when no number is found, and when the words do not read as
 /// one amount: an unknown word between a number and its multiplier ("ek
-/// lakh kuch hazaar"), or two numbers that do not combine ("das bees
-/// hazaar"). "saath" after an unknown word means "with" ("Raju ke saath"), not
-/// 60. The caller then uses the model's value, never a wrong partial
-/// reading.
+/// lakh kuch hazaar") or where a number can be ("aath sau pannas"), a
+/// multiplier with no number before it ("a thousand five hundred"), two
+/// numbers that do not combine ("das bees hazaar", "paanch sau chhe sau"), or
+/// words with two readings ("ek lakh pachas", "paanch hazaar do": give).
+/// "saath" after an unknown word means "with" ("Raju ke saath"), not 60. The
+/// caller then uses the model's value, never a wrong partial reading.
 int? parseAmountPaise(String raw) {
-  var s = asciiDigits(raw).toLowerCase().replaceAll(',', '').replaceAll('₹', ' ').replaceAll('/-', ' ');
-  s = s.replaceAll(RegExp(r'\b(rs|inr|rupees?|rupaye|rupaiye|rupay|rupiya|रुपये|रुपए)\b\.?', unicode: true), ' ');
-  final tokens = RegExp(r'\d+(?:\.\d+)?|[\p{L}\p{M}]+', unicode: true).allMatches(s).map((m) => m[0]!).toList();
+  var s = _normWord(asciiDigits(raw))
+      .replaceAll(RegExp(r'(?<=\d),(?=\d{2,3}(?!\d))'), '')
+      .replaceAll('/-', ' ₹ ');
+  s = s.replaceAll(RegExp(r'(?<![\p{L}\p{M}])(rs|inr|rupees?|rupaye|rupaiye|rupay|rupiya|रुपये|रुपए|रुपया|रुपयों|ரூபாய்)(?![\p{L}\p{M}])\.?', unicode: true), ' ₹ ');
+  // The rupee sign stays: it tells where the amount ends.
+  final tokens = RegExp(r'\d+(?:\.\d+)?|[\p{L}\p{M}]+|₹', unicode: true).allMatches(s).map((m) => m[0]!).toList();
   double total = 0, current = 0;
   var sawNumber = false;
   // A fraction word waiting for its number.
@@ -199,6 +282,13 @@ int? parseAmountPaise(String raw) {
   for (var i = 0; i < tokens.length; i++) {
     final t = tokens[i];
     final before = i == 0 ? null : tokens[i - 1];
+    final next = i + 1 < tokens.length ? tokens[i + 1] : null;
+    if (t == '₹') {
+      // "paanch sau pannas rupaye"
+      if (gap && before != '₹') return null;
+      continue;
+    }
+    if (_unreadNumber.hasMatch(t)) return null;
     final f = _fractionWords[t];
     if (f != null) {
       if (fraction != null || gap) return null;
@@ -206,7 +296,13 @@ int? parseAmountPaise(String raw) {
       continue;
     }
     final isWith = _sixtyOrWith.contains(t) && before != null && !_isAmountWord(before);
-    var n = isWith ? null : double.tryParse(t) ?? _numberWords[t];
+    final beforeMultiplier = _multipliers.containsKey(next);
+    var n = isWith
+        ? null
+        : _sixOrIs.contains(t)
+        ? (beforeMultiplier ? 6.0 : null)
+        : double.tryParse(t) ?? _numberWords[t];
+    if (const {'do', 'दो'}.contains(t) && _multipliers.containsKey(before) && !beforeMultiplier && next != '₹') return null;
     if (n != null) {
       if (gap || !n.isFinite) return null;
       if (fraction != null) {
@@ -232,14 +328,16 @@ int? parseAmountPaise(String raw) {
           current = 1 + fraction;
           fraction = null;
           sawNumber = true;
-        } else if (sawNumber) {
-          // "lakh hazaar": a multiplier with no number of its own.
-          return null;
         } else {
-          continue;
+          // A multiplier with no number before it ("lakh hazaar", "a thousand
+          // five hundred", or an unread leading number): never drop it and
+          // return only the tail.
+          return null;
         }
       }
       if (mult == 100) {
+        // "paanch sau chhe sau" is a range.
+        if (current >= 100) return null;
         current *= 100;
         afterHundred = true;
       } else {
@@ -254,9 +352,14 @@ int? parseAmountPaise(String raw) {
     }
     // A connector can separate whole groups ("do hazaar aur paanch sau").
     if ((t == 'aur' || t == 'and') && (current == 0 || afterHundred) && fraction == null) continue;
-    if (sawNumber || fraction != null) gap = true;
+    if (!sawNumber && fraction == null) continue;
+    if (_timeUnit.hasMatch(t) && !gap && before != '₹' && !_multipliers.containsKey(before)) return null;
+    if (next == null && _multipliers.containsKey(before) && !_afterAmount.hasMatch(t)) return null;
+    gap = true;
   }
   if (lastMult != null && current >= lastMult) return null;
+  // "ek lakh pachas" is mostly 1,50,000, and 1,00,050 word for word.
+  if (lastMult != null && lastMult >= 100000 && current > 0 && current < 100) return null;
   final paise = (total + current) * 100;
   if (!sawNumber || fraction != null || !paise.isFinite) return null;
   return paise.round();
@@ -290,8 +393,7 @@ String _paiseToNumber(int paise) {
 /// [skipAmbiguousStandalone], single-word English/Hindi collisions such as
 /// "do" or "tin" are skipped unless paired with another number word.
 Set<String> extractNumbers(String raw, {bool skipAmbiguousStandalone = false}) {
-  final s = asciiDigits(raw)
-      .toLowerCase()
+  final s = _normWord(asciiDigits(raw))
       .replaceAllMapped(RegExp(r'(\d),(?=\d)'), (m) => m[1]!)
       .replaceAllMapped(RegExp(r'(?<=[a-z])-(?=[a-z])'), (_) => ' ');
   final tokens = [for (final m in _numberScanToken.allMatches(s)) m[0]!];
@@ -307,7 +409,8 @@ Set<String> extractNumbers(String raw, {bool skipAmbiguousStandalone = false}) {
     final t = tokens[i];
     if (span.isEmpty && (t == 'aur' || t == 'and')) continue;
     final isWith = _sixtyOrWith.contains(t) && i > 0 && span.isEmpty;
-    if (!isWith && _isAmountWord(t)) {
+    final isSix = _sixOrIs.contains(t) && i + 1 < tokens.length && _multipliers.containsKey(tokens[i + 1]);
+    if (!isWith && (_isAmountWord(t) || isSix)) {
       span.add(t);
     } else {
       flush();
@@ -424,8 +527,23 @@ const _dayWords = {
 
 /// Whether this one word can be part of an amount ("lakh", "paanch") or of a
 /// date ("kal", "Friday", "June").
-bool isAmountWord(String word) => _isAmountWord(word.toLowerCase());
+bool isAmountWord(String word) => _isAmountWord(_normWord(word));
 bool isDayWord(String word) => _dayWords.contains(word.toLowerCase()) || _weekdays.containsKey(word.toLowerCase());
+
+/// Whether this word changes the number after it ("saadhe", "sava", "paune").
+bool isFractionWord(String word) => _fractionWords.containsKey(_normWord(word));
+
+/// 100 for "sau", 100,000 for "lakh"; 0 for a word that multiplies nothing.
+int amountScale(String word) => _multipliers[_normWord(word)] ?? 0;
+
+/// "che": 6 only before a multiplier.
+bool isSixOrIs(String word) => _sixOrIs.contains(_normWord(word));
+
+/// Whether this word is a number that no amount is read with ("पन्नास").
+bool isUnreadNumber(String word) => _unreadNumber.hasMatch(_normWord(word));
+
+/// "din", "baje", "percent": the number before it counts these, not rupees.
+bool isTimeUnit(String word) => _timeUnit.hasMatch(_normWord(word));
 
 final _monthAlt = monthNumbers.keys.join('|');
 final _dayNumber = RegExp(r'\d(?:st|nd|rd|th)\b|\b(?:tarikh|tareekh|tarik|date)\b', caseSensitive: false);

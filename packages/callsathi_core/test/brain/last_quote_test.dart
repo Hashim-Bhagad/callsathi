@@ -126,6 +126,18 @@ void main() {
       expect((await say('marble polish 950 rupaye'))?.amountPaise,90000);
     });
 
+    test('when the past amount was stored twice',() async {
+      past(['other: tile 62 rupaye square foot'],keywords:'tiles',items:['tile'],amounts:[('62 rupaye',62,0),('62 rupaye',62,0)]);
+      final q=(await hear('tile 68 rupaye square foot'))!;
+      expect((q.amountPaise,q.unit),(6200,'sq ft'));
+    });
+
+    test('when another past amount is in words that cannot be read',() async {
+      past(['other: सरिया का भाव पन्नास रुपये किलो'],keywords:'sariya',items:['सरिया'],amounts:[('पन्नास रुपये',50,0)]);
+      tiles();
+      expect((await hear('tile 68 rupaye square foot'))?.amountPaise,6200);
+    });
+
     test('leaves the unit out when the two texts disagree',() async {
       past(['other: tile 62 rupaye foot'],rewrite:'Tiles are ₹62 per sq ft.',keywords:'tiles',items:['tile'],amounts:[('62 rupaye',62,0)]);
       final q=(await hear('tile 68 rupaye'))!;
@@ -184,6 +196,11 @@ void main() {
       past(['other: tile ka 12000 baaki hai'],rewrite:'Ramesh says ₹12,000 is the balance for the tiles.',
           keywords:'tiles balance',items:['tile'],amounts:[('12000',12000,0)]);
       expect(await hear('tile 12500 rupaye'),isNull);
+    });
+
+    test('for a past balance stored twice',() async {
+      past(['other: tile ka 5000 rupaye baaki hai'],keywords:'tiles',items:['tile'],amounts:[('5000 rupaye',5000,0),('5000',5000,0)]);
+      expect(await hear('tile 4000 rupaye'),isNull);
     });
 
     test('a payment in the same passage does not hide the price',() async {

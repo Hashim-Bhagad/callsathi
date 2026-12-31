@@ -23,6 +23,7 @@ void main() {
       expect(parseAmountPaise('12 hazaar'), 1200000);
       expect(parseAmountPaise('barah hazaar'), 1200000);
       expect(parseAmountPaise('barah hazaar paanch sau'), 1250000);
+      expect(parseAmountPaise('barah hazaar,paanch sau'), 1250000);
       expect(parseAmountPaise('₹12,000'), 1200000);
       expect(parseAmountPaise('Rs. 12000/-'), 1200000);
       expect(parseAmountPaise('12k'), 1200000);
@@ -57,6 +58,22 @@ void main() {
       expect(parseAmountPaise('साढ़े तीन हज़ार'), 350000);
     });
 
+    test('Devanagari number words', () {
+      expect(parseAmountPaise('एक सौ पच्चीस रुपये'), 12500);
+      expect(parseAmountPaise('तीस हजार'), 3000000);
+      expect(parseAmountPaise('सात सौ'), 70000);
+      expect(parseAmountPaise('आठ हजार पांच सौ'), 850000);
+      expect(parseAmountPaise('सात सौ पचास'), 75000);
+      expect(parseAmountPaise('छह लाख पचास हजार'), 65000000);
+      expect(parseAmountPaise('नौ सौ निन्यानवे रुपये'), 99900);
+      expect(parseAmountPaise('सात सौ सत्तर रुपये'), 77000);
+      expect(parseAmountPaise('आठ सौ अस्सी'), 88000);
+      expect(parseAmountPaise('तीस हजार सत्तर'), 3007000);
+      expect(parseAmountPaise('एक लाख पैंतीस हजार'), 13500000);
+      expect(parseAmountPaise('ग्यारह हजार पांच सौ'), 1150000);
+      expect(parseAmountPaise('अड़तीस हजार सड़सठ रुपये'), 3806700);
+    });
+
     test('Feat H1: words that do not read as one amount give null, so the model value is used', () {
       expect(parseAmountPaise('ek lakh kuch hazaar'), isNull, reason: 'an unknown word between a number and its multiplier');
       expect(parseAmountPaise('paanch ya hazaar'), isNull);
@@ -65,7 +82,44 @@ void main() {
       expect(parseAmountPaise('das bees hazaar'), isNull, reason: 'a range, not 30,000');
       expect(parseAmountPaise('5000 se 6000'), isNull);
       expect(parseAmountPaise('do lakh hazaar'), isNull);
+      // A multiplier with no readable number before it never returns only the tail.
+      expect(parseAmountPaise('a hundred and fifty'), isNull);
+      expect(parseAmountPaise('a thousand five hundred'), isNull);
+      expect(parseAmountPaise('hazaar paanch sau'), isNull);
+      expect(parseAmountPaise('kuch hazaar paanch sau'), isNull);
+      expect(parseAmountPaise('शंभर हजार पांच सौ'), isNull);
+      expect(parseAmountPaise('ke saath hazaar paanch sau'), isNull);
+      // "che" is Marathi/Gujarati ("of"/"is"), read as 6 only before a multiplier.
+      expect(parseAmountPaise('che sau'), 60000);
+      expect(parseAmountPaise('paanch sau che'), 50000);
+      expect(parseAmountPaise('500 che'), 50000);
+      // Only partly understood.
+      expect(parseAmountPaise('aath sau pannaas-saath rupaye'), isNull);
+      expect(parseAmountPaise('nau sau ninyanaway rupaye'), isNull, reason: 'a spelling the table does not have');
+      expect(parseAmountPaise('nau sau ninyanaway'), isNull);
+      expect(parseAmountPaise('एक हजार पाचशे रुपये'), isNull);
+      expect(parseAmountPaise('दोनशे सत्तर'), isNull);
+      expect(parseAmountPaise('दोन हजार'), isNull);
+      // Ranges.
+      expect(parseAmountPaise('paanch sau chhe sau'), isNull);
+      expect(parseAmountPaise('5,6 hazaar'), isNull);
+      expect(parseAmountPaise('paanch-chhe hazaar'), isNull);
+      // Two readings.
+      expect(parseAmountPaise('ek lakh pachas'), isNull);
+      expect(parseAmountPaise('1 lakh 20'), isNull);
+      expect(parseAmountPaise('paanch hazaar do'), isNull);
+      expect(parseAmountPaise('paanch hazaar das din'), isNull);
+      expect(parseAmountPaise('ek sau do rupaye'), 10200);
+      expect(parseAmountPaise('पांच सौ छै'), 50000);
       // Words around a clear amount are fine.
+      for (final (text, rupees) in [
+        ('₹5,20,000', 520000), ('₹62 per kg', 62), ('450 rupaye box', 450), ('Rs. 12,500/- only', 12500), ('advance 5000', 5000), //
+        ('paanch hazaar advance', 5000), ('do hazaar rupaye ka', 2000), ('barah sau pachas rupaye kilo', 1250), ('1.5 lakh cash', 150000), //
+        ('dedh lakh tak', 150000), ('ek lakh bees hazaar', 120000), ('one lakh twenty five thousand', 125000), ('ढाई लाख रुपये', 250000), //
+        ('२५,००० रुपये', 25000), ('तीन हजार रुपये महीना', 3000), ('1 lakh 20 hazaar', 120000), ('साढ़े सात सौ रुपये', 750), //
+      ]) {
+        expect(parseAmountPaise(text), rupees * 100, reason: text);
+      }
       expect(parseAmountPaise('lagbhag paanch hazaar tak'), 500000);
     });
 
@@ -108,6 +162,10 @@ void main() {
       expect(extractNumbers('Order 123456789012345678'), {'123456789012345678'});
       expect(extractNumbers('will do paint tin one-time', skipAmbiguousStandalone: true), isEmpty);
       expect(extractNumbers('do hazaar', skipAmbiguousStandalone: true), {'2000'});
+      expect(extractNumbers('che sau'), {'600'});
+      expect(extractNumbers('paanch sau che'), {'500'});
+      expect(extractNumbers('500 che'), {'500'});
+      expect(extractNumbers('नौ सौ निन्यानवे रुपये'), {'999'});
     });
   });
 

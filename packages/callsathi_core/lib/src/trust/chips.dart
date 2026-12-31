@@ -5,16 +5,37 @@ library;
 
 import '../dto/dtos.dart';
 import '../dto/enums.dart';
+import '../memory/values.dart' show amountScale, isAmountWord, isFractionWord, isSixOrIs, isTimeUnit, isUnreadNumber, parseAmountPaise;
 
 abstract final class ChipExtractor {
   static const _ist = Duration(hours: 5, minutes: 30);
 
+  static const _scale =
+      r'(?:k|lakhs?|lacs?|crores?|cr|hazaar|hazar|hajar|thousand|hundred|sau|ह(?:ज\u093C?|\u095B)ार|लाख|करो(?:ड\u093C?|\u095C)|सौ)(?![\p{L}\p{M}\p{N}])';
+
+  /// "1 lakh 20 hazaar" is one amount.
+  static const _sum = '\\d[\\d,]*(?:\\.\\d+)?(?:\\s*$_scale(?:\\s+\\d{1,2}\\s*$_scale)*)?';
   static final _rupee = RegExp(
-    r'(?:₹|\brs\.?|\binr)\s?(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|crore|cr|hazaar|hazar|हज़ार|हजार|लाख)?'
-    r'|\b(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|crore|cr|hazaar|hazar|हज़ार|हजार|लाख)?\s*(?:rupees|rupaye|rupaiye|rupee|rs\b|रुपये|रुपए|रुपया|ரூபாய்)',
+    '(?:₹|\\brs\\.?|\\binr)\\s?($_sum)'
+    '|\\b($_sum)\\s*(?:rupees|rupaye|rupaiye|rupee|rs\\b|रुपये|रुपए|रुपया|ரூபாய்)',
     caseSensitive: false,
     unicode: true,
   );
+  static final _afterScale = RegExp('(?<![\\p{L}\\p{M}])$_scale\\s+\$', caseSensitive: false, unicode: true);
+  static final _rangeAhead = RegExp('^\\s*(?:-|–|se\\b|to\\b)\\s*\\d[\\d.]*\\s*$_scale', caseSensitive: false, unicode: true);
+  static final _nextTwoWords = RegExp(r'^\s+([\p{L}\p{M}]+)\s+([\p{L}\p{M}]+)', unicode: true);
+
+  /// Whether the match is one piece of a longer amount: "paanch hazaar | 500
+  /// rupaye", "₹5 lakh | pachas hazaar", "₹2 | -3 lakh".
+  static bool _isPiece(String text, RegExpMatch m) {
+    if (m[1] == null) return _afterScale.hasMatch(text.substring(0, m.start));
+    if (!RegExp(r'\D$').hasMatch(m[1]!)) return _rangeAhead.hasMatch(text.substring(m.end));
+    final next = _nextTwoWords.firstMatch(text.substring(m.end));
+    return next != null &&
+        (isAmountWord(next[1]!) || isUnreadNumber(next[1]!)) &&
+        !const {'aur', 'and'}.contains(next[1]!.toLowerCase()) &&
+        amountScale(next[2]!) > 0;
+  }
 
   static final _unit = RegExp(
     r'\b(\d+(?:\.\d+)?)\s*(kg|kilo|kilos|gram|grams|gm|litre|litres|liter|liters|ltr|ton|tons|tonne|boxes|box|pieces|piece|pcs|dozen|bags|bag|bori|peti|packets|packet|cartons|carton|feet|ft|sq\s?ft|metres|metre|meters|meter|mtr|units|unit|bundles|bundle)\b',
@@ -52,81 +73,21 @@ abstract final class ChipExtractor {
     'परवा': null,
   };
 
-  static const _numberWords = <String, int>{
-    'ek': 1,
-    'do': 2,
-    'teen': 3,
-    'char': 4,
-    'chaar': 4,
-    'paanch': 5,
-    'panch': 5,
-    'chhe': 6,
-    'che': 6,
-    'saat': 7,
-    'aath': 8,
-    'nau': 9,
-    'das': 10,
-    'gyarah': 11,
-    'barah': 12,
-    'baarah': 12,
-    'terah': 13,
-    'chaudah': 14,
-    'pandrah': 15,
-    'solah': 16,
-    'satrah': 17,
-    'atharah': 18,
-    'unnis': 19,
-    'bees': 20,
-    'pachees': 25,
-    'pachis': 25,
-    'tees': 30,
-    'chalis': 40,
-    'chaalis': 40,
-    'pachas': 50,
-    'pachaas': 50,
-    'sattar': 70,
-    'assi': 80,
-    'nabbe': 90,
-    'dedh': 1,
-    'dhai': 2,
-    'sau': 100,
-    'एक': 1,
-    'दो': 2,
-    'तीन': 3,
-    'चार': 4,
-    'पांच': 5,
-    'पाँच': 5,
-    'छह': 6,
-    'सात': 7,
-    'आठ': 8,
-    'नौ': 9,
-    'दस': 10,
-    'बारह': 12,
-    'पंद्रह': 15,
-    'बीस': 20,
-    'पच्चीस': 25,
-    'तीस': 30,
-    'चालीस': 40,
-    'पचास': 50,
-    'सौ': 100,
+  static const _englishNumbers = {
+    'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
+    'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen',
+    'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety',
   };
 
-  static const _multipliers = <String, int>{
-    'sau': 100,
-    'सौ': 100,
-    'hazaar': 1000,
-    'hazar': 1000,
-    'hajar': 1000,
-    'हज़ार': 1000,
-    'हजार': 1000,
-    'lakh': 100000,
-    'lac': 100000,
-    'लाख': 100000,
-    'crore': 10000000,
-    'करोड़': 10000000,
-  };
+  /// Numbers that are more often other words ("Raju ke saath", "paint tin").
+  static const _everydayWords = {'saath', 'sath', 'tin'};
+  static const _rupeeWords = {'rupees', 'rupaye', 'rupaiye', 'rupee', 'rs', 'रुपये', 'रुपए', 'रुपया'};
 
   static final _wordRe = RegExp(r'[\p{L}\p{M}]+', unicode: true);
+  static final _digitsOnly = RegExp(r'^\s*[\d\u0966-\u096F]+(?:\.[\d\u0966-\u096F]+)?\s*$');
+
+  /// The "k" of "12k" is not a word.
+  static int _scaleOf(String w) => const {'k', 'cr'}.contains(w) ? 0 : amountScale(w);
 
   /// Chips found in one final segment. [nowMs] resolves dates (IST).
   static List<DetailChip> extract(String text, {required int nowMs}) {
@@ -142,14 +103,13 @@ abstract final class ChipExtractor {
     for (final m in _rupee.allMatches(text)) {
       if (!free(m.start, m.end)) continue;
       take(m.start, m.end);
-      final digits = (m.group(1) ?? m.group(3))!.replaceAll(',', '');
-      final mult = _multiplierOf(m.group(2) ?? m.group(4));
-      final v = num.tryParse(digits);
+      final paise = _isPiece(text, m) ? null : parseAmountPaise((m[1] ?? m[2])!);
+      if (paise == null) continue;
       chips.add(
         DetailChip(
           kind: EntityKind.amount,
           rawText: m.group(0)!.trim(),
-          valueNum: v == null ? null : _clean(v * mult),
+          valueNum: _clean(paise / 100),
           unit: 'INR',
           tsMs: nowMs,
         ),
@@ -196,76 +156,105 @@ abstract final class ChipExtractor {
     return chips;
   }
 
-  /// "barah hazaar" -> 12,000; "dedh lakh" -> 150,000. Needs a multiplier
-  /// word so plain counting words are not chips.
+  /// "barah hazaar" -> 12,000; "saadhe teen hazaar" -> 3,500. Needs a
+  /// multiplier word so plain counting words are not chips. Words that do not
+  /// read as one amount ("das bees hazaar") give none.
   static Iterable<DetailChip> _numberWordAmounts(
     String text,
     int nowMs,
     bool Function(int, int) free,
     void Function(int, int) take,
   ) sync* {
-    final words = _wordRe.allMatches(text).toList();
+    final matches = _wordRe.allMatches(text).toList();
+    final words = [for (final m in matches) m.group(0)!.toLowerCase()];
+    bool isMult(int i) => i < words.length && _scaleOf(words[i]) > 0;
+    bool isRupee(int i) => i < words.length && _rupeeWords.contains(words[i]);
+    bool hasPause(int i) => text.substring(matches[i - 1].end, matches[i].start).trim().isNotEmpty;
+
+    // "aur" starts the next amount. English numbers join only when tied to a
+    // multiplier or rupee word: "do hazaar two boxes" stays 2,000.
+    bool isNumber(int i) {
+      if (i >= words.length) return false;
+      final w = words[i];
+      if (isSixOrIs(w)) return isMult(i + 1) && !hasPause(i + 1);
+      if (!isAmountWord(w) || const {'aur', 'and', 'k', 'cr'}.contains(w)) return false;
+      if (_englishNumbers.contains(w)) {
+        if (isMult(i + 1) && !hasPause(i + 1)) return true;
+        if (i + 2 < words.length && _englishNumbers.contains(words[i + 1]) && isMult(i + 2) && !hasPause(i + 2)) {
+          return true;
+        }
+        return isRupee(i + 1) && !hasPause(i + 1);
+      }
+      return !_everydayWords.contains(w) ||
+          (isMult(i + 1) && !hasPause(i + 1)) ||
+          isRupee(i + 1);
+    }
+
+    // "do hazaar saadhe gyarah baje" and "do hazaar. Bais tarikh ko": a
+    // fraction or comma goes on with the amount only into a multiplier; a
+    // sentence break ends it.
+    bool goesOn(int i) {
+      if (!isNumber(i)) return false;
+      final gap = text.substring(matches[i - 1].end, matches[i].start).trim();
+      if (gap.isNotEmpty && gap != ',') return false;
+      if (isMult(i)) return gap.isEmpty;
+      // "paanch hazaar do" (give), "paanch hazaar das din mein".
+      if (const {'do', 'दो'}.contains(words[i]) && isMult(i - 1) && !isMult(i + 1) && !isRupee(i + 1)) return false;
+      if (i + 1 < words.length && isTimeUnit(words[i + 1]) && !hasPause(i + 1)) return false;
+      return (gap.isEmpty && !isFractionWord(words[i])) || isMult(i + 1) || isMult(i + 2);
+    }
+
     var i = 0;
     while (i < words.length) {
-      final start = i;
-      var total = 0;
-      var current = 0;
-      var sawMultiplier = false;
-      var fraction = 0.0;
-      while (i < words.length) {
-        final w = words[i].group(0)!.toLowerCase();
-        final mult = _multipliers[w];
-        final n = _numberWords[w];
-        if (w == 'dedh') {
-          fraction = 1.5;
-        } else if (w == 'dhai') {
-          fraction = 2.5;
-        } else if (mult != null && (current > 0 || fraction > 0)) {
-          final base = fraction > 0 ? fraction : current.toDouble();
-          if (mult == 100) {
-            current = (base * 100).round();
-          } else {
-            total += (base * mult).round();
-            current = 0;
-          }
-          fraction = 0;
-          sawMultiplier = true;
-        } else if (n != null && mult == null) {
-          current += n;
-        } else {
-          break;
+      final start = i++;
+      if (isMult(start)) {
+        // A bare multiplier ("total saath hazaar paanch sau", "kuch hazaar
+        // paanch sau"): drop its connected tail instead of reading the tail
+        // alone. "hazaar baar paanch sau" stops at "baar".
+        while (i < words.length && goesOn(i)) {
+          i++;
         }
-        i++;
-      }
-      if (i == start) {
-        i++;
         continue;
       }
-      total += current;
-      if (sawMultiplier && total > 0) {
-        final s = words[start].start, e = words[i - 1].end;
-        if (free(s, e)) {
-          take(s, e);
-          yield DetailChip(
-            kind: EntityKind.amount,
-            rawText: text.substring(s, e),
-            valueNum: total,
-            unit: 'INR',
-            tsMs: nowMs,
-          );
+      // "Raju ke saath hazaar baar": first in a run, "saath" is "with".
+      if (!isNumber(start) || const {'saath', 'sath'}.contains(words[start])) continue;
+      while (i < words.length && goesOn(i)) {
+        i++;
+      }
+      // Digits or a word that was not read, then the rest of the same amount
+      // ("do lakh 50 hazaar", "ek lakh pannas hazaar", "aath sau pannas
+      // rupaye"): no chip rather than a part of it.
+      final lastScale = _scaleOf(words[i - 1]);
+      if (lastScale > 0 && i < words.length) {
+        final digitTail = (isRupee(i) || isMult(i) && _scaleOf(words[i]) < lastScale) &&
+            _digitsOnly.hasMatch(text.substring(matches[i - 1].end, matches[i].start));
+        final unknownTail = !hasPause(i) &&
+            !isRupee(i) &&
+            (isUnreadNumber(words[i]) ||
+                i + 1 < words.length && !hasPause(i + 1) && (isRupee(i + 1) || isMult(i + 1) && _scaleOf(words[i + 1]) < lastScale));
+        if (digitTail || unknownTail) {
+          i += digitTail ? 1 : 2;
+          while (i < words.length && goesOn(i)) {
+            i++;
+          }
+          continue;
         }
       }
+      // "one hundred percent", "two thousand pieces" are not money.
+      if (!words.getRange(start, i).any((w) => _scaleOf(w) > 0 && !const {'hundred', 'thousand'}.contains(w))) continue;
+      final s = matches[start].start, e = matches[i - 1].end;
+      final paise = parseAmountPaise(text.substring(s, isRupee(i) ? matches[i].end : e));
+      if (paise == null || !free(s, e)) continue;
+      take(s, e);
+      yield DetailChip(
+        kind: EntityKind.amount,
+        rawText: text.substring(s, e),
+        valueNum: _clean(paise / 100),
+        unit: 'INR',
+        tsMs: nowMs,
+      );
     }
   }
-
-  static int _multiplierOf(String? w) => w == null
-      ? 1
-      : switch (w.toLowerCase()) {
-          'k' || 'hazaar' || 'hazar' || 'हज़ार' || 'हजार' => 1000,
-          'lakh' || 'lac' || 'लाख' => 100000,
-          'crore' || 'cr' => 10000000,
-          _ => 1,
-        };
 
   static num _clean(num v) => v == v.roundToDouble() ? v.round() : v;
 
