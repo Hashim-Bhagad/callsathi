@@ -33,7 +33,8 @@ import 'quote_words.dart';
 /// What one final segment means for the quote on screen. [priced] is false
 /// when it says no price at all: the quote on screen still stands. A price
 /// without a [quote] is about something else, so the old quote must go.
-typedef QuoteCheck = ({bool priced, LastQuote? quote});
+/// [byUser]: only the User said that amount, so it is no rate of theirs.
+typedef QuoteCheck = ({bool priced, LastQuote? quote, bool byUser});
 
 /// The price just said, and what each other Person last quoted for the same
 /// thing. [paise] is null when no price was said.
@@ -79,7 +80,7 @@ class QuoteMatcher {
   /// [topicSeconds] before it, oldest first.
   QuoteCheck onFinalSegment(String text, {List<String> earlier = const []}) {
     final talk = _talk(text, earlier);
-    if (talk == null) return (priced: false, quote: null);
+    if (talk == null) return (priced: false, quote: null, byUser: false);
     var priced = false;
     // The last price said is the one on the table.
     for (final amount in talk.amounts.reversed) {
@@ -87,7 +88,7 @@ class QuoteMatcher {
       if (check.quote != null) return check;
       priced |= check.priced;
     }
-    return (priced: priced, quote: null);
+    return (priced: priced, quote: null, byUser: false);
   }
 
   /// For [QuoteMatcher.others]: one quote per Person, their latest, for the
@@ -130,10 +131,7 @@ class QuoteMatcher {
     final offset = before.isEmpty ? 0 : before.length + 1;
     final spans = <AmountSpan>[];
     for (final c in chips) {
-      var at = said.indexOf(c.rawText);
-      while (at >= 0 && spans.any((s) => s.start == offset + at)) {
-        at = said.indexOf(c.rawText, at + 1);
-      }
+      final at = amountAt(said, c.rawText, taken: (start, end) => spans.any((s) => s.start < offset + end && offset + start < s.end));
       if (at >= 0) spans.add(AmountSpan(offset + at, offset + at + c.rawText.length, (c.valueNum! * 100).round()));
     }
     return Talk(before.isEmpty ? said : '$before\n$said', spans);
@@ -171,16 +169,17 @@ class QuoteMatcher {
 
   QuoteCheck _check(Talk talk, AmountSpan amount) {
     final (:priced, :found) = _findAll(talk, amount);
-    if (found.isEmpty) return (priced: priced, quote: null);
-    const miss = (priced: true, quote: null);
+    if (found.isEmpty) return (priced: priced, quote: null, byUser: false);
+    const miss = (priced: true, quote: null, byUser: false);
     final best = found.first, past = best.amount;
     if (past == null) return miss;
     // The User's own counter-offer is not what this Person quoted.
-    if (past.byUser &&
-        found.any((f) => f.passage.callId == best.passage.callId && f.amount?.byUser == false && f.amount!.paise != past.paise)) {
-      return miss;
-    }
-    return (priced: true, quote: _quoteOf(best, past, amount.paise));
+    final theirs = [
+      for (final f in found)
+        if (f.passage.callId == best.passage.callId && f.amount?.byUser == false) f.amount!.paise,
+    ];
+    if (past.byUser && (past.refused || theirs.any((p) => p != past.paise))) return miss;
+    return (priced: true, quote: _quoteOf(best, past, amount.paise), byUser: past.byUser && theirs.isEmpty);
   }
 
   static LastQuote _quoteOf(_Found f, _PastAmount past, int paise) => LastQuote(
@@ -291,7 +290,9 @@ class QuoteMatcher {
     if (rows.isEmpty) return const [];
     final entities = <int, List<Row>>{};
     for (final e in _m.db.select(
-      'SELECT e.passage_id, e.kind, e.raw_text, e.value_num, e.turn_idx, e.t_ms, t.speaker FROM entity e '
+      'SELECT e.passage_id, e.kind, e.raw_text, e.value_num, e.turn_idx, e.t_ms, t.speaker, '
+      "(SELECT n.text_original FROM turn n WHERE n.call_id = e.call_id AND n.idx > e.turn_idx AND n.speaker = 'other' "
+      'ORDER BY n.idx LIMIT 1) AS reply FROM entity e '
       'LEFT JOIN turn t ON t.call_id = e.call_id AND t.idx = e.turn_idx '
       "WHERE e.passage_id IN (SELECT value FROM json_each(?)) AND (e.kind = 'item' OR "
       "(e.kind = 'amount' AND e.unit = 'paise' AND e.value_num > 0)) ORDER BY e.t_ms, e.id",
@@ -329,11 +330,36 @@ class _Found {
   final int score;
 }
 
+final _no = RegExp(
+  r'^\W*(?:(?:are|arre|sorry|sir|ji|bhai|bhaiya|sahab)\W+)*(?:nahi|nahin|no)\b(?! (?:problem|issue|worries))'
+  r'|\b(?:nahi|nahin) (?:ho|hoga|hogi|payega|paega|banega|chalega|padta|padega|parta|milega|de|kar|bech|possible|sakta|sakte)\b'
+  r'|\b(?:hoga|ho|padta|chalega|milega|banega) (?:nahi|nahin)\b'
+  r"|\b(?:not possible|too low|cannot|can['’]?t|won['’]?t|no way|impossible|mushkil)\b"
+  r'|^[^\p{L}\p{N}]*(?:(?:अरे|सर|जी|भाई|सॉरी)[^\p{L}\p{N}]+)*(?:नहीं|नही)(?![\p{L}\p{M}])'
+  r'|(?:नहीं|नही) (?:हो|होगा|होगी|पाएगा|बनेगा|चलेगा|पड़ता|पड़ेगा|मिलेगा|दे|कर|सकता|सकते)(?![\p{L}\p{M}])|मुश्किल',
+  unicode: true,
+);
+final _yes = RegExp(
+  r'\b(?:theek hai|thik hai|theek h|ok|okay|done|final|pakka|agreed|deal|fine|chalega|chalo|le lo|le jao|le lijiye|kar denge|de denge|kar dunga|de dunga)\b'
+  r'|\bkoi (?:\w+ )?(?:nahi|nahin)\b|ठीक है|ओके|पक्का|फाइनल|चलेगा|चलो|ले लो|ले जाओ|कर देंगे|दे देंगे|कर दूंगा|दे दूंगा|कोई (?:[\p{L}\p{M}]+ )?नहीं',
+  unicode: true,
+);
+
+/// Whether [reply] turns down the price just offered: "nahi bhai, nahi hoga".
+/// With a yes in it too ("koi baat nahi, theek hai") it does not.
+bool refusesOffer(String reply) {
+  final said = cleanText(reply).toLowerCase();
+  return _no.hasMatch(said) && !_yes.hasMatch(said.replaceAll(RegExp(r'(?:nahi|nahin) chalega|chalega (?:nahi|nahin)|नहीं चलेगा'), ''));
+}
+
 class _PastAmount {
-  _PastAmount(this.paise, this.tMs, this.byUser, this.basis, this.extras, this.places);
+  _PastAmount(this.paise, this.tMs, this.byUser, this.refused, this.basis, this.extras, this.places);
   final int paise;
   final int? tMs;
   final bool byUser;
+
+  /// The User offered it and the Other party's next words say no.
+  final bool refused;
   final PriceBasis basis;
   final Set<String> extras;
 
@@ -375,8 +401,8 @@ class _PastPassage {
       for (var i = 0; i < line && i < lines.length; i++) {
         from += lines[i].length + 1;
       }
-      var at = raw.isEmpty ? -1 : original.indexOf(raw, line < 0 || from > original.length ? 0 : from);
-      if (at < 0 && raw.isNotEmpty) at = original.indexOf(raw);
+      var at = amountAt(original, raw, from: line < 0 || from > original.length ? 0 : from);
+      if (at < 0) at = amountAt(original, raw);
       saidAt.add(at < 0 ? null : AmountSpan(at, at + raw.length, (e['value_num'] as num).round()));
     }
     final spoken = Talk(original, [for (final s in saidAt) ?s]);
@@ -406,7 +432,8 @@ class _PastPassage {
       }
       final basis = PriceBasis.agreed(bases);
       if (payment && basis.perUnit == null) continue;
-      amounts.add(_PastAmount(paise, e['t_ms'] as int?, e['speaker'] == 'user', basis, extras, places));
+      final byUser = e['speaker'] == 'user';
+      amounts.add(_PastAmount(paise, e['t_ms'] as int?, byUser, byUser && refusesOffer(e['reply'] as String? ?? ''), basis, extras, places));
     }
   }
 

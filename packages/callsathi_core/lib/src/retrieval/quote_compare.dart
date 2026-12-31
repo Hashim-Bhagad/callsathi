@@ -572,10 +572,7 @@ List<QuoteCell> analyseQuoteLine(String text, QuoteSource? source, {String? labe
   final bare = <AmountSpan>{};
   for (final c in ChipExtractor.extract(said, nowMs: 0)) {
     if (c.kind != EntityKind.amount || c.valueNum == null) continue;
-    var at = said.indexOf(c.rawText);
-    while (at >= 0 && spans.any((s) => s.start == at)) {
-      at = said.indexOf(c.rawText, at + 1);
-    }
+    final at = amountAt(said, c.rawText, taken: (start, end) => spans.any((s) => s.start < end && start < s.end));
     if (at >= 0) spans.add(AmountSpan(at, at + c.rawText.length, (c.valueNum! * 100).round()));
   }
   for (final mt in _bareNumber.allMatches(said)) {

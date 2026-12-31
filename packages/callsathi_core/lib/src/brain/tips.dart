@@ -66,19 +66,46 @@ const _smallNumbers = {
 };
 final _dayCount = RegExp('(?<![\\p{L}\\p{M}\\p{N}])(${_smallNumbers.keys.join('|')})\\s+(din|days?|दिन)(?![\\p{L}\\p{M}])', unicode: true);
 
+/// "30 din ka credit", "credit 30 din ka", "7 din ki warranty".
+final _runsFor = RegExp(
+  r'\d+[ -]?(?:din|days?)[’\x27]?(?: (?:ka|ki|ke|of|tak|का|की|के|तक))*(?: free)? (?:credit|udhaa?r|warranty|guarantee|क्रेडिट|उधार|वारंटी|गारंटी)(?![\p{L}\p{M}])'
+  r'|(?<![\p{L}\p{M}])(?:credit|udhaa?r|क्रेडिट|उधार)(?: [\p{L}\p{M}]+){0,2} \d+[ -]?(?:din|days?)(?! (?:mein|me|में|baad|tak))(?![\p{L}\p{M}])',
+  unicode: true,
+);
+
+final _clauseEnd = RegExp(r'(?<=[;!?।\n]|[,.](?!\d))');
+final _valid = _w('valid validity वैलिड वैध');
+final _offer = _w('offer scheme ऑफर स्कीम');
+final _paper = _w('quote quotation list कोटेशन लिस्ट');
+final _does = _w('de bhej kar bata sakta sakti sakte confirm दे भेज कर बता सकता सकते');
+final _stands = _w('hai hain rahega rahegi rahenge same fix fixed lock locked chalega chalegi lagu है हैं रहेगा रहेगी चलेगा लागू');
+
+/// "Yeh rate Friday tak valid hai", "offer kal tak hai": until when a price
+/// stands. "Rate list Friday tak" and "rate Friday tak bhej dunga" are not.
+bool _isValidity(String clause) {
+  final words = assistTokens(clause);
+  if (words.any(_valid.contains)) return true;
+  return words.any(_deadline.contains) &&
+      words.any((w) => _rate.contains(w) || _offer.contains(w)) &&
+      words.any(_stands.contains) &&
+      !words.any((w) => _willDo.contains(w) || _does.contains(w) || _paper.contains(w));
+}
+
 /// The IST day a promise is made for in [text] ("Friday tak bhej dunga"), or
 /// null: no day, a question, a refusal, or something already done.
 DateTime? promisedDay(String text, {required int nowMs}) {
   // Numbers first: "do din mein" is two days, not the question word "do".
   final said = cleanText(text).toLowerCase().replaceAllMapped(_dayCount, (m) => '${_smallNumbers[m[1]]} din').replaceAll('दिन', 'din');
   if (isAssistQuestion(said)) return null;
-  final words = assistTokens(said);
+  // How long a price or credit runs is not a day for anything.
+  final rest = said.replaceAll(_runsFor, ' ').split(_clauseEnd).where((c) => !_isValidity(c)).join();
+  final words = assistTokens(rest);
   if (words.any(_didIt.contains)) return null;
   // "kal rate badh jayega" promises nothing.
   final deadline = words.any(_deadline.contains);
   if (!deadline && (!words.any(_willDo.contains) || words.any(_rate.contains))) return null;
   // "Sun, main bhej dunga": listen, not Sunday.
-  return resolveDuePhrase(said.replaceAll(RegExp(r'\bsun\b'), ''), nowMs);
+  return resolveDuePhrase(rest.replaceAll(RegExp(r'\bsun\b'), ''), nowMs);
 }
 
 /// The terms a quote needs, and the words that show one came up.

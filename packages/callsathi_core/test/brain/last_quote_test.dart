@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:callsathi_core/brain.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart';
+import 'package:callsathi_core/src/retrieval/quote_matcher.dart' show refusesOffer;
 import 'package:test/test.dart';
 
 import 'script.dart';
@@ -102,6 +103,23 @@ void main() {
       tiles(rupees:62,daysAgo:20);
       tiles(rupees:58,daysAgo:60);
       expect((await hear('tile 68 rupaye'))!.amountPaise,6200);
+    });
+
+    test('against the last price said, also when its digits end an earlier one',() async {
+      past(['other: sariya 62 rupaye kilo'],rewrite:'Steel rod is ₹62 per kg.',keywords:'sariya steel',items:['sariya'],amounts:[('62 rupaye',62,0)]);
+      expect((await hear('Sariya 162 rupaye kilo tha, ab 62 rupaye kilo'))!.same,isTrue);
+      expect(h.views.last.lastQuote?.unit,'kg');
+      expect((await say('सरिया 162 रुपये किलो था, अब 62 रुपये किलो'))?.same,isTrue);
+      expect((await say('sariya 62 rupaye kilo, pehle 162 rupaye kilo'))?.amountPaise,6200);
+      expect((await say('sariya 65 rupaye kilo'))!.same,isFalse);
+    });
+
+    test('from a past line where one price ends another',() async {
+      past(['other: sariya 162 rupaye kilo tha, ab 62 rupaye kilo'],keywords:'sariya',items:['sariya'],amounts:[('62 rupaye',62,0)]);
+      past(['other: cement ₹62.50 bag tha, ab ₹62 kilo'],keywords:'cement',items:['cement'],amounts:[('₹62',62,0)]);
+      final q=(await hear('sariya 65 rupaye kilo'))!;
+      expect((q.amountPaise,q.unit),(6200,'kg'));
+      expect((await say('cement 65 rupaye kilo'))?.unit,'kg');
     });
 
     test('in romanised Hindi, Devanagari and English, also across scripts',() async {
@@ -259,6 +277,18 @@ void main() {
       expect(await hear('tile 68 rupaye'),isNull);
     });
 
+    test('when the User’s only offer was refused',() async {
+      final replies={'marble':'nahi bhai, nahi hoga','granite':'Not possible','plywood':'नहीं, इतने में नहीं होगा','cement':'theek hai'};
+      for(final MapEntry(key:item,value:reply) in replies.entries) {
+        past(['user: $item 55 rupaye mein doge?','other: $reply'],rewrite:'The User asks for $item at ₹55.',
+            keywords:item,items:[item],amounts:[('55 rupaye',55,0)]);
+      }
+      await h.active();
+      for(final item in replies.keys) {
+        expect((await say('$item 68 rupaye'))?.amountPaise,item=='cement' ? 5500 : null,reason:replies[item]);
+      }
+    });
+
     test('a price for something else takes the old quote down',() async {
       tiles();
       expect(await hear('tile 68 rupaye'),isNotNull);
@@ -271,6 +301,28 @@ void main() {
       expect(await hear('machine 1 lakh 20 hazaar rupaye'),isNull);
       expect((await say('machine 22000 rupaye'))?.amountPaise,2100000);
     });
+  });
+
+  test('the User’s own agreed offer shows as the last price, never as a changed rate',() async {
+    final assists=<LiveAssist>[];
+    h.brain.assists.listen(assists.add);
+    past(['user: tile 55 rupaye square foot mein karo','other: chalo theek hai'],rewrite:'The User offers ₹55 per sq ft for tiles. Ramesh agrees.',
+        keywords:'tiles',items:['tile'],amounts:[('55 rupaye',55,0)]);
+    final q=(await hear('tile 68 rupaye square foot'))!;
+    expect((q.amountPaise,q.unit),(5500,'sq ft'));
+    expect(assists.where((a)=>a.kind==LiveAssistKind.quote),isEmpty);
+  });
+
+  test('a no to an offer is told from a yes and from other talk',() {
+    for(final reply in ['nahi bhai, nahi hoga','No, sorry','Nahi sir','itne mein nahi ho payega','55 mein nahi padta','itne mein hoga nahi',
+        "We can't do that",'That is not possible','mushkil hai','नहीं भाई','इतने में नहीं होगा','nahi chalega']) {
+      expect(refusesOffer(reply),isTrue,reason:reply);
+    }
+    for(final reply in ['theek hai','Chalo theek hai, Monday se kaam shuru','koi baat nahi, kar denge','koi dikkat nahi hogi','No problem, sir',
+        'nahi nahi, 55 chalega','Okay, done','haan le lo','mushkil hai par kar denge','ठीक है','कोई बात नहीं, भेज दूंगा','कर देंगे',
+        'dekhte hain','main puch ke batata hoon','GST alag se','']) {
+      expect(refusesOffer(reply),isFalse,reason:reply);
+    }
   });
 
   group('safety', () {

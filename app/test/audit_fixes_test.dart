@@ -343,6 +343,24 @@ void main() {
       expect(sent, ['₹12,000']);
     });
 
+    testWidgets('a replay shows its chips, with nothing to save', (tester) async {
+      await usePhone(tester);
+      final sent = <String>[];
+      const chip = DetailChip(kind: EntityKind.amount, rawText: '₹12,000');
+      await tester.pumpWidget(themed(OverlayCard(
+        view: const LiveCallView(trust: TrustState(level: TrustLevel.looksReal, chips: [chip]), speakerOn: true, replay: true),
+        onChip: (c) => sent.add(c.rawText),
+        haptics: false,
+      )));
+      await tester.ensureVisible(find.text('₹12,000'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Save ₹12,000'), findsNothing);
+      await tester.tap(find.text('₹12,000'));
+      await tester.pump();
+      expect(find.byTooltip('Saved to Notes'), findsNothing);
+      expect(sent, isEmpty);
+    });
+
     testWidgets('"Check what they\'re saying" only for a Saved contact whose voice raised doubt, before streaming',
         (tester) async {
       await usePhone(tester);

@@ -244,6 +244,17 @@ class AmountSpan {
   int last = -1;
 }
 
+/// Where [raw], an amount read from [text], is said: never inside a longer
+/// number ("62 rupaye" in "162 rupaye", "₹62" in "₹62.50") nor at a place
+/// [taken] already has. -1 when it is nowhere else.
+int amountAt(String text, String raw, {int from = 0, bool Function(int start, int end)? taken}) {
+  if (raw.isEmpty) return -1;
+  for (final m in RegExp('(?<!\\d)(?<!\\d[.,])${RegExp.escape(raw)}(?![.,]?\\d)').allMatches(text, from)) {
+    if (taken == null || !taken(m.start, m.end)) return m.start;
+  }
+  return -1;
+}
+
 class Word {
   Word(this.text, this.index, this.clause, this.sentence) : term = Term(text);
 

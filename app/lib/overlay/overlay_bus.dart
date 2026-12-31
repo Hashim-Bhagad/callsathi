@@ -108,6 +108,7 @@ class OverlayFrame {
     bool? otpShield,
     bool? expanded,
     QuickAnswerView? quickAnswer,
+    bool dropQuickAnswer = false,
     int? shieldId,
     bool stampVerdict = false,
   }) => OverlayFrame(
@@ -119,7 +120,7 @@ class OverlayFrame {
     pitchMode: pitchMode,
     helpOffer: helpOffer,
     voiceOnly: voiceOnly,
-    quickAnswer: quickAnswer ?? this.quickAnswer,
+    quickAnswer: dropQuickAnswer ? null : quickAnswer ?? this.quickAnswer,
     shieldId: shieldId ?? this.shieldId,
     stampVerdict: stampVerdict,
     assist: assist,
@@ -348,8 +349,14 @@ class OverlayController {
   }
 
   /// Pill <-> expanded card. The window resizes; the widgets follow [frame].
+  /// Opening the card shows the automatic item of the moment, so a finished
+  /// Quick answer from before makes room for it.
   Future<void> setExpanded(bool expanded) async {
-    frame.value = frame.value.copyWith(expanded: expanded);
+    final f = frame.value;
+    frame.value = f.copyWith(
+      expanded: expanded,
+      dropQuickAnswer: expanded && f.assist != null && f.quickAnswer?.state != QuickAnswerState.working,
+    );
     await _resize(expanded: expanded);
     sendAction(OverlayActions.expanded, {'expanded': expanded});
   }

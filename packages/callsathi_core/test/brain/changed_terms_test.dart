@@ -95,6 +95,26 @@ void main() {
       expect(say('Tiles Monday tak bhej dunga')!.about, 'Deliver 20 boxes of tiles');
     });
 
+    test('a day that a message set is not in the call, so it is no last time', () {
+      final moved = promise('Deliver 20 boxes of tiles', due: DateTime.utc(2026, 1, 12));
+      void start(int id, DateTime? due) => h.db.db.execute(
+        'INSERT OR REPLACE INTO promise_start(promise_id, what, due_at) VALUES (?, ?, ?)',
+        [id, 'Deliver 20 boxes of tiles', due == null ? null : endOfIstDayMs(due)],
+      );
+      expect(say('Tiles Wednesday tak bhej dunga')?.last, 'Monday 12 Jan');
+      start(moved, friday);
+      expect(say('Tiles Wednesday tak bhej dunga'), isNull);
+      start(moved, null);
+      expect(say('Tiles Wednesday tak bhej dunga'), isNull);
+      // A message changed the amount only: the call still says the day.
+      start(moved, DateTime.utc(2026, 1, 12));
+      expect(say('Tiles Wednesday tak bhej dunga')?.last, 'Monday 12 Jan');
+      // An older copy of it does not step in with a day that no longer holds.
+      start(moved, friday);
+      promise('Deliver 20 boxes of tiles', atMs: wed - 9 * 86400000);
+      expect(say('Tiles Wednesday tak bhej dunga'), isNull);
+    });
+
     test('papers, money and other names for the same thing', () {
       promise('Send the quotation');
       promise('Pay the balance', rupees: 50000);
@@ -283,6 +303,62 @@ void main() {
         'TMT 65 / pehle 50% advance tha',
       ]) {
         expect(say(line), isNull, reason: line);
+      }
+    });
+
+    test('a percent or a day count of something else is not the advance or the credit', () {
+      for (final line in [
+        'Advance payment pe 2 percent discount milega',
+        'Advance dene par 5% discount',
+        '2% discount on advance payment',
+        '2% advance payment discount',
+        '5 percent TDS advance pe katega',
+        'Advance pe 18 percent GST lagega',
+        'Advance payment karoge toh 2 percent kam',
+        'एडवांस पर 2 प्रतिशत छूट मिलेगी',
+        '2 percent interest on advance',
+        'Delivery 3 din mein credit pe',
+        'Credit note 15 days mein milega',
+        '15 days credit note',
+        'Paise 2 din mein credit ho jayenge',
+        'It will be credited, credit in 3 days',
+        'Credit card se 3 din mein payment',
+        '3 दिन में क्रेडिट होगा',
+      ]) {
+        expect(ChangedTerms.termsIn(line), isEmpty, reason: line);
+      }
+      for (final (line, percent) in [
+        ('30% advance dena hoga', 30),
+        ('Advance 50 percent chahiye', 50),
+        ('The advance will be 30 percent', 30),
+        ('30 percent payment advance mein', 30),
+        ('Advance mein 40 percent dena hoga', 40),
+        ('Aapko 25 percent advance dena padega', 25),
+        ('We need an advance of 30%', 30),
+        ('30 percent of the total in advance', 30),
+        ('30% advance pe kaam shuru karenge', 30),
+        ('एडवांस 30 प्रतिशत देना होगा', 30),
+        ('50 परसेंट एडवांस लगेगा', 50),
+        ('100% advance', 100),
+        ('30% advance GST extra', 30),
+      ]) {
+        expect(ChangedTerms.termsIn(line)[ChangedKind.advance], '$percent% advance', reason: line);
+      }
+      for (final (line, days) in [
+        ('30 din ka credit milega', 30),
+        ('15 days credit', 15),
+        ('Credit 45 days ka hai', 45),
+        ('Credit period is 30 days', 30),
+        ('30 days of credit', 30),
+        ('Udhaar milega 15 din ka', 15),
+        ('30 din tak udhaar de denge', 30),
+        ('30 days interest free credit', 30),
+        ('Payment terms 30 days credit', 30),
+        ('30 दिन का उधार मिलेगा', 30),
+        ('उधार 20 दिन का', 20),
+        ('21 din ka credit hoga', 21),
+      ]) {
+        expect(ChangedTerms.termsIn(line)[ChangedKind.credit], '$days days credit', reason: line);
       }
     });
 

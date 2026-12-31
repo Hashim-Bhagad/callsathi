@@ -65,6 +65,7 @@ class CallBackTrusted {
 
   String? _e164;
   bool _inCall = false;
+  bool _offHook = false;
   CallBackStep? _pending;
 
   /// The step waiting for hang-up (tests).
@@ -81,14 +82,18 @@ class CallBackTrusted {
 
   void onCallEvent(CallEvent e) {
     switch (e.kind) {
+      // Off hook, this is another caller waiting, or the number of this call
+      // arriving late. What the User asked for still stands.
+      case CallEventKind.detected when _offHook:
+        _e164 ??= e.e164;
       case CallEventKind.detected:
         _e164 = e.e164;
         _inCall = true;
         _pending = null;
       case CallEventKind.offHook:
-        _inCall = true;
+        _inCall = _offHook = true;
       case CallEventKind.hungUp:
-        _inCall = false;
+        _inCall = _offHook = false;
         final step = _pending;
         _pending = null;
         if (step != null) unawaited(_run(step));

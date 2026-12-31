@@ -340,7 +340,9 @@ extension _Live on CallBrain {
       if(!check.priced) return;
       // Another grade or size ("Fe550" against "Fe500") is another thing.
       var quote=check.quote;
-      final change=quote==null ? null : quoteChange(quote,e.text,earlier:earlier);
+      var change=quote==null ? null : quoteChange(quote,e.text,earlier:earlier);
+      // The User's own offer is not a rate that can have changed.
+      if(check.byUser && change==QuoteChangeKind.changed) change=QuoteChangeKind.priorOnly;
       if(change==QuoteChangeKind.otherGrade) quote=null;
       if(change==QuoteChangeKind.changed) _tipsFor(a)?.rateWas(quote!);
       final changed=change==QuoteChangeKind.changed ? quote : null;

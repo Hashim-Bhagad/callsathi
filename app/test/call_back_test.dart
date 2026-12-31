@@ -99,6 +99,32 @@ void main() {
     });
   });
 
+  test('another call ringing during the call keeps the promised call back', () async {
+    final dialled = <String>[], picked = <String>[];
+    final p = CallBackTrusted(
+      contacts: fx.FakeContactsSource([_ramesh]),
+      dial: (n) async => dialled.add(n),
+      pick: () async => picked.add('pick'),
+    );
+    // The number can arrive after the call is picked up.
+    p.onCallEvent(const CallEvent(kind: CallEventKind.detected, tsMs: 1));
+    p.onCallEvent(const CallEvent.offHook(tsMs: 2));
+    p.onCallEvent(const CallEvent.detected(e164: '+919800000011', direction: CallDirection.incoming, tsMs: 3));
+    await p.request();
+    p.onCallEvent(const CallEvent.detected(e164: '+919812345678', direction: CallDirection.incoming, tsMs: 4));
+    p.onCallEvent(const CallEvent(kind: CallEventKind.detected, tsMs: 5));
+    p.onCallEvent(const CallEvent.hungUp(tsMs: 6));
+    await Future<void>.delayed(Duration.zero);
+    expect(dialled, ['+919800000011']);
+    expect(picked, isEmpty);
+
+    // The next call starts clean.
+    p.onCallEvent(const CallEvent.detected(e164: '+919812345678', direction: CallDirection.incoming, tsMs: 7));
+    p.onCallEvent(const CallEvent.offHook(tsMs: 8));
+    await p.request();
+    expect(p.pending, const PickTrusted());
+  });
+
   group('the overlay button', () {
     Future<void> phone(WidgetTester tester) async {
       tester.view.physicalSize = const Size(1080, 2400);

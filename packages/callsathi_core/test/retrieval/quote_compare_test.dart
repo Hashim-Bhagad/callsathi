@@ -434,6 +434,15 @@ void main() {
       expect(col[QuoteField.quantity]?.text, '50 bags');
     });
 
+    test('a price whose digits end an earlier one keeps its own place', () {
+      List<(QuoteField, int?)> amounts(String line) => [
+        for (final c in analyseQuoteLine(line, null))
+          if (c.paise != null) (c.field, c.paise),
+      ];
+      expect(amounts('Tile 2500 rupaye box, delivery 500 rupaye'), [(QuoteField.unitPrice, 250000), (QuoteField.freight, 50000)]);
+      expect(amounts('Tile 500 rupaye box, delivery 2500 rupaye'), [(QuoteField.unitPrice, 50000), (QuoteField.freight, 250000)]);
+    });
+
     test('the quantity after a rate stays a quantity', () {
       final d = _Db();
       for (final said in ['The rate is ₹380 per bag for 50 bags.', 'Cement ka rate 380 rupaye hai 50 bori ke liye.']) {

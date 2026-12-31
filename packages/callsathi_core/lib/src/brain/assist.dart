@@ -614,7 +614,14 @@ const _unitTokens = {
 };
 
 final _feGrade = RegExp(r'\bfe\s*-?\s*(\d{3})\s*(d)?\b', caseSensitive: false);
-final _mmSize = RegExp(r'(?<![\d.])(\d{1,3}(?:\.\d+)?)\s*(mm|एमएम|मिमी|sut|soot|सूत)', caseSensitive: false);
+final _mmSize = RegExp(
+  r'(?<![\d.])(\d{1,3}(?:\.\d+)?)\s*(?:mm|एमएम|मिमी|(sut|soot|सूत)(?![\p{L}\p{M}]))',
+  caseSensitive: false,
+  unicode: true,
+);
+
+/// A sut is 1/8 inch. Bars go by the round size: 4 sut is sold as 12 mm.
+String _sutInMm(String sut) => const {'4': '12', '6': '20'}[sut] ?? '${(double.parse(sut) * 25.4 / 8).round()}';
 final _cementGrade = RegExp(r'\b(\d{2})\s*(grade|ग्रेड)', caseSensitive: false);
 final _cementType = RegExp(r'\b(opc|ppc|psc)\b', caseSensitive: false);
 
@@ -622,7 +629,7 @@ final _cementType = RegExp(r'\b(opc|ppc|psc)\b', caseSensitive: false);
 List<String> gradesIn(String text) {
   final t = cleanText(text);
   return [
-    for (final m in _mmSize.allMatches(t)) '${m[1]} mm',
+    for (final m in _mmSize.allMatches(t)) '${m[2] == null ? m[1] : _sutInMm(m[1]!)} mm',
     for (final m in _feGrade.allMatches(t)) 'Fe${m[1]}${m[2] == null ? '' : 'D'}',
     for (final m in _cementGrade.allMatches(t)) '${m[1]} grade',
     for (final m in _cementType.allMatches(t)) m[1]!.toUpperCase(),
@@ -1086,13 +1093,24 @@ String? personOfCall(MemoryDatabase m, int callId) {
   return rows.isEmpty ? null : shownPersonName(PersonRow.fromRow(rows.first));
 }
 
+const _spokenScale =
+    r'(?:k|lakhs?|lacs?|crores?|cr|hazaar|hazar|hajar|thousand|hundred|sau|ह(?:ज़|ज़|ज)ार|लाख|करो(?:ड़|ड़|ड)|सौ)(?![\p{L}\p{M}\p{N}])';
+
+/// "₹1.5 lakh" and "₹1 lakh 20 hazaar" are one amount.
+final _spokenRupees = RegExp(
+  '₹\\s?([\\d,]*\\d(?:\\.\\d+)?(?:\\s?$_spokenScale(?:\\s\\d{1,2}\\s?$_spokenScale)*)?)',
+  caseSensitive: false,
+  unicode: true,
+);
+
 /// [text] for the earbuds: rupee signs and short units as words, at most 110
 /// characters.
 String spokenLine(String text) => AssistLookup._clip(
   text
-      .replaceAllMapped(RegExp(r'₹\s?([\d,]+(?:\.\d+)?)'), (m) => '${m[1]!.replaceAll(',', '')} rupees')
-      .replaceAll('sq ft', 'square foot')
-      .replaceAll('sq m', 'square metre')
+      .replaceAllMapped(_spokenRupees, (m) => '${m[1]!.replaceAll(',', '')} rupees')
+      .replaceAll(RegExp(r'(?<![A-Za-z])sq ft\b'), 'square foot')
+      .replaceAll(RegExp(r'(?<![A-Za-z])sq m\b'), 'square metre')
+      .replaceAll(RegExp(r'(?<![A-Za-z])sq (?=[a-z])'), 'square ')
       .replaceAll(' · ', ', '),
   110,
 );
