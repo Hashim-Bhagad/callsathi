@@ -407,6 +407,13 @@ const Map<String, int> _weekdays = {
   'शुक्रवार': DateTime.friday, 'शनिवार': DateTime.saturday, 'रविवार': DateTime.sunday, 'इतवार': DateTime.sunday,
 };
 
+/// English month names and their short forms, lower case.
+const Map<String, int> monthNumbers = {
+  'jan': 1, 'january': 1, 'feb': 2, 'february': 2, 'mar': 3, 'march': 3, 'apr': 4, 'april': 4, 'may': 5,
+  'jun': 6, 'june': 6, 'jul': 7, 'july': 7, 'aug': 8, 'august': 8, 'sep': 9, 'sept': 9, 'september': 9,
+  'oct': 10, 'october': 10, 'nov': 11, 'november': 11, 'dec': 12, 'december': 12,
+};
+
 const _dayWords = {
   'today', 'tomorrow', 'tonight', 'aaj', 'kal', 'parso', 'parson', 'parsoon', 'week', 'month', 'hafte', 'hafta', 'mahine', 'mahina', //
   'tarikh', 'tareekh', 'tarik', 'date', 'day', 'days', 'din', 'baje', 'subah', 'shaam', 'sham', 'raat', 'dopahar', 'morning', 'evening', //
@@ -420,10 +427,25 @@ const _dayWords = {
 bool isAmountWord(String word) => _isAmountWord(word.toLowerCase());
 bool isDayWord(String word) => _dayWords.contains(word.toLowerCase()) || _weekdays.containsKey(word.toLowerCase());
 
-/// Resolves a due phrase ("kal tak", "Friday", "5 tarikh", "agle hafte",
-/// "3 din mein") against the call's IST date. Returns the IST calendar date,
-/// or null when the phrase is not recognised. Phrases are read as future
-/// (they come from Promises), so "kal" means tomorrow.
+final _monthAlt = monthNumbers.keys.join('|');
+final _dayNumber = RegExp(r'\d(?:st|nd|rd|th)\b|\b(?:tarikh|tareekh|tarik|date)\b', caseSensitive: false);
+final _month = RegExp('\\b(?:$_monthAlt)\\b', caseSensitive: false);
+
+/// A month said right before the day number ("March ki 5 tarikh").
+final _monthBefore = '(?:($_monthAlt) +(?:(?:ki|ke|ka|mein) +)?)?';
+
+/// A month said right after it. In "the 5th may be late" "may" is not the
+/// month.
+final _monthAfter = '(?:(?: +of +| +(?!may +(?!ko |tak |\\d)\\S))($_monthAlt)(?= ))?';
+
+final _dayOfMonth = RegExp(' $_monthBefore(\\d{1,2})(?:st|nd|rd|th)? (?:tarikh|tareekh|tarik|date)(?= )$_monthAfter');
+final _theDayOfMonth = RegExp(' $_monthBefore(?:on the |the )(\\d{1,2})(?:st|nd|rd|th)(?= )$_monthAfter');
+
+/// Resolves a due phrase ("kal tak", "Friday", "5 tarikh", "the 5th of
+/// March", "agle hafte", "agle hafte Friday", "3 din mein") against the
+/// call's IST date. Returns the IST calendar date, or null when the phrase
+/// is not recognised. Phrases are read as future (they come from Promises),
+/// so "kal" means tomorrow.
 DateTime? resolveDuePhrase(String? phrase, int callStartMs) {
   if (phrase == null) return null;
   final p = ' ${asciiDigits(phrase).toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{M}\p{N} ]', unicode: true), ' ')} ';
@@ -437,20 +459,27 @@ DateTime? resolveDuePhrase(String? phrase, int callStartMs) {
   if (has('day after tomorrow') || has('parso') || has('parson') || has('parsoon') || has('परसों')) return plus(2);
   if (has('tomorrow') || has('kal') || has('कल') || has('udya') || has('naalai') || has('nalai')) return plus(1);
   if (has('today') || has('aaj') || has('आज')) return plus(0);
-  if (has('next week') || has('agle hafte') || has('agle week') || has('next hafte')) return plus(7);
+  if (has('next week') || has('agle hafte') || has('agle week') || has('next hafte') || has('अगले हफ्ते')) {
+    // "sun, agle hafte": listen, not Sunday.
+    final weekday = _weekdays.entries.where((e) => e.key != 'sun' && has(e.key)).firstOrNull?.value;
+    return plus(weekday == null ? 7 : 7 - base.weekday + weekday);
+  }
 
   final inDays = RegExp(r' (?:in )?(\d{1,2}) (?:days?|din) ').firstMatch(p);
   if (inDays != null) return plus(int.parse(inDays[1]!));
 
-  final dayOfMonth = RegExp(r' (\d{1,2})(?:st|nd|rd|th)? (?:tarikh|tareekh|tarik|tarikh ko|date) ').firstMatch(p) ??
-      RegExp(r' (?:on the |the )(\d{1,2})(?:st|nd|rd|th) ').firstMatch(p);
+  final dayOfMonth = _dayOfMonth.firstMatch(p) ?? _theDayOfMonth.firstMatch(p);
   if (dayOfMonth != null) {
-    final n = int.parse(dayOfMonth[1]!);
+    final n = int.parse(dayOfMonth[2]!);
+    final named = monthNumbers[dayOfMonth[1] ?? dayOfMonth[3]];
     if (n >= 1 && n <= 31) {
-      // This month when it is still ahead, else the next month that has
-      // that day ("30 tarikh" on 31 Jan is 30 March, never 2 March).
-      var month = n < base.day ? base.month + 1 : base.month;
-      for (var tries = 0; tries < 12; tries++, month++) {
+      // This month, or the one named, when it is still ahead, else the next
+      // month (or year) that has that day ("30 tarikh" on 31 Jan is 30
+      // March, never 2 March).
+      final step = named == null ? 1 : 12;
+      var month = named ?? base.month;
+      if (DateTime.utc(base.year, month, n).isBefore(base)) month += step;
+      for (var tries = 0; tries < 12; tries++, month += step) {
         final d = DateTime.utc(base.year, month, n);
         if (d.day == n) return d;
       }
@@ -467,10 +496,20 @@ DateTime? resolveDuePhrase(String? phrase, int callStartMs) {
   return null;
 }
 
-/// Prefer the spoken day, then the model's resolved date. A clear time on
-/// its own means the next occurrence of that time after the Call began.
+/// Prefer the spoken day, then the model's resolved date. A day number with
+/// a month in the phrase goes the other way, unless the model's date has
+/// passed: [resolveDuePhrase] does not read "5 tarikh ko March mein" or "the
+/// 5th of March 2028" in full. A clear time on its own means the next
+/// occurrence of that time after the Call began.
 int? resolveDueAtMs(String? phrase, String? modelDate, int callStartMs) {
-  final day = resolveDuePhrase(phrase, callStartMs) ?? parseIsoDate(modelDate);
+  final spoken = resolveDuePhrase(phrase, callStartMs);
+  final model = parseIsoDate(modelDate);
+  final modelFirst = phrase != null &&
+      _dayNumber.hasMatch(phrase) &&
+      _month.hasMatch(phrase) &&
+      model != null &&
+      !model.isBefore(istDate(callStartMs));
+  final day = modelFirst ? model : spoken ?? model;
   final minutes = dueTimeOfDayMinutes(phrase);
   if (minutes == null) return day == null ? null : endOfIstDayMs(day);
   if (day != null) return istDayTimeMs(day, minutes);

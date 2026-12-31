@@ -32,7 +32,8 @@ class MeetingTime {
   /// morning. The confirm card lets the User change it.
   final bool halfGuessed;
 
-  /// No day was said: the next time this clock time comes round.
+  /// The day needs a check: none was said for it, so this is the next time
+  /// the clock time comes round, or a "nahi" in the turn may be about it.
   final bool dayGuessed;
 
   /// 30 minutes long unless a range was said.
@@ -53,6 +54,11 @@ const Map<String, String> _devanagari = {
   'छह': 'chhe', 'सात': 'saat', 'आठ': 'aath', 'नौ': 'nau', 'दस': 'das', 'ग्यारह': 'gyarah', 'बारह': 'barah',
   'सोमवार': 'somvar', 'मंगलवार': 'mangalvar', 'बुधवार': 'budhvar', 'गुरुवार': 'guruvar', 'शुक्रवार': 'shukravar',
   'शनिवार': 'shanivar', 'रविवार': 'ravivar', 'नहीं': 'nahi',
+  'अगले': 'agle', 'और': 'aur', 'या': 'ya', 'मत': 'mat', 'मैं': 'main', 'कोई': 'koi', 'भूलना': 'bhoolna',
+  'लोग': 'log', 'आदमी': 'aadmi', 'मिनट': 'minute', 'घंटे': 'ghante', 'घंटा': 'ghanta', 'दिन': 'din',
+  'हफ्ते': 'hafte', 'हफ़्ते': 'hafte', 'महीने': 'mahine', 'साल': 'saal', 'बार': 'baar', 'किलो': 'kilo',
+  'सौ': 'sau', 'हजार': 'hazaar', 'हज़ार': 'hazaar', 'लाख': 'lakh', 'करोड़': 'crore', 'करोड': 'crore',
+  'रुपये': 'rupaye', 'रुपए': 'rupaye',
 };
 
 const Map<String, int> _hourWords = {
@@ -104,12 +110,56 @@ const _hourAlt =
     r'\d{1,2}|ek|do|teen|chaar|char|paanch|panch|chhah|chhe|che|saat|aath|nau|das|gyaarah|gyarah|baarah|barah|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve';
 const _units = r'baje|bje|bajey|baj|oclock|o clock|am|pm';
 
+/// Words after two numbers that make them a count ("2 se 3 log"), not hours.
+const _counted =
+    r'log|logon|aadmi|people|persons|guests|din|days|ghante|ghanta|hours|minute|minutes|hafte|weeks|mahine|months|saal|years|baar|times|bag|bags|box|boxes|piece|pieces|pcs|packet|packets|kilo|kg|ton|sau|hundred|hazaar|hazar|thousand|lakh|crore|percent|rupaye|rupees';
+
 final _range = RegExp(
-  ' (?:between |from )?($_hourAlt)(?::(\\d\\d))? ?(am|pm)? (?:se|to|till|until|and) ($_hourAlt)(?::(\\d\\d))? ?($_units)?(?= )',
+  ' (?:between |from )?($_hourAlt)(?::(\\d\\d))? ?(am|pm)? (?:se|to|till|until|and) ($_hourAlt)(?::(\\d\\d))?'
+  '(?: ?($_units)(?= )|(?= )(?! (?:$_counted) ))',
 );
-final _single = RegExp(' (?:(saadhe|sadhe|saade|sade|sava|sawa|paune) )?($_hourAlt)(?::(\\d\\d))? ?($_units)(?= )');
+final _single = RegExp(' (?:($_fractions) )?($_hourAlt)(?::(\\d\\d))? ?($_units)(?= )');
 final _at = RegExp(r' at (\d{1,2})(?::(\d\d))?(?= )');
 final _clock24 = RegExp(r' (\d{1,2}):(\d\d)(?= )');
+
+final _fractions = _fractionMinutes.keys.join('|');
+const _partOfDay =
+    'subah|subha|savere|sawere|morning|dopahar|dopehar|dupahar|afternoon|shaam|sham|evening|raat|night';
+final _partOfDayBefore = RegExp(' (?:$_partOfDay)(?: ko)?\$');
+
+/// "4 se 5 shaam ko", not "2 se 3 shaam 5 baje".
+final _partOfDayAfter = RegExp('^ (?:$_partOfDay)(?= )(?!(?: ko)?${_single.pattern})');
+
+final _nightBefore = RegExp(r' (?:raat|night)(?: (?:ko|ke|mein|main|around|about|karib|kareeb|lagbhag))*$');
+final _nightAfter = RegExp(r'^ (?:ko |at |ki )?(?:raat|night) ');
+
+/// Words that turn nothing down, and greetings that say nothing about the
+/// hour.
+final _aside = RegExp(
+  ' (?:koi (?:baat|dikkat|problem) nahin?|bh(?:oo|u)l[a-z]* (?:mat|nahin?)|(?:mat|nahin?) bh(?:oo|u)l[a-z]*|not forget|'
+  'why not|good (?:morning|afternoon|evening|night))(?= )',
+);
+
+/// A time turned down: "4 baje nahi", "3 se 5 baje tak nahi", "not 4 pm".
+final _timeOff = () {
+  final time = '(?:(?:$_fractions) )?(?:$_hourAlt)(?::\\d\\d)?';
+  final clock = '(?:$time ?(?:$_units)|at \\d{1,2}(?::\\d\\d)?|\\d{1,2}:\\d\\d)';
+  final range = '$time(?: ?(?:$_units))? (?:se|to|till|until|and) $time(?: ?(?:$_units))?';
+  return RegExp(
+    ' (?:at |between |from )?(?:$range|$clock)(?: (?:tak|ko|to|toh|bhi|main|pe|par|is))? '
+    '(?:nahin?|mat|not(?! (?:at )?(?:$_hourAlt)[ :]))(?= )'
+    '| not $clock(?= )',
+  );
+}();
+
+/// Days turned down: "aaj nahi", "kal aur parso nahi", "not on Friday".
+final _dayOff = () {
+  final day = '(?:\\d{1,2} )?(?:${_dayWords.join('|')})';
+  final days = '$day(?: ko)?(?: (?:aur|ya|and|or) $day(?: ko)?)*';
+  return RegExp(' $days (?:(?!$day )[a-z]+ )?(?:nahin?|mat|not(?! (?:on )?$day ))(?= )| not (?:on )?$days(?= )');
+}();
+
+final _negation = RegExp(' (?:nahin?|not|mat)(?= )');
 
 int? _hourValue(String raw) => int.tryParse(raw) ?? _hourWords[raw];
 
@@ -147,7 +197,8 @@ _Half _halfOf(String p) {
       case _Half.evening:
         if (h != 12) h += 12;
       case _Half.night:
-        if (h >= 7 && h != 12) h += 12;
+        // "raat 12 baje" is the midnight that ends the day.
+        if (h >= 7) h += 12;
       case _Half.none:
         // A working hour: "4 baje" is 16:00, "10 baje" is 10:00.
         if (h <= 7) h += 12;
@@ -161,28 +212,56 @@ _Half _halfOf(String p) {
 /// (IST). Null when no clock time is said: a day on its own ("kal tak")
 /// is a due date, not a meeting.
 MeetingTime? parseMeetingTime(String text, {required int nowMs}) {
-  final p = _normalise(text);
+  final p = _normalise(text)
+      .replaceAll(_aside, ' /')
+      .replaceAll(RegExp(' nahin? toh?(?= )'), ' |')
+      .replaceAll(_timeOff, ' |')
+      .replaceAll(_dayOff, ' |');
   final half = _halfOf(p);
   int? startMin, endMin;
   var guessed = false;
   RegExpMatch? used;
 
+  // 12 is midnight only when "raat" is said with it: "raat ko flight hai,
+  // kal 12 baje milte hain" is noon. Unless "raat" leads into it, the User
+  // is asked to check.
+  var twelveGuessed = false;
+  _Half halfAt(RegExpMatch m, Set<int?> hours) {
+    if (half != _Half.night || !hours.contains(12)) return half;
+    if (_nightBefore.hasMatch(p.substring(0, m.start))) return half;
+    twelveGuessed = true;
+    return _nightAfter.hasMatch(p.substring(m.end)) ? half : _Half.none;
+  }
+
   final r = _range.firstMatch(p);
-  if (r != null && (r[6] != null || r[3] != null || half != _Half.none || p.contains(' between ') || p.contains(' from '))) {
+  // With no "baje" or pm the two numbers can be a count ("2 se 3 carpenter
+  // shaam 5 baje"), so a clock time said in the turn comes first, unless
+  // "between", "from" or a part of the day is said right with the numbers.
+  final bareRange = r != null &&
+      (half != _Half.none || p.contains(' between ') || p.contains(' from ')) &&
+      (r[0]!.startsWith(' between ') ||
+          r[0]!.startsWith(' from ') ||
+          _partOfDayBefore.hasMatch(p.substring(0, r.start)) ||
+          _partOfDayAfter.hasMatch(p.substring(r.end)) ||
+          !_single.hasMatch(p));
+  if (r != null && (r[6] != null || r[3] != null || bareRange)) {
     final sh = _hourValue(r[1]!), eh = _hourValue(r[4]!);
     final unit = r[6] == 'am' || r[6] == 'pm' ? r[6] : null;
     if (sh != null && eh != null) {
-      final e = _minutes(eh, int.tryParse(r[5] ?? '') ?? 0, unit, half);
-      final s = _minutes(sh, int.tryParse(r[2] ?? '') ?? 0, r[3] ?? unit, half);
+      final said = unit == null ? halfAt(r, {sh, eh}) : half;
+      final e = _minutes(eh, int.tryParse(r[5] ?? '') ?? 0, unit, said);
+      final s = _minutes(sh, int.tryParse(r[2] ?? '') ?? 0, r[3] ?? unit, said);
       if (s != null && e != null) {
         var sm = s.$1, em = e.$1;
         // "11 se 1 baje": the end is after noon; "3 to 4 pm": the start is too.
         if (r[3] == null && unit != null && sm > em && sm - 12 * 60 < em && sm >= 12 * 60) sm -= 12 * 60;
+        // "raat 11 se 1 baje" runs past midnight.
+        if (said == _Half.night && em <= sm && em + 12 * 60 <= sm) em += 24 * 60;
         if (em <= sm && em + 12 * 60 < 24 * 60 && em + 12 * 60 > sm) em += 12 * 60;
         if (em > sm) {
           startMin = sm;
           endMin = em;
-          guessed = s.$2 || e.$2;
+          guessed = s.$2 || e.$2 || twelveGuessed;
           used = r;
         }
       }
@@ -195,10 +274,11 @@ MeetingTime? parseMeetingTime(String text, {required int nowMs}) {
       final unit = m[4] == 'am' || m[4] == 'pm' ? m[4] : null;
       final frac = m[1] == null ? 0 : _fractionMinutes[m[1]]!;
       if (h != null && !(m[1] != null && m[3] != null)) {
-        final v = _minutes(h, int.tryParse(m[3] ?? '') ?? 0, unit, half);
+        final v = _minutes(h, int.tryParse(m[3] ?? '') ?? 0, unit, unit == null ? halfAt(m, {h}) : half);
         if (v != null) {
-          startMin = (v.$1 + frac) % (24 * 60);
-          guessed = v.$2;
+          startMin = v.$1 + frac;
+          if (startMin < 0) startMin += 24 * 60;
+          guessed = v.$2 || twelveGuessed;
           used = m;
         }
       }
@@ -209,25 +289,30 @@ MeetingTime? parseMeetingTime(String text, {required int nowMs}) {
     final at = _at.firstMatch(p);
     final m = at != null && (at[2] != null || int.parse(at[1]!) <= 12) ? at : _clock24.firstMatch(p);
     if (m != null) {
-      final v = _minutes(int.parse(m[1]!), int.tryParse(m[2] ?? '') ?? 0, null, half);
+      final h = int.parse(m[1]!);
+      final v = _minutes(h, int.tryParse(m[2] ?? '') ?? 0, null, halfAt(m, {h}));
       if (v != null) {
         startMin = v.$1;
-        guessed = v.$2;
+        guessed = v.$2 || twelveGuessed;
         used = m;
       }
     }
   }
   if (startMin == null || used == null) return null;
 
-  final day = resolveDuePhrase(p, nowMs);
-  var start = 0;
-  var dayGuessed = false;
+  // "aaj nahi, kal 4 baje": the day comes from the words around the time.
+  // Check it when it was said further off, or when a "nahi" is left that
+  // could be about this time ("main nahi aa paunga kal 4 baje").
+  String cut(String s) => s.replaceAll(_negation, ' |');
+  final near = cut(p.substring(0, used.start)).split('|').last + cut(p.substring(used.end)).split('|').first;
+  final nearDay = resolveDuePhrase(near, nowMs);
+  final day = nearDay ?? resolveDuePhrase(p, nowMs);
+  final int start;
   if (day != null) {
     start = istDayTimeMs(day, startMin);
   } else {
     final today = istDayTimeMs(istDate(nowMs), startMin);
     start = today <= nowMs ? today + Duration.millisecondsPerDay : today;
-    dayGuessed = true;
   }
   final end = endMin == null ? null : start + (endMin - startMin) * Duration.millisecondsPerMinute;
   return MeetingTime(
@@ -235,14 +320,15 @@ MeetingTime? parseMeetingTime(String text, {required int nowMs}) {
     endMs: end,
     phrase: _phrase(p, used),
     halfGuessed: guessed,
-    dayGuessed: dayGuessed,
+    dayGuessed: nearDay == null || p.contains(_negation),
   );
 }
 
 /// A few words around the time ("kal 4 baje milte"), for the chip.
 String _phrase(String p, RegExpMatch m) {
-  final before = p.substring(0, m.start).trim().split(' ');
-  final after = p.substring(m.end).trim().split(' ');
+  final cut = RegExp('[|/]');
+  final before = p.substring(0, m.start).split(cut).last.trim().split(' ');
+  final after = p.substring(m.end).split(cut).first.trim().split(' ');
   final words = [
     ...before.skip(before.length > 2 ? before.length - 2 : 0),
     p.substring(m.start, m.end).trim(),

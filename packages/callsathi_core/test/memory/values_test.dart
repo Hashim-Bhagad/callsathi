@@ -177,6 +177,51 @@ void main() {
       expect(resolveDuePhrase('5 tarikh ko', call), d(2026, 1, 5));
     });
 
+    test('"next week" with a weekday is that day of next week', () {
+      // Mon Dec 7 2026, 10:00 IST.
+      final monday = istDayTimeMs(d(2026, 12, 7), 10 * 60);
+      expect(resolveDuePhrase('agle hafte Friday tak', monday), d(2026, 12, 18));
+      expect(resolveDuePhrase('Friday next week', monday), d(2026, 12, 18));
+      expect(resolveDuePhrase('next week Monday', monday), d(2026, 12, 14));
+      expect(resolveDuePhrase('अगले हफ्ते शुक्रवार तक', monday), d(2026, 12, 18));
+      expect(resolveDuePhrase('next week Tuesday', istDayTimeMs(d(2026, 12, 13), 10 * 60)), d(2026, 12, 15));
+      expect(resolveDuePhrase('agle hafte', monday), d(2026, 12, 14));
+      expect(resolveDuePhrase('sun, agle hafte bhej dunga', monday), d(2026, 12, 14), reason: '"sun" is listen here');
+      expect(resolveDuePhrase('Friday tak', monday), d(2026, 12, 11));
+    });
+
+    test('a day number with a month named is in that month', () {
+      // Wed Dec 2 2026, 10:00 IST.
+      final dec2 = istDayTimeMs(d(2026, 12, 2), 10 * 60);
+      for (final s in ['by the 5th of March', 'the 5th March', '5 tarikh March', 'March ki 5 tarikh tak', 'March the 5th']) {
+        expect(resolveDuePhrase(s, dec2), d(2027, 3, 5), reason: s);
+      }
+      expect(resolveDuePhrase('the 5th of December', dec2), d(2026, 12, 5));
+      expect(resolveDuePhrase('the 1st of December', dec2), d(2027, 12, 1));
+      expect(resolveDuePhrase('the 29th of February', dec2), d(2028, 2, 29));
+      expect(resolveDuePhrase('the 5th of May', dec2), d(2027, 5, 5));
+      expect(resolveDuePhrase('5 tarikh May tak', dec2), d(2027, 5, 5));
+      expect(resolveDueAtMs('by the 5th of March', '2027-03-05', dec2), endOfIstDayMs(d(2027, 3, 5)));
+    });
+
+    test('a month that does not belong to the day number changes nothing', () {
+      final dec2 = istDayTimeMs(d(2026, 12, 2), 10 * 60);
+      expect(resolveDuePhrase('the 5th may be late', dec2), d(2026, 12, 5));
+      expect(resolveDuePhrase('5 tarikh ko, March ka rent bhi', dec2), d(2026, 12, 5));
+      expect(resolveDueAtMs('5th March', '2027-03-05', dec2), endOfIstDayMs(d(2027, 3, 5)));
+    });
+
+    test('a day number and a month not read in full: the date the model resolved', () {
+      final dec2 = istDayTimeMs(d(2026, 12, 2), 10 * 60);
+      for (final s in ['the 5th or 6th of March', '5 tarikh ko March mein']) {
+        expect(resolveDueAtMs(s, '2027-03-05', dec2), endOfIstDayMs(d(2027, 3, 5)), reason: s);
+      }
+      expect(resolveDueAtMs('the 5th of March 2028', '2028-03-05', dec2), endOfIstDayMs(d(2028, 3, 5)));
+      expect(resolveDueAtMs('the 5th of March', '2026-03-05', dec2), endOfIstDayMs(d(2027, 3, 5)));
+      expect(resolveDueAtMs('the 5th of March', null, dec2), endOfIstDayMs(d(2027, 3, 5)));
+      expect(resolveDueAtMs('kal tak, may be', '2026-12-09', dec2), endOfIstDayMs(d(2026, 12, 3)));
+    });
+
     test('the IST date, not the UTC date, near midnight', () {
       // 2025-12-06 20:00 UTC is Dec 7 01:30 IST.
       final lateUtc = DateTime.utc(2025, 12, 6, 20).millisecondsSinceEpoch;

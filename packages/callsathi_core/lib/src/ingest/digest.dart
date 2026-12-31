@@ -482,12 +482,6 @@ final _recapPrefix = RegExp(r'^as discussed:', caseSensitive: false);
 final _negationWord = RegExp(r'(?:^|\s)(?:nahi|nahin|नहीं|not|mat)(?=\s|$)');
 final _clauseSplit = RegExp(r'[,.;!?।]+|\b(?:aur|and)\b', caseSensitive: false);
 
-const Map<String, int> _months = {
-  'jan': 1, 'january': 1, 'feb': 2, 'february': 2, 'mar': 3, 'march': 3, 'apr': 4, 'april': 4, 'may': 5,
-  'jun': 6, 'june': 6, 'jul': 7, 'july': 7, 'aug': 8, 'august': 8, 'sep': 9, 'sept': 9, 'september': 9,
-  'oct': 10, 'october': 10, 'nov': 11, 'november': 11, 'dec': 12, 'december': 12,
-};
-
 const _monthPat = r'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|'
     r'sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';
 final _isoDateRe = RegExp(r'\b(\d{4})-(\d{1,2})-(\d{1,2})\b');
@@ -516,11 +510,11 @@ String _maskResolvedDatesAndTimes(String line, Set<DateTime> dates, Set<int> tim
     s = s.replaceAllMapped(_isoDateRe, (m) => has(int.parse(m[1]!), int.parse(m[2]!), int.parse(m[3]!)) ? ' ' : m[0]!);
     s = s.replaceAllMapped(_monthDayRe, (m) {
       final y = m[3] == null ? null : int.parse(m[3]!);
-      return has(y, _months[m[1]!.toLowerCase()]!, int.parse(m[2]!)) ? ' ' : m[0]!;
+      return has(y, monthNumbers[m[1]!.toLowerCase()]!, int.parse(m[2]!)) ? ' ' : m[0]!;
     });
     s = s.replaceAllMapped(_dayMonthRe, (m) {
       final y = m[3] == null ? null : int.parse(m[3]!);
-      return has(y, _months[m[2]!.toLowerCase()]!, int.parse(m[1]!)) ? ' ' : m[0]!;
+      return has(y, monthNumbers[m[2]!.toLowerCase()]!, int.parse(m[1]!)) ? ' ' : m[0]!;
     });
     s = s.replaceAllMapped(_slashDateRe, (m) {
       final rawY = m[3];
@@ -577,7 +571,7 @@ String? _validateRecap(
     for (final m in _monthDayRe.allMatches(ascii)) {
       final dt = _resolveExplicitDate(
         m[3] == null ? null : int.parse(m[3]!),
-        _months[m[1]!.toLowerCase()]!,
+        monthNumbers[m[1]!.toLowerCase()]!,
         int.parse(m[2]!),
         callDay,
       );
@@ -586,7 +580,7 @@ String? _validateRecap(
     for (final m in _dayMonthRe.allMatches(ascii)) {
       final dt = _resolveExplicitDate(
         m[3] == null ? null : int.parse(m[3]!),
-        _months[m[2]!.toLowerCase()]!,
+        monthNumbers[m[2]!.toLowerCase()]!,
         int.parse(m[1]!),
         callDay,
       );
