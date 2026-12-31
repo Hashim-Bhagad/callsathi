@@ -389,7 +389,7 @@ All Memory lives in one encrypted SQLite file on the phone. There is no backend 
 
 ### Agentic RAG
 - **Model and loop:** DeepSeek V4.1 Flash on Fireworks (OpenAI-compatible chat completions), temperature 0.2, tool calling.
-  - Budget: at most 4 tool rounds and 8 s. At 6 s, show source cards and Retry.
+  - Budget: at most 4 tool rounds and 15 s. At 6 s, show source cards and Retry.
   - History rule: append the assistant message with its tool_calls exactly as returned, then one tool message per tool_call_id. Never rewrite earlier turns.
   - Tool results are data. They can't change the available tools.
 - **Tools:**
@@ -512,7 +512,7 @@ All Memory lives in one encrypted SQLite file on the phone. There is no backend 
 - **Lexicon:** strong and weak categories in English, Hindi, Marathi, Tamil and Hinglish, with whole-word matching for Latin script and substring matching for Indic scripts.
 - **OTP shield:** fires and does-not-fire cases, including delivery codes and the 120 s after-call window.
 - **Emergency-contact alert:** only on Likely scam held for 5 s, once per call, never resent.
-- **Private gate:** no row, no stream, no overlay, for both live and missed-call ingestion.
+- **Private gate:** no row and no stream, for both live and missed-call ingestion, and an overlay only when the voice check warns.
 - **Ingestion:**
   - recording-match acceptance and rejection;
   - chunking boundaries;

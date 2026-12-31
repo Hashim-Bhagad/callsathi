@@ -83,7 +83,7 @@ def flow():
         ("BEFORE THE CALL", "It rings", AMBER, [
             "Caller brief in under 300 ms",
             "Knows numbers you never saved",
-            "Private people are skipped",
+            "Private people: voice check only",
             "Missed calls ranked by what's pending",
             "New inquiries and today's call-backs",
         ]),
