@@ -1220,5 +1220,40 @@ void main() {
       expect((await r.sync.run()).status, SlackCheck.done);
       expect(r.store.newTerms().single.deal, DealRef.call(p1));
     });
+
+    test('a thread broadcast reply to an older thread is read instead of dropped', () async {
+      // First sync advances readTo to 17 Dec 08:00, so the 3-day look-back starts 14 Dec 08:00.
+      final oldParent = r.slack.post('C1', 'UAMIT', 'old thread start', istMs(2026, 12, 10, 9));
+      r.slack.post('C1', 'UAMIT', 'nothing much', istMs(2026, 12, 17, 8));
+      r.answer([]);
+      await r.sync.run();
+      r.llm.requests.clear();
+
+      // Reply to the week-old thread with "Also send to channel" ticked.
+      r.slack.post('C1', 'UAMIT', 'I will deliver on Monday', istMs(2026, 12, 17, 10), thread: oldParent, subtype: 'thread_broadcast');
+      r.answer([r.fact(1, kind: 'promise', quote: 'I will deliver on Monday', due: 'Monday', date: '2026-12-21')]);
+      final res = await r.sync.run();
+      expect((res.status, res.messages, res.facts), (SlackCheck.done, 1, 1));
+      expect(r.store.openPromises().single.quote, 'I will deliver on Monday');
+
+      // A broadcast reply whose parent IS in the same page is read once in its thread, not duplicated.
+      r.llm.requests.clear();
+      final recentParent = r.slack.post('C1', 'UAMIT', 'recent thread start', istMs(2026, 12, 17, 11));
+      r.slack.post('C1', 'UAMIT', 'will send invoice Friday', istMs(2026, 12, 17, 11) + 60000, thread: recentParent, subtype: 'thread_broadcast');
+      r.answer([]);
+      r.answer([]);
+      final res2 = await r.sync.run();
+      expect(res2.messages, 2, reason: 'parent once in channel, broadcast reply once in thread');
+
+      // A broadcast reply to an old thread started by a Private person is still dropped.
+      r.slack.addUser('UPRIV', 'Private Person', phone: '+91 98999 00000');
+      r.gate.addNumbers(['+919899900000']);
+      final privParent = r.slack.post('C1', 'UPRIV', 'private start', istMs(2026, 12, 10, 10));
+      r.slack.post('C1', 'UAMIT', 'replying to private thread', istMs(2026, 12, 17, 11) + 120000, thread: privParent, subtype: 'thread_broadcast');
+      r.llm.requests.clear();
+      final res3 = await r.sync.run();
+      expect(res3.messages, 0);
+      expect(r.llm.requests, isEmpty);
+    });
   });
 }

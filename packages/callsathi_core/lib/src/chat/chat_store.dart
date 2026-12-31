@@ -530,13 +530,13 @@ class ChatStore {
       m.db.execute('DELETE FROM chat_person WHERE kind = ?', [app.name]);
       m.db.execute('DELETE FROM meta WHERE key LIKE ?', ['chat:bad:${app == ChatApp.whatsapp ? 'wa' : 'slack'}:%']);
     });
-    people.addAll(_clearChatOverview(app));
+    people.addAll(clearChatOverview(app));
     people.forEach(_refresher.refresh);
   });
 
   /// Deletes unedited Overview lines from [app] and clears message source
   /// fields on edited ones, invalidating `person_overview` so the rest rebuilds.
-  Set<int> _clearChatOverview(ChatApp app, {Iterable<int>? personIds}) {
+  Set<int> clearChatOverview(ChatApp app, {Iterable<int>? personIds}) {
     final ids = personIds?.toSet();
     if (ids != null && ids.isEmpty) return const {};
     final where = ids == null ? 'chat_kind = ?' : 'chat_kind = ? AND person_id IN (${ids.join(',')})';
@@ -559,6 +559,8 @@ class ChatStore {
 
   /// Runs [delete], which takes away the facts that match [where] (on
   /// `chat_fact f`), and settles the Promises they were about.
+  void removingFacts(String where, List<Object?> args, void Function() delete) => _removing(where, args, delete);
+
   void _removing(String where, List<Object?> args, void Function() delete) {
     final deals = dealsOf(m, where, args);
     final chosen = dealsOf(m, "($where) AND EXISTS (SELECT 1 FROM fact_match k WHERE k.fact_id = f.id AND k.state = 'use_chat' AND k.decided_at IS NOT NULL)", args);
@@ -617,7 +619,7 @@ class ChatStore {
         m.db.execute('DELETE FROM chat_source WHERE id = ?', [sourceId]);
         m.db.execute('DELETE FROM meta WHERE key LIKE ?', ['chat:bad:slack:$sourceId:%']);
       });
-      _clearChatOverview(ChatApp.slack, personIds: people);
+      clearChatOverview(ChatApp.slack, personIds: people);
       people.forEach(_refresher.refresh);
     }
     _pruneGroupless();
@@ -667,10 +669,11 @@ class ChatStore {
     return person(u.id)!;
   });
 
-  /// Their messages never enter Memory; anything already kept goes.
-  void forgetPrivate(String userId) => inTx(m, () {
+  /// Their messages never enter Memory; anything already kept goes. Returns
+  /// true when any Slack person or direct-message source was removed.
+  bool forgetPrivate(String userId) => inTx(m, () {
     final a = account;
-    if (a == null) return;
+    if (a == null) return false;
     final rows = m.db.select(
       'SELECT id, person_id FROM chat_person WHERE kind = ? AND account_id = ? AND external_id = ?',
       [_kind, a.teamId, userId],
@@ -678,10 +681,25 @@ class ChatStore {
     for (final r in rows) {
       _removing('f.chat_person_id = ?', [r['id']], () => m.db.execute('DELETE FROM chat_person WHERE id = ?', [r['id']]));
       if (r['person_id'] case final int id) {
-        _clearChatOverview(ChatApp.slack, personIds: [id]);
+        clearChatOverview(ChatApp.slack, personIds: [id]);
         _refresher.refresh(id);
       }
     }
+    final dms = m.db.select(
+      "SELECT id FROM chat_source WHERE kind = ? AND account_id = ? AND type = 'dm' AND other_user_id = ?",
+      [_kind, a.teamId, userId],
+    );
+    for (final s in dms) {
+      final people = _linkedPeople(s['id'] as int);
+      AskHistory(m).forgetChats(sourceId: s['id'] as int);
+      _removing('f.source_id = ?', [s['id']], () {
+        m.db.execute('DELETE FROM chat_source WHERE id = ?', [s['id']]);
+        m.db.execute('DELETE FROM meta WHERE key LIKE ?', ['chat:bad:slack:${s['id']}:%']);
+      });
+      clearChatOverview(ChatApp.slack, personIds: people);
+      people.forEach(_refresher.refresh);
+    }
+    return rows.isNotEmpty || dms.isNotEmpty;
   });
 
   /// Chat people with something found in their messages, whom a name in

@@ -66,6 +66,7 @@ class WhatsAppSync {
 
   /// Messages without an amount or a date wait for the next group.
   static const groupEvery = Duration(minutes: 15);
+  static const _groupSlack = Duration(minutes: 1);
   static const _lastGroupKey = 'chat:whatsapp_grouped_at';
   static const _tag = 'CallSathiChat';
   static const _leaseTime = Duration(minutes: 5);
@@ -96,7 +97,7 @@ class WhatsAppSync {
       store.refreshPeople(saved);
       final last = int.tryParse(store.m.getMeta(_lastGroupKey) ?? '') ?? 0;
       final now = clock.nowMs();
-      final group = personId == null && (now - last >= groupEvery.inMilliseconds || last > now);
+      final group = personId == null && (now - last >= (groupEvery - _groupSlack).inMilliseconds || last > now);
       final standIns = StandIns(names: hiddenNames(store.m, saved));
       var unusable = false;
       final skippedOverview = <int>{};
@@ -189,42 +190,58 @@ class WhatsAppSync {
       }
       final counts = <String, int>{};
       final committed = inTx(store.m, () {
-        if (!store.isOn) return false;
+        if (!store.isOn) return null;
+        final current = <String, ({int? editedAt, bool deleted})>{};
+        for (final m in read) {
+          final rows = store.m.db.select('SELECT edited_at, deleted_at FROM chat_message WHERE id = ?', [m.id]);
+          if (rows.isNotEmpty) {
+            current[m.externalId] = (editedAt: rows.first['edited_at'] as int?, deleted: rows.first['deleted_at'] != null);
+          }
+        }
+        final toCommit = <NewChatFact>[];
+        for (final f in facts) {
+          final orig = byId[f.line.id];
+          final nowRow = current[f.line.id];
+          if (orig == null || nowRow == null || nowRow.editedAt != orig.edited) continue;
+          toCommit.add(
+            NewChatFact(
+              chatPersonId: f.chatPersonId,
+              messageId: f.line.id,
+              // An edit changes the terms when it is made.
+              sentAtMs: orig.edited ?? f.line.sentAtMs,
+              byUser: f.line.authorId == null,
+              kind: f.kind,
+              owedBy: f.owedBy,
+              isPlan: f.isPlan,
+              summary: nowRow.deleted ? null : f.summary,
+              what: f.what,
+              quote: nowRow.deleted ? '' : f.quote,
+              confidence: f.confidence,
+              amountPaise: f.amountPaise,
+              dueAt: f.dueAt,
+              duePhrase: f.duePhrase,
+              about: f.about,
+              aboutMessage: f.aboutLine?.id,
+              key: keyOf(orig, counts.update(f.line.id, (n) => n + 1, ifAbsent: () => 0)),
+            ),
+          );
+        }
         chats.commitRead(
           c.sourceId,
-          facts: [
-            for (final f in facts)
-              NewChatFact(
-                chatPersonId: f.chatPersonId,
-                messageId: f.line.id,
-                // An edit changes the terms when it is made.
-                sentAtMs: byId[f.line.id]!.edited ?? f.line.sentAtMs,
-                byUser: f.line.authorId == null,
-                kind: f.kind,
-                owedBy: f.owedBy,
-                isPlan: f.isPlan,
-                summary: f.summary,
-                what: f.what,
-                quote: f.quote,
-                confidence: f.confidence,
-                amountPaise: f.amountPaise,
-                dueAt: f.dueAt,
-                duePhrase: f.duePhrase,
-                about: f.about,
-                aboutMessage: f.aboutLine?.id,
-                key: keyOf(byId[f.line.id]!, counts.update(f.line.id, (n) => n + 1, ifAbsent: () => 0)),
-              ),
-          ],
-          rereadIds: {for (final m in read) if (m.edited != null) m.externalId},
+          facts: toCommit,
+          rereadIds: {
+            for (final m in read)
+              if (m.edited != null && current[m.externalId]?.editedAt == m.edited) m.externalId,
+          },
           readTo: null,
           comparedUpto: upto,
         );
         store.markRead(read);
-        return true;
+        return toCommit.length;
       });
-      if (!committed) break;
+      if (committed == null) break;
       sent += read.length;
-      found += facts.length;
+      found += committed;
     }
     if (!unusable) clearBadBatches(store.m, 'chat:bad:wa:${c.sourceId}:');
     return (messages: sent, facts: found, unusable: unusable);

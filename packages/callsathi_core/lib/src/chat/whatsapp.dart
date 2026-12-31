@@ -5,6 +5,7 @@ library;
 
 import 'dart:convert';
 
+import '../memory/ask_history.dart';
 import '../memory/database.dart';
 import '../memory/lifecycle.dart' show deletionCutoffKey;
 import '../memory/people.dart';
@@ -154,8 +155,15 @@ class WhatsAppStore {
     if (!isOn || !notice.lines.any((l) => _content(l) != null)) return 0;
     final who = _who(notice, contacts);
     if (who == null) return 0;
+    return _takeResolved(who, notice.lines);
+  });
+
+  int _takeResolved(
+    ({String externalId, String name, List<String> numbers, bool ambiguous}) who,
+    List<WhatsAppLine> rawLines,
+  ) {
     final cutoff = _deletionCutoff(who.numbers);
-    final lines = cutoff == null ? notice.lines : [for (final l in notice.lines) if (l.sentAtMs > cutoff) l];
+    final lines = cutoff == null ? rawLines : [for (final l in rawLines) if (l.sentAtMs > cutoff) l];
     if (!lines.any((l) => _content(l) != null)) return 0;
     final chatPersonId = _savePerson(who);
     if (chatPersonId == null) return 0;
@@ -179,32 +187,105 @@ class WhatsAppStore {
       changed += _merge(sourceId, chatPersonId, e.key.$1, e.key.$2, e.value);
     }
     return changed;
-  });
+  }
 
   /// Stores both sides of [chats] from WhatsApp's own backup: only People the
   /// User has talked to, never anyone else, not even as Waiting messages. What
   /// a notification already brought is not stored twice.
   int takeBackup(List<WhatsAppNotice> chats, List<SavedContactInfo> contacts) => inTx(m, () {
+    if (!isOn) return 0;
     var changed = 0;
     for (final chat in chats) {
       final who = _who(chat, contacts);
-      if (who == null || _calledPerson(who.numbers) == null) continue;
-      final stored = <(String, bool), List<int>>{};
-      for (final r in m.db.select(
-        'SELECT cm.text, cm.by_user, cm.sent_at FROM chat_message cm JOIN chat_source s ON s.id = cm.source_id '
-        'WHERE s.kind = ? AND s.account_id = ? AND s.external_id = ? AND cm.text IS NOT NULL',
-        [_kind, _account, who.externalId],
-      )) {
-        (stored[(r['text'] as String, r['by_user'] == 1)] ??= []).add(r['sent_at'] as int);
+      if (who == null) continue;
+      final personId = _calledPerson(who.numbers);
+      if (personId == null) continue;
+      // Reuse a 'name:...' chat already linked to this Person so duplicate-name
+      // contacts do not create a second chat and duplicate Promises.
+      final existingKeys = [
+        for (final r in m.db.select(
+          'SELECT external_id FROM chat_person WHERE kind = ? AND account_id = ? AND person_id = ? ORDER BY id',
+          [_kind, _account, personId],
+        ))
+          r['external_id'] as String,
+      ];
+      var targetExternalId = who.externalId;
+      if (!existingKeys.contains(who.externalId)) {
+        final named = existingKeys.where((k) => k.startsWith('name:')).firstOrNull;
+        if (named != null) {
+          if (gate.isPrivate(chatUserKey(_kind, _account, named))) continue;
+          targetExternalId = named;
+        }
       }
+      final storedRows = [
+        for (final r in m.db.select(
+          'SELECT cm.id, cm.text, cm.by_user, cm.sent_at, cm.deleted_at, s.external_id AS source_key '
+          'FROM chat_message cm JOIN chat_source s ON s.id = cm.source_id '
+          'JOIN chat_person cp ON cp.id = cm.chat_person_id '
+          'WHERE cp.kind = ? AND cp.account_id = ? AND (cp.person_id = ? OR s.external_id = ?)',
+          [_kind, _account, personId, targetExternalId],
+        ))
+          (
+            id: r['id'] as int,
+            text: r['text'] as String?,
+            byUser: r['by_user'] == 1,
+            sentAt: r['sent_at'] as int,
+            gone: r['deleted_at'] != null,
+            sourceKey: r['source_key'] as String,
+          ),
+      ];
       // A reply sent from the notification has the phone's time there, and
       // WhatsApp's own here.
-      bool known(WhatsAppLine l) =>
-          stored[(l.text.trim(), l.byUser)]?.any((at) => at != l.sentAtMs && (at - l.sentAtMs).abs() < 60000) ?? false;
-      changed += take(
-        WhatsAppNotice(title: chat.title, chatId: chat.chatId, lines: [for (final l in chat.lines) if (!known(l)) l]),
-        contacts,
-      );
+      bool known(WhatsAppLine l) {
+        final c = _content(l);
+        final t = c == null || c.deleted ? l.text.trim() : c.text;
+        return storedRows.any(
+          (r) =>
+              r.byUser == l.byUser &&
+              r.text == t &&
+              (r.sourceKey != targetExternalId
+                  ? (r.sentAt - l.sentAtMs).abs() < 60000
+                  : r.sentAt != l.sentAtMs && (r.sentAt - l.sentAtMs).abs() < 60000),
+        );
+      }
+
+      // A notification reply edited or deleted later has WhatsApp's time in the
+      // backup; align the one unmatched reply within 60 s so _merge updates or erases it.
+      final backupMyLines = [for (final l in chat.lines) if (l.byUser) l];
+      final backupMyTimes = {for (final l in backupMyLines) l.sentAtMs};
+      final backupMyCountByTime = <int, int>{};
+      for (final l in backupMyLines) {
+        backupMyCountByTime[l.sentAtMs] = (backupMyCountByTime[l.sentAtMs] ?? 0) + 1;
+      }
+      final storedMyTimes = {for (final r in storedRows) if (r.byUser && r.sourceKey == targetExternalId) r.sentAt};
+      final unmatchedStoredMy = [
+        for (final r in storedRows)
+          if (r.byUser &&
+              !r.gone &&
+              r.text != null &&
+              r.sourceKey == targetExternalId &&
+              !backupMyTimes.contains(r.sentAt) &&
+              !backupMyLines.any((l) {
+                final c = _content(l);
+                return c != null && !c.deleted && c.text == r.text && (r.sentAt - l.sentAtMs).abs() < 60000;
+              }))
+            r,
+      ];
+      final movedIds = <int>{};
+      for (final l in backupMyLines) {
+        if (known(l) || storedMyTimes.contains(l.sentAtMs) || backupMyCountByTime[l.sentAtMs] != 1) continue;
+        final near = [
+          for (final r in unmatchedStoredMy)
+            if (!movedIds.contains(r.id) && (r.sentAt - l.sentAtMs).abs() < 60000) r,
+        ];
+        if (near.length == 1) {
+          m.db.execute('UPDATE chat_message SET sent_at = ? WHERE id = ?', [l.sentAtMs, near.single.id]);
+          movedIds.add(near.single.id);
+          storedMyTimes.add(l.sentAtMs);
+        }
+      }
+      final targetWho = (externalId: targetExternalId, name: who.name, numbers: who.numbers, ambiguous: who.ambiguous);
+      changed += _takeResolved(targetWho, [for (final l in chat.lines) if (!known(l)) l]);
     }
     return changed;
   });
@@ -213,10 +294,16 @@ class WhatsAppStore {
     if (sentAt < clock.nowMs() - keepMessages.inMilliseconds) return 0;
     final stored = [
       for (final r in m.db.select(
-        'SELECT id, external_id, text, media, deleted_at FROM chat_message WHERE source_id = ? AND sent_at = ? AND by_user = ? ORDER BY id',
+        'SELECT id, external_id, text, media, deleted_at, edited_at FROM chat_message WHERE source_id = ? AND sent_at = ? AND by_user = ? ORDER BY id',
         [sourceId, sentAt, byUser ? 1 : 0],
       ))
-        (id: r['id'] as int, key: r['external_id'] as String, text: r['text'] as String?, gone: r['deleted_at'] != null),
+        (
+          id: r['id'] as int,
+          key: r['external_id'] as String,
+          text: r['text'] as String?,
+          gone: r['deleted_at'] != null,
+          editedAt: r['edited_at'] as int?,
+        ),
     ];
     var next = stored.length, changed = 0;
     final left = [...stored];
@@ -237,9 +324,15 @@ class WhatsAppStore {
         left.clear();
       } else if (same != null) {
         if (same.gone) continue;
+        // WhatsApp's edit window is 15 minutes; cap edits noticed later so they
+        // do not sort after genuinely later messages.
+        final now = clock.nowMs();
+        final cap = sentAt + const Duration(minutes: 15).inMilliseconds;
+        var editedAt = now < sentAt ? sentAt : (now < cap ? now : cap);
+        if (same.editedAt != null && editedAt <= same.editedAt!) editedAt = same.editedAt! + 1;
         m.db.execute(
           "UPDATE chat_message SET text = ?, media = ?, state = ?, urgent = ?, edited_at = ? WHERE id = ?",
-          [c.text, c.media, isSmallTalk(c.text) ? 'small_talk' : 'new', isUrgent(c.text) ? 1 : 0, clock.nowMs(), same.id],
+          [c.text, c.media, isSmallTalk(c.text) ? 'small_talk' : 'new', isUrgent(c.text) ? 1 : 0, editedAt, same.id],
         );
         // An edit down to small talk still takes back what it said before.
         if (isSmallTalk(c.text)) _chat.forgetMessage(sourceId, same.key);
@@ -312,22 +405,44 @@ class WhatsAppStore {
     '💟': 'sticker', 'GIF': 'gif', '👾': 'gif', '📊': 'poll',
   };
 
+  static final _mediaLabel = RegExp(
+    r'^(?:photo|video|voice (?:message|note)|audio|document|location|live location|sticker|gif|contact|poll)?\s*(?:\(?\d{1,2}:\d{2}\)?)?$',
+    caseSensitive: false,
+  );
+  static final _gifDuration = RegExp(r'^(?:\s*\(?\d{1,2}:\d{2}\)?)?$');
+  static final _docFile = RegExp(
+    r'^(?:[^,;:!?\n]+\.[a-z][a-z0-9]{1,4}(?:\s*\(\d+\s+pages?\))?|document\s*\(\d+\s+pages?\))$',
+    caseSensitive: false,
+  );
+  static final _contactCount = RegExp(r'^(?:.+\s+and\s+)?\d+\s+(?:other\s+)?contacts?$', caseSensitive: false);
+
   /// What the message holds, or null when it is nothing to keep. A photo's
   /// caption is text; "📷 Photo" is not.
   static ({String text, String? media, bool deleted})? _content(WhatsAppLine l) {
     final text = l.text.trim();
     if (_deleted.hasMatch(text)) return (text: '', media: null, deleted: true);
     if (text.isEmpty && l.mime == null || _system.hasMatch(text)) return null;
+    final hasMediaMime = l.mime != null && !l.mime!.startsWith('text/');
     for (final e in _media.entries) {
       if (!text.startsWith(e.key)) continue;
-      final rest = text.substring(e.key.length).replaceFirst(RegExp('^\uFE0F'), '').trim();
-      final label = RegExp(
-        r'^(?:photo|video|voice (?:message|note)|audio|document|location|live location|sticker|gif|contact|poll)?\s*(?:\(?\d{1,2}:\d{2}\)?)?$',
-        caseSensitive: false,
-      ).hasMatch(rest);
-      return (text: label || e.value == 'document' || e.value == 'contact' ? '' : rest, media: e.value, deleted: false);
+      final rawRest = text.substring(e.key.length).replaceFirst(RegExp('^\uFE0F'), '');
+      if (e.key == 'GIF') {
+        if (!_gifDuration.hasMatch(rawRest)) continue;
+        return (text: '', media: 'gif', deleted: false);
+      }
+      final rest = rawRest.trim();
+      final label = _mediaLabel.hasMatch(rest);
+      if (e.value == 'document') {
+        if (label || hasMediaMime || _docFile.hasMatch(rest)) return (text: '', media: 'document', deleted: false);
+        continue;
+      }
+      if (e.value == 'contact') {
+        if (label || hasMediaMime || _contactCount.hasMatch(rest)) return (text: '', media: 'contact', deleted: false);
+        continue;
+      }
+      return (text: label ? '' : rest, media: e.value, deleted: false);
     }
-    return (text: text, media: l.mime == null || l.mime!.startsWith('text/') ? null : 'photo', deleted: false);
+    return (text: text, media: hasMediaMime ? 'photo' : null, deleted: false);
   }
 
   // -------------------------------------------------------------- who is who
@@ -401,13 +516,46 @@ class WhatsAppStore {
     return null;
   }
 
-  void _drop(int chatPersonId) {
+  void _drop(int chatPersonId) => inTx(m, () {
+    final rows = m.db.select('SELECT external_id, person_id FROM chat_person WHERE id = ?', [chatPersonId]);
+    if (rows.isEmpty) return;
+    final externalId = rows.first['external_id'] as String;
+    final personId = rows.first['person_id'] as int?;
+    final affected = <int>{
+      ?personId,
+      for (final r in m.db.select(
+        'SELECT DISTINCT person_id FROM overview_line WHERE message_id IN (SELECT id FROM chat_message WHERE chat_person_id = ?)',
+        [chatPersonId],
+      ))
+        r['person_id'] as int,
+    };
     m.db.execute(
-      'DELETE FROM chat_source WHERE kind = ? AND external_id = (SELECT external_id FROM chat_person WHERE id = ?)',
-      [_kind, chatPersonId],
+      'DELETE FROM person_overview WHERE person_id IN ('
+      'SELECT person_id FROM overview_line WHERE message_id IN (SELECT id FROM chat_message WHERE chat_person_id = ?) AND by_user = 0)',
+      [chatPersonId],
     );
-    m.db.execute('DELETE FROM chat_person WHERE id = ?', [chatPersonId]);
-  }
+    m.db.execute(
+      'DELETE FROM overview_line WHERE message_id IN (SELECT id FROM chat_message WHERE chat_person_id = ?) AND by_user = 0',
+      [chatPersonId],
+    );
+    m.db.execute(
+      'UPDATE overview_line SET chat_kind = NULL, message_id = NULL, source_at = NULL, source_quote = NULL '
+      'WHERE message_id IN (SELECT id FROM chat_message WHERE chat_person_id = ?) AND by_user = 1',
+      [chatPersonId],
+    );
+    for (final r in m.db.select('SELECT id FROM chat_source WHERE kind = ? AND external_id = ?', [_kind, externalId])) {
+      AskHistory(m).forgetChats(sourceId: r['id'] as int);
+    }
+    _chat.removingFacts('f.chat_person_id = ?', [chatPersonId], () {
+      m.db.execute('DELETE FROM chat_source WHERE kind = ? AND external_id = ?', [_kind, externalId]);
+      m.db.execute('DELETE FROM chat_person WHERE id = ?', [chatPersonId]);
+    });
+    if (personId != null &&
+        m.db.select('SELECT 1 FROM chat_person WHERE kind = ? AND person_id = ?', [_kind, personId]).isEmpty) {
+      affected.addAll(_chat.clearChatOverview(ChatApp.whatsapp, personIds: [personId]));
+    }
+    affected.forEach(_refresher.refresh);
+  });
 
   /// Null for a chat the User said is nobody they know here.
   int? _savePerson(({String externalId, String name, List<String> numbers, bool ambiguous}) w) {
@@ -440,10 +588,11 @@ class WhatsAppStore {
     return rows.isEmpty ? null : rows.first['person_id'] as int;
   }
 
-  /// Before every read: Private people's chats go, and Waiting messages of
-  /// anyone the User has talked to by now are linked.
-  void refreshPeople(List<SavedContactInfo> contacts) => inTx(m, () {
-    for (final r in m.db.select("SELECT id, external_id, display_name, person_id, state FROM chat_person WHERE kind = ?", [_kind])) {
+  /// Drops WhatsApp chats whose writer is Private (works even when WhatsApp is
+  /// turned off, so Waiting messages of someone made Private do not linger).
+  int dropPrivate({List<SavedContactInfo> contacts = const []}) => inTx(m, () {
+    var dropped = 0;
+    for (final r in m.db.select('SELECT id, external_id, display_name, state FROM chat_person WHERE kind = ?', [_kind])) {
       final id = r['id'] as int, key = r['external_id'] as String;
       final byName = key.startsWith('name:');
       final mine = [
@@ -451,16 +600,32 @@ class WhatsAppStore {
           if (byName ? _nameKey(c.displayName) == _nameKey(r['display_name'] as String) : c.numbersE164.contains(key)) c,
       ];
       final linked = r['state'] == 'linked';
-      if (byName ? (!linked && mine.any(_maybePrivate)) : (gate.isPrivate(key) || mine.any(_isPrivate))) {
+      final isPriv = byName
+          ? (gate.isPrivate(chatUserKey(_kind, _account, key)) || (!linked && mine.any(_maybePrivate)))
+          : (gate.isPrivate(key) || mine.any(_isPrivate));
+      if (isPriv) {
         _drop(id);
-      } else if (r['state'] == 'open' && !byName && !mine.any(gate.isMaybePrivate)) {
-        final person = _calledPerson({key, for (final c in mine) ...c.numbersE164});
-        if (person != null) {
-          m.db.execute(
-            "UPDATE chat_person SET person_id = ?, state = 'linked', matched_by = 'phone', updated_at = ? WHERE id = ?",
-            [person, clock.nowMs(), id],
-          );
-        }
+        dropped++;
+      }
+    }
+    return dropped;
+  });
+
+  /// Before every read: Private people's chats go, and Waiting messages of
+  /// anyone the User has talked to by now are linked.
+  void refreshPeople(List<SavedContactInfo> contacts) => inTx(m, () {
+    dropPrivate(contacts: contacts);
+    for (final r in m.db.select("SELECT id, external_id FROM chat_person WHERE kind = ? AND state = 'open'", [_kind])) {
+      final id = r['id'] as int, key = r['external_id'] as String;
+      if (key.startsWith('name:')) continue;
+      final mine = [for (final c in contacts) if (c.numbersE164.contains(key)) c];
+      if (mine.any(gate.isMaybePrivate)) continue;
+      final person = _calledPerson({key, for (final c in mine) ...c.numbersE164});
+      if (person != null) {
+        m.db.execute(
+          "UPDATE chat_person SET person_id = ?, state = 'linked', matched_by = 'phone', updated_at = ? WHERE id = ?",
+          [person, clock.nowMs(), id],
+        );
       }
     }
   });

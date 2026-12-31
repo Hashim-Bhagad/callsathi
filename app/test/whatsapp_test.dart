@@ -77,6 +77,7 @@ class _BackupAccess implements WhatsAppBackupAccess {
   Uint8List? saved;
   bool allowed = false, exists = true;
   int opened = 0;
+  Object? fileError;
 
   @override
   Future<Uint8List?> key() async => saved;
@@ -87,7 +88,10 @@ class _BackupAccess implements WhatsAppBackupAccess {
   @override
   Future<void> openSettings() async => opened++;
   @override
-  Future<File?> file() async => exists ? File('../packages/callsathi_core/test/chat/fixtures/made_up.db.crypt15') : null;
+  Future<File?> file() async {
+    if (fileError != null) throw fileError!;
+    return exists ? File('../packages/callsathi_core/test/chat/fixtures/made_up.db.crypt15') : null;
+  }
   @override
   Future<Directory> workFolder() async => dir;
 
@@ -815,6 +819,22 @@ void main() {
       expect(orphan2.existsSync(), isFalse);
       expect(r.backup.clean, isTrue);
       expect(r.backup.saved, isNull);
+    });
+
+    testWidgets('full phone storage (ENOSPC) reports noSpace while other file errors report damaged', (tester) async {
+      final r = _Rig();
+      final c = await r.on(tester);
+      final store = c.read(whatsAppStoreProvider)!, backup = c.read(whatsAppBackupProvider);
+      await tester.runAsync(() async {
+        r.backup.allowed = true;
+        final saved = await r.contacts.all();
+        r.backup.fileError = const FileSystemException('write failed', '', OSError('No space left on device', 28));
+        expect(await backup.connect(parseBackupKey(key)!, store, saved), BackupTrouble.noSpace);
+        expect(BackupTrouble.noSpace.text.contains('—'), isFalse);
+
+        r.backup.fileError = const FileSystemException('read failed', '', OSError('I/O error', 5));
+        expect(await backup.connect(parseBackupKey(key)!, store, saved), BackupTrouble.damaged);
+      });
     });
   });
 

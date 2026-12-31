@@ -211,8 +211,11 @@ class SlackSync {
 
     // The channel itself, then each thread that moved. One with something
     // saved from a reply is read whole: nothing else tells that a reply was
-    // edited or deleted.
-    final talks = <List<SlackMessage>>[page.messages.where((m) => m.threadTs == null || m.threadTs == m.ts).toList()];
+    // edited or deleted. A broadcast reply whose parent is older than this
+    // page has no thread opened for it, so it stays in the channel talk.
+    final talks = <List<SlackMessage>>[
+      page.messages.where((m) => m.threadTs == null || m.threadTs == m.ts || !top.contains(m.threadTs)).toList(),
+    ];
     for (final m in page.messages) {
       final replies = {for (final f in saved) if (f.threadId == m.ts && f.messageId != m.ts) f.messageId};
       if (replies.isEmpty && (m.replyCount == 0 || !slackTsAfter(m.latestReply ?? m.ts, readTo))) continue;

@@ -76,6 +76,7 @@ enum BackupTrouble {
   noAccess("CallSathi can't open WhatsApp's folder. Allow access to all files."),
   noFile('No encrypted backup on this phone yet. In WhatsApp, open Chat backup and tap Back up.'),
   wrongKey("This key doesn't open the backup. Copy all 64 digits and letters from WhatsApp."),
+  noSpace('Not enough free space on this phone to open the backup. Free up some space and try again.'),
   damaged("The backup isn't complete yet. Try again when WhatsApp has finished it."),
   unknown('This version of WhatsApp writes its backup in a way CallSathi cannot read yet.');
 
@@ -177,8 +178,8 @@ class WhatsAppBackup {
         BackupProblem.damaged => BackupTrouble.damaged,
         BackupProblem.notEncryptedBackup || BackupProblem.unknownLayout => BackupTrouble.unknown,
       };
-    } on FileSystemException {
-      trouble = BackupTrouble.damaged;
+    } on FileSystemException catch (e) {
+      trouble = e.osError?.errorCode == 28 ? BackupTrouble.noSpace : BackupTrouble.damaged;
     } finally {
       if (open.existsSync()) open.deleteSync();
     }

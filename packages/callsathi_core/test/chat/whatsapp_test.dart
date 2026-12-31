@@ -163,6 +163,48 @@ void main() {
       );
     });
 
+    test('typed messages starting with GIF..., document or contact emoji keep their words; media labels stay blank', () {
+      final kept = [
+        'GIFT voucher bhej diya, 5000 ka',
+        'GIFT CARD 5000 KAL BHEJ DUNGA',
+        'GIF bhej diya, 5000 kal dunga',
+        '📄 Invoice done, 18,000 baaki hai, Friday tak de dena',
+        '📄 Final is 5.2L by Friday',
+        '👤 Amit se 5000 kal lena hai',
+      ];
+      r.take('Kavita', [for (final (i, t) in kept.indexed) (t, ten + i * 1000)]);
+      final rows = r.m.db.select('SELECT media, text, state FROM chat_message ORDER BY id');
+      expect(rows.map((x) => x['text']), kept);
+      expect(rows.map((x) => x['media']), everyElement(isNull));
+      expect(rows.map((x) => x['state']), everyElement('new'));
+
+      final mediaLabels = [
+        ('GIF', 'gif'),
+        ('GIF (0:03)', 'gif'),
+        ('👾 GIF', 'gif'),
+        ('📄 Document', 'document'),
+        ('📄 invoice_2026.pdf', 'document'),
+        ('📄 Final Bill.docx (2 pages)', 'document'),
+        ('📄 Document (1 page)', 'document'),
+        ('👤 Contact', 'contact'),
+        ('👤 2 contacts', 'contact'),
+      ];
+      r.take('Kavita', [for (final (i, e) in mediaLabels.indexed) (e.$1, ten + (kept.length + i) * 1000)]);
+      final labelRows = r.m.db.select('SELECT media, text, state FROM chat_message ORDER BY id LIMIT ? OFFSET ?', [mediaLabels.length, kept.length]);
+      expect(labelRows.map((x) => (x['media'], x['text'], x['state'])), [for (final e in mediaLabels) (e.$2, '', 'small_talk')]);
+
+      // Document or contact with non-text mime is still blanked as media.
+      r.store.take(
+        WhatsAppNotice(
+          title: 'Kavita',
+          lines: [WhatsAppLine(text: '📄 some attachment caption', sentAtMs: ten + 99000, mime: 'application/pdf')],
+        ),
+        r.contacts,
+      );
+      final mimeRow = r.m.db.select('SELECT media, text, state FROM chat_message ORDER BY id DESC LIMIT 1').single;
+      expect((mimeRow['media'], mimeRow['text'], mimeRow['state']), ('document', '', 'small_talk'));
+    });
+
     test('small talk and urgency', () {
       for (final s in ['ok', 'Good morning 🌞', '👍', 'haan ji theek hai', 'Thank you so much', 'ठीक है जी']) {
         expect(isSmallTalk(s), isTrue, reason: s);
@@ -339,6 +381,109 @@ void main() {
       expect(added, 1);
       expect(r.m.db.select('SELECT text FROM chat_message').map((x) => x['text']), ['new message after call']);
     });
+
+    test('notification reply edited or deleted later in backup updates or erases the existing row', () async {
+      r.amit();
+      final t1 = ten + 5000;
+      final t2 = ten + 3000; // WhatsApp timestamp differs by 2 s.
+      r.take('Amit Shah', [('I will pay 5 lakh by Friday', t1), ('unchanged reply 2 lakh', t1 + 120000)], me: true);
+      expect(r.count('chat_message'), 2);
+
+      // Edit the first reply in backup (within 60s), leave second unchanged, and add a new backup reply.
+      final changed = r.store.takeBackup([
+        WhatsAppNotice(
+          title: '+919800000000',
+          chatId: '919800000000@s.whatsapp.net',
+          lines: [
+            WhatsAppLine(text: 'I will pay 4 lakh by Friday', sentAtMs: t2, byUser: true),
+            WhatsAppLine(text: 'unchanged reply 2 lakh', sentAtMs: t2 + 120000, byUser: true),
+            WhatsAppLine(text: 'brand new reply 3 lakh', sentAtMs: t2 + 300000, byUser: true),
+          ],
+        ),
+      ], r.contacts);
+      expect(changed, 2);
+      expect(
+        r.m.db.select('SELECT text FROM chat_message ORDER BY sent_at').map((x) => x['text']),
+        ['I will pay 4 lakh by Friday', 'unchanged reply 2 lakh', 'brand new reply 3 lakh'],
+      );
+
+      // Now a notification reply deleted for everyone in backup.
+      final t3 = ten + 600000;
+      final t4 = ten + 598000;
+      r.take('Amit Shah', [('I will pay 9 lakh tomorrow', t3)], me: true);
+      final delChanged = r.store.takeBackup([
+        WhatsAppNotice(
+          title: '+919800000000',
+          chatId: '919800000000@s.whatsapp.net',
+          lines: [
+            WhatsAppLine(text: 'I will pay 4 lakh by Friday', sentAtMs: t2, byUser: true),
+            WhatsAppLine(text: 'unchanged reply 2 lakh', sentAtMs: t2 + 120000, byUser: true),
+            WhatsAppLine(text: 'brand new reply 3 lakh', sentAtMs: t2 + 300000, byUser: true),
+            WhatsAppLine(text: 'This message was deleted', sentAtMs: t4, byUser: true),
+          ],
+        ),
+      ], r.contacts);
+      expect(delChanged, 1);
+      final deletedRow = r.m.db.select('SELECT text, deleted_at FROM chat_message WHERE sent_at = ?', [t4]).single;
+      expect(deletedRow['text'], isNull);
+      expect(deletedRow['deleted_at'], isNotNull);
+    });
+
+    test('a duplicate-name chat linked by the User is reused by the backup without duplicating Promises', () async {
+      r.contacts = [contact('Amit Shah', '+919800000000', key: 'a'), contact('Amit Shah', '+919822222222', key: 'b')];
+      final a = r.amit();
+      r.take('Amit Shah', [('I will send the logo on Friday', ten)], id: 'lid_1');
+      final q = r.store.questions(r.contacts).single;
+      r.store.answer(q.chatPersonId, a.person);
+      r.facts([
+        {...r.fact(0, 'I will send the logo on Friday', kind: 'promise', due: 'Friday', date: '2026-12-18'), 'what': 'Send the logo'},
+      ]);
+      r.overview([]);
+      await r.sync.run();
+      expect(r.chats.openPromises(personId: a.person), hasLength(1));
+
+      // Backup brings the same message plus a reply from the User, under +number.
+      final added = r.store.takeBackup([
+        WhatsAppNotice(
+          title: '+919800000000',
+          chatId: '919800000000@s.whatsapp.net',
+          lines: [
+            WhatsAppLine(text: 'I will send the logo on Friday', sentAtMs: ten),
+            WhatsAppLine(text: 'ok thanks, waiting for Friday', sentAtMs: ten + 60000, byUser: true),
+          ],
+        ),
+      ], r.contacts);
+      expect(added, 1, reason: 'only the new reply is added, not the notification message again');
+      expect(r.count('chat_source'), 1);
+      expect(r.count('chat_person'), 1);
+      expect(r.m.db.select('SELECT text FROM chat_message ORDER BY sent_at').map((x) => x['text']), [
+        'I will send the logo on Friday',
+        'ok thanks, waiting for Friday',
+      ]);
+    });
+
+    test('dropping a chat that became Private resettles Promises and clears its Overview quotes', () async {
+      const shared = '+912226000022', mobile = '+919822222222';
+      const shop = SavedContactInfo(lookupKey: 'lk:Shop', displayName: 'Shop', numbersE164: [shared, mobile]);
+      const mom = SavedContactInfo(lookupKey: 'lk:Mom', displayName: 'Mom', numbersE164: ['+919833333333', shared]);
+      r.contacts = [shop, mom];
+      final a = r.amit(number: shared, name: 'Shop');
+      r.m.db.execute("UPDATE person SET contact_lookup_key = 'lk:Shop' WHERE id = ?", [a.person]);
+      r.take('Shop', [('Friday now', ten)], id: '912226000022@s.whatsapp.net');
+      r.facts([r.fact(0, 'Friday now', due: 'Friday', date: '2026-12-18', about: a.promise)]);
+      r.overview([('who', 'Runs the shop', 'C1'), ('change', 'They say Friday now', 'M1')]);
+      await r.sync.run();
+      expect(r.terms(a.promise), '₹4,50,000 by 18 Dec');
+      expect(r.overviews.lines(a.person).map((l) => l.text), ['Runs the shop', 'They say Friday now']);
+
+      // Now Mom becomes Private (sharing `shared`). Shop stays in Memory, but the chat on `shared` is dropped.
+      r.gate.addContact(mom);
+      r.store.refreshPeople(r.contacts);
+      expect(r.count('chat_person'), 0);
+      expect(r.count('chat_source'), 0);
+      expect(r.terms(a.promise), '₹4,50,000 by 17 Dec', reason: 'the moved date went back to the call date');
+      expect(r.overviews.lines(a.person).map((l) => l.text), ['Runs the shop'], reason: 'WhatsApp Overview line removed');
+    });
   });
 
   group('Promises', () {
@@ -493,6 +638,85 @@ void main() {
       expect(r.count('chat_fact'), 1);
       expect(r.terms(a.promise), '₹4,50,000 by 19 Dec');
       expect(r.chats.history(DealRef.call(a.promise)).map((v) => v.quote), [null, 'Saturday now']);
+    });
+
+    test('an old edit discovered later in the backup does not override a genuinely later message', () async {
+      final a = r.amit();
+      final tue10 = istMs(2026, 12, 16, 10);
+      final tue18 = istMs(2026, 12, 16, 18);
+      r.take('Amit Shah', [('Sunday now', tue10)]);
+      r.facts([r.fact(0, 'Sunday now', due: 'Sunday', date: '2026-12-20', about: a.promise)]);
+      r.overview([]);
+      await r.sync.run();
+      expect(r.terms(a.promise), '₹4,50,000 by 20 Dec');
+
+      r.clock.now = tue18 + 60000;
+      r.take('Amit Shah', [('ok Friday itself', tue18)]);
+      r.facts([r.fact(1, 'ok Friday itself', due: 'Friday', date: '2026-12-18', about: a.promise)]);
+      r.overview([]);
+      await r.sync.run();
+      expect(r.terms(a.promise), '₹4,50,000 by 18 Dec');
+
+      // Next morning, backup discovers the Tuesday 10:00 message had been edited to Saturday.
+      r.clock.now = istMs(2026, 12, 17, 2);
+      expect(
+        r.store.takeBackup([
+          WhatsAppNotice(
+            title: '+919800000000',
+            chatId: '919800000000@s.whatsapp.net',
+            lines: [
+              WhatsAppLine(text: 'Saturday now', sentAtMs: tue10),
+              WhatsAppLine(text: 'ok Friday itself', sentAtMs: tue18),
+            ],
+          ),
+        ], r.contacts),
+        1,
+      );
+      final editedAt = r.m.db.select('SELECT edited_at FROM chat_message WHERE sent_at = ?', [tue10]).single['edited_at'] as int;
+      expect(editedAt, lessThanOrEqualTo(tue10 + const Duration(minutes: 15).inMilliseconds));
+
+      r.facts([r.fact(0, 'Saturday now', due: 'Saturday', date: '2026-12-19', about: a.promise)]);
+      r.overview([]);
+      await r.sync.run();
+      expect(r.terms(a.promise), '₹4,50,000 by 18 Dec', reason: 'Tuesday 18:00 still beats Tuesday 10:00 edit');
+      final history = r.chats.history(DealRef.call(a.promise));
+      expect(history.last.quote, 'ok Friday itself');
+    });
+
+    test('a message deleted or edited while the AI is reading it never saves deleted or stale words', () async {
+      final a = r.amit();
+      r.take('Amit Shah', [('I will pay 5 lakh by Friday', ten), ('I will send 2 lakh Monday', ten + 60000)]);
+      var step = 0;
+      r.llm.responder = (q) {
+        if (step++ == 0) {
+          // While AI is reading: first message is deleted for everyone, second is edited down to small talk.
+          r.take('Amit Shah', [('This message was deleted', ten), ('ok', ten + 60000)]);
+          return ChatResult(
+            message: const {},
+            toolCalls: const [],
+            content: jsonEncode({
+              'facts': [
+                {
+                  ...r.fact(0, 'I will pay 5 lakh by Friday', kind: 'promise', amount: '5 lakh', paise: 5 * lakh, due: 'Friday', date: '2026-12-18'),
+                  'what': 'Pay 5 lakh',
+                  'summary': 'They will pay 5 lakh by Friday.',
+                },
+                {
+                  ...r.fact(1, 'I will send 2 lakh Monday', kind: 'promise', amount: '2 lakh', paise: 2 * lakh, due: 'Monday', date: '2026-12-21'),
+                  'what': 'Send 2 lakh',
+                },
+              ],
+            }),
+          );
+        }
+        return const ChatResult(message: {}, toolCalls: [], content: '{"lines": []}');
+      };
+      await r.sync.run();
+      final open = r.chats.openPromises(personId: a.person);
+      expect(open, hasLength(1), reason: 'the message edited down to small talk must not create a Promise');
+      expect(open.single.messageDeleted, isTrue, reason: 'deleted message keeps Promise without its deleted words');
+      expect(open.single.quote, isEmpty);
+      expect(open.single.summary, isNull);
     });
 
     test('a deleted message loses its words; the Promise says so', () async {
@@ -718,8 +942,10 @@ void main() {
       expect((await r.sync.run()).messages, 0);
       expect((await r.sync.run(personId: a.person)).messages, 1);
       r.take('Amit Shah', [('logo bhi chahiye', ten + 3000)]);
-      r.clock.advance(const Duration(minutes: 15));
-      expect((await r.sync.run()).messages, 1);
+      r.clock.advance(const Duration(minutes: 10));
+      expect((await r.sync.run()).messages, 0, reason: 'still well before the 15-minute group');
+      r.clock.advance(const Duration(minutes: 4, seconds: 30));
+      expect((await r.sync.run()).messages, 1, reason: 'Guard periodic tick at 14:30 after startup read is not skipped');
       r.llm.requests.clear();
       r.take('Amit Shah', [('ok', ten + 4000), ('👍', ten + 5000)]);
       r.clock.advance(const Duration(minutes: 15));

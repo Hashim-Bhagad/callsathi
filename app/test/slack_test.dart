@@ -40,6 +40,43 @@ class _WidgetRows extends RecordingWidgetRefresher implements PromiseRowsWidget 
   Future<void> setRows(List<WidgetPromise> rows, {required int newInquiries}) async => this.rows = rows;
 }
 
+/// Simulates a workspace with >2,000 accounts where `users.list` omits some
+/// users that `users.info` still returns.
+class _TruncatedUsersSlackApi extends SlackApi {
+  _TruncatedUsersSlackApi(this._inner, {required this.omitFromList});
+  final SlackApi _inner;
+  final Set<String> omitFromList;
+
+  @override
+  Future<SlackSignIn> finishSignIn(SlackSignInRequest request, String code, {required int nowMs}) =>
+      _inner.finishSignIn(request, code, nowMs: nowMs);
+  @override
+  Future<SlackTokens> renew(SlackTokens old, {required int nowMs}) => _inner.renew(old, nowMs: nowMs);
+  @override
+  Future<void> revoke(String token) => _inner.revoke(token);
+  @override
+  Future<String?> workspaceUrl(String token) => _inner.workspaceUrl(token);
+  @override
+  Future<List<SlackChannel>> channels(String token) => _inner.channels(token);
+  @override
+  Future<SlackUser> user(String token, String id) => _inner.user(token, id);
+  @override
+  Future<Map<String, SlackUser>> users(String token) async {
+    final all = await _inner.users(token);
+    return {
+      for (final e in all.entries)
+        if (!omitFromList.contains(e.key)) e.key: e.value,
+    };
+  }
+
+  @override
+  Future<SlackPage> history(String token, String channel, {required String oldest, int maxPages = 5}) =>
+      _inner.history(token, channel, oldest: oldest, maxPages: maxPages);
+  @override
+  Future<SlackPage> replies(String token, String channel, String threadTs, {required String oldest, int maxPages = 2}) =>
+      _inner.replies(token, channel, threadTs, oldest: oldest, maxPages: maxPages);
+}
+
 /// Amit agreed on the 15th to 4.5 lakh by the 17th, then writes "5.2L" in a
 /// direct message on the 17th.
 class _Rig {
@@ -90,7 +127,7 @@ class _Rig {
     ],
   });
 
-  Future<ProviderContainer> pump(WidgetTester tester, {WidgetRefresher? widget}) async {
+  Future<ProviderContainer> pump(WidgetTester tester, {WidgetRefresher? widget, SlackApi? apiOverride}) async {
     pinAppClock(() => DateTime(2026, 12, 17, 12));
     addTearDown(() => pinAppClock(null));
     SharedPreferencesAsyncPlatform.instance = InMemorySharedPreferencesAsync.empty();
@@ -99,7 +136,7 @@ class _Rig {
       overrides: [
         memoryDatabaseProvider.overrideWithValue(db),
         if (widget != null) widgetRefresherProvider.overrideWithValue(widget),
-        slackApiProvider.overrideWithValue(slack.api),
+        slackApiProvider.overrideWithValue(apiOverride ?? slack.api),
         slackTokenStoreProvider.overrideWithValue(tokens),
         slackBuiltInClientIdProvider.overrideWithValue(builtInId),
         slackBrowserProvider.overrideWithValue((url) async {
@@ -613,5 +650,73 @@ void main() {
     expect(find.text('You owe (1)'), findsOneWidget);
     expect(find.byKey(const Key('fromMessages')), findsOneWidget);
     expect(find.byKey(const Key('plans')), findsOneWidget);
+  });
+
+  testWidgets('revoked Slack sign-in with no picked channels switches to Connect again', (tester) async {
+    final r = _Rig(builtInId: '111.222');
+    final c = await r.pump(tester);
+    c.read(routerProvider).push(Routes.slack);
+    await tester.pumpAndSettle();
+    await r.tap(tester, find.byKey(const Key('connectSlack')));
+    expect(find.text('Connected. Pick what to read below.'), findsOneWidget);
+
+    // Sign-in ends on Slack's side while nothing is ticked.
+    r.slack.revoked = true;
+    c.invalidate(slackChoicesProvider);
+    await tester.pumpAndSettle();
+
+    expect(ChatStore(r.db).account!.signedOut, isTrue);
+    expect(find.text('Connect again'), findsOneWidget);
+    expect(find.textContaining('Slack ended the sign-in to Demo.'), findsOneWidget);
+    expectNoFakeWord(tester);
+  });
+
+  testWidgets('a picked channel that was archived or left stays visible to untick and delete its data', (tester) async {
+    final r = _Rig(builtInId: '111.222')..answer();
+    final c = await r.pump(tester);
+    c.read(routerProvider).push(Routes.slack);
+    await tester.pumpAndSettle();
+    await r.tap(tester, find.byKey(const Key('connectSlack')));
+    await r.tap(tester, find.byKey(const Key('slack-DAMIT')));
+    await r.tap(tester, find.byKey(const Key('slack-C1')));
+    await r.tap(tester, find.byKey(const Key('slackCheckNow')));
+    expect(c.read(newTermsProvider), hasLength(1));
+
+    // User leaves or archives channel C1 and DM DAMIT disappears from users.conversations.
+    r.slack.channels.remove('C1');
+    c.invalidate(slackChoicesProvider);
+    await tester.pumpAndSettle();
+
+    expect(find.text('WHAT TO READ (2)'), findsOneWidget);
+    expect(find.byKey(const Key('slack-C1')), findsOneWidget);
+    expect(find.text('No longer in Slack'), findsOneWidget);
+    expectNoFakeWord(tester);
+
+    // Unticking the archived channel deletes it and lowers the count.
+    await r.tap(tester, find.byKey(const Key('slack-C1')));
+    expect(find.text('WHAT TO READ (1)'), findsOneWidget);
+    expect(find.byKey(const Key('slack-C1')), findsNothing);
+    expect(ChatStore(r.db).sources().map((s) => s.externalId), ['DAMIT']);
+  });
+
+  testWidgets('direct messages missing from users.list fall back to users.info and still respect Private', (tester) async {
+    final r = _Rig(builtInId: '111.222');
+    r.slack
+      ..addUser('UEXTRA', 'Neha Gupta', phone: '+91 98222 00000')
+      ..addDm('DEXTRA', 'UEXTRA')
+      ..addUser('UPRIV', 'Secret Colleague', phone: '+91 98333 00000')
+      ..addDm('DPRIV', 'UPRIV');
+    final api = _TruncatedUsersSlackApi(r.slack.api, omitFromList: {'UEXTRA', 'UPRIV'});
+    final c = await r.pump(tester, apiOverride: api);
+    final gate = await c.read(privateGateProvider.future);
+    gate.addNumbers(['+919833300000']);
+
+    c.read(routerProvider).push(Routes.slack);
+    await tester.pumpAndSettle();
+    await r.tap(tester, find.byKey(const Key('connectSlack')));
+
+    expect(find.text('Amit Shah'), findsOneWidget);
+    expect(find.text('Neha Gupta'), findsOneWidget, reason: 'fetched via users.info when omitted from users.list');
+    expect(find.text('Secret Colleague'), findsNothing, reason: 'Private user still hidden after users.info lookup');
   });
 }

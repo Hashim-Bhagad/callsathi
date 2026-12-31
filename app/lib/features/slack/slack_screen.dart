@@ -250,8 +250,15 @@ class _ChannelsState extends ConsumerState<_Channels> {
   @override
   Widget build(BuildContext context) {
     final choices = ref.watch(slackChoicesProvider);
-    final picked = {for (final s in ref.watch(slackSourcesProvider)) s.externalId};
+    final sources = ref.watch(slackSourcesProvider);
+    final picked = {for (final s in sources) s.externalId};
     final slack = ref.read(slackProvider.notifier);
+    IconData iconFor(SlackChannelType t) => switch (t) {
+      SlackChannelType.dm => Icons.person_outline,
+      SlackChannelType.group => Icons.group_outlined,
+      SlackChannelType.privateChannel => Icons.lock_outline,
+      SlackChannelType.channel => Icons.tag,
+    };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -272,10 +279,13 @@ class _ChannelsState extends ConsumerState<_Channels> {
             ),
           ],
           data: (all) {
+            final allIds = {for (final c in all) c.channel.id};
+            final gone = [for (final s in sources) if (!allIds.contains(s.externalId)) s];
             final q = _search.trim().toLowerCase();
             final list = [for (final c in all) if (q.isEmpty || c.name.toLowerCase().contains(q)) c];
+            final goneList = [for (final s in gone) if (q.isEmpty || s.name.toLowerCase().contains(q)) s];
             return [
-              if (all.length > 8) ...[
+              if (all.length + gone.length > 8) ...[
                 TextField(
                   key: const Key('slackSearch'),
                   decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Find a person or channel'),
@@ -283,25 +293,29 @@ class _ChannelsState extends ConsumerState<_Channels> {
                 ),
                 const SizedBox(height: 8),
               ],
-              if (list.isEmpty)
+              if (list.isEmpty && goneList.isEmpty)
                 Padding(
                   padding: const EdgeInsets.all(12),
-                  child: Text(all.isEmpty ? 'You are in no channels yet.' : 'Nothing with that name.'),
+                  child: Text(all.isEmpty && gone.isEmpty ? 'You are in no channels yet.' : 'Nothing with that name.'),
                 )
               else
                 Card(
                   child: Column(
                     children: [
+                      for (final s in goneList)
+                        CheckboxListTile(
+                          key: Key('slack-${s.externalId}'),
+                          value: true,
+                          secondary: Icon(iconFor(s.type)),
+                          title: Text(s.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                          subtitle: const Text('No longer in Slack'),
+                          onChanged: (_) => slack.removeSource(s.externalId),
+                        ),
                       for (final c in list)
                         CheckboxListTile(
                           key: Key('slack-${c.channel.id}'),
                           value: picked.contains(c.channel.id),
-                          secondary: Icon(switch (c.channel.type) {
-                            SlackChannelType.dm => Icons.person_outline,
-                            SlackChannelType.group => Icons.group_outlined,
-                            SlackChannelType.privateChannel => Icons.lock_outline,
-                            SlackChannelType.channel => Icons.tag,
-                          }),
+                          secondary: Icon(iconFor(c.channel.type)),
                           title: Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis),
                           onChanged: (v) => slack.setSource(c, v ?? false),
                         ),
