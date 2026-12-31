@@ -16,6 +16,7 @@ import 'package:callsathi/platform/adapters/secret_store.dart';
 import 'package:callsathi/platform/audio_vault.dart';
 import 'package:callsathi/platform/local_log.dart';
 import 'package:callsathi/platform/bootstrap.dart' show KeysUnavailable, openKeys, platformOverrides;
+import 'package:callsathi/platform/model_check.dart' show mergeOnPhoneAiFacts;
 import 'package:callsathi/platform/platform_api.dart';
 import 'package:callsathi/router/router.dart';
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
@@ -201,6 +202,27 @@ void main() {
       await tester.pumpAndSettle();
       final policy = guardSettings(await SharedPreferences.getInstance(), real).brain.policy;
       expect(policy.forModel('aasist-l-indic-v0.1'), const ModelThresholds(tLo: 0.01, tHi: 0.99));
+    });
+
+    testWidgets('no override is saved before the phone knows its voice model', (tester) async {
+      final real = MemoryDatabase.inMemory();
+      addTearDown(real.close);
+      await pumpApp(
+        tester,
+        platform: FakePlatformApi()..aiFacts = mergeOnPhoneAiFacts(),
+        overrides: [memoryDatabaseProvider.overrideWithValue(real)],
+      );
+      _container(tester).read(routerProvider).go(Routes.debug);
+      await tester.pumpAndSettle();
+      final save = find.byKey(const Key('saveOverride'));
+      await tester.scrollUntilVisible(save, 200, scrollable: find.byType(Scrollable).first);
+      await tester.ensureVisible(save);
+      await tester.pumpAndSettle();
+      expect(find.text('Not checked yet'), findsOneWidget);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(MemoryRepo(real).policyOverrides(), isEmpty);
+      expect(find.textContaining('Override saved'), findsNothing);
     });
   });
 

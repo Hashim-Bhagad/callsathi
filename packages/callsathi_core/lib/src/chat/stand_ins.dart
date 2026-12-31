@@ -82,26 +82,42 @@ class StandIns {
       if (to > from && free(from, to)) found.add((from: from, to: to, type: type, key: key ?? text.substring(from, to).toLowerCase()));
     }
 
+    // Hindi digits too; every position stays the same.
+    final t = asciiDigits(text);
     for (final (type, rule) in _formats) {
-      for (final m in rule.allMatches(text)) {
+      for (final m in rule.allMatches(t)) {
         // A named part is the detail; the words around it only point at it.
         final part = m.groupNames.contains('d') ? m.namedGroup('d')! : m[0]!;
         final from = m.groupNames.contains('d') ? m.start + m[0]!.lastIndexOf(part) : m.start;
         add(from, from + part.length, type);
       }
     }
-    for (final m in _digits.allMatches(text)) {
-      final d = m[0]!.replaceAll(RegExp(r'\D'), '');
-      if (_money(text, m.start, m.end)) continue;
-      final mobile = RegExp(r'^(?:0|91|0091)?[6-9]\d{9}$').hasMatch(d);
-      if (mobile || (m[0]!.startsWith('+') && d.length >= 8 && d.length <= 15) || (d.startsWith('0') && d.length == 11)) {
-        add(m.start, m.end, 'Phone', normaliseOrRaw(m[0]!));
+    for (final rule in [_mobile, _landline]) {
+      for (final m in rule.allMatches(t)) {
+        if (!m[0]!.startsWith('+') && _afterPlus.hasMatch(t.substring(0, m.start))) continue;
+        if (!_money(t, m.start, m.end)) add(m.start, m.end, 'Phone', normaliseOrRaw(m[0]!));
       }
     }
-    for (final m in RegExp(r'(?<![\d.,])\d{9,18}(?![\d,])').allMatches(text)) {
-      if (!_money(text, m.start, m.end)) add(m.start, m.end, 'Account');
+    for (final m in _international.allMatches(t)) {
+      // Its last group can be the start of the next, already recognised identifier.
+      var end = m.end;
+      for (final f in found) {
+        if (f.from > m.start && f.from < end) end = f.from;
+      }
+      var phone = t.substring(m.start, end).trimRight();
+      // Or an amount: "+971 50 123 4567 500 rs".
+      final last = phone.lastIndexOf(' ');
+      if (last > 0 && _moneySuffix.hasMatch(t.substring(m.start + phone.length)) && _digitsIn(phone.substring(0, last)).length >= 10) {
+        phone = phone.substring(0, last).trimRight();
+      }
+      final to = m.start + phone.length;
+      final number = normaliseE164(phone);
+      if (number != null && !_money(t, m.start, to)) add(m.start, to, 'Phone', number);
     }
-    _addresses(text, add);
+    for (final m in _account.allMatches(t)) {
+      if (!_money(t, m.start, m.end)) add(m.start, m.end, 'Account');
+    }
+    _addresses(t, add);
     _names(text, add);
 
     found.sort((a, b) => a.from - b.from);
@@ -123,8 +139,15 @@ class StandIns {
   String restore(String answer) =>
       answer.replaceAllMapped(_standInRule, (m) => _real['[${m[1]} ${m[2]}]'] ?? m[0]!);
 
+  /// The real words behind every Stand-in given out so far.
+  Iterable<String> get realWords => _real.values;
+
   /// Whether a Stand-in is still in [text] (the AI made one up).
   static bool isIn(String text) => _standInRule.hasMatch(text);
+
+  /// Drops Stand-ins and their local indices from a query sent for embedding.
+  static String withoutStandIns(String text) =>
+      text.replaceAll(_standInRule, ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
 
   static final _standInRule = RegExp(r'\[(Person|Phone|Address|Account|ID|Code|Link) (\d+)\]');
 
@@ -137,12 +160,22 @@ class StandIns {
     // GSTIN, PAN, IFSC, passport, vehicle.
     ('ID', RegExp(r'\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]\b', caseSensitive: false)),
     ('ID', RegExp(r'\b[A-Z]{5}\d{4}[A-Z]\b', caseSensitive: false)),
-    ('ID', RegExp(r'\b[A-Z]{4}0[A-Z\d]{6}\b')),
+    ('ID', RegExp(r'\b[A-Z]{4}0[A-Z\d]{6}\b', caseSensitive: false)),
     ('ID', RegExp(r'\b[A-PR-WY][1-9]\d{6}\b')),
     (
       'ID',
       RegExp(
         r'\b(?:AN|AP|AR|AS|BR|CG|CH|DD|DL|GA|GJ|HP|HR|JH|JK|KA|KL|LA|LD|MH|ML|MN|MP|MZ|NL|OD|OR|PB|PY|RJ|SK|TN|TR|TS|UK|UP|WB)[ -]?\d{1,2}[ -]?[A-Z]{1,3}[ -]?\d{4}\b',
+      ),
+    ),
+    // An account number in groups, not the amount after it. Ten digits from 6
+    // to 9 are left to the phone rule.
+    (
+      'Account',
+      RegExp(
+        r'\b(?:a/c|acc(?:ount|t)?|khata)\b[^\d\n₹]{0,20}(?=(?:\d[ \-]?){11}|[0-5](?:[ \-]?\d){8})'
+        r'(?<d>\d{3,}(?:[ \-]\d{3,})*[ \-]\d{2,})(?!-?\d)(?!\s*(?:/-|(?:rs|rupees?|rupaye|k|lakhs?|lacs?|crores?|hazaa?r)\b))',
+        caseSensitive: false,
       ),
     ),
     // Aadhaar and card numbers in fours.
@@ -159,12 +192,43 @@ class StandIns {
     ),
   ];
 
-  static final _digits = RegExp(r'(?<![\d.,])\+?\d(?:[ \-()]{0,2}\d){7,14}(?![\d,])');
+  static const _gap = r'[ \-()\u00a0\u2010-\u2015]{0,3}';
 
-  /// "₹9876543210" or "90000 00000 rupees" is money, not a number to hide.
-  static bool _money(String text, int from, int to) =>
-      RegExp(r'(?:₹|\brs\.?|\binr)\s*$', caseSensitive: false).hasMatch(text.substring(0, from)) ||
-      RegExp(r'^\s*(?:/-|rs\b|rupees?\b|rupaye\b|lakhs?\b|lacs?\b|crores?\b|hazaa?r\b|k\b)', caseSensitive: false).hasMatch(text.substring(to));
+  /// "60000-70000" is a range, and in "60000 98765 43210" the phone comes second.
+  static const _notMobile = r'(?![6-9]\d000 ?[\-,\u2010-\u2015] ?[1-9]\d000(?!\d))(?![6-9]\d\d00 [6-9]\d{4} \d{5}(?!\d))';
+  static final _mobile = RegExp(
+    '(?<!\\d)(?:(?:\\+?91|0091|0)\\.?$_gap)?$_notMobile'
+    '(?:[6-9](?:$_gap\\d){9}|[6-9]\\d{4}[.,]\\d{5}|[6-9]\\d\\d\\.\\d{3}\\.\\d{4})(?!\\d)',
+  );
+  static final _landline = RegExp('(?<!\\d)0(?:$_gap\\d){10}(?!\\d)');
+  static final _international = RegExp('(?<!\\d)\\+\\d(?:$_gap\\d){7,14}(?!\\d)');
+  static final _afterPlus = RegExp('\\+\\d{1,3}(?!\\d)$_gap\$');
+
+  /// Not a sum with paise.
+  static const _numAfter = r'(?!\d|\.\d\d(?!\d))';
+  static final _account = RegExp('(?<!\\d)\\d{9,}$_numAfter');
+
+  static String _digitsIn(String s) => s.replaceAll(RegExp(r'\D'), '');
+
+  /// In "500 rs 98765 43210" the "rs" belongs to the 500.
+  static final _moneyPrefix = RegExp(
+    r'(?<!(?:\d[kl]?|\b(?:k|lakhs?|lacs?|crores?|hazaa?r|thousand|hundred|sau))[ /\-]*)(?:₹|\brs\.?|\binr)\s*$',
+    caseSensitive: false,
+  );
+
+  /// "Rs. 500" after an identifier starts a new amount.
+  static final _moneySuffix = RegExp(
+    r'^(?:k\b|\s*(?:/-|(?:rs|rupees?|rupaye)\b(?!\.?\s*[:\-]?\s*\d)|lakhs?\b|lacs?\b|crores?\b|hazaa?r\b))',
+    caseSensitive: false,
+  );
+
+  /// Nobody writes a sum of ten digits without zeros at its end: in
+  /// "9876543210 rs bhej do" it is a phone number.
+  static bool _money(String text, int from, int to) {
+    if (_moneyPrefix.hasMatch(text.substring(0, from))) return true;
+    final digits = _digitsIn(text.substring(from, to));
+    return (digits.length < 10 || digits.endsWith('000')) && _moneySuffix.hasMatch(text.substring(to));
+  }
 
   // -------------------------------------------------------------- addresses
 
@@ -203,7 +267,7 @@ class StandIns {
       add(m.start, m.end, 'Address');
     }
     // A PIN code after a city.
-    for (final m in RegExp(r'\b([A-Za-z]+)[ ,-]{1,3}([1-9]\d{5})(?![\d,])').allMatches(text)) {
+    for (final m in RegExp(r'\b([A-Za-z]+)[ ,-]{1,3}([1-9]\d{5})' '$_numAfter').allMatches(text)) {
       if (_cities.contains(m[1]!.toLowerCase()) && !_money(text, m.start + m[0]!.length - 6, m.end)) add(m.end - 6, m.end, 'Address');
     }
   }

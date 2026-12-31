@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:ask_lab/ask_lab.dart';
 import 'package:callsathi_core/callsathi_core.dart';
+import 'package:callsathi_core/memory.dart' show scamCategories;
 import 'package:callsathi_core/testing.dart';
 import 'package:genkit/genkit.dart' show GenkitException;
 import 'package:genkit/telemetry.dart';
@@ -263,6 +264,8 @@ void main() {
         final r = await runDigest(vars, llm: llm);
         expect(r['ingestState'], 'indexed');
         expect(r['passages'], hasLength(call['metadata']['expect']['passages'] ?? 1));
+        final scam = call['metadata']['expect']['scam'] as List? ?? const [];
+        expect(scamCategories, containsAll(scam), reason: 'the digest stores no other code');
       });
     }
   });

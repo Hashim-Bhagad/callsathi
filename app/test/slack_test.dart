@@ -8,11 +8,12 @@ import 'package:callsathi/data/clock.dart';
 import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/features/slack/slack_screen.dart' show slackManifest;
 import 'package:callsathi/platform/platform_api.dart';
+import 'package:callsathi/platform/providers.dart' show privateGateProvider, widgetRefresherProvider;
 import 'package:callsathi/router/router.dart';
 import 'package:callsathi/slack/slack_service.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/chat.dart';
-import 'package:callsathi_core/memory.dart' show endOfIstDayMs;
+import 'package:callsathi_core/memory.dart' show PromiseRowsWidget, WidgetPromise, endOfIstDayMs;
 import 'package:callsathi_core/src/testing/fake_slack.dart';
 import 'package:callsathi_core/testing.dart';
 import 'package:flutter/services.dart';
@@ -27,10 +28,27 @@ import 'helpers.dart';
 const _lakh = 100000 * 100;
 int _ms(int d, int h) => DateTime(2026, 12, d, h).millisecondsSinceEpoch;
 
+class _FailingTokenStore extends FakeSlackTokenStore {
+  @override
+  Future<void> write(SlackTokens? t) async => throw StateError('keystore down');
+}
+
+class _WidgetRows extends RecordingWidgetRefresher implements PromiseRowsWidget {
+  List<WidgetPromise> rows = [];
+
+  @override
+  Future<void> setRows(List<WidgetPromise> rows, {required int newInquiries}) async => this.rows = rows;
+}
+
 /// Amit agreed on the 15th to 4.5 lakh by the 17th, then writes "5.2L" in a
 /// direct message on the 17th.
 class _Rig {
-  _Rig({this.name = 'Amit Shah', this.phone = '+91 98000 00000', this.builtInId = ''}) {
+  _Rig({
+    this.name = 'Amit Shah',
+    this.phone = '+91 98000 00000',
+    this.builtInId = '',
+    String initialMessage = 'Final is 5.2L',
+  }) {
     db.db.execute("INSERT INTO person(display_name, name_source, contact_lookup_key, updated_at) VALUES (?, 'saved', 'lk', 0)", [name]);
     db.db.execute("INSERT INTO person_phone(e164, person_id) VALUES ('+919800000000', 1)");
     db.db.execute(
@@ -47,7 +65,7 @@ class _Rig {
       ..addUser('UAMIT', 'Amit Shah', phone: phone)
       ..addDm('DAMIT', 'UAMIT')
       ..addChannel('C1', 'website')
-      ..post('DAMIT', 'UAMIT', 'Final is 5.2L', _ms(17, 10));
+      ..post('DAMIT', 'UAMIT', initialMessage, _ms(17, 10));
   }
   final String name;
   final String? phone;
@@ -58,7 +76,7 @@ class _Rig {
   final db = MemoryDatabase.inMemory();
   final slack = FakeSlack();
   final llm = FakeLlmClient();
-  final tokens = FakeSlackTokenStore();
+  FakeSlackTokenStore tokens = FakeSlackTokenStore();
   final opened = <String>[];
   bool deny = false;
 
@@ -72,7 +90,7 @@ class _Rig {
     ],
   });
 
-  Future<ProviderContainer> pump(WidgetTester tester) async {
+  Future<ProviderContainer> pump(WidgetTester tester, {WidgetRefresher? widget}) async {
     pinAppClock(() => DateTime(2026, 12, 17, 12));
     addTearDown(() => pinAppClock(null));
     SharedPreferencesAsyncPlatform.instance = InMemorySharedPreferencesAsync.empty();
@@ -80,6 +98,7 @@ class _Rig {
       tester,
       overrides: [
         memoryDatabaseProvider.overrideWithValue(db),
+        if (widget != null) widgetRefresherProvider.overrideWithValue(widget),
         slackApiProvider.overrideWithValue(slack.api),
         slackTokenStoreProvider.overrideWithValue(tokens),
         slackBuiltInClientIdProvider.overrideWithValue(builtInId),
@@ -104,8 +123,8 @@ class _Rig {
     await tester.pumpAndSettle();
   }
 
-  Future<ProviderContainer> connected(WidgetTester tester, {bool check = true}) async {
-    final c = await pump(tester);
+  Future<ProviderContainer> connected(WidgetTester tester, {bool check = true, WidgetRefresher? widget}) async {
+    final c = await pump(tester, widget: widget);
     c.read(routerProvider).push(Routes.slack);
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('slackClientId')), '1.2');
@@ -185,6 +204,34 @@ void main() {
     expect(r.tokens.tokens, isNull);
   });
 
+  testWidgets('a sign-in that fails half way leaves nothing behind, here or in Slack', (tester) async {
+    final r = _Rig(builtInId: '111.222')..slack.down = 'auth.test';
+    final c = await r.pump(tester);
+    c.read(routerProvider).push(Routes.slack);
+    await tester.pumpAndSettle();
+    await r.tap(tester, find.byKey(const Key('connectSlack')));
+    expect(find.text("Couldn't reach Slack. Check your internet and try again."), findsOneWidget);
+    expect(r.tokens.tokens, isNull);
+    expect(r.slack.revoked, isTrue);
+
+    r.slack.down = null;
+    await r.tap(tester, find.byKey(const Key('connectSlack')));
+    expect(find.text('Demo'), findsOneWidget);
+    expect(ChatStore(r.db).account!.url, 'https://demo.slack.com/');
+  });
+
+  testWidgets('a Keystore write failure during sign-in revokes the token at Slack', (tester) async {
+    final r = _Rig(builtInId: '111.222')..tokens = _FailingTokenStore();
+    final c = await r.pump(tester);
+    c.read(routerProvider).push(Routes.slack);
+    await tester.pumpAndSettle();
+    await r.tap(tester, find.byKey(const Key('connectSlack')));
+    expect(find.text("The sign-in didn't work. Try again."), findsOneWidget);
+    expect(r.tokens.tokens, isNull);
+    expect(r.slack.revoked, isTrue);
+    expect(ChatStore(r.db).account, isNull);
+  });
+
   testWidgets('New terms: nothing changes until the User says so, and Undo', (tester) async {
     final r = _Rig()..answer();
     final c = await r.connected(tester);
@@ -255,6 +302,110 @@ void main() {
     expect(r.opened, hasLength(1));
   });
 
+  testWidgets('the draft does not put a date from a later message on the call', (tester) async {
+    // The User owes it by the 17th. Amit gives till Monday the 21st, then
+    // asks for Saturday the 19th.
+    final r = _Rig();
+    r.db.db.execute("UPDATE promise SET owed_by = 'user'");
+    r.slack
+      ..post('DAMIT', 'UAMIT', 'ok take till Monday', _ms(16, 9))
+      ..post('DAMIT', 'UAMIT', 'need it by Saturday', _ms(17, 11));
+    Map<String, Object?> fact(int m, String quote, String phrase, String date) => {
+      'm': m, 'kind': 'change', 'owed_by': 'user', 'with': 'P1', 'what': 'Pay for the website', 'quote': quote, //
+      'amount_text': null, 'amount_paise': null, 'due_phrase': phrase, 'due_date': date, //
+      'confidence': 0.9, 'about': 1, 'about_confidence': 0.9,
+    };
+    r.llm.enqueueJson({
+      'facts': [fact(0, 'ok take till Monday', 'Monday', '2026-12-21'), fact(2, 'need it by Saturday', 'Saturday', '2026-12-19')],
+    });
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
+      return null;
+    });
+    final c = await r.connected(tester);
+    c.read(routerProvider).go(Routes.promises);
+    await tester.pumpAndSettle();
+    expect(find.text('Now, from Slack on 16 Dec'), findsOneWidget);
+    await r.tap(tester, find.text('Message'));
+    await r.tap(tester, find.text('Copy and open Slack'));
+    expect(
+      copied,
+      'Hi Amit, in our chat on 16 Dec it was by 21 Dec. Your Slack message on 17 Dec says by 19 Dec. Which one is right?',
+    );
+    expectNoFakeWord(tester);
+  });
+
+  testWidgets('the draft does not name one source when amount is from the call and date is from a message', (tester) async {
+    final r = _Rig();
+    r.db.db.execute("UPDATE promise SET owed_by = 'user'");
+    r.slack
+      ..post('DAMIT', 'UAMIT', 'ok take till Monday', _ms(16, 9))
+      ..post('DAMIT', 'UAMIT', 'need 5.2L by Saturday', _ms(17, 11));
+    r.llm.enqueueJson({
+      'facts': [
+        {
+          'm': 0, 'kind': 'change', 'owed_by': 'user', 'with': 'P1', 'what': 'Pay for the website',
+          'quote': 'ok take till Monday', 'amount_text': null, 'amount_paise': null,
+          'due_phrase': 'Monday', 'due_date': '2026-12-21', 'confidence': 0.9, 'about': 1, 'about_confidence': 0.9,
+        },
+        {
+          'm': 2, 'kind': 'change', 'owed_by': 'user', 'with': 'P1', 'what': 'Pay for the website',
+          'quote': 'need 5.2L by Saturday', 'amount_text': '5.2L', 'amount_paise': 52 * _lakh ~/ 10,
+          'due_phrase': 'Saturday', 'due_date': '2026-12-19', 'confidence': 0.9, 'about': 1, 'about_confidence': 0.9,
+        },
+      ],
+    });
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
+      return null;
+    });
+    final c = await r.connected(tester);
+    c.read(routerProvider).go(Routes.promises);
+    await tester.pumpAndSettle();
+    await r.tap(tester, find.text('Message'));
+    await r.tap(tester, find.text('Copy and open Slack'));
+    expect(
+      copied,
+      'Hi Amit, earlier we had ₹4,50,000 by 21 Dec. Your Slack message on 17 Dec says ₹5,20,000 by 19 Dec. Which one is right?',
+    );
+    expectNoFakeWord(tester);
+  });
+
+  testWidgets('the draft keeps the call wording when both waiting details are still from the call', (tester) async {
+    final r = _Rig();
+    r.db.db.execute(
+      "UPDATE promise SET owed_by = 'user', due_at = ?",
+      [endOfIstDayMs(DateTime.utc(2026, 12, 21))],
+    );
+    r.slack.post('DAMIT', 'UAMIT', 'need 5.2L by Saturday', _ms(17, 11));
+    r.llm.enqueueJson({
+      'facts': [
+        {
+          'm': 1, 'kind': 'change', 'owed_by': 'user', 'with': 'P1', 'what': 'Pay for the website',
+          'quote': 'need 5.2L by Saturday', 'amount_text': '5.2L', 'amount_paise': 52 * _lakh ~/ 10,
+          'due_phrase': 'Saturday', 'due_date': '2026-12-19', 'confidence': 0.9, 'about': 1, 'about_confidence': 0.9,
+        },
+      ],
+    });
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
+      return null;
+    });
+    final c = await r.connected(tester);
+    c.read(routerProvider).go(Routes.promises);
+    await tester.pumpAndSettle();
+    await r.tap(tester, find.text('Message'));
+    await r.tap(tester, find.text('Copy and open Slack'));
+    expect(
+      copied,
+      'Hi Amit, on our call on 15 Dec we said ₹4,50,000 by 21 Dec. Your Slack message on 17 Dec says ₹5,20,000 by 19 Dec. Which one is right?',
+    );
+    expectNoFakeWord(tester);
+  });
+
   testWidgets('a Slack promise has its own group and counts with the calls', (tester) async {
     final r = _Rig()..answer(about: null, kind: 'promise', owedBy: 'user');
     final c = await r.connected(tester);
@@ -311,6 +462,43 @@ void main() {
     expect(r.llm.requests, hasLength(1));
     expect(c.read(newTermsProvider), hasLength(1));
     expect(r.slack.calls.where((c) => c.method == 'conversations.history'), hasLength(1));
+  });
+
+  testWidgets('Slack waits for Contacts access when it cannot read a Private contact', (tester) async {
+    final r = _Rig(phone: null);
+    final c = await r.connected(tester, check: false);
+    final gate = await c.read(privateGateProvider.future);
+    gate.addContact(const SavedContactInfo(lookupKey: 'lk', displayName: 'Amit Shah', numbersE164: []));
+
+    await r.tap(tester, find.byKey(const Key('slackCheckNow')));
+
+    expect(find.text('Allow Contacts access to check Slack and leave out Private people.'), findsOneWidget);
+    expect(r.llm.requests, isEmpty);
+    expect(r.slack.calls.where((call) => call.method == 'conversations.history'), isEmpty);
+  });
+
+  testWidgets('checking Slack and unticking a source both update the widget due date', (tester) async {
+    final r = _Rig(initialMessage: 'I will pay on Monday');
+    final widget = _WidgetRows();
+    await r.connected(tester, check: false, widget: widget);
+    final initialDue = r.promise['due_at'];
+    r.llm.enqueueJson({
+      'facts': [
+        {
+          'm': 0, 'kind': 'change', 'owed_by': 'other', 'with': 'P1', 'what': 'Pay for the website',
+          'quote': 'I will pay on Monday', 'due_phrase': 'Monday', 'due_date': '2026-12-21',
+          'confidence': 0.9, 'about': 1, 'about_confidence': 0.9,
+        },
+      ],
+    });
+
+    await r.tap(tester, find.byKey(const Key('slackCheckNow')));
+    expect(r.promise['due_at'], endOfIstDayMs(DateTime.utc(2026, 12, 21)));
+    expect(widget.rows.single.dueAt, r.promise['due_at']);
+
+    await r.tap(tester, find.byKey(const Key('slack-DAMIT')));
+    expect(r.promise['due_at'], initialDue);
+    expect(widget.rows.single.dueAt, initialDue);
   });
 
   test('the setup text asks for reading only, and PKCE', () {

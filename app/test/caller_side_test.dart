@@ -72,6 +72,17 @@ void main() {
       expect(caller, talk(189), reason: 'the last chunk of the second feed');
     });
 
+    test('the frame crossing an auto move is unverified', () {
+      final source = CallAudioPcmSource(start: CallerSide.left);
+      var frame = source.split(stereo(room(0), talk(0)));
+      expect(frame.sidesKnown, isTrue);
+      for (var i = 1; i < 100 && source.chooser.side == CallerSide.left; i++) {
+        frame = source.split(stereo(room(i), talk(i)));
+      }
+      expect(source.chooser.side, CallerSide.right);
+      expect(frame.sidesKnown, isFalse);
+    });
+
     test('moves within about 2 s of speech', () {
       final s = CallAudioPcmSource();
       feed(s, 2.5, left: room, right: talk);

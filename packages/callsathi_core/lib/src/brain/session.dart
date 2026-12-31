@@ -63,6 +63,14 @@ class LiveSession {
   /// Who spoke when in [sink]'s file, while the two voices come apart.
   final sides=CallSides();
 
+  /// True once call audio split the voices with the sides not known: [sides]
+  /// is dropped so the digest works out the speakers.
+  bool sidesUncertain=false;
+
+  /// Whether the last chunk fed to the Trust check had known call-audio
+  /// sides. Null is the microphone.
+  bool? lastSidesKnown;
+
   /// Who spoke when on the open live text connection, and how many lines got
   /// each answer (for the log).
   final heard=LiveSides();
@@ -101,6 +109,10 @@ class LiveSession {
   final liveText = <String>[];
   int liveTextChars = 0;
 
+  /// The last two final segments, for the manual Quick answer: [liveText]
+  /// stops growing at its cap.
+  final latestText = <String>[];
+
   /// Every final segment with its time from the start of talk, kept at
   /// hang-up as the Call's live text until the batch transcript replaces it.
   /// Capped at [maxLiveTranscriptChars].
@@ -110,8 +122,12 @@ class LiveSession {
   /// ms), kept apart from [liveText]. Memory only; cleared on disconnect.
   final assistFinals = <({int atMs, String text, LiveSpeaker who})>[];
 
-  /// Bumped by every final and every clear: a debounced lookup or an expiry
-  /// for an older one does nothing.
+  /// Bumped by every final and every drop: a debounced lookup for an older
+  /// one does nothing.
+  int assistTurn = 0;
+
+  /// Numbers every [LiveAssist] of this call. A lookup that finds it moved
+  /// (a research offer just took the slot) shows nothing.
   int assistSequence = 0;
   void Function()? assistTimer;
   void Function()? assistExpiry;

@@ -62,7 +62,7 @@ This is an emergency backup. Tried on made-up calls on Dec 16, 2026:
 
 - The route is off (503) until the secret `TAVILY_API_KEY` is set: `npx wrangler secret put TAVILY_API_KEY`.
 - `TAVILY_DAILY_CAP` allows 20 requests per UTC day across all clients, retries included, about 600 a month inside Tavily's 1,000 free credits. Zero pauses it.
-- If Tavily refuses the key or the plan is used up (401, 403, 432, 433), search stays off until the next UTC day.
+- If Tavily refuses the key or the plan is used up (401, 403, 432, 433), search pauses until the next UTC day. The pause is kept in memory only: after an idle spell or a deploy (a new key, for example), the next search asks Tavily again, and that request counts towards the cap.
 - Nothing is cached or logged beyond route, status, latency and provider. To stop it, run `npx wrangler secret delete TAVILY_API_KEY`.
 
 ## Build the APK

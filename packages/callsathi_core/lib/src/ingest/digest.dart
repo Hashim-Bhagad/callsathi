@@ -482,12 +482,6 @@ final _recapPrefix = RegExp(r'^as discussed:', caseSensitive: false);
 final _negationWord = RegExp(r'(?:^|\s)(?:nahi|nahin|नहीं|not|mat)(?=\s|$)');
 final _clauseSplit = RegExp(r'[,.;!?।]+|\b(?:aur|and)\b', caseSensitive: false);
 
-const Map<String, int> _months = {
-  'jan': 1, 'january': 1, 'feb': 2, 'february': 2, 'mar': 3, 'march': 3, 'apr': 4, 'april': 4, 'may': 5,
-  'jun': 6, 'june': 6, 'jul': 7, 'july': 7, 'aug': 8, 'august': 8, 'sep': 9, 'sept': 9, 'september': 9,
-  'oct': 10, 'october': 10, 'nov': 11, 'november': 11, 'dec': 12, 'december': 12,
-};
-
 const _monthPat = r'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|'
     r'sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';
 final _isoDateRe = RegExp(r'\b(\d{4})-(\d{1,2})-(\d{1,2})\b');
@@ -516,11 +510,11 @@ String _maskResolvedDatesAndTimes(String line, Set<DateTime> dates, Set<int> tim
     s = s.replaceAllMapped(_isoDateRe, (m) => has(int.parse(m[1]!), int.parse(m[2]!), int.parse(m[3]!)) ? ' ' : m[0]!);
     s = s.replaceAllMapped(_monthDayRe, (m) {
       final y = m[3] == null ? null : int.parse(m[3]!);
-      return has(y, _months[m[1]!.toLowerCase()]!, int.parse(m[2]!)) ? ' ' : m[0]!;
+      return has(y, monthNumbers[m[1]!.toLowerCase()]!, int.parse(m[2]!)) ? ' ' : m[0]!;
     });
     s = s.replaceAllMapped(_dayMonthRe, (m) {
       final y = m[3] == null ? null : int.parse(m[3]!);
-      return has(y, _months[m[2]!.toLowerCase()]!, int.parse(m[1]!)) ? ' ' : m[0]!;
+      return has(y, monthNumbers[m[2]!.toLowerCase()]!, int.parse(m[1]!)) ? ' ' : m[0]!;
     });
     s = s.replaceAllMapped(_slashDateRe, (m) {
       final rawY = m[3];
@@ -577,7 +571,7 @@ String? _validateRecap(
     for (final m in _monthDayRe.allMatches(ascii)) {
       final dt = _resolveExplicitDate(
         m[3] == null ? null : int.parse(m[3]!),
-        _months[m[1]!.toLowerCase()]!,
+        monthNumbers[m[1]!.toLowerCase()]!,
         int.parse(m[2]!),
         callDay,
       );
@@ -586,7 +580,7 @@ String? _validateRecap(
     for (final m in _dayMonthRe.allMatches(ascii)) {
       final dt = _resolveExplicitDate(
         m[3] == null ? null : int.parse(m[3]!),
-        _months[m[2]!.toLowerCase()]!,
+        monthNumbers[m[2]!.toLowerCase()]!,
         int.parse(m[1]!),
         callDay,
       );
@@ -680,12 +674,12 @@ DigestOutput validateDigest(String? content, DigestInput input) {
   if (!speakerIds.contains(userSpk)) errors.add('user_speaker_id must be one of ${speakerIds.join(', ')}');
   final speakerConfidence = conf(j, 'speaker_confidence', 'root');
 
-  final summary = [for (final s in (j['summary_en'] as List?) ?? const []) if (s is String) s];
+  final summary = [for (final s in field<List>(j, 'summary_en', 'root') ?? const []) if (s is String) s];
   if (summary.length != 3) errors.add('summary_en must have exactly 3 lines');
 
   final passages = <DigestPassage>[];
   final seen = <int>{};
-  for (final (i, raw) in ((j['passages'] as List?) ?? const []).indexed) {
+  for (final (i, raw) in (field<List>(j, 'passages', 'root') ?? const []).indexed) {
     if (raw is! Map) {
       errors.add('passages[$i] must be an object');
       continue;
@@ -711,14 +705,17 @@ DigestOutput validateDigest(String? content, DigestInput input) {
     passages.add(DigestPassage(
       id: id,
       rewriteEn: rewrite.trim(),
-      keywordsEn: [for (final k in (raw['keywords_en'] as List?) ?? const []) if (k is String && k.trim().isNotEmpty) k.trim()],
+      keywordsEn: [
+        for (final k in field<List>(raw, 'keywords_en', 'passages[$i]') ?? const [])
+          if (k is String && k.trim().isNotEmpty) k.trim(),
+      ],
     ));
   }
   final absent = passageIds.difference(seen);
   if (absent.isNotEmpty) errors.add('Passage ids missing: ${(absent.toList()..sort()).join(', ')}');
 
   final entities = <DigestEntity>[];
-  for (final (i, raw) in ((j['entities'] as List?) ?? const []).indexed) {
+  for (final (i, raw) in (field<List>(j, 'entities', 'root') ?? const []).indexed) {
     if (raw is! Map) continue;
     final where = 'entities[$i]';
     final pid = raw['passage_id'];
@@ -752,7 +749,7 @@ DigestOutput validateDigest(String? content, DigestInput input) {
     if (v != null) amountsByTurn.putIfAbsent(e.turnIdx, () => {}).add(v);
   }
   final promises = <DigestPromise>[];
-  for (final (i, raw) in ((j['promises'] as List?) ?? const []).indexed) {
+  for (final (i, raw) in (field<List>(j, 'promises', 'root') ?? const []).indexed) {
     if (raw is! Map) continue;
     final where = 'promises[$i]';
     final owed = raw['owed_by'];
@@ -810,7 +807,7 @@ DigestOutput validateDigest(String? content, DigestInput input) {
   }
 
   final scam = <DigestScamSignal>[];
-  for (final (i, raw) in ((j['scam_signals'] as List?) ?? const []).indexed) {
+  for (final (i, raw) in (field<List>(j, 'scam_signals', 'root') ?? const []).indexed) {
     if (raw is! Map) continue;
     final t = turnOf(raw, 'turn_idx', 'scam_signals[$i]');
     final raw0 = raw['category'];
@@ -1242,7 +1239,12 @@ class DigestRunner {
     } catch (_) {
       throw DigestInvalid(['the merge answer is not valid JSON']);
     }
-    final summary = [for (final s in (j['summary_en'] as List?) ?? const []) if (s is String && s.trim().isNotEmpty) s.trim()];
+    final lines = j['summary_en'];
+    final summary = [
+      if (lines is List)
+        for (final s in lines)
+          if (s is String && s.trim().isNotEmpty) s.trim(),
+    ];
     if (summary.length != 3) throw DigestInvalid(['summary_en must have exactly 3 lines']);
     final recap = j['recap_draft'];
     return (summary, recap is String ? recap : null);

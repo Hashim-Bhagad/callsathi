@@ -51,6 +51,176 @@ void main() {
     });
   });
 
+  group('midnight', () {
+    test('"kal raat 12 baje" is the end of tomorrow, not noon', () {
+      final m = parse('kal raat 12 baje call karna');
+      expect(m.startMs, istMs(2026, 12, 18, 0));
+      expect(m.halfGuessed, isFalse);
+      expect(parse('aaj raat sava 12 baje call karna').startMs, istMs(2026, 12, 17, 0, 15));
+      expect(parse('aaj raat paune 12 baje call karna').startMs, istMs(2026, 12, 16, 23, 45));
+      expect(parse('raat 12 baje call karna').startMs, istMs(2026, 12, 17, 0));
+    });
+
+    test('a night range ends at midnight or runs past it', () {
+      final till = parse('kal raat 10 se 12 baje free hoon');
+      expect((till.startMs, till.endMs), (istMs(2026, 12, 17, 22), istMs(2026, 12, 18, 0)));
+      final past = parse('kal raat 12 se 1 baje call karna');
+      expect((past.startMs, past.endMs), (istMs(2026, 12, 18, 0), istMs(2026, 12, 18, 1)));
+    });
+
+    test('"raat" about something else leaves 12 as noon', () {
+      for (final s in [
+        'ok kal 12 baje milte hain, good night',
+        'raat ko flight hai, kal 12 baje milte hain',
+      ]) {
+        expect(parse(s).startMs, istMs(2026, 12, 17, 12), reason: s);
+      }
+      final m = parse('kal 12 se 1 baje milte hain, good night');
+      expect((m.startMs, m.endMs), (istMs(2026, 12, 17, 12), istMs(2026, 12, 17, 13)));
+      expect(parse('raat ko flight hai, kal 12 baje milte hain').halfGuessed, isTrue);
+    });
+
+    test('"raat" said with the 12 is midnight', () {
+      for (final s in [
+        'kal raat ko 12 baje call karna',
+        'kal raat ke 12 baje call karna',
+        'kal 12 baje raat ko call karna',
+        'tomorrow night at 12, call me',
+        'कल रात 12 बजे कॉल करना',
+      ]) {
+        expect(parse(s).startMs, istMs(2026, 12, 18, 0), reason: s);
+      }
+    });
+
+    test('a greeting does not set the hour', () {
+      expect(parse('good morning, kal 4 baje milte hain').startMs, istMs(2026, 12, 17, 16));
+    });
+
+    test('noon and other night hours stay as they are', () {
+      expect(parse('kal dopahar 12 baje milte hain').startMs, istMs(2026, 12, 17, 12));
+      expect(parse('kal 12 baje milte hain').startMs, istMs(2026, 12, 17, 12));
+      expect(parse('kal raat 9 baje call karna').startMs, istMs(2026, 12, 17, 21));
+      expect(parse('kal raat 2 baje flight, call karna').startMs, istMs(2026, 12, 17, 2));
+    });
+  });
+
+  group('a count is not a time', () {
+    test('the clock time said after it is read', () {
+      for (final s in [
+        'kal 2 se 3 log shaam 5 baje aayenge',
+        'kal 2 se 3 carpenter shaam 5 baje aayenge',
+        'कल 2 से 3 लोग शाम 5 बजे आएंगे',
+      ]) {
+        final m = parse(s);
+        expect((m.startMs, m.endMs), (istMs(2026, 12, 17, 17), null), reason: s);
+      }
+    });
+
+    test('with no clock time there is no meeting time', () {
+      for (final s in [
+        'kal shaam ko 2 se 3 log aayenge',
+        'kal subah 10 to 12 bags lekar aana',
+        'शाम को 2 से 3 लोग आएंगे',
+        'kal shaam ko 2 se 3 ghante lagenge',
+        'कल शाम को 2 से 3 घंटे लगेंगे',
+        'कल सुबह 2 से 3 दिन की बात हुई',
+        'कल शाम को 10 से 12 हज़ार दे दूंगा',
+      ]) {
+        expect(parseMeetingTime(s, nowMs: now), isNull, reason: s);
+      }
+    });
+
+    test('a range with only a part of the day is still a range', () {
+      for (final s in [
+        'kal shaam 3 se 5 free hoon',
+        'kal shaam ko 3 se 5 aana, 6 baje nikalna hai',
+        'kal 3 se 5 shaam ko milte hain',
+        'kal 3 se 5 shaam ko milte hain, 6 baje tak free ho jaunga',
+        'tomorrow evening 3 to 5, I leave at 6 pm',
+        'call me between 3 and 5 tomorrow, I leave at 6 pm',
+      ]) {
+        final m = parse(s);
+        expect((m.startMs, m.endMs), (istMs(2026, 12, 17, 15), istMs(2026, 12, 17, 17)), reason: s);
+      }
+    });
+  });
+
+  group('a turn with "nahi" or "not"', () {
+    test('the day said for the time is kept', () {
+      for (final s in [
+        'Aaj nahi, kal 4 baje milte hain',
+        'aaj main nahi aa paunga, kal 4 baje milte hain',
+        'आज नहीं, कल 4 बजे मिलते हैं',
+        'koi baat nahi, kal 4 baje milte hain',
+        'kal 4 baje milte hain, bhoolna mat',
+        'kal 4 baje milte hain, aaj time nahi hai',
+        'Friday nahi, kal 4 baje milte hain',
+        'Not Friday, tomorrow at 4',
+        'today is not possible, tomorrow at 4 works',
+        'aaj aur parso nahi, kal 4 baje milte hain',
+        'आज और परसों नहीं, कल 4 बजे मिलते हैं',
+        'Friday meeting hai, aaj nahi, kal 4 baje aana',
+        'Not Monday or Tuesday, tomorrow at 4 pm',
+        'why not tomorrow at 4 pm?',
+      ]) {
+        final m = parse(s);
+        expect((m.startMs, m.dayGuessed), (istMs(2026, 12, 17, 16), false), reason: s);
+      }
+      expect(parse('kal nahi, aaj 4 baje milte hain').startMs, istMs(2026, 12, 16, 16));
+      expect(parse('Friday not Saturday at 4').startMs, istMs(2026, 12, 18, 16));
+    });
+
+    test('a list of days turned down is skipped', () {
+      for (final s in [
+        'kal aur parso nahi, Friday 4 baje milte hain',
+        'kal meeting hai, aaj nahi, Friday 4 baje',
+        'Not Monday or Tuesday, Friday at 4 pm',
+      ]) {
+        final m = parse(s);
+        expect((m.startMs, m.dayGuessed), (istMs(2026, 12, 18, 16), false), reason: s);
+      }
+    });
+
+    test('a "nahi" that may be about this time asks for a check', () {
+      for (final s in [
+        '4 baje milte hain, aaj nahi, kal',
+        'kal 4 baje aana possible nahi hai',
+        'main nahi aa paunga kal 4 baje',
+        'I can not come tomorrow at 4 pm',
+      ]) {
+        final m = parse(s);
+        expect((m.startMs, m.dayGuessed), (istMs(2026, 12, 17, 16), true), reason: s);
+      }
+    });
+
+    test('the words shown are the words said together', () {
+      expect(parse('kal aur parso nahi, Friday 4 baje milte hain').phrase, 'friday 4 baje milte hain');
+      expect(parse('why not tomorrow at 4 pm').phrase, 'tomorrow at 4 pm');
+    });
+
+    test('a day turned down with no other day leaves the day to check', () {
+      final m = parse('kal nahi, 4 baje call karna');
+      expect((m.startMs, m.dayGuessed), (istMs(2026, 12, 16, 16), true));
+    });
+
+    test('a time turned down is not offered', () {
+      for (final s in [
+        'kal 4 baje nahi aa paunga',
+        'kal 4:30 baje nahi aa paunga',
+        'कल 4:30 बजे नहीं आ पाऊंगा',
+        'tomorrow at 4 pm nahi ho payega',
+        'tomorrow at 10 pm nahi ho payega',
+        'tomorrow at 4 not possible',
+        'kal shaam 3 se 5 baje nahi aa paunga',
+        'kal 3 baje se 5 baje tak nahi milunga',
+      ]) {
+        expect(parseMeetingTime(s, nowMs: now), isNull, reason: s);
+      }
+      expect(parse('kal 4 baje nahi, parso 5 baje milte hain').startMs, istMs(2026, 12, 18, 17));
+      expect(parse('4 baje mat bhoolna, call karna').startMs, istMs(2026, 12, 16, 16));
+    });
+  });
+
   group('Hindi (Devanagari)', () {
     test('"कल 4 बजे मिलते हैं"', () {
       expect(parse('कल 4 बजे मिलते हैं').startMs, istMs(2026, 12, 17, 16));
@@ -76,6 +246,11 @@ void main() {
       final m = parse('Friday 3 to 4 pm works');
       expect(m.startMs, istMs(2026, 12, 18, 15));
       expect(m.endMs, istMs(2026, 12, 18, 16));
+    });
+
+    test('"Friday next week" and a named month', () {
+      expect(parse('Friday next week at 11 am').startMs, istMs(2026, 12, 25, 11));
+      expect(parse('5 tarikh March ko 11 baje milte hain').startMs, istMs(2027, 3, 5, 11));
     });
 
     test('"tomorrow at 4:30 pm"', () {

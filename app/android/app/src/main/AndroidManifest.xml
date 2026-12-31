@@ -282,6 +282,11 @@
         <package android:name="moe.shizuku.privileged.api" />
         <package android:name="com.whatsapp" />
         <package android:name="com.whatsapp.w4b" />
+        <!-- vivo / iQOO auto-start and call-recording pages, opened by name
+             (android_platform_api.dart). -->
+        <package android:name="com.vivo.permissionmanager" />
+        <package android:name="com.iqoo.secure" />
+        <package android:name="com.android.incallui" />
         <!-- add_2_calendar -->
         <intent>
             <action android:name="android.intent.action.INSERT" />

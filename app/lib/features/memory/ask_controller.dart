@@ -189,7 +189,7 @@ class AskController extends Notifier<List<AskTurn>> {
   /// Screen turn id -> saved `ask_turn` row id (in [_store]).
   final _rows = <int, int>{};
 
-  /// The running (or not yet saved) run of each turn.
+  /// The running (or not yet saved, or stopped) run of each turn.
   final _runs = <int, _Run>{};
 
   /// The Person each turn was asked about. Retry keeps it.
@@ -437,9 +437,9 @@ class AskController extends Notifier<List<AskTurn>> {
           continue;
         }
         if (run != null) {
-          // Running, or shown and not saved yet (a Retry too): check what it
-          // has against Memory now. Erased first, so an erased turn goes
-          // with its row and question instead of only stopping.
+          // Running, stopped, or shown and not saved yet (a Retry too): check
+          // what it has against Memory now. Erased first, so an erased turn
+          // goes with its row and question instead of only stopping.
           final settled = _settle(t, run);
           if (!identical(settled, t)) changed = true;
           if (settled != null) next.add(settled);
@@ -799,16 +799,15 @@ class AskController extends Notifier<List<AskTurn>> {
   }
 
   /// Stop: turn [id] stops running. Its run is cancelled (the agent stops
-  /// waiting for the model) and forgotten, so a step or answer that still
-  /// arrives is dropped: nothing more is shown, spoken or saved. The turn
-  /// keeps its question, its steps so far and any source cards already
-  /// shown, and offers Ask again ([retry]).
+  /// waiting for the model), so nothing more is shown, spoken or saved. The
+  /// turn keeps its question, its steps so far and any source cards already
+  /// shown, and offers Ask again ([retry]). Its run is kept: an erase in
+  /// Memory still takes what it showed off the screen ([_recheck]).
   void stop(int id) {
     final t = state.where((x) => x.id == id).firstOrNull;
     if (t == null || t.done) return;
     _subs.remove(id)?.cancel();
     _timers.remove(id)?.cancel();
-    _runs.remove(id);
     _hush(t);
     _update(id, (t) => t.copyWith(stopped: true));
   }

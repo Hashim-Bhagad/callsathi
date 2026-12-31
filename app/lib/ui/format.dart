@@ -58,13 +58,16 @@ String formatWeekday(int ms) => _weekday.format(DateTime.fromMillisecondsSinceEp
 /// "14:05"
 String formatClock(int ms) => _time.format(DateTime.fromMillisecondsSinceEpoch(ms));
 
+/// Calendar days from [from] to [to]. Counted in UTC, where every day has 24
+/// hours: local midnights are 23 or 25 hours apart on the days clocks change.
+int _daysBetween(DateTime from, DateTime to) =>
+    DateTime.utc(to.year, to.month, to.day).difference(DateTime.utc(from.year, from.month, from.day)).inDays;
+
 /// "Today 14:05", "Yesterday 09:12", "3 Dec 18:40"
 String formatWhen(int ms, {DateTime? now}) {
   final n = now ?? appNow();
   final d = DateTime.fromMillisecondsSinceEpoch(ms);
-  final today = DateTime(n.year, n.month, n.day);
-  final day = DateTime(d.year, d.month, d.day);
-  final diff = today.difference(day).inDays;
+  final diff = _daysBetween(d, n);
   final clock = _time.format(d);
   if (diff == 0) return 'Today $clock';
   if (diff == 1) return 'Yesterday $clock';
@@ -75,8 +78,7 @@ String formatWhen(int ms, {DateTime? now}) {
 String formatDayHeading(int ms, {DateTime? now}) {
   final n = now ?? appNow();
   final d = DateTime.fromMillisecondsSinceEpoch(ms);
-  final diff = DateTime(n.year, n.month, n.day).difference(DateTime(d.year, d.month, d.day)).inDays;
-  return switch (diff) {
+  return switch (_daysBetween(d, n)) {
     0 => 'Today',
     1 => 'Yesterday',
     _ when d.year != n.year => DateFormat('EEE d MMM yyyy').format(d),
@@ -89,8 +91,7 @@ String formatDayHeading(int ms, {DateTime? now}) {
 String formatDueDay(int ms, {DateTime? now}) {
   final n = now ?? appNow();
   final d = DateTime.fromMillisecondsSinceEpoch(ms);
-  final diff = DateTime(d.year, d.month, d.day).difference(DateTime(n.year, n.month, n.day)).inDays;
-  return switch (diff) {
+  return switch (_daysBetween(n, d)) {
     0 => 'today',
     1 => 'tomorrow',
     -1 => 'yesterday',

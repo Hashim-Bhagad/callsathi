@@ -198,6 +198,26 @@ void main() {
       await tester.tap(find.byKey(const Key('otpShieldDismiss')));
       expect(count, 1);
     });
+
+    testWidgets('removing animations keeps the full dismissal delay', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      var count = 0;
+      await tester.pumpWidget(MaterialApp(home: OtpShield(onDismiss: () => count++, haptics: false)));
+      await tester.pump();
+      final button = find.byKey(const Key('otpShieldDismiss'));
+
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(tester.widget<OutlinedButton>(button).onPressed, isNull);
+      await tester.binding.handlePopRoute();
+      expect(count, 0);
+
+      await tester.pump(OtpShield.armAfter - const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.tap(button);
+      expect(count, 1);
+    });
   });
 
   group('Overlay escalation', () {

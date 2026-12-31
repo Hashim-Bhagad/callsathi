@@ -193,6 +193,19 @@ void main() {
       expect(q.personId,h.store.people.byNumber(first)!.id);
     });
 
+    test('still the latest words late in a long call', () async {
+      enable();
+      await h.active();
+      final socket=h.sockets.single;
+      for(var i=0;i<80;i++) {
+        socket.emitFinal('line $i ${'baat ' * 20}',startS:i*3.0);
+      }
+      socket.emitFinal('aapke tiles ka rate kya hai',startS:300);
+      socket.emitFinal('bulk mein discount milega?',startS:303);
+      await flush();
+      expect(h.brain.quickAnswerQuery(h.brain.token!)!.question,'aapke tiles ka rate kya hai bulk mein discount milega?');
+    });
+
     test('nothing for another token, pitch mode off, no words or a Private caller', () async {
       await h.active();
       h.sockets.single.emitFinal('rate kya hai',startS:0);

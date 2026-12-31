@@ -32,9 +32,17 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
   Widget build(BuildContext context) {
     final all = ref.watch(peopleProvider);
     final q = _q.toLowerCase();
+    // A number is found however it is written: "+91 98200 11111", "98200-11111".
+    final digits = RegExp(r'^[\d\s+().-]+$').hasMatch(q) ? q.replaceAll(RegExp(r'\D'), '') : '';
     final people = q.isEmpty
         ? all
-        : all.where((p) => '${p.title} ${p.org ?? ''} ${p.numbers.join(' ')}'.toLowerCase().contains(q)).toList();
+        : all
+              .where(
+                (p) =>
+                    '${p.title} ${p.org ?? ''} ${p.numbers.join(' ')}'.toLowerCase().contains(q) ||
+                    (digits.isNotEmpty && p.numbers.any((n) => n.contains(digits))),
+              )
+              .toList();
     final sample = ref.watch(usingSampleProvider);
     return SampleScope(
       labelled: sample,

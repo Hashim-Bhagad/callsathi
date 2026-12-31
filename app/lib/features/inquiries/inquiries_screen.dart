@@ -79,7 +79,8 @@ class _InquiryTile extends ConsumerWidget {
     final person = ref.watch(memoryRepoProvider).person(row.personId);
     final who = inquiryWho(person, row.brief);
     final next = row.brief.nextStep?.text;
-    final number = person?.numbers.firstOrNull;
+    final scam = ref.watch(scamPeopleProvider).contains(row.personId);
+    final number = scam ? null : person?.numbers.firstOrNull;
     return SectionCard(
       key: ValueKey('inquiry-${row.callId}'),
       padding: const EdgeInsets.fromLTRB(Space.lg, Space.md, Space.sm, Space.xs),
@@ -125,6 +126,7 @@ class _InquiryTile extends ConsumerWidget {
             crossAxisAlignment: WrapCrossAlignment.center,
             spacing: Space.sm,
             children: [
+              // Never a one-tap call to a Person with a Likely scam call.
               if (number != null)
                 TextButton.icon(
                   key: ValueKey('inquiryCall-${row.callId}'),

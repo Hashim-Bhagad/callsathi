@@ -61,8 +61,11 @@ class TrustEvent {
 enum _HitStatus { pending, confirmed, unconfirmed, cancelled }
 
 class _Hit {
-  _Hit(this.hit, this.atMs, {this.fromUser = false});
+  _Hit(this.hit, this.segment, this.atMs, {this.fromUser = false});
   final LexiconHit hit;
+
+  /// The exact final segment that produced [hit].
+  final TranscriptEvent segment;
 
   /// Heard on the User's side of the call with the Other party silent. Tier 2
   /// is still asked, and its word wins. Without it, this counts less.
@@ -83,10 +86,11 @@ class _Hit {
 }
 
 class _Request {
-  _Request(this.id, this.startedAtMs, this.hits);
+  _Request(this.id, this.startedAtMs, this.hits, this.segments);
   final int id;
   final int startedAtMs;
   final List<_Hit> hits;
+  final List<TranscriptEvent> segments;
 }
 
 class TrustSession {
@@ -185,6 +189,7 @@ class TrustSession {
   bool _speakerOn;
   bool _online;
   bool _voiceGuardAvailable;
+  bool _voiceCanReassure = true;
   late final int _callStartedAtMs;
   int? _endedAtMs;
   bool _closed = false;
@@ -292,8 +297,10 @@ class TrustSession {
   }
 
   /// Discard continuity-dependent evidence without clearing established risk.
-  void interruptAudio() {
+  /// [canReassure] is false for call audio with an unverified caller side.
+  void interruptAudio({bool? canReassure}) {
     if (_closed || !callActive) return;
+    if (canReassure != null) _voiceCanReassure = canReassure;
     _runner?.resetAudio();
     _tracker.rebase();
     if (_floor?.level == TrustLevel.looksReal) _floor = null;
@@ -373,7 +380,8 @@ class TrustSession {
     }
 
     final ch = _challenge;
-    if (ch != null && ch.isPending && !ch.manual) {
+    // The User reading it out again is not the Other party's answer.
+    if (ch != null && ch.isPending && !ch.manual && !(fromUser && ch.userReadIt)) {
       ch.hear(e.text, nowMs: clock.nowMs(), aiVoice: _responseAi());
       _afterLiveness(ch);
     }
@@ -389,7 +397,7 @@ class TrustSession {
         _event(TrustEventKind.lexicon, h.category.code, h.toJson());
         if (h.strong) {
           if (_hits.any((x) => x.hit.category == h.category && x.hit.segmentIndex == index)) continue;
-          _hits.add(_Hit(h, clock.nowMs(), fromUser: fromUser));
+          _hits.add(_Hit(h, e, clock.nowMs(), fromUser: fromUser));
           strong = true;
         } else if (!fromUser) {
           _weak.putIfAbsent(h.category, () => TrustReasons.fromHit(h));
@@ -575,9 +583,9 @@ class TrustSession {
       }
       return;
     }
-    final req = _Request(++_requestIds, clock.nowMs(), pending);
-    _request = req;
     final segments = ScamConfirmer.lastWindow(_finals);
+    final req = _Request(++_requestIds, clock.nowMs(), pending, segments);
+    _request = req;
     final hits = [for (final h in pending) h.hit];
     _event(TrustEventKind.llm, 'requested', {
       'request': req.id,
@@ -605,6 +613,16 @@ class TrustSession {
     _request = null;
     _event(TrustEventKind.llm, 'answered', {'request': req.id, ...c.toJson()});
 
+    // The model gives a quote without a timestamp. Only cancel if the hit
+    // was in this request and no other segment could be the quoted one.
+    bool saidByUser(_Hit h) =>
+        req.segments.contains(h.segment) &&
+        c.saidByUser(
+          h.hit,
+          segmentText: h.segment.text,
+          otherSegments: req.segments.where((s) => s != h.segment).map((s) => s.text),
+        );
+
     var cancelled = false;
     for (final h in _hits) {
       final inRequest = req.hits.contains(h);
@@ -613,9 +631,9 @@ class TrustSession {
         // FINAL_PLAN 6.3: only "the User said it" cancels a hit. An omitted
         // hit or a quote we could not find stays a strong hit that was not
         // confirmed (Be careful), never a cancel (H6).
-        if (c.confirms(h.hit)) {
+        if (c.confirms(h.hit, segmentText: h.segment.text)) {
           h.status = _HitStatus.confirmed;
-        } else if (c.saidByUser(h.hit)) {
+        } else if (saidByUser(h)) {
           h.status = _HitStatus.cancelled;
           cancelled = true;
         } else if (h.fromUser) {
@@ -624,14 +642,14 @@ class TrustSession {
         } else {
           h.status = _HitStatus.unconfirmed;
         }
-      } else if (h.status == _HitStatus.unconfirmed && c.saidByUser(h.hit)) {
+      } else if (h.status == _HitStatus.unconfirmed && saidByUser(h)) {
         // "The User said it" cancels an earlier hit too.
         h.status = _HitStatus.cancelled;
         cancelled = true;
-      } else if (h.status == _HitStatus.unconfirmed && c.confirms(h.hit)) {
+      } else if (h.status == _HitStatus.unconfirmed && c.confirms(h.hit, segmentText: h.segment.text)) {
         h.status = _HitStatus.confirmed;
         h.viaFallback = false;
-      } else if (h.status == _HitStatus.confirmed && h.viaFallback && c.confirms(h.hit)) {
+      } else if (h.status == _HitStatus.confirmed && h.viaFallback && c.confirms(h.hit, segmentText: h.segment.text)) {
         h.viaFallback = false;
       }
     }
@@ -823,7 +841,7 @@ class TrustSession {
     noAudio: _noAudio,
     online: _online,
     voiceGuardAvailable: _voiceGuardAvailable,
-    voiceState: _tracker.state,
+    voiceState: !_voiceCanReassure && _tracker.state == VoiceState.human ? VoiceState.unknown : _tracker.state,
     aiSeen: _aiSeen,
     aiSeenStrong: _aiSeenStrong,
     unsureSeen: _unsureSeen,
@@ -863,7 +881,10 @@ class TrustSession {
     final pending = _online && checkingWhatWasSaid;
     TrustLevel level;
     List<TrustReason> reasons;
-    if (pending && callActive && _floor?.level != TrustLevel.likelyScam) {
+    if (pending &&
+        callActive &&
+        _floor?.level != TrustLevel.likelyScam &&
+        (_state.level != TrustLevel.looksReal || _floor?.level == TrustLevel.looksReal)) {
       // Freeze pending checks, but let an established red return on reconnect.
       level = _state.level;
       reasons = _state.reasons

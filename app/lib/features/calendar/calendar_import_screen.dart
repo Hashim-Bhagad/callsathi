@@ -14,7 +14,10 @@ import '../../ui/common.dart';
 import 'calendar_flow.dart';
 
 class CalendarImportScreen extends ConsumerStatefulWidget {
-  const CalendarImportScreen({super.key});
+  const CalendarImportScreen({super.key, required this.target});
+
+  /// The calendar the events go to ([CalendarSync.targetCalendar]).
+  final DeviceCalendarInfo target;
 
   @override
   ConsumerState<CalendarImportScreen> createState() => _CalendarImportScreenState();
@@ -24,7 +27,6 @@ class _CalendarImportScreenState extends ConsumerState<CalendarImportScreen> {
   late List<CalendarCandidate> _items;
   late Set<int> _picked;
   bool _busy = false;
-  late final Future<DeviceCalendarInfo?> _target = ref.read(calendarSyncProvider).targetCalendar();
 
   @override
   void initState() {
@@ -46,9 +48,7 @@ class _CalendarImportScreenState extends ConsumerState<CalendarImportScreen> {
     final messenger = ScaffoldMessenger.of(context);
     final text = r.stoppedBy == CalendarAddStatus.needsDraft
         ? 'Allow Calendar in Settings to add them. You can still add each one from its Promise.'
-        : r.added == 1
-        ? 'Added 1 to Google Calendar.'
-        : 'Added ${r.added} to Google Calendar.';
+        : 'Added ${r.added} to ${widget.target.isGoogle ? 'Google Calendar' : 'your calendar'}.';
     messenger.showSnackBar(SnackBar(content: Text(text)));
     Navigator.of(context).maybePop();
   }
@@ -58,7 +58,7 @@ class _CalendarImportScreenState extends ConsumerState<CalendarImportScreen> {
     final t = Theme.of(context).textTheme;
     final mono = CsType.of(context).mono.copyWith(fontSize: 12, color: Palette.grey500);
     return Scaffold(
-      appBar: AppBar(title: const Text('Add to Google Calendar')),
+      appBar: AppBar(title: Text(widget.target.isGoogle ? 'Add to Google Calendar' : 'Add to your calendar')),
       body: _items.isEmpty
           ? const EmptyState(
               icon: Icons.event_available,
@@ -78,13 +78,8 @@ class _CalendarImportScreenState extends ConsumerState<CalendarImportScreen> {
                         style: t.bodyMedium,
                       ),
                       const SizedBox(height: 4),
-                      FutureBuilder<DeviceCalendarInfo?>(
-                        future: _target,
-                        builder: (context, snap) => snap.data == null
-                            ? const SizedBox.shrink()
-                            : Text('Goes to ${snap.data!.name}', style: t.bodySmall),
-                      ),
-                      Text(calendarCloudNote, style: t.bodySmall),
+                      Text('Goes to ${widget.target.name}', style: t.bodySmall),
+                      Text(calendarNote(widget.target), style: t.bodySmall),
                     ],
                   ),
                 ),
@@ -122,8 +117,10 @@ class _CalendarImportScreenState extends ConsumerState<CalendarImportScreen> {
 }
 
 /// Opens [CalendarImportScreen] after the calendar permission (asked here
-/// the first time). Without it, says how to add them one by one.
+/// the first time). Without it, says how to add them one by one. With it
+/// but no calendar that takes events, says that instead.
 Future<void> openCalendarImport(BuildContext context, WidgetRef ref) async {
+  final sync = ref.read(calendarSyncProvider);
   final ok = await ensureCalendarAccess(context, ref.read(platformApiProvider).calendar);
   if (!context.mounted) return;
   if (!ok) {
@@ -134,9 +131,19 @@ Future<void> openCalendarImport(BuildContext context, WidgetRef ref) async {
     );
     return;
   }
+  final target = await sync.targetCalendar();
+  if (!context.mounted) return;
+  if (target == null) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('No calendar on this phone takes new events. Add your Google account in Android settings.'),
+      ),
+    );
+    return;
+  }
   // An old "Added" note would sit over the Add button.
   ScaffoldMessenger.of(context).removeCurrentSnackBar();
-  await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const CalendarImportScreen()));
+  await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => CalendarImportScreen(target: target)));
 }
 
 /// On the Promises screen, only when there is something to do: "Add upcoming

@@ -228,7 +228,9 @@ class AskConversation {
   final prints = <String, String>{};
   final ms = <String, int>{};
   final buf = StringBuffer();
-  if (answer.outcome != AskOutcome.answered || answer.parts.isEmpty) {
+  if (answer.textForModel case final safe?) {
+    buf.write(safe);
+  } else if (answer.outcome != AskOutcome.answered || answer.parts.isEmpty) {
     buf.write(answer.text);
   } else {
     for (final part in answer.parts) {

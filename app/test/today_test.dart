@@ -116,6 +116,98 @@ void main() {
     expect(ramesh.canDial, isTrue);
   });
 
+  testWidgets('a call back time that has passed today is set for tomorrow, and the app says which day', (tester) async {
+    pinAppClock(() => DateTime(2026, 12, 19, 15));
+    final db = _memory();
+    addTearDown(db.close);
+    await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+    final container = ProviderScope.containerOf(tester.element(find.byType(MaterialApp).first));
+    container.read(routerProvider).push('/calls/2');
+    await tester.pumpAndSettle();
+    int due() => callbacksOf(container.read(memoryRepoProvider)).openOnCall(2)!.dueAt;
+
+    // The suggested time, 16:30, is still ahead: today, as before.
+    await tester.tap(find.byKey(const Key('callBackToday')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.text('Added to To do: call back today at 16:30'), findsOneWidget);
+    expect(find.descendant(of: find.byType(SnackBar), matching: find.text('Open To do')), findsOneWidget);
+    expect(due(), DateTime(2026, 12, 19, 16, 30).millisecondsSinceEpoch);
+
+    // 04:30 was hours ago: lands on tomorrow, so the snackbar does not claim
+    // it is on today's To do list.
+    await tester.tap(find.byKey(const Key('callBackChange')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('AM'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: find.byType(SnackBar), matching: find.text('Call back tomorrow at 04:30')), findsOneWidget);
+    expect(find.descendant(of: find.byType(SnackBar), matching: find.text('Open To do')), findsNothing);
+    expect(find.descendant(of: find.byKey(const Key('callBackSet')), matching: find.text('Call back tomorrow at 04:30')), findsOneWidget);
+    expect(due(), DateTime(2026, 12, 20, 4, 30).millisecondsSinceEpoch);
+    expectNoFakeWord(tester);
+  });
+
+  testWidgets('Pick a day on today does not save a time that has already passed', (tester) async {
+    pinAppClock(() => DateTime(2026, 12, 19, 15));
+    final db = _memory();
+    addTearDown(db.close);
+    await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+    final container = ProviderScope.containerOf(tester.element(find.byType(MaterialApp).first));
+
+    await openTab(tester, 'Home');
+    await tester.tap(find.byKey(const Key('today-1')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('outcomePickDay')));
+    await tester.tap(find.byKey(const Key('outcomePickDay')));
+    await tester.pumpAndSettle();
+    // Pick today (19) and accept the suggested time (16:30, ahead of 15:00).
+    await tester.tap(find.text('19'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(
+      callbacksOf(container.read(memoryRepoProvider)).openOnCall(1)!.dueAt,
+      DateTime(2026, 12, 19, 16, 30).millisecondsSinceEpoch,
+    );
+  });
+
+  testWidgets('late in the evening the suggested call back time is the coming night, not last night', (tester) async {
+    pinAppClock(() => DateTime(2026, 12, 19, 23, 10));
+    final db = _memory();
+    addTearDown(db.close);
+    await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+    final container = ProviderScope.containerOf(tester.element(find.byType(MaterialApp).first));
+    final tonight = DateTime(2026, 12, 20, 0, 30).millisecondsSinceEpoch;
+
+    // "Later today" on the To do row.
+    await openTab(tester, 'Home');
+    await tester.tap(find.byKey(const Key('today-1')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('outcomeLaterToday')));
+    await tester.tap(find.byKey(const Key('outcomeLaterToday')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.text('Call back tomorrow at 00:30'), findsOneWidget);
+    expect(callbacksOf(container.read(memoryRepoProvider)).openOnCall(1)!.dueAt, tonight);
+
+    // "Remind me" on a Call.
+    container.read(routerProvider).push('/calls/2');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('callBackToday')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: find.byType(SnackBar), matching: find.text('Call back tomorrow at 00:30')), findsOneWidget);
+    expect(find.descendant(of: find.byType(SnackBar), matching: find.text('Open To do')), findsNothing);
+    expect(callbacksOf(container.read(memoryRepoProvider)).openOnCall(2)!.dueAt, tonight);
+  });
+
   testWidgets('"Add call back to calendar" is optional and one tap, on Call detail and on the Today row', (tester) async {
     final db = _memory();
     addTearDown(db.close);
@@ -155,5 +247,59 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.calendar.events, hasLength(1));
     expectNoFakeWord(tester);
+  });
+
+  testWidgets('a call back is still added when its To do row went away while the confirm card was open', (tester) async {
+    final db = _memory();
+    addTearDown(db.close);
+    // The only row on the list, so nothing takes its place when it goes.
+    db.db.execute('DELETE FROM inquiry');
+    final api = FakePlatformApi()..calendar.state = CalendarAccess.granted;
+    await pumpApp(tester, platform: api, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+    final container = ProviderScope.containerOf(tester.element(find.byType(MaterialApp).first));
+    final actions = container.read(memoryActionsProvider);
+    actions.run((r) => callbacksOf(r).schedule(2, _nowMs + 3600000));
+    container.read(routerProvider).push(Routes.toDo);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('todayCalendar-2')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('calendarConfirm')), findsOneWidget);
+
+    // Memory changes under the card (the call back was done): the row leaves.
+    actions.run((r) => callbacksOf(r).done(2, callId: 2));
+    await tester.pumpAndSettle();
+    expect(find.byType(TodayRowTile), findsNothing);
+
+    await tester.tap(find.byKey(const Key('calendarConfirm')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(api.calendar.events.values.single.spec.title, 'Call back Ramesh Tiles');
+    expect(find.text('Added to Google Calendar.'), findsOneWidget);
+  });
+
+  testWidgets('"Add call back to calendar" with no calendar and no calendar app says it could not open', (tester) async {
+    final db = _memory();
+    addTearDown(db.close);
+    // No calendar on the phone (the default), so the calendar app's draft is the only way.
+    final api = FakePlatformApi()..calendarOpens = false;
+    await pumpApp(tester, platform: api, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+    final container = ProviderScope.containerOf(tester.element(find.byType(MaterialApp).first));
+    container.read(memoryActionsProvider).run((r) => callbacksOf(r).schedule(2, _nowMs + 3600000));
+    container.read(routerProvider).push('/calls/2');
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('callBackCalendar')));
+    await tester.pumpAndSettle();
+    expect(find.text("Couldn't open your calendar."), findsOneWidget);
+    expect(api.calendarDrafts, isEmpty);
+
+    // With a calendar app the draft opens and nothing is said.
+    tester.state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger).first).clearSnackBars();
+    await tester.pumpAndSettle();
+    api.calendarOpens = true;
+    await tester.tap(find.byKey(const Key('callBackCalendar')));
+    await tester.pumpAndSettle();
+    expect(api.calendarDrafts.map((d) => d.title), ['Call back Ramesh Tiles']);
+    expect(find.text("Couldn't open your calendar."), findsNothing);
   });
 }

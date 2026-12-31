@@ -221,6 +221,151 @@ void main() {
       final e = evaluate([page('a.example', ['Poona 10 mm Fe500 TMT ₹62/kg'], title: 'Rates')]);
       expect(e.strength, EvidenceStrength.single);
     });
+
+    test('a city whose name holds another city is matched as itself', () {
+      for (final (city, other) in [('Navi Mumbai', 'Mumbai'), ('Greater Noida', 'Noida')]) {
+        final request = ResearchRequest(
+          category: ResearchCategory.steel, item: 'TMT bar', city: city, unit: ResearchUnit.kg,
+        );
+        final e = evaluate(request: request, [
+          page('a.example', ['10 mm Fe500 TMT $city Rs 62/kg'], title: 'Rates'),
+          page('b.example', ['10 mm Fe500 TMT $other Rs 61/kg'], title: '$city rates'),
+          page('c.example', ['TMT in $other and $city Rs 60/kg'], title: 'Rates'),
+        ]);
+        expect(e.rows.single.publisher, 'a.example', reason: city);
+        expect(reasons(e), [RejectReason.cityMismatch, RejectReason.cityMismatch], reason: city);
+      }
+      const delhi = ResearchRequest(item: 'TMT bar', city: 'Delhi', unit: ResearchUnit.kg);
+      final e = evaluate(request: delhi, [page('a.example', ['TMT New Delhi Rs 62/kg'], title: 'Rates')]);
+      expect(e.rows, hasLength(1), reason: 'New Delhi is Delhi');
+    });
+
+    test('reads a size typed without mm and a grade typed without Fe', () {
+      ResearchEvidence typed({String? size, String? grade}) => evaluate(
+            request: ResearchRequest(
+              category: ResearchCategory.steel, item: 'TMT bar', size: size, grade: grade, city: 'Pune', unit: ResearchUnit.kg,
+            ),
+            [
+              page('a.example', ['10 mm Fe500D TMT ₹62/kg']),
+              page('b.example', ['12 mm Fe500 TMT ₹61/kg']),
+              page('c.example', ['₹60/kg'], title: '10mm Fe-500D TMT Pune'),
+            ],
+          );
+      for (final size in ['10', '10 mm', '10.0 mm', '10MM']) {
+        final e = typed(size: size);
+        expect(e.rows.map((r) => r.publisher), ['c.example', 'a.example'], reason: size);
+        expect(reasons(e), [RejectReason.sizeMismatch], reason: size);
+      }
+      for (final grade in ['500D', 'Fe500D', 'Fe 500 D']) {
+        final e = typed(grade: grade);
+        expect(e.rows.map((r) => r.publisher), ['c.example', 'a.example'], reason: grade);
+        expect(reasons(e), [RejectReason.gradeMismatch], reason: grade);
+      }
+    });
+
+    test('a bare number that is not a size in mm still matches the line as typed', () {
+      const cement = ResearchRequest(item: 'Cement', size: '50', grade: '53', city: 'Pune', unit: ResearchUnit.bag);
+      final e = evaluate(request: cement, [
+        page('a.example', ['Cement 53 grade, 50 kg ₹390 per bag']),
+        page('b.example', ['Cement 43 grade, 50 kg ₹370 per bag']),
+        page('c.example', ['Cement 53 grade, 25 kg ₹200 per bag']),
+      ]);
+      expect(e.rows.single.publisher, 'a.example');
+      expect(reasons(e), [RejectReason.gradeMissing, RejectReason.sizeMissing]);
+    });
+
+    test('judges a table row price with its own city, size, grade and date', () {
+      const plainTmt = ResearchRequest(
+        category: ResearchCategory.steel,
+        item: 'TMT bar',
+        city: 'Pune',
+        unit: ResearchUnit.kg,
+      );
+      final byCity = evaluate(request: plainTmt, [
+        page('a.example', [
+          'Updated on 18 Dec 2026',
+          'Mumbai | ₹58/kg',
+          'Pune | ₹62/kg',
+        ], title: 'TMT Bar Price in Pune Today', published: null),
+      ]);
+      expect(byCity.rows.single.amount, '₹62');
+      expect(byCity.rows.single.span, 'Pune | ₹62/kg');
+      expect(byCity.draft, contains('₹62 per kg in Pune'));
+      expect(reasons(byCity), [RejectReason.cityMismatch]);
+
+      final bySpecAndDate = evaluate([
+        page('a.example', [
+          'Updated on 18 Dec 2026',
+          '8 mm | ₹64/kg',
+          'Fe415 | ₹60/kg',
+          '15 Oct 2026 | ₹55/kg',
+          '₹54/kg | 15 Oct 2026',
+          'Mumbai\t₹58/kg',
+          '8 mm • ₹63/kg',
+          'Pune; 10 mm; Fe500; ₹62/kg; plus GST',
+        ], title: '10 mm Fe500 TMT Bar Price in Pune Today', published: null),
+      ]);
+      expect(bySpecAndDate.rows.single.amount, '₹62');
+      expect(bySpecAndDate.rows.single.terms.gst, TermBasis.extra);
+      expect(reasons(bySpecAndDate), [
+        RejectReason.sizeMismatch,
+        RejectReason.gradeMismatch,
+        RejectReason.stale,
+        RejectReason.stale,
+        RejectReason.cityMismatch,
+        RejectReason.sizeMismatch,
+      ]);
+
+      final multiPriceRows = evaluate([
+        page('a.example', [
+          'Updated on 18 Dec 2026',
+          'Mumbai | ₹58/kg | ₹58,000/tonne',
+          'Mumbai ₹58,000/tonne | ₹58/kg',
+          '8 mm ₹64,000/tonne | ₹64/kg',
+          'Fe415 ₹60,000/tonne | ₹60/kg',
+          '15 Oct 2026 ₹55,000/tonne | ₹55/kg',
+        ], title: '10 mm Fe500 TMT Bar Price in Pune Today', published: null),
+      ]);
+      expect(multiPriceRows.rows, isEmpty);
+      expect(reasons(multiPriceRows), [
+        RejectReason.ambiguousValue,
+        RejectReason.unitMismatch,
+        RejectReason.cityMismatch,
+        RejectReason.unitMismatch,
+        RejectReason.sizeMismatch,
+        RejectReason.unitMismatch,
+        RejectReason.gradeMismatch,
+        RejectReason.unitMismatch,
+        RejectReason.stale,
+      ]);
+    });
+
+    test('reads a multi-column table row and still splits full listings on one line', () {
+      final tableRow = '| TMT bar | 10 mm | Fe500 | Pune | ₹62/kg | plus GST | 18 Dec 2026 |';
+      final fromCells = evaluate([
+        page('a.example', [tableRow], title: 'Daily rates', published: null),
+      ]);
+      final row = fromCells.rows.single;
+      expect(row.amount, '₹62');
+      expect(row.effectiveDate, DateTime.utc(2026, 12, 18));
+      expect(row.dateSource, DateSource.line);
+      expect(row.terms.gst, TermBasis.extra);
+      expect(tableRow.substring(row.start, row.end), row.span);
+
+      final splitListings = evaluate([
+        page('a.example', [
+          'Mumbai 10 mm Fe500 TMT ₹58/kg | Pune 10 mm Fe500 TMT ₹62/kg',
+        ], title: 'Steel rates'),
+        page('b.example', [
+          '15 Oct 2026 10 mm Fe500 TMT ₹55/kg | 18 Dec 2026 10 mm Fe500 TMT ₹61/kg',
+        ], title: 'TMT rates Pune', published: null),
+      ]);
+      expect(splitListings.rows.map((r) => (r.publisher, r.amount)), [
+        ('b.example', '₹61'),
+        ('a.example', '₹62'),
+      ]);
+      expect(reasons(splitListings), [RejectReason.cityMismatch, RejectReason.stale]);
+    });
   });
 
   group('dates', () {

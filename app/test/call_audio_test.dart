@@ -72,6 +72,21 @@ void main() {
       expect(f.caller, isNull);
     });
 
+    for (final (side, start) in [(CallerSide.right, null), (CallerSide.auto, CallerSide.right)]) {
+      test('duplicated speech has no known side with ${start == null ? 'a forced side' : 'a learned side'}', () {
+        final source = CallAudioPcmSource(side: side, start: start);
+        expect(source.split(stereo([(50, 70)])).sidesKnown, isTrue);
+        expect(source.split(silence).sidesKnown, isTrue);
+
+        final duplicated = source.split(stereo([(20000, 20000), (-7, -7)]));
+        expect(samples(duplicated.mix), [20000, -7]);
+        expect(duplicated.caller, isNull);
+        expect(duplicated.sidesKnown, isFalse);
+        expect(source.split(silence).sidesKnown, isFalse);
+        expect(source.split(stereo([(0, 100)])).sidesKnown, isTrue);
+      });
+    }
+
     test('odd chunk lengths keep every sample in place', () {
       final whole = stereo([(1, 10), (2, 20), (3, 30)]);
       final source = CallAudioPcmSource();
@@ -129,8 +144,8 @@ void main() {
     });
 
     test('auto starts from the learned side once two calls agree', () async {
-      expect(CallAudio.learnedSide(await prefsWith({})), CallerSide.left);
-      expect(CallAudio.learnedSide(await prefsWith({CallAudio.sideVotesPrefKey: 1})), CallerSide.left);
+      expect(CallAudio.learnedSide(await prefsWith({})), isNull);
+      expect(CallAudio.learnedSide(await prefsWith({CallAudio.sideVotesPrefKey: 1})), isNull);
       expect(CallAudio.learnedSide(await prefsWith({CallAudio.sideVotesPrefKey: 2})), CallerSide.right);
     });
   });
@@ -205,6 +220,7 @@ void main() {
       final got = await listen();
       mic.frames.add(Uint8List.fromList([1, 0]));
       expect(got.single.caller, isNull);
+      expect(got.single.sidesKnown, isNull);
       expect(samples(got.single.mix), [1]);
       expect((mic.starts, opens, micTakesOver), (1, 0, 0));
       expect(guard.activeLabel, MicInput.plugin.label);
@@ -261,17 +277,17 @@ void main() {
       expect(prefs.getInt(CallAudio.sideVotesPrefKey), 1);
     });
 
-    test('the sides are known only when learned and this call agrees', () async {
-      await setUpWith(on: true);
-      expect(guard.sidesKnown, isFalse, reason: 'no call');
-      await listen();
-      sink.success(stereo([(5, 9)]));
-      await pumpEventQueue();
-      for (final (votes, known) in [(0, false), (-1, false), (-2, true), (2, false)]) {
+    for (final (votes, known) in [(0, false), (-1, false), (-2, true), (2, true)]) {
+      test('frames identify a learned side at $votes votes only when it is known', () async {
+        await setUpWith(on: true);
         await prefs.setInt(CallAudio.sideVotesPrefKey, votes);
-        expect(guard.sidesKnown, known, reason: '$votes votes, this call on the left');
-      }
-    });
+        final got = await listen();
+        sink.success(stereo([(5, 9)]));
+        await pumpEventQueue();
+        expect(got.single.sidesKnown, known);
+        expect(samples(got.single.caller), [votes == 2 ? 9 : 5]);
+      });
+    }
 
     test('a forced side is used and logged as forced', () async {
       await setUpWith(on: true);
@@ -281,7 +297,7 @@ void main() {
       await pumpEventQueue();
       expect(samples(got.single.caller), [9]);
       expect(guard.activeLabel, 'Call audio (Shizuku), Other party on the right (set in Debug)');
-      expect(guard.sidesKnown, isTrue);
+      expect(got.single.sidesKnown, isTrue);
       await guard.stop();
       expect(log.lines.single, contains('Other party right (forced'));
       expect(prefs.getInt(CallAudio.sideVotesPrefKey), isNull);

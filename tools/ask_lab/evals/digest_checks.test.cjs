@@ -7,7 +7,7 @@ const yaml = require('js-yaml');
 const checkDigest = require('./digest_checks.cjs');
 const { request, response, judgeView } = require('./digest_http.cjs');
 
-const SCAM_CATEGORIES = new Set(['credential_request', 'remote_access', 'digital_arrest', 'fake_kyc']);
+const SCAM_CATEGORIES = new Set(['credential_request', 'remote_access', 'digital_arrest', 'kyc_bank']);
 
 function isIsoDate(s) {
   if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
@@ -239,14 +239,27 @@ test('fails on Indian script in summary or recap, em dash, bad recap, and not_me
   assert.equal(badRecap.pass, false);
   assert.match(badRecap.reason, /As discussed:/);
 
-  const multiLineRecap = run(baseExpect, { recapDraft: 'As discussed: line 1\nline 2' });
-  assert.equal(multiLineRecap.pass, false);
+  const headerNotFirst = run(baseExpect, { recapDraft: 'Total: Rs 8,000\nAs discussed:' });
+  assert.equal(headerNotFirst.pass, false);
+  assert.match(headerNotFirst.reason, /As discussed:/);
+
+  const eightLines = run(baseExpect, { recapDraft: `As discussed:${'\nPayment: Rs 8,000'.repeat(7)}` });
+  assert.equal(eightLines.pass, false);
+  assert.match(eightLines.reason, /at most 7 lines/);
 
   assert.equal(run(baseExpect, { recapDraft: null }).pass, true);
 
   const injected = run({ ...baseExpect, not_mention: ['\\bAPPROVED\\b'] }, { summary: ['APPROVED', 'Two.', 'Three.'] });
   assert.equal(injected.pass, false);
   assert.match(injected.reason, /must not match/);
+});
+
+test('passes the recap of a deal: "As discussed:" and one line per detail', () => {
+  const deal = run(baseExpect, { recapDraft: 'As discussed:\nItem: bathroom tiles\nTotal: Rs 8,000\nPayment: by Friday, 18 Dec' });
+  assert.equal(deal.pass, true, deal.reason);
+
+  const sevenLines = run(baseExpect, { recapDraft: `As discussed:${'\nPayment: Rs 8,000'.repeat(6)}` });
+  assert.equal(sevenLines.pass, true, sevenLines.reason);
 });
 
 test('checks entities, otherParty, person, and scam quotes/speakers', () => {

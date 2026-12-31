@@ -463,6 +463,18 @@ void main() {
       expect(h.level, TrustLevel.beCareful);
     });
 
+    test('a pending talk check cannot keep Looks real after the audio evidence is dropped', () {
+      final h = Harness();
+      h.llm.responder = (_) => Completer<ChatResult>().future;
+      h.windows(humanLogit, 3);
+      h.say('OTP bata dijiye');
+      expect(h.level, TrustLevel.looksReal);
+      h.session.interruptAudio(canReassure: false);
+      h.session.tick();
+      expect(h.level, TrustLevel.checking);
+      expect(h.state.banner, TrustBanner.checkingWhatWasSaid);
+    });
+
     test('way down 2: tier 2 "the User said it" cancels the pending hit', () async {
       final h = Harness();
       h.llm.enqueueJson(
@@ -494,6 +506,130 @@ void main() {
       );
       h.say('theek hai');
       h.advance(const Duration(seconds: 20));
+      await pumpEventQueue();
+      expect(h.level, TrustLevel.looksReal);
+    });
+
+    test('the User refusing an OTP does not cancel the caller\'s earlier unconfirmed OTP request', () async {
+      final h = Harness();
+      h.llm.responder = (_) => Completer<ChatResult>().future;
+      h.windows(humanLogit, 3);
+      h.say('OTP bata dijiye');
+      h.advance(const Duration(seconds: 5));
+      expect(h.level, TrustLevel.beCareful);
+
+      h.llm.responder = null;
+      h.llm.enqueueJson(
+        Harness.answer(signals: [Harness.signal('credential_request', 'main OTP share nahi karungi', byOther: false)]),
+      );
+      h.say('main OTP share nahi karungi');
+      await pumpEventQueue();
+      expect(h.level, TrustLevel.beCareful);
+      expect(h.state.reasons.map((r) => r.quote), contains('OTP bata dijiye'));
+    });
+
+    test('two pending hits in one request: User refusal cancels only the User\'s line', () async {
+      final h = Harness();
+      final first = Completer<ChatResult>();
+      var calls = 0;
+      h.llm.responder = (_) => calls++ == 0
+          ? first.future
+          : Future.value(
+              ChatResult(
+                message: const {},
+                toolCalls: const [],
+                content: jsonEncode(
+                  Harness.answer(
+                    signals: [Harness.signal('credential_request', 'main OTP share nahi karungi', byOther: false)],
+                  ),
+                ),
+              ),
+            );
+      h.windows(humanLogit, 3);
+      h.say('AnyDesk install karo');
+      // Both OTP hits arrive while the first request is in flight, so both go in the next request.
+      h.say('OTP bata dijiye');
+      h.say('main OTP share nahi karungi');
+      first.complete(
+        ChatResult(
+          message: const {},
+          toolCalls: const [],
+          content: jsonEncode(
+            Harness.answer(signals: [Harness.signal('remote_access', 'AnyDesk install karo', byOther: false)]),
+          ),
+        ),
+      );
+      await pumpEventQueue();
+      await pumpEventQueue();
+      expect(h.level, TrustLevel.beCareful);
+      expect(h.state.reasons.map((r) => r.quote), contains('OTP bata dijiye'));
+    });
+
+    test('the User\'s refusal cannot cancel an OTP request in the same final segment', () async {
+      final h = Harness();
+      h.llm.enqueueJson(
+        Harness.answer(signals: [Harness.signal('credential_request', 'main OTP share nahi karungi', byOther: false)]),
+      );
+      h.windows(humanLogit, 3);
+      h.say('OTP bata dijiye. main OTP share nahi karungi');
+      await pumpEventQueue();
+      expect(h.level, TrustLevel.beCareful);
+    });
+
+    test('a quote that covers the User\'s own hit still cancels it inside a final segment', () async {
+      final h = Harness();
+      h.llm.enqueueJson(
+        Harness.answer(signals: [Harness.signal('credential_request', 'main OTP share nahi karungi', byOther: false)]),
+      );
+      h.windows(humanLogit, 3);
+      h.say('suniye. main OTP share nahi karungi. theek hai');
+      await pumpEventQueue();
+      expect(h.level, TrustLevel.looksReal);
+    });
+
+    for (final (gap, description) in [(0, 'also in the request'), (31, 'outside the request window')]) {
+      test('a repeated OTP quote cannot cancel the earlier occurrence $description', () async {
+        final h = Harness();
+        h.llm.responder = (_) => Completer<ChatResult>().future;
+        h.windows(humanLogit, 3);
+        h.say('OTP bata dijiye');
+        h.advance(const Duration(seconds: 5));
+        expect(h.level, TrustLevel.beCareful);
+        for (var i = 0; i < gap; i++) {
+          h.say('theek hai');
+        }
+
+        h.llm.responder = null;
+        h.llm.enqueueJson(
+          Harness.answer(signals: [Harness.signal('credential_request', 'OTP bata dijiye', byOther: false)]),
+        );
+        h.say('OTP bata dijiye', fromUser: true);
+        await pumpEventQueue();
+        expect(h.level, TrustLevel.beCareful);
+        expect(h.state.reasons.map((r) => r.quote), contains('OTP bata dijiye'));
+      });
+    }
+
+    test('a quote not found in the transcript never cancels a hit', () async {
+      final h = Harness();
+      h.llm.enqueueJson(
+        Harness.answer(signals: [Harness.signal('credential_request', 'I will never share my OTP', byOther: false)]),
+      );
+      h.windows(humanLogit, 3);
+      h.say('OTP bata dijiye');
+      await pumpEventQueue();
+      expect(h.level, TrustLevel.beCareful);
+    });
+
+    test('a long User refusal (>12 words) still cancels the User\'s own hit', () async {
+      final h = Harness();
+      const longLine =
+          'dekhiye bhaiya maine pehle hi bola tha ki main apna OTP bilkul share nahi karungi chahe kuch bhi ho jaye';
+      h.llm.enqueueJson(
+        Harness.answer(signals: [Harness.signal('credential_request', longLine, byOther: false)]),
+      );
+      h.windows(humanLogit, 3);
+      h.say(longLine);
       await pumpEventQueue();
       expect(h.level, TrustLevel.looksReal);
     });

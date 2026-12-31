@@ -146,6 +146,7 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> with WidgetsBin
           action: PrimaryAction(label: 'New search', expand: false, onPressed: _newSearch),
         ),
         _ when job.state == ResearchJobState.ready => ResearchResultView(
+          key: ValueKey(job.id),
           job: job,
           onDismiss: () => _remove(job, cancel: false),
         ),

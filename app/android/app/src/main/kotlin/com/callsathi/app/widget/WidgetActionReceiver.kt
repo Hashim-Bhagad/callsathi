@@ -1,5 +1,6 @@
 package com.callsathi.app.widget
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -19,12 +20,17 @@ import es.antonborri.home_widget.HomeWidgetPlugin
  * counts), then hands `callsathi://widget/done?id=42` to home_widget, whose
  * background engine marks the Promise done in Memory and redraws the widget
  * (widget_actions.dart). If that fails, the app clears the tick; if it never
- * runs, the tick shows as open again after [PromisesWidgetProvider.PENDING_MS].
+ * runs, an alarm set here redraws the widget after
+ * [PromisesWidgetProvider.PENDING_MS], and the tick shows as open again.
  */
 class WidgetActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val uri = intent.data ?: return
+        if (uri.path == PATH_EXPIRED) {
+            PromisesWidgetProvider.redrawAll(context)
+            return
+        }
         val id = uri.getQueryParameter("id")?.toLongOrNull() ?: return
         // Android 12+ CheckBox: unticking a row that is still being saved opens it again.
         val checked = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
@@ -36,7 +42,8 @@ class WidgetActionReceiver : BroadcastReceiver() {
         val others = prefs.getString(key, null).orEmpty().split(',')
             .filter { it.isNotEmpty() && it.substringBefore('@') != id.toString() }
         val edit = prefs.edit()
-        val pending = if (done) others + "$id@${System.currentTimeMillis()}" else others
+        val now = System.currentTimeMillis()
+        val pending = if (done) others + "$id@$now" else others
         if (pending.isEmpty()) edit.remove(key) else edit.putString(key, pending.joinToString(","))
         if (!done && prefs.getString(PromisesWidgetProvider.KEY_UNDO_ID, null) == id.toString()) {
             edit.remove(PromisesWidgetProvider.KEY_UNDO_ID)
@@ -45,6 +52,11 @@ class WidgetActionReceiver : BroadcastReceiver() {
         }
         edit.commit()
         PromisesWidgetProvider.redrawAll(context)
+        if (done) {
+            // Android may kill the save before it clears the tick and redraws.
+            val alarms = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            alarms.set(AlarmManager.RTC, now + PromisesWidgetProvider.PENDING_MS, expired(context, id))
+        }
 
         val action = Uri.parse("callsathi://widget${if (done) PATH_DONE else PATH_REOPEN}?id=$id")
         try {
@@ -59,6 +71,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
         private const val TAG = "CallSathiWidget"
         private const val PATH_DONE = "/done"
         private const val PATH_REOPEN = "/reopen"
+        private const val PATH_EXPIRED = "/expired"
 
         /**
          * The tick box of Promise [id]. Android 12+ fills in whether the box
@@ -76,6 +89,14 @@ class WidgetActionReceiver : BroadcastReceiver() {
             context,
             0,
             intent(context, PATH_REOPEN, id),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        /** The redraw when the tick on Promise [id] has waited long enough to be saved. */
+        private fun expired(context: Context, id: Long): PendingIntent = PendingIntent.getBroadcast(
+            context,
+            0,
+            intent(context, PATH_EXPIRED, id),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 

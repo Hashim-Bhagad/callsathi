@@ -227,9 +227,23 @@ String termsDraft(NewTerms x) {
   String said(int? amount, int? due) =>
       [if (d.amount && amount != null) formatPaise(amount), if (d.due && due != null) 'by ${formatDayMonth(due)}'].join(' ');
   final before = said(x.amountPaise, x.dueAt);
-  final day = formatDayMonth(x.saidAt);
-  return 'Hi ${_firstName(f.personName)}, '
-      '${before.isEmpty ? '' : x.callId != null ? 'on our call on $day we said $before. ' : 'in our chat on $day it was $before. '}'
+  ({bool onCall, int year, int month, int day}) source(int? movedAt) {
+    final t = DateTime.fromMillisecondsSinceEpoch(movedAt ?? x.saidAt);
+    return (onCall: x.callId != null && movedAt == null, year: t.year, month: t.month, day: t.day);
+  }
+
+  final hasAmount = d.amount && x.amountPaise != null;
+  final hasDue = d.due && x.dueAt != null;
+  final sources = {if (hasAmount) source(x.amountMovedAt), if (hasDue) source(x.dueMovedAt)};
+  final at = (hasAmount ? x.amountMovedAt : x.dueMovedAt) ?? x.saidAt;
+  final lead = switch (sources.length) {
+    0 => '',
+    1 => sources.single.onCall
+        ? 'on our call on ${formatDayMonth(at)} we said $before. '
+        : 'in our chat on ${formatDayMonth(at)} it was $before. ',
+    _ => 'earlier we had $before. ',
+  };
+  return 'Hi ${_firstName(f.personName)}, $lead'
       '${f.byUser ? 'My' : 'Your'} ${f.app.label} message on ${formatDayMonth(f.sentAt)} says '
       '${said(f.amountPaise, f.dueAt)}. ${before.isEmpty ? 'Is that right?' : 'Which one is right?'}';
 }

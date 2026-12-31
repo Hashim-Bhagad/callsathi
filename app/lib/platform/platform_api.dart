@@ -117,6 +117,10 @@ class OnPhoneAiFacts {
     this.cipherVersion,
     this.xlsrTooSlowMs,
   });
+
+  /// [modelId] and [executionProvider] before any model check or call window.
+  static const notChecked = 'Not checked yet';
+
   final String modelId;
   final String executionProvider;
   final String? sha256;

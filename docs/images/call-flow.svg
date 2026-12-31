@@ -12,7 +12,7 @@
 <circle cx="54.0" cy="262" r="5" fill="#FFB224"/>
 <text x="72.0" y="267" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#EDEDED" font-weight="400" text-anchor="start">Knows numbers you never saved</text>
 <circle cx="54.0" cy="303" r="5" fill="#FFB224"/>
-<text x="72.0" y="308" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#EDEDED" font-weight="400" text-anchor="start">Private people are skipped</text>
+<text x="72.0" y="308" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#EDEDED" font-weight="400" text-anchor="start">Private people: voice check only</text>
 <circle cx="54.0" cy="344" r="5" fill="#FFB224"/>
 <text x="72.0" y="349" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#EDEDED" font-weight="400" text-anchor="start">Missed calls ranked by what&#x27;s pending</text>
 <circle cx="54.0" cy="385" r="5" fill="#FFB224"/>

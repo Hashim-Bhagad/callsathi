@@ -544,6 +544,64 @@ void main() {
       expect(await b.build(a.person, names), isFalse, reason: 'nothing new costs nothing');
       expect(r.sent, isNot(contains('Amit')));
     });
+
+    group('an answer that cannot be used', () {
+      late int amit;
+      Future<bool> build() => OverviewBuilder(r.m, r.llm, clock: r.clock).build(amit, StandIns(names: hiddenNames(r.m, r.contacts)));
+      Future<bool> unusable() {
+        r.llm..enqueueText('sorry')..enqueueText('sorry');
+        return build();
+      }
+
+      setUp(() => amit = r.amit().person);
+
+      test('is tried again, and the old lines stay until then', () async {
+        r.overview([('who', 'Web designer', 'C1')]);
+        await build();
+        r.mem.call(amit, ten);
+        r.m.db.execute("UPDATE call SET summary_en = '[\"Logo\"]' WHERE started_at = ?", [ten]);
+        expect(await unusable(), isFalse);
+        expect(r.overviews.lines(amit).single.text, 'Web designer');
+        r.overview([('topics', 'You talk about the logo', 'C1')]);
+        expect(await build(), isTrue);
+        expect(r.overviews.lines(amit).single.text, 'You talk about the logo');
+        expect(await build(), isFalse);
+      });
+
+      test('is tried three times at most, until there is something new', () async {
+        for (var i = 0; i < 3; i++) {
+          await unusable();
+        }
+        expect(await build(), isFalse);
+        expect(r.llm.requests, hasLength(6));
+        r.mem.call(amit, ten);
+        r.m.db.execute("UPDATE call SET summary_en = '[\"Logo\"]' WHERE started_at = ?", [ten]);
+        await unusable();
+        r.overview([('topics', 'You talk about the logo', 'C1')]);
+        expect(await build(), isTrue);
+      });
+
+      test('something new starts a fresh set of three tries', () async {
+        for (var i = 0; i < 2; i++) {
+          await unusable();
+        }
+        r.mem.call(amit, ten);
+        r.m.db.execute("UPDATE call SET summary_en = '[\"Logo\"]' WHERE started_at = ?", [ten]);
+        for (var i = 0; i < 3; i++) {
+          expect(await unusable(), isFalse);
+        }
+        expect(r.llm.requests, hasLength(10));
+        expect(await build(), isFalse);
+        expect(r.llm.requests, hasLength(10));
+      });
+
+      test('is not an empty answer, which is final', () async {
+        r.overview([]);
+        expect(await build(), isTrue);
+        expect(await build(), isFalse);
+        expect(r.llm.requests, hasLength(1));
+      });
+    });
   });
 
   group('beside the calls', () {
@@ -630,6 +688,136 @@ void main() {
       expect(history.resolve(history.conversation('c').single).messages.single.key, key);
       r.store.deleteAll();
       expect(history.conversation('c'), isEmpty);
+    });
+
+    test('a sentence from a message is not compared with a call that has the same number', () async {
+      final a = r.amit();
+      r.take('Amit Shah', [('Paint the balcony cream, keep the kitchen cabinets white and buy brass handles from the market', ten)]);
+      final id = int.parse(ChatSearch(r.m).find().single.key.substring(2));
+      r.m.db.execute(
+        'INSERT INTO passage(id, call_id, person_id, idx, turn_from, turn_to, t_start_ms, t_end_ms, text_original) '
+        "SELECT ?, id, person_id, 0, 0, 0, 0, 1000, 'The website is ready by Thursday' FROM call WHERE person_id = ?",
+        [id, a.person],
+      );
+      final llm = FakeLlmClient();
+      final ask = AskService(db: r.m, index: BlobScanIndex(r.m), embeddings: FakeEmbeddingApi(), llm: llm, clock: r.clock, contacts: () async => r.contacts);
+      Future<String> answer(String text) async {
+        llm
+          ..enqueueToolCalls([
+            {'name': 'search_messages', 'args': {'query': 'balcony'}},
+            {'name': 'get_last_calls', 'args': {'person_id': a.person}},
+          ])
+          ..enqueueText(text);
+        return (await ask.ask('what did Amit say?').answer).text;
+      }
+
+      const website = 'The website is ready by Thursday';
+      const paint = 'He wants the balcony painted cream, white kitchen cabinets kept, and brass handles bought from the local market nearby';
+      expect(await answer('$website [[p:$id]]. $paint [[m:$id]].'), '$website. $paint.');
+      expect(await answer('$website [[p:$id]]. $paint [[p:$id]][[m:$id]].'), '$website. $paint.');
+      expect(await answer('$website [[p:$id]]. $paint [[p:$id]].'), '$website.');
+      expect(await answer('$website [[p:$id]]. $paint [[p:$id]][[m:999]].'), '$website.');
+    });
+
+    test('Ask uses restored message details only in local keyword matching', () async {
+      await moved();
+      final embeddings = FakeEmbeddingApi();
+      final seed = AskSeed(r.m, embeddings: embeddings);
+      final callId = r.m.db.select('SELECT id FROM call').single['id'] as int;
+      final passageId = seed.passage(callId: callId, idx: 0, textOriginal: 'Kavita', embed: false);
+      final notes = seed.note(sections: [(null, '9811111111')]);
+      final llm = FakeLlmClient();
+      final ask = AskService(
+        db: r.m,
+        index: BlobScanIndex(r.m),
+        embeddings: embeddings,
+        llm: llm,
+        connectivity: FakeConnectivity(),
+        clock: r.clock,
+        contacts: () async => r.contacts,
+      );
+      final key = ChatSearch(r.m).find(query: 'website').single.key;
+      llm
+        ..enqueueToolCalls([
+          {'name': 'search_messages', 'args': {'query': 'website price'}},
+        ])
+        ..enqueueToolCalls([
+          {'name': 'search_calls', 'args': {'query': '[Person 1] dispatch'}},
+          {'name': 'search_notes', 'args': {'query': '[Phone 1] collection'}},
+          {'name': 'search_notes', 'args': {'query': '[Phone 1]'}},
+        ])
+        ..enqueueText('The price is 5.2 lakh [[$key]].');
+      final answer = await ask.ask('What did Amit say about the price?').answer;
+      expect(answer.outcome, AskOutcome.answered);
+      expect(answer.offline, isFalse);
+      final message = llm.requests[1].messages.singleWhere((m) => m['role'] == 'tool')['content'] as String;
+      expect(message, contains('[Person 1]'));
+      expect(message, contains('[Phone 1]'));
+
+      final results = [
+        for (final m in llm.requests[2].messages.where((m) => m['role'] == 'tool').skip(1))
+          jsonDecode(m['content'] as String) as Map<String, dynamic>,
+      ];
+      expect((results[0]['results'] as List).map((p) => p['passage_id']), contains(passageId));
+      for (final result in results.skip(1)) {
+        expect((result['notes'] as List).map((n) => n['note_section_id']), notes);
+      }
+      final sent = embeddings.batches.expand((batch) => batch);
+      expect(sent, hasLength(2));
+      expect(sent.first, endsWith('\nQuery: dispatch'));
+      expect(sent.last, endsWith('\nQuery: collection'));
+    });
+
+    test('a draft holds the real words, and the AI never gets them back', () async {
+      final a = await moved();
+      final llm = FakeLlmClient();
+      final ask = AskService(db: r.m, index: BlobScanIndex(r.m), embeddings: FakeEmbeddingApi(), llm: llm, clock: r.clock, contacts: () async => r.contacts);
+      llm
+        ..enqueueToolCalls([
+          {'name': 'search_messages', 'args': {'query': 'website price'}},
+        ])
+        ..enqueueToolCalls([
+          {'name': 'draft_message', 'args': {'person_id': a.person, 'channel': 'whatsapp', 'body_en': 'I will call [Person 1] on [Phone 1].'}},
+          {'name': 'draft_message', 'args': {'person_id': a.person, 'channel': 'whatsapp', 'body_en': 'I will call [Person 1] on 9822222222.'}},
+        ])
+        ..enqueueText('Done.');
+      final answer = await ask.ask('Send Amit a message that I will call who collects').answer;
+      expect((answer.drafts.single as MessageDraft).body, 'I will call Kavita on 9811111111.');
+      final sent = llm.requests.map((q) => jsonEncode(q.messages)).join();
+      expect(sent, contains('an amount nobody said: 9822222222'));
+      for (final secret in ['Kavita', '9811111111']) {
+        expect(sent, isNot(contains(secret)), reason: secret);
+      }
+    });
+
+    // Run with TZ=Asia/Singapore as well: the end of a day in India is past
+    // midnight there.
+    test("Ask gives the day a message set as India's, whatever the phone's zone", () async {
+      final a = r.amit();
+      r.take('Amit Shah', [('I will send the logo by Friday', ten)]);
+      r.facts([
+        {...r.fact(0, 'by Friday', kind: 'promise', due: 'by Friday', date: '2026-12-18'), 'what': 'Send the logo'},
+      ]);
+      r.overview([]);
+      await r.sync.run();
+      final llm = FakeLlmClient();
+      final ask = AskService(db: r.m, index: BlobScanIndex(r.m), embeddings: FakeEmbeddingApi(), llm: llm, clock: r.clock, contacts: () async => r.contacts);
+      llm
+        ..enqueueToolCalls([
+          {'name': 'get_promises', 'args': {'person_id': a.person, 'due_before': '2026-12-18'}},
+          {'name': 'get_promises', 'args': {'person_id': a.person, 'due_before': '2026-12-17'}},
+        ])
+        ..enqueueText('Amit will send the logo by 18 December [[f:${r.chats.openPromises().single.id}]].');
+      final answer = await ask.ask('What is Amit sending me?').answer;
+      final dueDates = [
+        for (final m in llm.requests[1].messages.where((m) => m['role'] == 'tool'))
+          [for (final p in (jsonDecode(m['content'] as String) as Map)['promises'] as List) (p as Map)['due_date']],
+      ];
+      expect(dueDates, [
+        ['2026-12-17', '2026-12-18'],
+        ['2026-12-17'],
+      ]);
+      expect(answer.unverifiedNumbers, isEmpty);
     });
 
     test('with no messages, Ask works as before', () async {

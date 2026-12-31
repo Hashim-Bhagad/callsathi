@@ -203,8 +203,11 @@ final _freightWord = RegExp(
   r'\b(freight|transport|transportation|bhada|bhaada|kiraya|delivery)\b|भाड़ा|भाडा|किराया|ट्रांसपोर्ट|फ्रेट|डिलीवरी',
 );
 final _freightOnly = RegExp(r'\b(freight|transport|transportation|bhada|bhaada|kiraya)\b|भाड़ा|भाडा|किराया|ट्रांसपोर्ट|फ्रेट');
+const _negativeAux = r"(?:do|does|did|is|are|was|were|wo|ca|could|would|should|has|have|had)n['’]?t";
 final _notIncluded = RegExp(
-  r"\b(not included|not including|isn'?t included|included nahi|include nahi|shamil nahi|shaamil nahi|excluded|excluding|exclusive)\b|शामिल नहीं",
+  r'\b(?:(?:(?:was|were)\s+)?not|' '$_negativeAux)'
+  r'\s+(?:be(?:en)?\s+)?includ(?:e|ed|ing)\b'
+  r'|\b(?:included nahi|include nahi|shamil nahi|shaamil nahi|excluded|excluding|exclusive)\b|शामिल नहीं',
 );
 final _included = RegExp(
   r'\b(included|including|inclusive|include|shamil|shaamil|samet|sahit|ke saath|ke sath|milake|milakar|mila ke|jodke|jod ke)\b|शामिल|सहित|समेत|के साथ|मिलाकर',
@@ -214,6 +217,7 @@ final _extraWord = RegExp(r'\b(extra|alag|separate|separately|additional|upar se
 
 /// Any of these near GST or freight and the words are not about who pays.
 final _notATerm = RegExp(
+  r'\b' '$_negativeAux' r'\b|'
   r'\b(invoice|bill|number|no|certificate|registration|return|file|filing|office|company|wala|wale|vala|gaadi|gadi|truck|driver|bhej\w*|send\w*|'
   r'time|din|day|days|hour|ghante|if|agar|unless|shayad|maybe|toh|minimum|above|over|se zyada|se upar|unka|uska|unke|uske|unki|uski|nahi|nahin|not|mat|never|without|bina|'
   r'tha|thi|was|were|pehle|pahle|earlier|last time)\b|बिल|नंबर|कंपनी|वाला|गाड़ी|समय|अगर|शायद|नहीं|बिना|पहले|था|थी|उनका|उसका',
@@ -273,7 +277,7 @@ int? _countNear(String line, {required Set<String> unit, required Set<String> th
     for (final clause in s.text.split(RegExp(r'[,;:]|\b(?:lekin|but|magar)\b|लेकिन|मगर'))) {
       final words = Talk(clause, const []).words;
       if (!words.any((w) => thing.contains(w.text))) continue;
-      if (words.any((w) => _ifOrMaybe.contains(w.text) || _didSay.contains(w.text) || _partOrNew.contains(w.text) && w.text != 'balance')) return null;
+      if (_isPast(clause) || words.any((w) => _ifOrMaybe.contains(w.text) || _partOrNew.contains(w.text) && w.text != 'balance')) return null;
       final counts = [
         for (final (i, w) in words.indexed)
           if (i > 0 && unit.contains(w.text)) ?words[i - 1].count,
@@ -288,7 +292,19 @@ int? _countNear(String line, {required Set<String> unit, required Set<String> th
   return found.singleOrNull;
 }
 
-final _didSay = _w('tha thi the was were pehle pahle earlier unka uska unke uske था थी थे पहले उनका उसका');
+final _didSay = _w('tha thi was were pehle pahle earlier unka uska unke uske था थी थे पहले उनका उसका');
+
+/// Hindi "the" ends its clause, follows a Hindi verb, or introduces a
+/// Hindi clause: "60 rupaye the", "bol rahe the ki".
+final _theWere = RegExp(
+  r'\bthe\b(?!\s+[\p{L}\d₹])'
+  r'|\b(?:rahe|bole|kahe|kehte|kahte|bolte|dete|lete|karte|rehte|rahte|hote|aate|jaate|jate|bechte|milte|lagte|chalte|bhejte|mangte|maangte|batate|bataate'
+  r'|gaye|aaye|aye|diye|liye|kiye|huye|hue|bheje|mangwaye|mangaye|bataye|lagaye|chale|mile|rakhe|beche|kharide|khareede|bache|pade|laye|laaye|karwaye|karaye|bhejwaye)\s+the\b'
+  r'|\bthe\s+(?:ki|lekin|magar|pichhle|pichle|pichhli|pichli|pichhla|pichla|kal|parso|parson|aaj|kyunki|kyonki|isliye|bhi|nahi|nahin|haan|han|yaar'
+  r'|na|to|toh|bhai|bhaiya|ji|sir|ab|abhi|aur|par|phir|fir|jab|tab|hum|humne|humare|hamare|hume|humein|aap|aapne|maine|mujhe|mere|mera|tum|tumne|usne|unhone|unhe|unhein|wo|woh|vo|ye|yeh)\b',
+  unicode: true,
+);
+bool _isPast(String text) => assistTokens(text).any(_didSay.contains) || _theWere.hasMatch(cleanText(text).toLowerCase());
 
 // --- Sentences --------------------------------------------------------------
 
@@ -633,7 +649,7 @@ class ChangedTerms {
   /// refusal, a part of it, or with two of them.
   static String? quantityIn(Talk talk, String text) {
     final tokens = assistTokens(text);
-    if (_isPartial(text) || tokens.any((t) => _ifOrMaybe.contains(t) || _didSay.contains(t))) return null;
+    if (_isPartial(text) || _isPast(text) || tokens.any(_ifOrMaybe.contains)) return null;
     final found = <String>{};
     for (final (i, w) in talk.words.indexed) {
       if (w.unit == null || i == 0 || const {'day', 'month', 'hour', 'ft', 'm', 'trip', 'unit'}.contains(w.unit)) continue;
@@ -645,7 +661,7 @@ class ChangedTerms {
   }
 
   /// Said about another time or another person, or refused: not on the table.
-  static bool isAside(String clause) => assistTokens(clause).any((t) => _didSay.contains(t) || _ifOrMaybe.contains(t));
+  static bool isAside(String clause) => _isPast(clause) || assistTokens(clause).any(_ifOrMaybe.contains);
 
   /// Trade goods known by more than one name: "sariya" and "TMT".
   static bool sameThing(Term a, Term b) => _same(a, b);
@@ -778,7 +794,7 @@ class ChangedTerms {
     for (final s in _sentences(text).reversed) {
       final tokens = assistTokens(s.text);
       if (s.asks || !tokens.any(_limits.contains) || !tokens.any(_moves.contains)) continue;
-      if (tokens.any((t) => _ifOrMaybe.contains(t) || _didSay.contains(t) || _notTheirs.contains(t) || _isDay(t))) continue;
+      if (_isPast(s.text) || tokens.any((t) => _ifOrMaybe.contains(t) || _notTheirs.contains(t) || _isDay(t))) continue;
       final talk = Talk(s.text, const []);
       final now = talk.quantityIn(talk.words);
       if (now == null || talk.words.where((w) => w.count != null && w.count! > 1).length != 1) continue;

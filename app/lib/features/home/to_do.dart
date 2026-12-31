@@ -14,7 +14,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../data/chats.dart';
 import '../../data/clock.dart';
-import '../../data/memory_repo.dart' show CallFilter;
 import '../../data/models.dart';
 import '../../data/providers.dart';
 import '../../router/router.dart';
@@ -123,8 +122,8 @@ final toDoProvider = Provider<List<ToDoItem>>((ref) {
     firstFailed: f.firstFailed,
     riskyWeek: f.risky,
     scamsToday: [
-      for (final c in repo.calls(filter: CallFilter.risky, limit: 5))
-        if (c.trustLevel == TrustLevel.likelyScam && !c.inProgress && c.startedAt >= dayAgo) c,
+      for (final c in repo.likelyScamsSince(dayAgo))
+        if (!c.inProgress) c,
     ],
     today: ref.watch(todayCallbacksProvider),
     newTerms: sample ? const [] : [for (final t in ref.watch(newTermsProvider)) if (!t.fact.byUser) t],

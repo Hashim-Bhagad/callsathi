@@ -33,8 +33,20 @@ final calendarSyncProvider = Provider<CalendarSync>(
   ),
 );
 
-/// Said once in the confirm card and the bulk list.
-const calendarCloudNote = 'This event syncs to your Google account. CallSathi adds no call words or quotes.';
+const _noCallWords = 'CallSathi adds no call words or quotes.';
+
+/// [calendarNote] for a Google calendar.
+const calendarCloudNote = 'This event syncs to your Google account. $_noCallWords';
+
+/// Said once in the confirm card and the bulk list: where the event is kept
+/// and what is never in it. Only a Google calendar syncs to Google. With no
+/// calendar to write to ([target] is null) the calendar app's draft opens,
+/// and the User picks the calendar there.
+String calendarNote(DeviceCalendarInfo? target) => target == null
+    ? _noCallWords
+    : target.isGoogle
+    ? calendarCloudNote
+    : 'This event is saved on this phone, not to a Google account. $_noCallWords';
 
 /// The reason shown before Android's own permission dialog.
 const calendarRationale =
@@ -79,16 +91,20 @@ Future<CalendarChoice?> showCalendarConfirm(
   BuildContext context, {
   required CalendarSync sync,
   required CalendarEventSpec spec,
+  required DeviceCalendarInfo? target,
   String? hint,
 }) => showDialog<CalendarChoice>(
   context: context,
-  builder: (ctx) => CalendarConfirmDialog(sync: sync, spec: spec, hint: hint),
+  builder: (ctx) => CalendarConfirmDialog(sync: sync, spec: spec, target: target, hint: hint),
 );
 
 class CalendarConfirmDialog extends StatefulWidget {
-  const CalendarConfirmDialog({super.key, required this.sync, required this.spec, this.hint});
+  const CalendarConfirmDialog({super.key, required this.sync, required this.spec, required this.target, this.hint});
   final CalendarSync sync;
   final CalendarEventSpec spec;
+
+  /// The calendar the event goes to ([CalendarSync.targetCalendar]).
+  final DeviceCalendarInfo? target;
 
   /// A line about where the time came from ("Read from 'kal 4 baje'. Check the time.").
   final String? hint;
@@ -105,7 +121,6 @@ class _CalendarConfirmDialogState extends State<CalendarConfirmDialog> {
 
   Future<SlotCheck?>? _check;
   Future<List<int>>? _alternatives;
-  late final Future<DeviceCalendarInfo?> _target = widget.sync.targetCalendar();
 
   @override
   void initState() {
@@ -147,8 +162,9 @@ class _CalendarConfirmDialogState extends State<CalendarConfirmDialog> {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final mono = CsType.of(context).mono;
+    final target = widget.target;
     return AlertDialog(
-      title: const Text('Add to Google Calendar?'),
+      title: Text(target != null && target.isGoogle ? 'Add to Google Calendar?' : 'Add to your calendar?'),
       scrollable: true,
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -230,13 +246,9 @@ class _CalendarConfirmDialogState extends State<CalendarConfirmDialog> {
             },
           ),
           const SizedBox(height: 10),
-          FutureBuilder<DeviceCalendarInfo?>(
-            future: _target,
-            builder: (context, snap) =>
-                snap.data == null ? const SizedBox.shrink() : Text('Goes to ${snap.data!.name}', style: t.bodySmall),
-          ),
+          if (target != null) Text('Goes to ${target.name}', style: t.bodySmall),
           const SizedBox(height: 4),
-          Text(calendarCloudNote, style: t.bodySmall),
+          Text(calendarNote(target), style: t.bodySmall),
         ],
       ),
       actions: [
@@ -275,19 +287,26 @@ Future<CalendarAddStatus?> addToGoogleCalendar(
 }) async {
   final sync = ref.read(calendarSyncProvider);
   final api = ref.read(platformApiProvider);
+  // Read before the card: the row that opened it may be gone when it closes.
+  final actions = ref.read(memoryActionsProvider);
   final messenger = ScaffoldMessenger.maybeOf(context);
   if (!await ensureCalendarAccess(context, api.calendar)) {
     if (context.mounted) await fallbackDraft();
     return CalendarAddStatus.needsDraft;
   }
+  final target = await sync.targetCalendar();
   if (!context.mounted) return null;
-  final choice = await showCalendarConfirm(context, sync: sync, spec: spec, hint: hint);
+  final choice = await showCalendarConfirm(context, sync: sync, spec: spec, target: target, hint: hint);
   if (choice == null) return null;
   final r = await write(choice);
   switch (r.status) {
     case CalendarAddStatus.added:
       onAdded?.call();
-      messenger?.showSnackBar(const SnackBar(content: Text('Added to Google Calendar.')));
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(target != null && target.isGoogle ? 'Added to Google Calendar.' : 'Added to your calendar.'),
+        ),
+      );
     case CalendarAddStatus.alreadyAdded:
       onAdded?.call();
       messenger?.showSnackBar(const SnackBar(content: Text('Already on your calendar.')));
@@ -303,7 +322,7 @@ Future<CalendarAddStatus?> addToGoogleCalendar(
     case CalendarAddStatus.failed:
       messenger?.showSnackBar(const SnackBar(content: Text("Couldn't add it to your calendar. Try again.")));
   }
-  ref.read(memoryActionsProvider).refresh();
+  actions.refresh();
   return r.status;
 }
 
@@ -326,13 +345,15 @@ Future<CalendarAddStatus?> addCallbackToCalendar(
     ref,
     spec: spec,
     write: (c) => sync.addCallback(personId: personId, atMs: atMs, about: about, title: c.title, startMs: c.startMs),
-    fallbackDraft: () => openDraftFor(ref, spec),
+    fallbackDraft: () => openDraftFor(context, ref, spec),
   );
 }
 
-/// The calendar app's own prefilled draft for [spec] (the fallback).
-Future<void> openDraftFor(WidgetRef ref, CalendarEventSpec spec) async {
-  await ref
+/// The calendar app's own prefilled draft for [spec] (the fallback). Says
+/// so when the phone has no calendar app to open it.
+Future<void> openDraftFor(BuildContext context, WidgetRef ref, CalendarEventSpec spec) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  final opened = await ref
       .read(platformApiProvider)
       .openCalendarDraft(
         title: spec.title,
@@ -340,6 +361,7 @@ Future<void> openDraftFor(WidgetRef ref, CalendarEventSpec spec) async {
         end: DateTime.fromMillisecondsSinceEpoch(spec.endMs),
         description: spec.description,
       );
+  if (!opened) messenger?.showSnackBar(const SnackBar(content: Text("Couldn't open your calendar.")));
 }
 
 /// "Suggest a time": three free slots from the calendar and working hours,

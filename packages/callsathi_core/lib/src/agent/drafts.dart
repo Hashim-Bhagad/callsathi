@@ -5,8 +5,8 @@
 library;
 
 import '../memory/database.dart';
+import '../memory/values.dart' show istIsoDate;
 import '../ports/ports.dart';
-import '../retrieval/models.dart';
 
 sealed class DraftCard {
   const DraftCard();
@@ -37,7 +37,7 @@ class TaskDraft extends DraftCard {
         'promise_id': promiseId,
         'title': title,
         if (dueAt != null) 'due_at': dueAt,
-        if (dueAt != null) 'due_date': isoDate(dueAt!),
+        if (dueAt != null) 'due_date': istIsoDate(dueAt!),
         if (existingTaskId != null) 'task_id': existingTaskId,
         'person': personName,
       };

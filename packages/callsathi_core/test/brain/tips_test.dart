@@ -146,6 +146,8 @@ void main() {
     name(third, 'Mahesh');
     final call = tmt(second, 58);
     tmt(third, 60);
+    // Another day in India than in UTC: the ear and the card give one date.
+    h.db.db.execute('UPDATE call SET started_at = started_at / 86400000 * 86400000 + 20 * 3600000 WHERE id = ?', [call]);
     await h.active();
     await say('TMT steel ka rate 62 rupaye kilo hai');
     final t = tips().single;
@@ -153,6 +155,7 @@ void main() {
     expect(t.detail, '₹4 per kg less. Check GST and freight.');
     expect(t.spoken, startsWith('Suresh quoted 58 rupees per kg'));
     expect(t.label, startsWith('Another call · '));
+    expect(t.spoken, contains(' on ${t.label.split(' · ').last}.'));
     await say('TMT steel 62 rupaye kilo final');
     expect(tips(), hasLength(1), reason: 'said once');
   });

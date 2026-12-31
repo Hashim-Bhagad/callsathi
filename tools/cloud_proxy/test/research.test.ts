@@ -290,6 +290,32 @@ it("keeps a malicious page's links, hidden text and extra rows out of the answer
   expect(body.sources.map(s => new URL(s.url).hostname)).toEqual(["evil.example", "s0.example", "s1.example", "s2.example", "s3.example"]);
 });
 
+it("splits a long line between table cells, then sentences, then words", async () => {
+  const passages = async (raw_content: string) => {
+    upstream.mockImplementationOnce(async () => Response.json({ results: [{ url: "https://steel.example/", title: "t", raw_content }] }));
+    const body = await (await send(tmt, { TAVILY_DAILY_CAP: 100 })).json() as { sources: { passages: string[] }[] };
+    const found = body.sources[0].passages;
+    for (const passage of found) expect(passage.length).toBeLessThanOrEqual(300);
+    return found;
+  };
+  const cells = Array.from({ length: 24 }, (_, i) => `${8 + i} mm Fe500 TMT ₹${60 + i} per kg plus GST`);
+  // Every offset of the cut inside a cell.
+  for (let pad = 0; pad < cells[0].length; pad++) {
+    const row = await passages(["x".repeat(pad + 1), ...cells].join("\t"));
+    const read = row.flatMap(p => p.split("|")).map(cell => cell.trim()).filter(Boolean);
+    expect(read.slice(-cells.length), `pad ${pad}`).toEqual(cells);
+  }
+
+  const sentences = Array.from({ length: 12 }, (_, i) => `Fe500 TMT ${8 + i} mm is Rs. ${60 + i} per kg incl. GST in Pune.`);
+  for (const passage of await passages(sentences.join(" "))) {
+    expect(passage).toMatch(/^Fe500 TMT .* in Pune\.$/);
+  }
+
+  const words = await passages("₹62 per kg " + "steel ".repeat(100));
+  expect(words[0]).toMatch(/^₹62 per kg (?:steel )+steel$/);
+  expect((await passages("₹62/kg" + "y".repeat(400)))[0]).toHaveLength(300);
+});
+
 it("never caches: each request asks Tavily for its own caller", async () => {
   await send(tmt);
   await send(tmt);

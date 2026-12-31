@@ -134,15 +134,19 @@ function tidy(text: string) {
   return text.replace(hidden, "").replace(links, "").replace(/[ \u00A0]+/g, " ").trim();
 }
 
-/** Lines of at most 300 characters, split at sentences, then at spaces. */
+// Where a long line may be cut, best first: between table cells, after a
+// sentence, at a space. "Rs. 62" and the other short forms the app reads with
+// the word after them are not sentence ends.
+const breaks = [/^.* \| /s, /^.*(?<!\b(?:rs|sq|min|avg|approx|incl|excl|w\.e\.f))\. /is, /^.* /s];
+
+/** Lines of at most 300 characters. */
 function lines(raw: string) {
   const out: string[] = [];
   for (const line of raw.replace(/\r/g, "").replace(/\t/g, " | ").split("\n")) {
     let rest = tidy(line);
     while (rest.length > maxPassageChars) {
       const window = rest.slice(0, maxPassageChars);
-      const cut = Math.max(window.lastIndexOf(". "), window.lastIndexOf(" | "), window.lastIndexOf(" "));
-      const at = cut > maxPassageChars / 2 ? cut + 1 : maxPassageChars;
+      const at = breaks.map(b => window.match(b)?.[0].length ?? 0).find(n => n > maxPassageChars / 2) ?? maxPassageChars;
       out.push(rest.slice(0, at).trim());
       rest = rest.slice(at).trim();
     }

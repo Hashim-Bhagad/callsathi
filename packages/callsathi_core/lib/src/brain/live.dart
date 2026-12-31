@@ -155,7 +155,7 @@ extension _Live on CallBrain {
     _present(a);
   }
 
-  void _pcm(Uint8List pcm,String key,int epoch,int at,Uint8List? caller,bool sidesKnown) {
+  void _pcm(Uint8List pcm,String key,int epoch,int at,Uint8List? caller,bool? sidesKnown) {
     final a=_current;
     if(a==null || token!=key || epoch!=a.epoch || pcm.isEmpty || !_active(a)) return;
     final live=a.live!;
@@ -173,24 +173,36 @@ extension _Live on CallBrain {
     // A burst continues from where the stream was, not from its arrival.
     final base=expected!=null && at<expected && at>=expected-CallBrain.pcmEarlyMs ? expected : at;
     live.nextPcm=base+(pcm.length/32).round();
+    final known=sidesKnown==true;
+    if(caller!=null && !known && !live.sidesUncertain) {
+      live.sidesUncertain=true;
+      live.sides.spans.clear();
+    }
     try {
       if(live.sink case final sink?) {
         sink.add(pcm);
-        if(caller!=null) live.sides.add(live.bytes~/32,pcm,caller);
+        if(caller!=null && !live.sidesUncertain) live.sides.add(live.bytes~/32,pcm,caller);
         live.bytes+=pcm.length;
       }
     } catch (_) {
       _discard(live);
     }
     if(!a.speaker) return;
-    live.trust!.addPcm(caller??pcm);
+    // Evidence from another source or side does not carry over.
+    if(live.lastSidesKnown!=sidesKnown) {
+      live.lastSidesKnown=sidesKnown;
+      _model.engine.invalidate();
+      live.trust!.interruptAudio(canReassure:sidesKnown!=false);
+      live.trust!.tick();
+    }
+    live.trust!.addPcm(known ? (caller??pcm) : pcm);
     if(live.connected && connectivity.isOnline) {
       final before=live.sentBytes;
       try {
         live.socket!.addPcm(pcm);
         live.streamed=true;
         live.sentBytes+=pcm.length;
-        live.heard.add(pcm,caller,known:sidesKnown);
+        live.heard.add(pcm,caller,known:known);
       } catch (_) {
         _disconnect(live);
         live.trust!.setOnline(false);
@@ -268,6 +280,8 @@ extension _Live on CallBrain {
             live.liveText.add(e.text.trim());
             live.liveTextChars += e.text.length + 1;
           }
+          live.latestText.add(e.text.trim());
+          if (live.latestText.length > 2) live.latestText.removeAt(0);
           // Only what still fits: a long segment is cut to the room left.
           final kept = fitLiveText(e.text.trim(), maxLiveTranscriptChars - live.liveLineChars);
           if (kept.isNotEmpty) {
@@ -324,13 +338,18 @@ extension _Live on CallBrain {
       final change=quote==null ? null : quoteChange(quote,e.text,earlier:earlier);
       if(change==QuoteChangeKind.otherGrade) quote=null;
       if(change==QuoteChangeKind.changed) _tipsFor(a)?.rateWas(quote!);
-      // A price for something else takes the old comparison down.
-      if(quote==live.lastQuote) return;
-      live.lastQuote=quote;
-      _present(a);
+      final changed=change==QuoteChangeKind.changed ? quote : null;
+      if(quote!=live.lastQuote) {
+        // A price for something else takes the old comparison down.
+        live.lastQuote=quote;
+        _present(a);
+      } else if(changed==null) {
+        // Already on screen. Only the unit said now ("65 rupaye", then
+        // "65 rupaye kilo") can still make it a verified difference.
+        return;
+      }
       // The verified difference: same Person, item, unit and grade, another
       // rate. Words only, and the Trust level never moves for it.
-      final changed=change==QuoteChangeKind.changed ? quote : null;
       if(changed!=live.changedQuote) {
         live.changedQuote=changed;
         _emitAssist(a,LiveAssistKind.quote,changedQuote:changed);
@@ -389,13 +408,13 @@ extension _Live on CallBrain {
     while(live.assistFinals.length>2) {
       live.assistFinals.removeAt(0);
     }
-    final sequence=++live.assistSequence;
+    final turn=++live.assistTurn;
     live.assistTimer?.call();
     live.assistTimer=scheduler.schedule(const Duration(milliseconds:CallBrain.assistDebounceMs),()=>_dispatch((){
-      if(a!=_current || live.streamEpoch!=epoch || sequence!=live.assistSequence || !live.connected) return;
+      if(a!=_current || live.streamEpoch!=epoch || turn!=live.assistTurn || !live.connected) return;
       live.assistTimer=null;
       if(!_active(a)) return;
-      _guardAssist(()=>_runAssist(a,sequence));
+      _guardAssist(()=>_runAssist(a));
     }));
   }
 
@@ -409,8 +428,8 @@ extension _Live on CallBrain {
     }
   }
 
-  void _runAssist(Attempt a,int sequence) {
-    final live=a.live!;
+  void _runAssist(Attempt a) {
+    final live=a.live!, sequence=live.assistSequence;
     final finals=live.assistFinals;
     if(finals.isEmpty) return;
     // Research first: a lookup offer is rarely a question too.
@@ -581,7 +600,7 @@ extension _Live on CallBrain {
     live.assistExpiry?.call();
     live.assistExpiry=null;
     live.assistFinals.clear();
-    live.assistSequence++;
+    live.assistTurn++;
     final shown=live.assistShown!=null, changed=live.changedQuote!=null;
     live.assistShown=null;
     live.changedQuote=null;

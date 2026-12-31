@@ -94,9 +94,12 @@ class Harness {
     }
   }
 
-  void say(String text) {
+  void say(String text, {bool fromUser = false}) {
     clock.advance(const Duration(seconds: 2));
-    session.addTranscript(TranscriptEvent(text: text, startS: _t, endS: _t + 2, isFinal: true, receivedAtMs: clock.nowMs()));
+    session.addTranscript(
+      TranscriptEvent(text: text, startS: _t, endS: _t + 2, isFinal: true, receivedAtMs: clock.nowMs()),
+      fromUser: fromUser,
+    );
     _t += 2;
   }
 

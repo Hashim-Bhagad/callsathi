@@ -34,11 +34,21 @@ final Map<String, String> _units = {
     for (final w in _set(e.value)) w: e.key,
 };
 final _square = _set('sq square sqr स्क्वायर स्क्वेयर वर्ग');
+
+/// Whether [text] starts with a unit that is counted, as [Talk] reads one:
+/// "bag", "बैग", the "sq" of "sq ft". Not a time or a trip.
+bool startsWithUnit(String text) {
+  final next = _wordRe.matchAsPrefix(text.trimLeft())?[0];
+  if (next == null) return false;
+  final w = normaliseWord(next);
+  return _square.contains(w) || (_units.containsKey(w) && !_needsPer.contains(_units[w]));
+}
+
 final _per = _set('per har prati a an ek ka ke ki प्रति हर एक पर का के की');
 final _strongPer = _set('per har prati a an ek each प्रति हर एक पर');
 final _each = _set('each apiece');
 
-final _money = _set('rs inr rupee rupees rupaye rupaiye rupay rupiya paise paisa रुपये रुपए रुपया रुपयों पैसे पैसा ரூபாய் only');
+final _money = _set('rs inr rupee rupees rupaye rupaiye rupay rupaya rupiya paise paisa रुपये रुपए रुपया रुपयों पैसे पैसा ரூபாய் only');
 final _price = _set(
   'rate rates price prices priced bhav bhaav daam keemat kimat qimat cost costs quote quotes quoted quotation '
   'kitna kitne kitni much charge charges रेट भाव दाम कीमत प्राइस कितना कितने कितनी कोटेशन चार्ज',
@@ -285,7 +295,7 @@ class PriceBasis {
 
 /// A text split into words, clauses and sentences, with its amounts marked.
 class Talk {
-  Talk(String text, List<AmountSpan> spans) {
+  Talk(String text, List<AmountSpan> spans, {bool splitAdditions = false}) {
     var clause = 0, sentence = 0, end = 0;
     for (final m in _wordRe.allMatches(text)) {
       final w = normaliseWord(m[0]!);
@@ -294,7 +304,9 @@ class Talk {
       if (gap.contains(RegExp(r'[!?।;\n]')) || (gap.contains('.') && !abbreviated)) {
         sentence++;
         clause++;
-      } else if (gap.contains(RegExp('[,:()]')) || _newClause.contains(w)) {
+      } else if (gap.contains(RegExp('[,:()]')) ||
+          _newClause.contains(w) ||
+          (splitAdditions && (gap.contains('+') || w == 'plus' || w == 'प्लस'))) {
         clause++;
       }
       if (gap.contains('/')) _slashes.add(words.length);

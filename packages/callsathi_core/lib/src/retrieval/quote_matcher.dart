@@ -380,12 +380,18 @@ class _PastPassage {
       saidAt.add(at < 0 ? null : AmountSpan(at, at + raw.length, (e['value_num'] as num).round()));
     }
     final spoken = Talk(original, [for (final s in saidAt) ?s]);
+    // The same amount stored twice is one place in the words. Words with no
+    // number the reader knows ("पन्नास रुपये") are no place.
+    AmountSpan? marked(AmountSpan? s) =>
+        s == null || s.first >= 0
+        ? s
+        : spoken.amounts.where((a) => a.paise == s.paise && a.start < s.end && s.start < a.end).firstOrNull;
     final english = Talk(rewrite, rupeesIn(rewrite, {for (final e in found) (e['value_num'] as num).round()}));
     _all = {for (final w in [...spoken.words, ...english.words]) if (w.isContent) w.term.stem: w.term}.values.toList();
     for (final (i, e) in found.indexed) {
       final paise = (e['value_num'] as num).round();
       final places = [
-        if (saidAt[i] case final s?) (spoken, s),
+        if (marked(saidAt[i]) case final s?) (spoken, s),
         for (final s in english.amounts)
           if (s.paise == paise) (english, s),
       ];

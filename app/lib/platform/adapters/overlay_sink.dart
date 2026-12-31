@@ -58,6 +58,10 @@ class OverlayWindowSink implements OverlaySink {
   /// Whether the card may offer "Do this on every call with ...", read with
   /// [scope].
   bool Function()? helpOffer;
+
+  /// Whether this call is a Private person's voice-only session, read with
+  /// [scope].
+  bool Function()? voiceOnly;
   Map<String, Object?> _frame(LiveCallView view) {
     final session = scope?.call();
     return {
@@ -68,6 +72,7 @@ class OverlayWindowSink implements OverlaySink {
       // Pitch mode on: the card offers Quick answer.
       'pitchMode': session?.pitchMode ?? false,
       'helpOffer': helpOffer?.call() ?? false,
+      'voiceOnly': voiceOnly?.call() ?? false,
     };
   }
 

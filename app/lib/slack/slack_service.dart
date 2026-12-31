@@ -7,7 +7,7 @@ import 'dart:convert';
 
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
 import 'package:callsathi_core/chat.dart';
-import 'package:callsathi_core/memory.dart' show PrivateGate;
+import 'package:callsathi_core/memory.dart' show MemoryStore, PrivateGate;
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -23,6 +23,7 @@ import '../data/core_services.dart' show fireworksClientProvider;
 import '../data/providers.dart';
 import '../platform/adapters/contacts_source.dart';
 import '../platform/adapters/secret_store.dart';
+import '../platform/adapters/widget_refresher.dart';
 import '../platform/chat_notice.dart';
 import '../platform/providers.dart';
 import '../platform/storage.dart';
@@ -62,17 +63,19 @@ class KeystoreSlackTokenStore implements SlackTokenStore {
       t == null ? _storage.delete(key: _key) : _storage.write(key: _key, value: jsonEncode(t.toJson()));
 }
 
-/// Names of the Private Saved contacts: a Slack profile often has no number.
-Future<Set<String>> _privateNames(PrivateGate gate, ContactsSource? contacts) async {
+Future<List<SavedContactInfo>> _savedContacts(ContactsSource? contacts) async {
   try {
-    return {
-      for (final c in await contacts?.all() ?? const <SavedContactInfo>[])
-        if (gate.isPrivateContact(c.lookupKey)) c.displayName,
-    };
+    return await contacts?.all() ?? const [];
   } on Object {
-    return const {}; // No Contacts permission: the phone number still counts.
+    return const []; // No Contacts permission: phone numbers and People still count.
   }
 }
+
+/// Names of the Private Saved contacts: a Slack profile often has no number.
+Future<Set<String>> _privateNames(PrivateGate gate, ContactsSource? contacts) async => {
+  for (final c in await _savedContacts(contacts))
+    if (gate.isPrivateContact(c.lookupKey)) c.displayName,
+};
 
 SlackSync buildSlackSync(
   MemoryDatabase db, {
@@ -87,10 +90,13 @@ SlackSync buildSlackSync(
   store: ChatStore(db, gate: gate, clock: clock),
   session: SlackSession(api: api, store: tokens, memory: db, clock: clock),
   extractor: ChatExtractor(llm, log: log),
-  privateNames: () => _privateNames(gate, contacts),
+  contacts: () => _savedContacts(contacts),
   clock: clock,
   log: log,
 );
+
+bool _refreshWidgetAfter(SlackSyncResult result) =>
+    result.status == SlackCheck.done || result.facts > 0 || result.changed > 0;
 
 /// The 15-minute background check, when the User turned it on. Says so only
 /// when a Promise moved or someone states new terms.
@@ -102,9 +108,10 @@ Future<void> runBackgroundSlackCheck({required Log log}) async {
   final llm = CloudClients.fireworks();
   try {
     if (ChatStore(db).account == null) return;
+    final gate = await PrivateGate.open(db, secrets);
     final r = await buildSlackSync(
       db,
-      gate: await PrivateGate.open(db, secrets),
+      gate: gate,
       api: api,
       tokens: const KeystoreSlackTokenStore(),
       llm: llm,
@@ -112,6 +119,13 @@ Future<void> runBackgroundSlackCheck({required Log log}) async {
       log: log,
     ).run();
     log.log('CallSathiChat', LogLevel.info, 'background Slack check: ${r.status.name}, ${r.messages} new messages, ${r.newTerms} new terms');
+    if (_refreshWidgetAfter(r)) {
+      try {
+        await MemoryStore(db, gate: gate).promises.refreshWidget(HomeScreenWidgetRefresher());
+      } on Object catch (e) {
+        log.log('CallSathiChat', LogLevel.warn, 'Slack widget refresh failed: ${e.runtimeType}');
+      }
+    }
     await showChatNotice(ChatApp.slack, changed: r.changed, newTerms: r.newTerms);
   } finally {
     api.close();
@@ -233,8 +247,15 @@ class SlackController extends Notifier<SlackState> {
       final reply = await ref.read(slackBrowserProvider)(request.authorizeUrl);
       final api = ref.read(slackApiProvider);
       final done = await api.finishSignIn(request, request.codeFrom(Uri.parse(reply)), nowMs: appNow().millisecondsSinceEpoch);
-      await ref.read(slackTokenStoreProvider).write(done.tokens);
-      final url = await session.run(api.workspaceUrl);
+      final String? url;
+      try {
+        url = await api.workspaceUrl(done.tokens.access);
+        await ref.read(slackTokenStoreProvider).write(done.tokens);
+      } on Object {
+        // Slack has said yes by now. Nothing is kept here, so that yes is taken back.
+        await api.revoke(done.tokens.access).catchError((Object _) {});
+        rethrow;
+      }
       _store.connect(SlackAccount(teamId: done.teamId, teamName: done.teamName, userId: done.userId, url: url));
       if (_builtIn.isEmpty) {
         await ref.read(sharedPrefsProvider).setString(SlackPrefs.clientId, clientId.trim());
@@ -285,6 +306,7 @@ class SlackController extends Notifier<SlackState> {
     }
     state = const SlackState(busy: SlackBusy.checking);
     String? problem;
+    var refreshWidget = false;
     try {
       final log = ref.read(logProvider);
       final r = await buildSlackSync(
@@ -298,10 +320,12 @@ class SlackController extends Notifier<SlackState> {
         log: log,
       ).run();
       log.log('CallSathiChat', LogLevel.info, 'Slack check: ${r.status.name}, ${r.messages} new messages, ${r.facts} found');
+      refreshWidget = _refreshWidgetAfter(r);
       problem = switch (r.status) {
         SlackCheck.done || SlackCheck.busy || SlackCheck.notConnected || SlackCheck.signedOut => null,
         SlackCheck.failed => "The check didn't finish. Nothing is lost; it goes on from the same place next time.",
         SlackCheck.paused => 'Slack asked for a short pause. It goes on at the next check.',
+        SlackCheck.contactsNeeded => 'Allow Contacts access to check Slack and leave out Private people.',
       };
     } on Object catch (e) {
       ref.read(logProvider).log('CallSathiChat', LogLevel.warn, 'Slack check failed: ${e.runtimeType}');
@@ -309,7 +333,8 @@ class SlackController extends Notifier<SlackState> {
     }
     if (!ref.mounted) return;
     state = SlackState(problem: problem);
-    ref.read(memoryRevisionProvider.notifier).bump();
+    final memory = ref.read(memoryActionsProvider);
+    refreshWidget ? memory.refreshReal() : memory.refresh();
   }
 
   ContactsSource? _contacts() {
@@ -322,12 +347,13 @@ class SlackController extends Notifier<SlackState> {
 
   void setSource(SlackChoice c, bool on) {
     on ? _store.addSource(c.channel, name: c.name) : _store.removeSource(c.channel.id);
-    ref.read(memoryRevisionProvider.notifier).bump();
+    final memory = ref.read(memoryActionsProvider);
+    on ? memory.refresh() : memory.refreshReal();
   }
 
   void answerPerson(int chatPersonId, int? personId) {
     _store.answerPerson(chatPersonId, personId);
-    ref.read(memoryRevisionProvider.notifier).bump();
+    ref.read(memoryActionsProvider).refreshReal();
     // Their messages can be compared with their calls now.
     if (personId != null) unawaited(check());
   }
@@ -340,12 +366,12 @@ class SlackController extends Notifier<SlackState> {
     var told = false;
     try {
       _store.disconnect();
+      ref.read(memoryActionsProvider).refreshReal();
       await SharedPreferencesAsync().setBool(SlackPrefs.background, false).catchError((Object _) {});
       told = await session.signOut();
     } finally {
       if (ref.mounted) {
         ref.invalidate(slackBackgroundProvider);
-        ref.read(memoryRevisionProvider.notifier).bump();
         state = const SlackState();
       }
     }

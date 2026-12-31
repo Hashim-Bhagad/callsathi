@@ -24,6 +24,122 @@ void main() {
     expect(chips('ek do teen'), isEmpty, reason: 'counting words alone are not chips');
   });
 
+  test('a word after "₹500" that only starts like a multiplier is not one', () {
+    (String, num?) amount(String text) {
+      final c = chips(text).firstWhere((c) => c.kind == EntityKind.amount);
+      return (c.rawText, c.valueNum);
+    }
+
+    for (final (text, raw, value) in [
+      ('₹500 kal dena', '₹500', 500),
+      ('₹62 kg', '₹62', 62),
+      ('₹62kg', '₹62', 62),
+      ('₹12,000 ka order', '₹12,000', 12000),
+      ('₹5000 credit', '₹5000', 5000),
+      ('Rs. 300 kilo', 'Rs. 300', 300),
+      ('₹12k2', '₹12', 12),
+      ('₹12k ka order', '₹12k', 12000),
+      ('₹12 K', '₹12 K', 12000),
+      ('₹2 cr.', '₹2 cr', 20000000),
+      ('₹5 lakh', '₹5 lakh', 500000),
+      ('₹5 lakhs', '₹5 lakhs', 500000),
+      ('₹3 crores mein', '₹3 crores', 30000000),
+      ('₹5 हजार का', '₹5 हजार', 5000),
+      ('5 lakh rupaye', '5 lakh rupaye', 500000),
+      ('1 lakh 20 hazaar rupaye', '1 lakh 20 hazaar rupaye', 120000),
+      ('₹5 lakh 50 hazaar', '₹5 lakh 50 hazaar', 550000),
+      ('₹5 thousand', '₹5 thousand', 5000),
+      ('₹2 करोड़ का', '₹2 करोड़', 20000000),
+    ]) {
+      expect(amount(text), (raw, value), reason: text);
+    }
+  });
+
+  List<(String, num?)> spoken(String text) => [
+    for (final c in chips(text))
+      if (c.kind == EntityKind.amount) (c.rawText, c.valueNum),
+  ];
+
+  test('a spoken amount is read whole, or not at all', () {
+    for (final (text, raw, value) in [
+      ('rate saadhe teen hazaar hai', 'saadhe teen hazaar', 3500),
+      ('sava sau', 'sava sau', 125),
+      ('paune do lakh', 'paune do lakh', 175000),
+      ('ek lakh saath hazaar ka order', 'ek lakh saath hazaar', 160000),
+      ('ek lakh, saath hazaar', 'ek lakh, saath hazaar', 160000),
+      ('ek lakh pachpan hazaar', 'ek lakh pachpan hazaar', 155000),
+      ('ek lakh saadhe teen hazaar', 'ek lakh saadhe teen hazaar', 103500),
+      ('ek lakh sixty thousand', 'ek lakh sixty thousand', 160000),
+      ('one lakh pachas hazaar', 'one lakh pachas hazaar', 150000),
+      ('paanch sau saath rupaye', 'paanch sau saath', 560),
+      ('एक लाख साठ हजार', 'एक लाख साठ हजार', 160000),
+      ('एक लाख सत्तर हजार', 'एक लाख सत्तर हजार', 170000),
+      ('एक लाख पैंतीस हजार का order', 'एक लाख पैंतीस हजार', 135000),
+      ('एक लाख पचपन हजार', 'एक लाख पचपन हजार', 155000),
+      ('सत्तर हजार पांच सौ', 'सत्तर हजार पांच सौ', 70500),
+      ('ग्यारह हजार पांच सौ', 'ग्यारह हजार पांच सौ', 11500),
+      ('डेढ़ लाख', 'डेढ़ लाख', 150000),
+      ('साढ़े पच्चीस हजार', 'साढ़े पच्चीस हजार', 25500),
+    ]) {
+      expect(spoken(text), [(raw, value)], reason: text);
+    }
+    for (final broken in [
+      'das bees hazaar',
+      'total saath hazaar paanch sau',
+      'saath lakh pachas hazaar',
+      'do lakh 50 hazaar',
+      'ek lakh pannas hazaar',
+      'kuch hazaar paanch sau',
+      'paanch sau chhe sau',
+      'aath sau ninyanaway rupaye',
+      'एक हजार पाचशे रुपये',
+      'पाच हजार पन्नास रुपये',
+      'ek lakh pachas',
+      'paanch hazaar 500 rupaye',
+      'paanch lakh 50 hazaar rupaye',
+      '₹5 lakh pachas hazaar',
+      '5 lakh pachas hazaar',
+      '₹2-3 lakh',
+      '₹2 se 3 lakh',
+    ]) {
+      expect(spoken(broken), isEmpty, reason: broken);
+    }
+  });
+
+  test('words around a spoken amount stay out of it', () {
+    for (final (text, raw, value) in [
+      ('uske saath paanch sau', 'paanch sau', 500),
+      ('do hazaar saath mein bhejo', 'do hazaar', 2000),
+      ('paanch sau tin bhejo', 'paanch sau', 500),
+      ('do hazaar one time', 'do hazaar', 2000),
+      ('paanch hazaar ten days mein', 'paanch hazaar', 5000),
+      ('do hazaar two boxes', 'do hazaar', 2000),
+      ('mujhe paanch hazaar do', 'paanch hazaar', 5000),
+      ('पांच हजार दो', 'पांच हजार', 5000),
+      ('ek sau do rupaye', 'ek sau do', 102),
+      ('paanch hazaar das din mein', 'paanch hazaar', 5000),
+      ('do hazaar bais tarikh ko', 'do hazaar', 2000),
+      ('पांच हजार तीन दिन में', 'पांच हजार', 5000),
+      ('paanch hazaar advance bhejo', 'paanch hazaar', 5000),
+      ('do hazaar pachas rupaye', 'do hazaar pachas', 2050),
+      ('do hazaar saadhe gyarah baje', 'do hazaar', 2000),
+      ('do hazaar. Bais tarikh ko', 'do hazaar', 2000),
+      ('barah hazaar, paanch sau', 'barah hazaar, paanch sau', 12500),
+      ('hazaar baar paanch sau', 'paanch sau', 500),
+      ('sau pachas nahi, do sau', 'do sau', 200),
+      ('che sau', 'che sau', 600),
+      ('paanch sau che', 'paanch sau', 500),
+      ('नौ सौ', 'नौ सौ', 900),
+    ]) {
+      expect(spoken(text).first, (raw, value), reason: text);
+    }
+    expect(spoken('do hazaar aur paanch sau'), [('do hazaar', 2000), ('paanch sau', 500)]);
+    expect(spoken('do hazaar. Paanch sau'), [('do hazaar', 2000), ('Paanch sau', 500)]);
+    for (final text in ['one hundred percent', 'two thousand pieces', 'saadhe paanch baje', 'Raju ke saath hazaar baar']) {
+      expect(spoken(text), isEmpty, reason: text);
+    }
+  });
+
   test('units', () {
     final c = chips('20 boxes tiles aur 50 kg cement');
     expect([for (final x in c) '${x.valueNum} ${x.unit}'], containsAll(['20 boxes', '50 kg']));

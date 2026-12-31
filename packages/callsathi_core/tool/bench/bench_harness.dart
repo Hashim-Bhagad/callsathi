@@ -101,6 +101,9 @@ class BenchStats {
   }
 }
 
+/// [fn] gets a running index: the warm-up takes the first [warmup], and
+/// the timed runs go on from there, so a benchmark that prepares one item
+/// for each run never times an item the warm-up already used.
 BenchStats measureSync(
   String name,
   void Function(int iter) fn, {
@@ -119,7 +122,7 @@ BenchStats measureSync(
     sw
       ..reset()
       ..start();
-    fn(i);
+    fn(warmup + i);
     sw.stop();
     samples.add(sw.elapsedMicroseconds);
   }
@@ -132,6 +135,7 @@ BenchStats measureSync(
   );
 }
 
+/// [measureSync] for an async [fn]; the index runs the same way.
 Future<BenchStats> measureAsync(
   String name,
   Future<void> Function(int iter) fn, {
@@ -150,7 +154,7 @@ Future<BenchStats> measureAsync(
     sw
       ..reset()
       ..start();
-    await fn(i);
+    await fn(warmup + i);
     sw.stop();
     samples.add(sw.elapsedMicroseconds);
   }
@@ -455,7 +459,7 @@ SeededScale seedScaledMemory({
       final topic = _topics[c % _topics.length];
       final startedAt = baseMs + c * 14400000; // every 4 hours
       final dir = c % 3 == 0 ? 'out' : 'in';
-      final trust = c % 25 == 0 ? 'be_careful' : (c % 50 == 0 ? 'likely_scam' : 'looks_real');
+      final trust = c % 50 == 0 ? 'likely_scam' : (c % 25 == 0 ? 'be_careful' : 'looks_real');
       insCall.execute([
         pid,
         'bench:call:$c',

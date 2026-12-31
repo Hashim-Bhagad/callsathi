@@ -96,8 +96,10 @@ final protectionStatusProvider = FutureProvider<ProtectionStatus>((ref) async {
   final s = await api.permissionStatuses();
   bool ok(PermissionItem p) => s[p] == PermissionStatusView.granted || s[p] == PermissionStatusView.notApplicable;
   if (!running) {
-    final wanted = await api.protectionWanted();
-    if (wanted != false && !ok(PermissionItem.microphone)) {
+    // No choice yet: onboarding starts protection only with call audio, so
+    // without call audio it never ran and nothing has stopped.
+    final wanted = await api.protectionWanted() ?? callAudio;
+    if (wanted && !ok(PermissionItem.microphone)) {
       return ProtectionStatus(
         ProtectionState.stopped,
         missing: const [PermissionItem.microphone],
@@ -131,7 +133,7 @@ class ProtectionStrip extends ConsumerWidget {
 
   Future<void> _fix(BuildContext context, WidgetRef ref, ProtectionStatus status) async {
     if (status.state == ProtectionState.needsPermission || status.state == ProtectionState.stopped) {
-      final hasEmergencyContact = ref.read(profileProvider).emergencyE164 != null;
+      final profile = ref.read(profileProvider);
       await showModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,
@@ -143,16 +145,29 @@ class ProtectionStrip extends ConsumerWidget {
             children: [
               Text('Permissions', style: Theme.of(ctx).textTheme.titleLarge),
               const SizedBox(height: Space.md),
-              PermissionsList(exclude: hasEmergencyContact ? const {} : const {PermissionItem.smsSend}),
+              PermissionsList(
+                exclude: {
+                  if (profile.emergencyE164 == null) PermissionItem.smsSend,
+                  // The Microphone stays only when protection stopped for it;
+                  // it cannot start without it.
+                  if (!profile.recordingOptIn) ...{
+                    if (status.state != ProtectionState.stopped) PermissionItem.microphone,
+                    PermissionItem.accessibility,
+                    PermissionItem.audioFiles,
+                  },
+                },
+              ),
             ],
           ),
         ),
       );
+      if (!context.mounted) return;
       ref.invalidate(protectionRunningProvider);
       ref.invalidate(overlayMissingProvider);
       return;
     }
     if (context.mounted) await context.push(Routes.settings);
+    if (!context.mounted) return;
     ref.invalidate(protectionRunningProvider);
   }
 

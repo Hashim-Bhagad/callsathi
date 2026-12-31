@@ -658,7 +658,7 @@ class MockCloud {
     } else if (schemaName == 'draft_summary' || system.contains('You write a quick draft summary of a phone call')) {
       branch = 'LiveDraftSummarizer';
       message = _content(jsonEncode(liveDraft(messages)));
-    } else if (schemaName == 'call_digest' || system.startsWith('One phone call between')) {
+    } else if (schemaName == 'call_digest') {
       final retry = messages.any(
         (m) => m['role'] == 'user' && '${m['content']}'.startsWith('Your answer failed validation'),
       );

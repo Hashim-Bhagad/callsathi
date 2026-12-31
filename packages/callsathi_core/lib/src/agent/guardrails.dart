@@ -20,7 +20,7 @@ import '../memory/ask_history.dart' as history show citedKeys;
 import '../memory/ask_history.dart' show askAnswerSentences, noteEvidence;
 import '../memory/database.dart';
 import '../memory/tx.dart' show readSnapshot;
-import '../memory/values.dart' show parseIsoDate;
+import '../memory/values.dart' show istDate, parseIsoDate;
 import '../retrieval/call_search.dart';
 import '../retrieval/models.dart';
 import '../retrieval/models.dart' as labels show offsetLabel;
@@ -195,13 +195,13 @@ class GuardedAnswer {
 
 final citationPattern = RegExp(r'\[\[\s*([pnmf])\s*:\s*(\d+)\s*\]\]');
 
-// Time of day / offset first (02:14), then money and plain numbers with
+// Time of day / offset first (02:14, 5:30pm), then money and plain numbers with
 // Indian or Western grouping, an optional decimal part and a k / lakh /
 // crore multiplier, or an ordinal ending ("3rd", "3ஆம்"). Use it on
 // [_asciiDigits] text.
 final _numberPattern = RegExp(
   r'(?<![\p{L}\p{N}.,:])'
-  r'(?:(\d{1,2}:\d{2}(?::\d{2})?)'
+  r'(?:(\d{1,2}:\d{2}(?::\d{2})?)(?:[ap]m)?'
   r'|(?:₹|rs\.?\s?|inr\s?)?(\d+(?:,\d+)*(?:\.\d+)?)(?:\s?(k|lakh|lakhs|lac|crore|crores|cr)\b|(st|nd|rd|th|ஆம்|வது|वीं|वी|वें|वां|वा)(?![\p{L}\p{M}]))?)'
   r'(?![\p{L}\p{N}])',
   caseSensitive: false,
@@ -230,7 +230,7 @@ Set<double> numbersIn(String text) {
 }
 
 double? _valueOf(RegExpMatch m) {
-  if (m.group(1) != null) return null; // times are checked as text
+  if (m.group(1) != null) return null; // times are checked as text ([_clock])
   final base = double.tryParse(m.group(2)!.replaceAll(',', ''));
   if (base == null) return null;
   final mult = switch (m.group(3)?.toLowerCase()) {
@@ -241,6 +241,9 @@ double? _valueOf(RegExpMatch m) {
   };
   return base * mult;
 }
+
+/// The time of day in [m], "5:30" as "05:30"; null for another number.
+String? _clock(RegExpMatch m) => m.group(1)?.padLeft(5, '0');
 
 class AnswerGuard {
   AnswerGuard({required this.db, required this.search});
@@ -306,7 +309,7 @@ class AnswerGuard {
       ].join(' ');
       dropped.addAll(gone);
     }
-    final backed = _backed(cleaned, passages, noteRows.map((id, e) => MapEntry(id, e.text)));
+    final backed = _backed(cleaned, passages, noteRows.map((id, e) => MapEntry(id, e.content)), messages.keys.toSet());
     cleaned = backed.text;
     final segments = <Object>[]; // String or (kind, id)
     var last = 0;
@@ -411,7 +414,7 @@ class AnswerGuard {
       final ascii = _asciiDigits(text);
       for (final m in _numberPattern.allMatches(ascii)) {
         final ok = m.group(1) != null
-            ? verifiedTimes.contains(m.group(1)!.padLeft(5, '0'))
+            ? verifiedTimes.contains(_clock(m)) || scope.times.contains(_clock(m))
             : scope.verifies(_valueOf(m)!, _dateClaim(ascii, m), rank: _isRank(m));
         if (ok) continue;
         final shown = text.substring(m.start, m.end);
@@ -457,7 +460,7 @@ class AnswerGuard {
 
   /// [marked] without the sentences its own citations do not back. The text is
   /// returned as it was when nothing is left out.
-  ({String text, int left}) _backed(String marked, Map<int, PassageHit> passages, Map<int, String> notes) {
+  ({String text, int left}) _backed(String marked, Map<int, PassageHit> passages, Map<int, String> notes, Set<String> chats) {
     final sentences = askAnswerSentences(marked);
     final keep = <String>[];
     final evidence = <String, Set<String>?>{};
@@ -471,9 +474,9 @@ class AnswerGuard {
         continue;
       }
       final words = _stems(claim);
-      final live = [for (final r in refs) evidence.putIfAbsent(r, () => _evidenceStems(r, passages, notes))].nonNulls;
+      final live = [for (final r in refs) evidence.putIfAbsent(r, () => _evidenceStems(r, passages, notes, chats))].nonNulls;
       // No live source: the citation is dropped later, and says so. No English
-      // of the source: words cannot be compared.
+      // of the source, or a chat message: words cannot be compared.
       if (live.isEmpty || words.length < _longClaim || live.any((e) => e.isEmpty || e.any(words.contains))) keep.add(s);
     }
     final left = sentences.length - keep.length;
@@ -488,9 +491,14 @@ class AnswerGuard {
       };
 
   /// Null: not a source of this answer. Empty: cannot be compared.
-  Set<String>? _evidenceStems(String key, Map<int, PassageHit> passages, Map<int, String> notes) {
+  Set<String>? _evidenceStems(String key, Map<int, PassageHit> passages, Map<int, String> notes, Set<String> chats) {
+    if (isChatKey(key)) return chats.contains(key) ? const {} : null;
     final id = int.parse(key.substring(2));
-    if (key.startsWith('n:')) return notes[id] == null ? null : _stems(notes[id]!);
+    if (key.startsWith('n:')) {
+      final note = notes[id];
+      if (note == null) return null;
+      return _mostlyLatin(note) ? _stems(note) : const {};
+    }
     final h = passages[id];
     if (h == null) return null;
     if (h.rewriteEn == null && !_mostlyLatin(h.textOriginal)) return const {};
@@ -586,7 +594,7 @@ class AnswerGuard {
       ..addText(m.found, at)
       ..numbers.addAll(m.numbers);
     for (final d in m.dates) {
-      pool.addDate(DateTime.fromMillisecondsSinceEpoch(d));
+      pool.addDate(istDate(d));
     }
     return pool;
   }
@@ -622,7 +630,7 @@ class AnswerGuard {
         final paise = r['amount_paise'] as int?;
         if (paise != null) pool.numbers.add(paise / 100);
         final due = r['due_at'] as int?;
-        if (due != null) pool.addDate(DateTime.fromMillisecondsSinceEpoch(due));
+        if (due != null) pool.addDate(istDate(due));
       }
     }
     if (noteIds.isNotEmpty) {
@@ -881,20 +889,26 @@ typedef _DateClaim = ({int? year, int? month, int? day, int? weekday, bool sure}
 class _NumberPool {
   final numbers = <double>{};
 
+  /// Clock times a source says ("05:30").
+  final times = <String>{};
+
   /// When the call was, when a Promise is due, and the days a source names.
   final dates = <DateTime>{};
   final _checked = <_DateClaim, bool>{};
 
   void addDate(DateTime d) => dates.add(DateTime.utc(d.year, d.month, d.day));
 
-  /// The quantities and dates [text] says. [said] is when it was said: a day
-  /// without its month or year is the nearest ones ("20 tarikh" on 3 December
-  /// is 20 November, December or January).
+  /// The quantities, times and dates [text] says. [said] is when it was said:
+  /// a day without its month or year is the nearest ones ("20 tarikh" on 3
+  /// December is 20 November, December or January).
   void addText(String text, DateTime said) {
     final ascii = _asciiDigits(text);
     late final months = AnswerGuard._monthsIn(ascii);
     for (final m in _numberPattern.allMatches(ascii)) {
-      if (m.group(1) != null) continue;
+      if (_clock(m) case final time?) {
+        times.add(time);
+        continue;
+      }
       final claim = AnswerGuard._dateClaim(ascii, m);
       if ((claim == null || !claim.sure) && !_isRank(m)) numbers.add(_valueOf(m)!);
       if (claim != null && claim.day != null) _addSaid(claim, said, months);
@@ -925,6 +939,7 @@ class _NumberPool {
   void addAllFrom(Iterable<_NumberPool> pools) {
     for (final p in pools) {
       numbers.addAll(p.numbers);
+      times.addAll(p.times);
       dates.addAll(p.dates);
     }
   }

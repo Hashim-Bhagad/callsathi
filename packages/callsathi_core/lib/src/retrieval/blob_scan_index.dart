@@ -426,25 +426,43 @@ class _KindCache {
 
 class _WorkerExited implements Exception {}
 
-/// Persistent worker isolate with automatic idle shutdown. Holds ZERO open
-/// ReceivePorts on the main isolate between calls.
+/// Persistent worker isolate with automatic idle shutdown. Between calls only
+/// [_exit] stays open, and it does not keep the main isolate alive.
 class _ScanWorker {
-  _ScanWorker(this._isolate, this._sendPort) : _lastActive = DateTime.now();
+  _ScanWorker._() {
+    _exit.handler = (_) {
+      _exit.close();
+      _closed = true;
+      for (final waiting in _waiting) {
+        waiting.completeError(_WorkerExited());
+      }
+    };
+  }
 
-  final Isolate _isolate;
-  final SendPort _sendPort;
-  DateTime _lastActive;
+  /// Hears the worker stop. Set at spawn: a listener added after the worker
+  /// has stopped is never told.
+  final _exit = RawReceivePort()..keepIsolateAlive = false;
+  final _waiting = <Completer<Object?>>{};
+  late final SendPort _sendPort;
+  late DateTime _lastActive;
   bool _closed = false;
 
   bool get maybeExpired =>
       _closed || DateTime.now().difference(_lastActive) >= (_workerIdleTimeout - const Duration(milliseconds: 250));
 
   static Future<_ScanWorker> spawn() async {
+    final worker = _ScanWorker._();
     final ready = ReceivePort();
-    final isolate = await Isolate.spawn(_workerMain, ready.sendPort, debugName: 'callsathi_blob_scan');
-    final sendPort = await ready.first as SendPort;
+    await Isolate.spawn(
+      _workerMain,
+      ready.sendPort,
+      onExit: worker._exit.sendPort,
+      debugName: 'callsathi_blob_scan',
+    );
+    worker._sendPort = await ready.first as SendPort;
     ready.close();
-    return _ScanWorker(isolate, sendPort);
+    worker._lastActive = DateTime.now();
+    return worker;
   }
 
   void beginLoad(int kindIdx, int total, int dims) {
@@ -482,18 +500,9 @@ class _ScanWorker {
   Future<Object?> _rpc(List<Object?> msg) async {
     if (_closed) throw _WorkerExited();
     final reply = ReceivePort();
-    final exit = ReceivePort();
-    _isolate.addOnExitListener(exit.sendPort);
     final completer = Completer<Object?>();
-    late final StreamSubscription<dynamic> replySub;
-    late final StreamSubscription<dynamic> exitSub;
-    replySub = reply.listen((data) {
-      if (!completer.isCompleted) completer.complete(data);
-    });
-    exitSub = exit.listen((_) {
-      _closed = true;
-      if (!completer.isCompleted) completer.completeError(_WorkerExited());
-    });
+    _waiting.add(completer);
+    reply.listen(completer.complete);
     _lastActive = DateTime.now();
     _sendPort.send([...msg, reply.sendPort]);
     try {
@@ -501,11 +510,8 @@ class _ScanWorker {
       _lastActive = DateTime.now();
       return result;
     } finally {
-      _isolate.removeOnExitListener(exit.sendPort);
-      await replySub.cancel();
-      await exitSub.cancel();
+      _waiting.remove(completer);
       reply.close();
-      exit.close();
     }
   }
 }

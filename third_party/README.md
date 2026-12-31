@@ -14,6 +14,11 @@ The original service returned `START_STICKY`. If the process died while the in-c
 - Every return is `START_NOT_STICKY`. The card is valid only while the Guard drives it, so a restart has nothing to show.
 - A missing cached engine stops the service instead of crashing. The plugin used `assert`, which is off on Android.
 
+The service also read the screen size once, when the window opened, and never again. After the phone was turned during a call, a pill placed low sat below the edge, and a full-width card or the OTP shield kept the old screen's width and height.
+
+- `onConfigurationChanged` reads the screen size again and lays the window out again. The reading is the plugin's own code, moved from `onStartCommand` to `readScreenSize()`.
+- `onStartCommand` remembers the size as asked for (-1 fills the screen) before it is clamped to pixels, as `resizeOverlay` already did. The new layout starts from that size.
+
 ## flutter_foreground_task 11.0.3
 
 File: `android/src/main/kotlin/com/pravera/flutter_foreground_task/service/ForegroundService.kt`

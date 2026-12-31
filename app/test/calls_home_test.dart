@@ -3,6 +3,7 @@ import 'package:callsathi/data/memory_repo.dart';
 import 'package:callsathi/data/providers.dart';
 import 'package:callsathi/features/home/home_screen.dart';
 import 'package:callsathi/features/home/to_do.dart';
+import 'package:callsathi/features/settings/permissions_list.dart';
 import 'package:callsathi/features/today/today_screen.dart';
 import 'package:callsathi/platform/platform_api.dart';
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
@@ -21,6 +22,24 @@ FakePlatformApi _allowed({bool accessibility = false}) => FakePlatformApi()
       accessibility ? PermissionStatusView.granted : PermissionStatusView.denied;
 
 ProviderContainer _container(WidgetTester tester) => ProviderScope.containerOf(tester.element(find.byType(CallSathiApp)));
+
+/// One call each from its own Unsaved person, ids from 1: the Trust level it
+/// got and how many hours ago it started.
+MemoryDatabase _memoryWithCalls(List<(String, int)> calls) {
+  final m = MemoryDatabase.inMemory();
+  final now = DateTime.now().millisecondsSinceEpoch;
+  for (final (i, (level, hoursAgo)) in calls.indexed) {
+    final id = i + 1, e164 = '+91982000000$id', at = now - hoursAgo * 3600000;
+    m.db.execute("INSERT INTO person(id, display_name, name_source, updated_at) VALUES (?, NULL, 'inferred', 0)", [id]);
+    m.db.execute('INSERT INTO person_phone(e164, person_id) VALUES (?, ?)', [e164, id]);
+    m.db.execute(
+      'INSERT INTO call(id, person_id, source_key, e164, direction, started_at, ended_at, duration_s, ingest_state, '
+      "trust_level) VALUES (?, ?, ?, ?, 'in', ?, ?, 60, 'indexed', ?)",
+      [id, id, 'k$id', e164, at, at + 60000, level],
+    );
+  }
+  return m;
+}
 
 void main() {
   group('the status strip', () {
@@ -76,15 +95,66 @@ void main() {
 
     testWidgets('stopped without the Microphone, and off when the User turned it off', (tester) async {
       final api = FakePlatformApi()..canStart = false;
-      await pumpApp(tester, platform: api);
+      final (prefs, _) = await pumpApp(tester, platform: api);
+      await prefs.setBool(ProfileKeys.recordingOptIn, true);
+      _container(tester).invalidate(profileProvider);
+      await tester.pumpAndSettle();
       expect(find.text('Call protection stopped'), findsOneWidget);
       expect(find.text('The Microphone is not allowed.'), findsOneWidget);
       expect(find.widgetWithText(TextButton, 'Fix'), findsOneWidget);
+
+      // With call audio on, Fix lists everything call audio needs.
+      await tester.tap(find.byKey(const Key('protectionFix')));
+      await tester.pumpAndSettle();
+      for (final p in PermissionsList.callAudioOnly) {
+        expect(find.byKey(ValueKey('perm-${p.name}')), findsOneWidget, reason: p.name);
+      }
+      await tester.tapAt(const Offset(20, 20)); // Close the sheet.
+      await tester.pumpAndSettle();
 
       final off = FakePlatformApi()..wanted = false;
       await pumpApp(tester, platform: off);
       expect(find.text('Call protection is off'), findsOneWidget);
       expect(find.text('Calls are not checked.'), findsOneWidget);
+    });
+
+    testWidgets('without call audio, protection that was never turned on is off, not stopped', (tester) async {
+      // As onboarding leaves it: no call audio, so no Microphone and no start.
+      await pumpApp(tester, platform: FakePlatformApi()..canStart = false);
+      expect(find.text('Call protection is off'), findsOneWidget);
+      expect(find.text('Calls are not checked.'), findsOneWidget);
+      expect(find.textContaining('Microphone'), findsNothing);
+      expect(find.widgetWithText(TextButton, 'Fix'), findsNothing);
+      expect(find.widgetWithText(TextButton, 'Turn on'), findsOneWidget);
+    });
+
+    testWidgets('without call audio, Fix lists the Microphone protection needs but no other call-audio row', (
+      tester,
+    ) async {
+      // Protection was on, then the Microphone was taken away.
+      final api = FakePlatformApi()
+        ..canStart = false
+        ..wanted = true;
+      await pumpApp(tester, platform: api);
+      expect(find.text('Call protection stopped'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('protectionFix')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('perm-microphone')), findsOneWidget);
+      expect(find.byKey(const ValueKey('perm-accessibility')), findsNothing);
+      expect(find.byKey(const ValueKey('perm-audioFiles')), findsNothing);
+      expect(find.byKey(const ValueKey('perm-callScreening')), findsOneWidget);
+    });
+
+    testWidgets('without call audio, Fix for a missing overlay leaves out every call-audio row', (tester) async {
+      final api = _allowed()..statuses[PermissionItem.overlay] = PermissionStatusView.denied;
+      await pumpApp(tester, platform: api);
+      expect(find.text('Call protection is on'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('protectionFix')));
+      await tester.pumpAndSettle();
+      for (final p in PermissionsList.callAudioOnly) {
+        expect(find.byKey(ValueKey('perm-${p.name}')), findsNothing, reason: p.name);
+      }
+      expect(find.byKey(const ValueKey('perm-overlay')), findsOneWidget);
     });
   });
 
@@ -176,6 +246,42 @@ void main() {
       final quiet = toDoItems(pickCount: 0, failedCount: 0, riskyWeek: 2);
       expect([for (final i in quiet) (i.kind, i.count)], [(ToDoKind.risky, 2)]);
       expect(toDoItems(pickCount: 0, failedCount: 0, riskyWeek: 0), isEmpty);
+    });
+
+    List<(ToDoKind, int?, int)> rows(WidgetTester tester) => [
+      for (final i in _container(tester).read(toDoProvider)) (i.kind, i.callId, i.count),
+    ];
+
+    testWidgets('a Likely scam call from today is listed however many risky calls came after it', (tester) async {
+      final db = _memoryWithCalls([('likely_scam', 6), for (var h = 5; h >= 1; h--) ('be_careful', h)]);
+      addTearDown(db.close);
+      await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+      expect(rows(tester), [(ToDoKind.likelyScam, 1, 0)]);
+      expect(find.byKey(const Key('toDoScam-1')), findsOneWidget);
+      expect(find.byKey(const Key('toDoRisky')), findsNothing);
+    });
+
+    testWidgets('a call marked "This was a mistake" leaves the list; other scam calls stay', (tester) async {
+      final db = _memoryWithCalls([('likely_scam', 1), ('likely_scam', 2), ('likely_scam', 30)]);
+      addTearDown(db.close);
+      await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+      expect(rows(tester), [(ToDoKind.likelyScam, 1, 0), (ToDoKind.likelyScam, 2, 0)]);
+
+      Future<void> mistake(int callId) async {
+        _container(tester).read(memoryActionsProvider).run((r) => r.setTrustMistake(callId, true));
+        await tester.pumpAndSettle();
+      }
+
+      await mistake(1);
+      expect(rows(tester), [(ToDoKind.likelyScam, 2, 0)]);
+      expect(find.byKey(const Key('toDoScam-1')), findsNothing);
+
+      // Older than 24 hours: one of the risky calls of the week, until it is marked too.
+      await mistake(2);
+      expect(rows(tester), [(ToDoKind.risky, null, 1)]);
+      await mistake(3);
+      expect(rows(tester), isEmpty);
+      expect(find.byKey(const Key('toDoEmpty')), findsOneWidget);
     });
   });
 }

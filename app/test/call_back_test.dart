@@ -1,5 +1,10 @@
+import 'dart:isolate';
+import 'dart:ui';
+
 import 'package:callsathi/features/calls/call_back_screen.dart';
 import 'package:callsathi/guard/call_back.dart';
+import 'package:callsathi/overlay/overlay_entry.dart';
+import 'package:callsathi/overlay/overlay_protocol.dart';
 import 'package:callsathi/platform/deep_links.dart';
 import 'package:callsathi/ui/overlay/overlay_widgets.dart';
 import 'package:callsathi_core/callsathi_core.dart';
@@ -155,6 +160,70 @@ void main() {
       expect(find.text('Call back on a number you already trust'), findsOneWidget);
       expect(find.textContaining('your contacts open'), findsOneWidget);
       expectNoFakeWord(tester);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('voice-only Private call keeps call-back and hides "Check what they\'re saying"', (tester) async {
+      await phone(tester);
+      final sent = <Map<Object?, Object?>>[];
+      final port = ReceivePort()..listen((dynamic m) {
+        if (m is Map) sent.add(m);
+      });
+      IsolateNameServer.removePortNameMapping(guardPortName);
+      IsolateNameServer.registerPortWithName(port.sendPort, guardPortName);
+      addTearDown(() {
+        IsolateNameServer.removePortNameMapping(guardPortName);
+        port.close();
+      });
+      final controller = OverlayController.start(accessibility: true);
+      addTearDown(controller.dispose);
+      const voiceWarn = TrustState(
+        level: TrustLevel.beCareful,
+        reasons: [TrustReason(code: 'saved_contact_voice', text: 'This may not be their real voice.')],
+      );
+      const view = LiveCallView(trust: voiceWarn, otherPartyName: 'Raju', speakerOn: true);
+
+      // Voice-only Private contact: call-back shows and fires, Check what they're saying is hidden.
+      await tester.pumpWidget(
+        themed(
+          Builder(
+            builder: (context) => defaultOverlayBuilder(
+              context,
+              const OverlayFrame(view: view, token: 'priv', expanded: true, voiceOnly: true),
+              controller,
+            ),
+          ),
+        ),
+      );
+      expect(find.text("Check what they're saying"), findsNothing);
+      final button = find.byKey(const Key('callBackTrusted'));
+      expect(button, findsOneWidget);
+      expect(find.text('Call Raju on the saved number'), findsOneWidget);
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      expect(sent.any((m) => m['action'] == OverlayActions.callBackTrusted && m['token'] == 'priv'), isTrue);
+
+      // Non-Private Saved contact with the same view: both buttons show and work.
+      sent.clear();
+      await tester.pumpWidget(
+        themed(
+          Builder(
+            builder: (context) => defaultOverlayBuilder(
+              context,
+              const OverlayFrame(view: view, token: 'saved', expanded: true),
+              controller,
+            ),
+          ),
+        ),
+      );
+      final checkWords = find.text("Check what they're saying");
+      expect(checkWords, findsOneWidget);
+      expect(find.byKey(const Key('callBackTrusted')), findsOneWidget);
+      await tester.ensureVisible(checkWords);
+      await tester.tap(checkWords);
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      expect(sent.any((m) => m['action'] == OverlayActions.checkWhatTheyAreSaying && m['token'] == 'saved'), isTrue);
       await tester.pumpWidget(const SizedBox.shrink());
     });
   });

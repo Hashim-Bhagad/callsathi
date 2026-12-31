@@ -45,10 +45,13 @@ final todayCallbacksProvider = Provider<List<CallbackRow>>(
   ),
 );
 
-/// Ms of [time] today on the phone's clock.
-int _todayAt(TimeOfDay time) {
+/// Ms of the next [time] on the phone's clock: today, or tomorrow once
+/// today's has passed.
+int nextTimeAt(TimeOfDay time) {
   final n = appNow();
-  return DateTime(n.year, n.month, n.day, time.hour, time.minute).millisecondsSinceEpoch;
+  final today = DateTime(n.year, n.month, n.day, time.hour, time.minute);
+  final at = today.isAfter(n) ? today : DateTime(n.year, n.month, n.day + 1, time.hour, time.minute);
+  return at.millisecondsSinceEpoch;
 }
 
 /// 10:00 tomorrow.
@@ -253,9 +256,9 @@ class _OutcomeSheet extends ConsumerWidget {
       final time = await showTimePicker(
         context: context,
         initialTime: _suggestedTime(),
-        helpText: 'Call back today at',
+        helpText: 'Call back at',
       );
-      return time == null ? null : _todayAt(time);
+      return time == null ? null : nextTimeAt(time);
     }
 
     Future<int?> pickDay() async {
@@ -268,13 +271,16 @@ class _OutcomeSheet extends ConsumerWidget {
         helpText: 'Call back on',
       );
       if (day == null || !context.mounted) return null;
+      final sameDay = day.year == n.year && day.month == n.month && day.day == n.day;
       final time = await showTimePicker(
         context: context,
-        initialTime: const TimeOfDay(hour: 10, minute: 0),
+        initialTime: sameDay ? _suggestedTime() : const TimeOfDay(hour: 10, minute: 0),
         helpText: 'At',
       );
       if (time == null) return null;
-      return DateTime(day.year, day.month, day.day, time.hour, time.minute).millisecondsSinceEpoch;
+      return sameDay
+          ? nextTimeAt(time)
+          : DateTime(day.year, day.month, day.day, time.hour, time.minute).millisecondsSinceEpoch;
     }
 
     return SafeArea(
@@ -474,16 +480,17 @@ class CallBackTodayAction extends ConsumerWidget {
   }
 
   Future<void> _pick(BuildContext context, WidgetRef ref) async {
-    final time = await showTimePicker(context: context, initialTime: _suggestedTime(), helpText: 'Call back today at');
+    final time = await showTimePicker(context: context, initialTime: _suggestedTime(), helpText: 'Call back at');
     if (time == null || !context.mounted) return;
-    final due = _todayAt(time);
+    final due = nextTimeAt(time);
     final actions = ref.read(memoryActionsProvider);
     final ok = actions.run((r) => callbacksOf(r).schedule(callId, due));
     if (!ok || !context.mounted) return;
+    final today = formatDueDay(due) == 'today';
     _snack(
       context,
-      'Added to To do: call back at ${formatClock(due)}',
-      action: SnackBarAction(label: 'Open To do', onPressed: () => context.push(Routes.toDo)),
+      today ? 'Added to To do: call back ${_when(due)}' : 'Call back ${_when(due)}',
+      action: today ? SnackBarAction(label: 'Open To do', onPressed: () => context.push(Routes.toDo)) : null,
     );
   }
 }

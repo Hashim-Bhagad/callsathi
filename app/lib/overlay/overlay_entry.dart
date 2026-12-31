@@ -82,7 +82,9 @@ Widget defaultOverlayBuilder(BuildContext context, OverlayFrame frame, OverlayCo
           onAskAbout: (personId) => controller.sendAction(OverlayActions.askAboutPerson, {'personId': personId}, frame),
           onSeeCall: (q) =>
               controller.sendAction(OverlayActions.openCall, {'callId': q.callId, 'atMs': q.atMs}, frame),
-          onCheckWhatTheySay: () => controller.sendAction(OverlayActions.checkWhatTheyAreSaying, const {}, frame),
+          onCheckWhatTheySay: frame.voiceOnly
+              ? null
+              : () => controller.sendAction(OverlayActions.checkWhatTheyAreSaying, const {}, frame),
           helpOffer: frame.helpOffer,
           onHelpEveryCall: () => controller.sendAction(OverlayActions.helpEveryCall, const {}, frame),
           onCallBackTrusted: () => controller.sendAction(OverlayActions.callBackTrusted, const {}, frame),

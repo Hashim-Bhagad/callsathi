@@ -112,6 +112,7 @@ Future<GuardBrain> createGuardBrain({
     );
     overlay.scope = () => (token: guard.token, challengeId: guard.challengeId, pitchMode: guard.pitchMode);
     overlay.helpOffer = () => guard.helpOffer;
+    overlay.voiceOnly = () => guard.voiceOnly;
     return guard;
   } catch (_) {
     await close();

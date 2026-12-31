@@ -132,6 +132,19 @@ void main() {
       expect(quoteChange(const LastQuote(callId: 1, calledAtMs: 0, atMs: 0, amountPaise: 6500, unit: 'kg', same: true), 'TMT 65 rupaye kilo'),
           QuoteChangeKind.same);
     });
+    test('the same price said twice is read with the unit it was given', () {
+      expect(liveUnit('TMT 62 rupaye, haan 62 rupaye kilo'), 'kg');
+      expect(liveUnit('TMT 62 rupaye kilo, haan 62 rupaye'), 'kg');
+      expect(liveUnit('₹500 per bag, nahi ₹500 per kg'), 'kg');
+      expect(quoteChange(past, 'TMT 65 rupaye, haan 65 rupaye kilo'), QuoteChangeKind.changed);
+    });
+    test('another price never lends its unit', () {
+      expect(liveUnit('TMT 62 rupaye kilo'), 'kg');
+      expect(liveUnit('cement 400 rupaye bag, TMT 62 rupaye kilo'), 'kg');
+      expect(liveUnit('cement 400 rupaye bag, TMT 62 rupaye'), isNull);
+      expect(liveUnit('TMT 62 rupaye, haan 62 rupaye'), isNull);
+      expect(liveUnit('TMT kilo mein milega'), isNull);
+    });
   });
 
   group('live', () {
@@ -207,6 +220,17 @@ void main() {
       expect(assists.last.kind, LiveAssistKind.clear, reason: 'stale after 12 s');
     });
 
+    // A call on 12 Dec in UTC and 13 Dec in India: the two dates can differ
+    // only where the clock is not on India time.
+    test('the spoken date is the date on the card', () async {
+      final call = tiles();
+      h.db.db.execute('UPDATE call SET started_at = ? WHERE id = ?', [DateTime.utc(2025, 12, 12, 20).millisecondsSinceEpoch, call]);
+      await h.active();
+      await say('vitrified tile ka rate kya hai?');
+      final a = kind(LiveAssistKind.answer).single.answer!;
+      expect(a.spoken, startsWith('On ${a.label.split(' · ').last}: '));
+    });
+
     test('waits for a split turn, and a repeated final changes nothing', () async {
       tiles();
       await h.active();
@@ -275,6 +299,20 @@ void main() {
       await say('achha theek hai', gap: 1, wait: 400);
       // The last final is not a question: nothing shows.
       expect(kind(LiveAssistKind.answer), isEmpty);
+    });
+
+    test('a question asked just as the last answer expires is still answered', () async {
+      tiles();
+      past(first, original: 'cement 400 rupaye bag', rewrite: 'Cement is ₹400 per bag.', keywords: 'cement', items: ['cement'],
+          amounts: [('400 rupaye', 400)]);
+      await h.active();
+      await say('vitrified tile ka rate kya hai?');
+      await h.advance(CallBrain.assistShowMs - 200);
+      await say('cement ka rate kya hai?', gap: 20);
+      expect([for (final x in assists) x.kind], [LiveAssistKind.answer, LiveAssistKind.clear, LiveAssistKind.answer]);
+      expect(assists.last.answer!.text, '₹400 per bag');
+      final order = [for (final x in assists) x.sequence];
+      expect(order, [...order.toSet()]..sort(), reason: 'the overlay drops a sequence that is not higher than the last');
     });
 
     test('a Private change ends it, and a Private person never gets one', () async {
@@ -364,6 +402,33 @@ void main() {
         await say('Fe500 TMT 65 rupaye');
         expect(h.views.last.lastQuote?.amountPaise, 6000);
         expect(kind(LiveAssistKind.quote), isEmpty);
+      });
+
+      test('the unit said after the price: the quote on screen turns into a changed one, and stays so', () async {
+        steel();
+        await h.active();
+        await say('Fe500 TMT 65 rupaye');
+        expect(kind(LiveAssistKind.quote), isEmpty);
+        await say('Fe500 TMT 65 rupaye kilo');
+        expect(kind(LiveAssistKind.quote).single.changedQuote, h.views.last.lastQuote);
+        await say('Fe500 TMT 65 rupaye final');
+        await say('Fe500 TMT 66 rupaye kilo');
+        expect(kind(LiveAssistKind.quote), hasLength(1), reason: 'already flagged');
+        await say('Fe500 TMT 60 rupaye kilo');
+        expect(kind(LiveAssistKind.quote).last.changedQuote, isNull, reason: 'back at the old rate');
+      });
+
+      test('speaker off and on: the new rate said again is flagged again', () async {
+        steel();
+        await h.active();
+        await say('Fe500 TMT 65 rupaye kilo');
+        h.speaker(false);
+        await flush();
+        expect(kind(LiveAssistKind.quote).last.changedQuote, isNull);
+        h.speaker(true);
+        await flush();
+        await say('Fe500 TMT 65 rupaye kilo');
+        expect(kind(LiveAssistKind.quote).last.changedQuote?.amountPaise, 6000);
       });
 
       test('a unit that differs is not compared', () async {

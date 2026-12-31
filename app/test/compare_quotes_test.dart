@@ -149,6 +149,40 @@ void main() {
     expect(find.bySemanticsLabel('GST not mentioned: ask'), findsNothing);
   });
 
+  testWidgets('the call Compare quotes was opened from leads the list, ticked, however old it is', (tester) async {
+    await pumpApp(tester);
+    final c = _container(tester);
+    final ramesh = _ramesh(c);
+    final tile = find.byKey(ValueKey('pick-$ramesh'));
+
+    await _open(tester, c, Routes.pickQuotes(withCall: ramesh));
+    expect(tile, findsOneWidget);
+    expect(tester.widget<CheckboxListTile>(tile).value, isTrue);
+    c.read(routerProvider).pop();
+    await tester.pumpAndSettle();
+
+    // 150 newer calls push it off the page the list is read from.
+    final db = c.read(memoryRepoProvider).memory.db;
+    final person = db.select('SELECT person_id FROM call WHERE id = ?', [ramesh]).single['person_id'];
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (var i = 0; i < 150; i++) {
+      db.execute(
+        'INSERT INTO call(person_id, source_key, e164, direction, started_at, duration_s, is_sample, ingest_state) '
+        "VALUES (?, ?, '+919812399999', 'out', ?, 30, 1, 'indexed')",
+        [person, 'test:newer$i', now + i],
+      );
+    }
+    c.read(memoryActionsProvider).refresh();
+    await _open(tester, c, Routes.pickQuotes(withCall: ramesh));
+    expect(tile, findsOneWidget);
+    expect(tester.widget<CheckboxListTile>(tile).value, isTrue);
+    expect(tester.getTopLeft(tile).dy, lessThan(tester.getTopLeft(find.byType(CheckboxListTile).at(1)).dy));
+    expect(find.text('Pick one more call'), findsOneWidget);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(find.text('Pick 2 calls'), findsOneWidget);
+  });
+
   testWidgets('pick calls from the Calls tab, at least two', (tester) async {
     await pumpApp(tester);
     final c = _container(tester);

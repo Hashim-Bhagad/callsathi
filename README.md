@@ -188,7 +188,7 @@ Frames from the full demo video: one shop owner, one working day. Every shot is 
 ### Before the call
 - **Caller brief in under 300 ms.** Kotlin `CallScreeningService` reads the incoming or outgoing number without blocking or delaying the call. Known People show their last talk in one line, open Promises both ways, and the last amount mentioned from precomputed `person.brief_json` (zero model calls at ring time).
 - **Unsaved person recognition.** Numbers you never saved still surface as *"Probably: Raju, courier (2 calls, last on Dec 3)"*.
-- **Private person gate first.** Family and friends chosen as Private people are checked by `HMAC-SHA256` before anything starts: no overlay, no mic capture, no database row, and no upload.
+- **Private person gate first.** Family and friends chosen as Private people are checked by `HMAC-SHA256` before anything starts. On their calls only the on-phone voice check runs: no database row, no recording, no transcript, and no upload, and the overlay appears only if that check warns.
 - **Missed-call triage.** Missed calls are ranked by what is pending with each Person, not just by timestamp.
 - **New inquiries and call-backs.** A first call from someone new becomes an inquiry: live text shows while the summary is still on its way, then a brief, a call-back time, and a place on today's call-back list.
 
@@ -198,7 +198,7 @@ Frames from the full demo video: one shop owner, one working day. Every shot is 
   <img src="docs/images/trust-levels.svg" alt="The three Trust levels: Looks real, Be careful, Likely scam" width="100%">
 </div>
 
-- **VoiceGuard on the phone.** Scores contiguous 4.04 s (64,600-sample) windows of loudspeaker audio on the phone using ONNX Runtime, behind energy VAD, clipping, and 400 Hz ringback gates with k-of-n smoothing. Runs on every non-Private call, including Saved contacts, and keeps running offline.
+- **VoiceGuard on the phone.** Scores contiguous 4.04 s (64,600-sample) windows of loudspeaker audio on the phone using ONNX Runtime, behind energy VAD, clipping, and 400 Hz ringback gates with k-of-n smoothing. Runs on every call, including Saved contacts and Private people, and keeps running offline.
 - **Scam-talk check.** On calls with an Unsaved person (or on a Saved contact when you tap *"Check what they're saying"*, or turned on *Help during calls* for them, per [ADR-0007](docs/adr/0007-user-can-stream-a-saved-contact.md)), live codemix speech-to-text from Sarvam passes through a local lexicon and a second-stage Fireworks GLM 5.3 Flash check (4 s budget). Things you say yourself (*"I will never share my OTP"*) never count against the Other party.
 - **16 scam scenarios in the live check.** App install, job fee, investment, power bill, digital arrest, KYC and more.
 - **"Payment details changed" pattern.** A caller who says their bank account or UPI ID has changed gets *Be careful*. With urgency, secrecy, pressure to pay today, or a new number claiming to be someone you know, it becomes *Likely scam*. A first-time share of payment details, such as a supplier sending their UPI ID for an invoice, does not count.
@@ -241,7 +241,7 @@ Frames from the full demo video: one shop owner, one working day. Every shot is 
 | **Speech-to-text** | **Sarvam API** (`saaras:v4`, [ADR-0003](docs/adr/0003-speech-to-text-via-sarvam-api.md)). | Live audio only for Unsaved persons (or Pitch mode / a tap or *Help during calls* on Saved contacts); after-call audio for diarized transcription. Disclosed on first run. When Sarvam is down or out of credit, public builds send after-call audio through the key proxy and the gateway below to Microsoft `mai-transcribe-2.5`, then ElevenLabs `scribe-v2`, asking for hosts that don't keep it. |
 | **Summaries, scam confirmation, Ask & embeddings** | **Open models online** (text only, [ADR-0009](docs/adr/0009-language-models-via-fireworks.md)): the hackathon's AI gateway (Reskilll, OpenRouter) first, then Fireworks AI, then Cloudflare Workers AI for chat. | Gateway requests only go to hosts that say they neither store nor train on the text. Fireworks stores nothing for open models by default. What the gateway itself logs is not known. |
 | **The key proxy in public builds** | **A Cloudflare Worker** ([`tools/cloud_proxy`](tools/cloud_proxy/README.md)) passes the two kinds of request above to Sarvam and the AI services, so the APK holds no provider keys. | It keeps no request content: it stores only a daily request count per provider, and logs only the route type, status and time taken. After-call audio goes straight to Sarvam's storage. Only a recording for the backup speech-to-text passes through the Worker, which does not store it. |
-| **Consent & Private people** | **Opt-in on first run** (aligned with India's DPDP Act 2023). | Private people (starred contacts pre-ticked) are skipped at `HMAC-SHA256` before any capture. Deleting a Person cascades across SQLite, FTS5, `vec0`, and Ask history. |
+| **Consent & Private people** | **Opt-in on first run** (aligned with India's DPDP Act 2023). | Private people (starred contacts pre-ticked) are matched by `HMAC-SHA256` first: their calls get only the on-phone voice check, and nothing is stored or sent. Deleting a Person cascades across SQLite, FTS5, `vec0`, and Ask history. |
 
 ---
 
@@ -302,7 +302,7 @@ sequenceDiagram
     end
 
     App->>Mem: Ask question -> Hybrid search (FTS5 BM25 + sqlite-vec KNN, RRF)
-    App->>Cloud: DeepSeek V4.1 Flash tool loop (<= 4 rounds, 8 s, 9 tools)
+    App->>Cloud: DeepSeek V4.1 Flash tool loop (<= 4 rounds, 15 s, 11 tools)
     Cloud-->>App: Answer with [[p:ID]] citations & draft cards
 ```
 

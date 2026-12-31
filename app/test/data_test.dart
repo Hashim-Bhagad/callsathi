@@ -7,7 +7,7 @@ import 'package:callsathi/features/promises/promises_screen.dart';
 import 'package:callsathi/ui/pixel_voice_bars.dart';
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
 import 'package:callsathi_core/memory.dart' show endOfIstDayMs, istDayTimeMs;
-import 'package:callsathi_core/trust.dart' show WindowKind, parseTrustCsv;
+import 'package:callsathi_core/trust.dart' show parseTrustCsv;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -90,8 +90,17 @@ void main() {
 
   test('Feat L7: the calendar text never puts "Probably:" mid-sentence', () {
     final call = DateTime(2026, 12, 3, 10).millisecondsSinceEpoch;
-    expect(calendarDescription('Probably: Raju', call), 'Promised on a call with Raju (not confirmed) on 3 Dec.');
-    expect(calendarDescription('Mehta ji', call), 'Promised to Mehta ji on a call on 3 Dec.');
+    expect(
+      calendarDescription('Probably: Raju', call, owedBy: OwedBy.user),
+      'Promised on a call with Raju (not confirmed) on 3 Dec.',
+    );
+    expect(calendarDescription('Mehta ji', call, owedBy: OwedBy.user), 'Promised to Mehta ji on a call on 3 Dec.');
+    // One the Other party made is never worded as the User's.
+    expect(calendarDescription('Mehta ji', call, owedBy: OwedBy.other), 'Promised by Mehta ji on a call on 3 Dec.');
+    expect(
+      calendarDescription('Probably: Raju', call, owedBy: OwedBy.other),
+      'Promised on a call with Raju (not confirmed) on 3 Dec.',
+    );
   });
 
   test('Feat L3: the tile shows the words said next to the date, and a time only when one was said', () {
@@ -187,7 +196,6 @@ void main() {
       'xlsr-aasist-indic-v0.1-fp16-npu',
       'xlsr-aasist-indic-v0.1-int8',
     ]);
-    expect(c.windows.map((w) => w.kind), [WindowKind.npu, WindowKind.npu, WindowKind.int8]);
   });
 
   test('low-confidence Promises are Possible Promises', () {

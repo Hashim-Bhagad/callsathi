@@ -30,8 +30,39 @@ import 'permissions_list.dart';
 
 final protectionRunningProvider = StreamProvider<bool>((ref) => ref.watch(platformApiProvider).protectionRunning);
 
-class SettingsScreen extends ConsumerWidget {
+final _emergencySmsStatusProvider = FutureProvider.autoDispose<PermissionStatusView>((ref) async {
+  final api = ref.watch(platformApiProvider);
+  try {
+    return (await api.permissionStatuses())[PermissionItem.smsSend] ?? PermissionStatusView.unknown;
+  } on Exception {
+    return PermissionStatusView.unknown;
+  }
+});
+
+class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
+
+  @override
+  ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends ConsumerState<SettingsScreen> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) ref.invalidate(_emergencySmsStatusProvider);
+  }
 
   Future<void> _sheet(BuildContext context, Widget child) => showModalBottomSheet<void>(
     context: context,
@@ -41,7 +72,7 @@ class SettingsScreen extends ConsumerWidget {
   );
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final profile = ref.watch(profileProvider);
     final running = ref.watch(protectionRunningProvider).value ?? false;
     // True totals over all of Memory, not the first page of the Calls feed.
@@ -51,6 +82,21 @@ class SettingsScreen extends ConsumerWidget {
     final lockedAudio = ref.watch(lockedAudioFilesProvider).value ?? const <String>[];
     // The download APK leaves out SMS and Accessibility; each spot says so.
     final download = ref.watch(buildVariantProvider).isDownload;
+    final emergencyName = profile.emergencyName;
+    final emergencySms = download
+        ? DownloadVersionCopy.emergencySms
+        : emergencyName == null
+        ? 'Optional. None chosen.'
+        : ref.watch(_emergencySmsStatusProvider).when(
+            skipLoadingOnRefresh: false,
+            loading: () => 'Checking Send SMS access…',
+            error: (_, _) => 'Could not check Send SMS access.',
+            data: (status) => switch (status) {
+              PermissionStatusView.granted => '$emergencyName gets an SMS only on Likely scam',
+              PermissionStatusView.unknown => 'Could not check Send SMS access.',
+              _ => "$emergencyName can't get an SMS yet. Allow Send SMS in Permissions.",
+            },
+          );
     // Unsaved people marked Private leave only number HMACs: no name to list.
     // The count also holds every Saved contact's numbers, so it can only say
     // that some exist when no Saved contact is Private.
@@ -105,17 +151,20 @@ class SettingsScreen extends ConsumerWidget {
               title: const Text('Permissions'),
               subtitle: const Text('What CallSathi is allowed to use, live'),
               trailing: const Icon(Icons.chevron_right),
-              onTap: () => _sheet(
-                context,
-                _SheetBody(
-                  title: 'Permissions',
-                  // Sending SMS matters only with an Emergency contact.
-                  child: PermissionsList(
-                    exclude: profile.emergencyE164 == null ? const {PermissionItem.smsSend} : const {},
-                    callAudio: profile.recordingOptIn,
+              onTap: () async {
+                await _sheet(
+                  context,
+                  _SheetBody(
+                    title: 'Permissions',
+                    // Sending SMS matters only with an Emergency contact.
+                    child: PermissionsList(
+                      exclude: profile.emergencyE164 == null ? const {PermissionItem.smsSend} : const {},
+                      callAudio: profile.recordingOptIn,
+                    ),
                   ),
-                ),
-              ),
+                );
+                if (context.mounted) ref.invalidate(_emergencySmsStatusProvider);
+              },
             ),
             if (download)
               const ListTile(
@@ -220,13 +269,7 @@ class SettingsScreen extends ConsumerWidget {
               key: const Key('emergencyContactTile'),
               leading: const Icon(Icons.sos_outlined),
               title: const Text('Emergency contact'),
-              subtitle: Text(
-                download
-                    ? DownloadVersionCopy.emergencySms
-                    : profile.emergencyName == null
-                    ? 'Optional. None chosen.'
-                    : '${profile.emergencyName} gets an SMS only on Likely scam',
-              ),
+              subtitle: Text(emergencySms),
               trailing: download ? null : const Icon(Icons.chevron_right),
               onTap: download ? null : () => _sheet(
                 context,
@@ -239,6 +282,7 @@ class SettingsScreen extends ConsumerWidget {
                               final smsOk = await save();
                               if (ctx.mounted) Navigator.pop(ctx);
                               if (context.mounted) {
+                                ref.invalidate(_emergencySmsStatusProvider);
                                 _saved(
                                   context,
                                   smsOk
@@ -503,7 +547,11 @@ class _ProtectionTileState extends ConsumerState<_ProtectionTile> {
         duration: const Duration(seconds: 4),
         content: Text(switch ((on, ok)) {
           (true, true) => '',
-          (true, false) => "Call protection didn't start. Allow the Microphone in Permissions, then try again.",
+          // Without call audio, Permissions has no Microphone row.
+          (true, false) =>
+            widget.recordingOptIn
+                ? "Call protection didn't start. Allow the Microphone in Permissions, then try again."
+                : "Call protection didn't start. It needs the Microphone. Tap Turn on call audio to allow it.",
           (false, true) => 'Call protection is off. It stays off until you turn it on here.',
           (false, false) => "Couldn't turn off call protection. Try again.",
         }),

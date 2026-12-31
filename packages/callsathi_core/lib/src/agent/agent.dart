@@ -78,6 +78,7 @@ class AskAnswer {
     this.canRetry = false,
     this.steps = const [],
     this.evidencePeople = const [],
+    this.textForModel,
   });
 
   AskAnswer.declined(OffScope why, {List<int> evidencePeople = const []})
@@ -112,6 +113,11 @@ class AskAnswer {
   /// is found when one of them is erased even if the answer names them
   /// without a citation ([TurnContext.personIds]).
   final List<int> evidencePeople;
+
+  /// The answer as a follow-up's model and Ask history get it, when that is
+  /// not what [parts] say: a calendar answer without its event titles, which
+  /// stay on the phone's screen.
+  final String? textForModel;
 
   String? get offlineLabel => offline ? SearchResult.offlineLabel : null;
 
@@ -402,6 +408,7 @@ class _Turn {
       emit(AgentStepKind.answer, 'Dropped ${g.droppedCitationIds.length} unknown citations',
           detail: {'dropped': g.droppedCitationIds});
     }
+    final drafts = _liveDrafts();
     if (!g.hasCitation && ctx.calendarChecks.isNotEmpty) {
       // A calendar question: the answer is made from the calendar itself,
       // so no time in it is the model's own.
@@ -411,7 +418,20 @@ class _Turn {
         outcome: AskOutcome.answered,
         text: text,
         parts: [TextPart(text)],
-        drafts: _liveDrafts(),
+        drafts: drafts,
+        offline: ctx.offline,
+        evidencePeople: _people(),
+        textForModel: {for (final c in ctx.calendarChecks) c.answer(titles: false)}.join('\n'),
+      );
+    }
+    if (!g.hasCitation && ctx.mayDraft && drafts.isNotEmpty) {
+      const text = 'Draft ready.';
+      emit(AgentStepKind.answer, 'Draft ready to check', detail: {'drafts': drafts.length});
+      return AskAnswer(
+        outcome: AskOutcome.answered,
+        text: text,
+        parts: const [TextPart(text)],
+        drafts: drafts,
         offline: ctx.offline,
         evidencePeople: _people(),
       );
@@ -435,7 +455,7 @@ class _Turn {
       parts: g.parts,
       citations: g.citations,
       unverifiedNumbers: g.unverifiedNumbers,
-      drafts: _liveDrafts(),
+      drafts: drafts,
       sources: sources,
       offline: ctx.offline,
       evidencePeople: _people(),
@@ -543,6 +563,7 @@ class _Turn {
         canRetry: x.canRetry,
         steps: List.unmodifiable(trace),
         evidencePeople: x.evidencePeople,
+        textForModel: x.textForModel,
       );
 
   String? _personContext() {

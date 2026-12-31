@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:isolate';
 import 'dart:ui';
 
@@ -164,5 +165,29 @@ void main() {
     port.send(at('call-5', TrustLevel.likelyScam));
     await pumpEventQueue();
     expect(c.frame.value.expanded, isTrue, reason: 'a new call alerts again');
+  });
+
+  test('the vendored window follows a rotation: the new screen size, laid out from the size asked for', () {
+    // Native only: the overlay engine hears nothing until its window changes
+    // size, and its resizes are clamped to the screen size the service holds.
+    final service = File(
+      '../third_party/flutter_overlay_window/android/src/main/java/flutter/overlay/window/flutter_overlay_window/OverlayService.java',
+    ).readAsStringSync();
+    final at = service.indexOf('public void onConfigurationChanged(');
+    expect(at, greaterThan(0), reason: 'the patch in third_party/README.md');
+    final body = service.substring(at, service.indexOf('\n    }\n', at));
+    final steps = [
+      'readScreenSize();',
+      'params.width = lastVisibleWidthPx;',
+      'params.height = lastVisibleHeightPx;',
+      'clampParamsToScreen(params);',
+      'windowManager.updateViewLayout(flutterView, params);',
+    ].map(body.indexOf).toList();
+    expect(steps, everyElement(greaterThan(0)));
+    expect(steps, orderedEquals([...steps]..sort()));
+    // The size asked for (-1 fills the screen) is kept before it becomes pixels.
+    final start = service.substring(service.indexOf('public int onStartCommand('), at);
+    final remembered = start.indexOf('rememberVisibleDimensions(params);');
+    expect(remembered, inInclusiveRange(1, start.indexOf('clampParamsToScreen(params);')));
   });
 }

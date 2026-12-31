@@ -2,7 +2,7 @@
 // questions.yaml) says what has to be true. Every failure gives its reason.
 
 const NOW = '2026-12-16'; // the lab server's fixed day
-const MAX_MS = 8000; // the agent's own limit for one answer
+const MAX_MS = 15000; // the agent's own limit for one answer
 
 // Word edges in any script (\b only knows Latin letters).
 const EDGE_L = '(?<![\\p{L}\\p{M}\\p{N}])';

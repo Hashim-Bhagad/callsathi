@@ -219,6 +219,58 @@ void main() {
       expect(draft, expected['draft']);
     });
 
+    testWidgets('going Back after a second search shows the second result, not the first', (tester) async {
+      final ui = Ui();
+      await ui.seedReady(response([onePrice('a.example.in', '₹54')]));
+      await ui.pump(tester, const ResearchScreen());
+      expect(find.text('One listing: ₹54 per kg'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('New search'));
+      await settle(tester);
+      await tester.enterText(find.byKey(const Key('research-item')), 'Onion');
+      await tester.enterText(find.byKey(const Key('research-city')), 'Nashik');
+      await tester.tap(find.byKey(const Key('research-unit')));
+      await settle(tester);
+      await tester.tap(find.text('per kg').last);
+      await settle(tester);
+      await scrollTo(tester, find.text('Review search'));
+      await tester.tap(find.text('Review search'));
+      await settle(tester);
+      await tester.tap(find.text('Search web'));
+      await settle(tester);
+
+      const onion = 'Onion price in Nashik INR per kg';
+      ui.h.client.answers.add(
+        response(query: onion, [
+          page('b.example.in', ['Onion ₹21/kg in Nashik'], published: '2026-12-18'),
+        ]),
+      );
+      final job = (await ui.h.queue.list()).single;
+      await ui.h.queue.run(job.id);
+      await tester.pump(const Duration(seconds: 2));
+      await settle(tester);
+      expect(find.text('One listing: ₹21 per kg'), findsOneWidget);
+
+      await tester.pageBack();
+      await settle(tester);
+      expect(find.text(onion), findsOneWidget);
+      expect(find.text('One listing: ₹21 per kg'), findsOneWidget);
+      expect(find.text('One listing: ₹54 per kg'), findsNothing);
+      final draft = tester.widget<TextField>(find.byKey(const Key('research-draft'))).controller!.text;
+      expect(draft, contains('₹21 per kg in Nashik for Onion'));
+    });
+
+    testWidgets('an edited draft stays when the same result is read again', (tester) async {
+      final ui = Ui();
+      await ui.seedReady(response([]));
+      await ui.pump(tester, const ResearchScreen());
+      await tester.enterText(find.byKey(const Key('research-draft')), 'Bhai, rate confirm karo');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+      expect(find.text('Bhai, rate confirm karo'), findsOneWidget);
+    });
+
     testWidgets('saved results are labelled with their first check time', (tester) async {
       final ui = Ui();
       await ui.h.queue.keepEarlierResult(tmt, fixtureResponse());
@@ -322,5 +374,20 @@ void main() {
     await tester.tap(find.byTooltip('New search'));
     await settle(tester);
     expect(find.text('Check a rate'), findsOneWidget);
+  });
+
+  testWidgets('the Today row says Searching while a search waits, and never Result ready once it failed', (tester) async {
+    final ui = Ui();
+    final job = await ui.h.queue.approve(tmt);
+    await ui.pump(tester, const ResearchAction.row());
+    expect(find.text('Searching'), findsOneWidget);
+
+    ui.h.client.answers.add(ResearchException(ResearchProblem.quota));
+    await ui.h.queue.run(job.id);
+    ProviderScope.containerOf(tester.element(find.byType(ResearchAction))).invalidate(researchJobsProvider);
+    await settle(tester);
+    expect(find.text('1'), findsOneWidget);
+    expect(find.text('Search did not finish'), findsOneWidget);
+    expect(find.text('Result ready'), findsNothing);
   });
 }

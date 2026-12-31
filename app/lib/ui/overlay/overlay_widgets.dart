@@ -507,9 +507,10 @@ class OverlayCard extends StatefulWidget {
   final ValueChanged<bool>? onManualLiveness;
   final ValueChanged<DetailChip>? onChip;
 
-  /// Saved contact: stream this call, only on the User's tap. For the full
-  /// Trust check when the voice raised doubt (SPEC story 30, ADR-0007), or to
-  /// compare prices with past calls.
+  /// Saved contact: stream this call, only on the User's tap (null on a
+  /// Private person's voice-only call). For the full Trust check when the
+  /// voice raised doubt (SPEC story 30, ADR-0007), or to compare prices with
+  /// past calls.
   final VoidCallback? onCheckWhatTheySay;
 
   /// After that tap: "Do this on every call with Ramesh". The Guard withdraws
@@ -1434,7 +1435,11 @@ class OtpShield extends StatefulWidget {
 
 class _OtpShieldState extends State<OtpShield> with SingleTickerProviderStateMixin {
   /// Runs once from 0 to 1 over [OtpShield.armAfter]; Dismiss works at 1.
-  late final AnimationController _arming = AnimationController(vsync: this, duration: OtpShield.armAfter)
+  late final AnimationController _arming = AnimationController(
+    vsync: this,
+    duration: OtpShield.armAfter,
+    animationBehavior: AnimationBehavior.preserve,
+  )
     ..addStatusListener((status) {
       if (status == AnimationStatus.completed && mounted) setState(() {});
     })

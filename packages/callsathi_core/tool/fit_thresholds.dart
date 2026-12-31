@@ -11,9 +11,9 @@
 // every call, as for the venue re-fit), --seed 17, --out fitted.json (writes
 // {model id: {t_lo, t_hi, c}}).
 //
-// Windows are fitted per model: XLS-R int8, XLS-R on the NPU
-// (xlsr-aasist-indic-v0.1-fp16-npu, read from each window's `model`, never
-// mixed with int8 because it reads about 0.9 logit higher) and AASIST-L.
+// Windows are fitted per model id, read from each window's `model`, on the
+// app's own scale for that model (its `c` in TrustPolicy.seed). Models are
+// never mixed: the XLS-R NPU build reads about 0.9 logit higher than int8.
 //
 // Prints the thresholds to set in Debug, "Threshold override", and the
 // held-out report: false Be careful, the voice half of Likely scam, clone

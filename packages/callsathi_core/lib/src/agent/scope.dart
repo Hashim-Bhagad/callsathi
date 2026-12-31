@@ -142,6 +142,9 @@ final _schoolAsks = [
 
 const _writing = r'essay|poem|poetry|shayari|story|joke|jokes|song|lyrics|blog(?: post)?|article|speech|cover letter|resume|cv|biodata|slogan|novel|rap|haiku|riddle';
 
+const _whoWon = r'(?:who|kaun|kon|kisne)(?: \w+){0,2} (?:won|win|jeeta|jita|jeetega)';
+const _contest = r'(?:match|world cup|ipl|elections?|cup|trophy|tournament|final(?! \w))';
+
 final _general = [
   _w('(?:write|compose|create|generate|tell|sing|give|make|need|want|crack)(?: me| us)?(?: (?:a|an|some|the|my|one|short|small|funny|good|nice|long)){0,4}(?: \\w+){0,2} (?:$_writing)'),
   _w('(?:$_writing|kahani|kavita|nibandh|chutkula|gaana|bhashan)(?: \\w+){0,6} (?:likho|likh ?do|likh de|likhke|sunao|suna ?do|suna de|bana ?do|banao)'),
@@ -151,8 +154,9 @@ final _general = [
   _w(r"(?:news|weather|temperature|mausam|headlines)(?: \w+){0,3} (?:today|tomorrow|now|forecast|batao|bata ?do|kaisa|kaisi|sunao)|weather (?:in|of|at)|what'?s? (?:is )?the (?:news|weather|temperature)"),
   _s('(?:आज (?:की|का|के)|ताज़ा|ताजा|आजच्या|आजची|आजचे|आजचं).{0,15}(?:खबर|ख़बर|समाचार|न्यूज|न्यूज़|मौसम|स्कोर|बातम्या|बातमी|हवामान)|मौसम (?:कैसा|का)|हवामान (?:कस|काय)'),
   _s('(?:இன்றைய|இன்னைக்கு|இன்று).{0,20}(?:செய்திகள்|செய்தி என்ன|வானிலை|வெதர்|நியூஸ்)|வானிலை'),
-  _w(r'(?:who|kaun|kon|kisne)(?: \w+){0,2} (?:won|win|jeeta|jita|jeetega)(?: \w+){0,5}(?: (?:match|world cup|ipl|election|cup|trophy|final))?'),
-  _w(r'(?:capital|population|president|prime minister|chief minister|currency|national (?:animal|bird|anthem)|gdp|history) of|(?:who|what) is the (?:president|prime minister|pm|chief minister|cm|capital)|(?:rajdhani|pradhan ?mantri|mukhya ?mantri)(?: \w+){0,4} (?:kya|kaun|kon|kaha|batao)'),
+  // Only a contest: "Who won the tender?" is about a call.
+  _w("$_whoWon(?: [\\w']+){0,5} $_contest|$_contest(?: \\w+){0,3} $_whoWon"),
+  _w(r'(?:capital|population|president|prime minister|chief minister|currency|national (?:animal|bird|anthem)|gdp) of|(?:who|what) is the (?:president|prime minister|pm|chief minister|cm|capital)|(?:rajdhani|pradhan ?mantri|mukhya ?mantri)(?: \w+){0,4} (?:kya|kaun|kon|kaha|batao)'),
   _s('(?:राजधानी|प्रधानमंत्री|पंतप्रधान|राष्ट्रपति|मुख्यमंत्री).{0,15}(?:क्या|कौन|काय|कोण|कुठ|कहाँ|कहां)|(?:தலைநகர|பிரதமர்|முதலமைச்சர்|ஜனாதிபதி)[\\p{L}\\p{M}]*.{0,15}(?:எது|யார்|என்ன)'),
   _w(r'who (?:invented|discovered|founded|wrote|painted|is the (?:richest|tallest))|(?:explain|what is) (?:the )?(?:theory|concept|law|meaning) of|(?:recipe|recipes) (?:for|of)|(?:how to|how do i|how do you) (?:cook|bake|lose weight|gain weight|meditate|learn|get rich)|(?:ki|का|की) recipe|recipe (?:batao|bata ?do|do)|kaise (?:banate|banaye|banaun|pakate)|translate .{1,60} (?:to|into|in) (?:french|german|spanish|japanese|chinese|korean|arabic|russian)'),
   _s('(?:रेसिपी|पाककृती).{0,15}(?:बता|दो|सांग|दे)|(?:कैसे|कसा|कशी|कसे) (?:बनाते|बनाएं|बनाऊँ|बनाऊं|बनवतात|बनवायच)|எப்படி (?:செய்வது|சமைப்பது|சமைக்க)'),
@@ -292,7 +296,10 @@ final _codeSigns = [
   RegExp(r'#include\s*<|\bpublic\s+(?:static|class)\b|\busing namespace\b'),
   RegExp(r'\bSELECT\s.{1,80}\sFROM\s+\w|\bINSERT\s+INTO\s|\bDROP\s+TABLE\b|\bCREATE\s+TABLE\b'),
   RegExp(r'\bfor\s*\([^)]*;[^)]*;|\b(?:if|while|for)\s*\([^)]*\)\s*\{|\bfor\s+\w+\s+in\s+[\w.()]+\s*:'),
-  RegExp(r'=>\s*[{(\w]|\blambda\s+\w+\s*:|\breturn\s+\w+\s*;|\w+\s*\([^)]*\)\s*\{'),
+  // An arrow function: a block, no parameters, or a body that starts with
+  // one of its parameters. "Rate 62 => 65" is not one.
+  RegExp(r'=>\s*\{|\(\)\s*=>|\b([A-Za-z_]\w*)(?:(?:,[^()\n]{0,60})?\))?\s*=>\s*(?:[\w.$ ]{0,60}\(\s*)?\1\b'),
+  RegExp(r'\blambda\s+\w+\s*:|\breturn\s+\w+\s*;|\w+\s*\([^)]*\)\s*\{'),
   RegExp(r'^\s*(?:import\s+[\w.]+\s*;?|from\s+[\w.]+\s+import\s+\w+.*|(?:const|let|var|int|String)\s+\w+\s*=.*)\s*$', multiLine: true),
   RegExp(r'\{\s*"[^"]+"\s*:|\$\{|\{\{|\bjavascript:', caseSensitive: false),
 ];

@@ -54,6 +54,11 @@ void main() {
       'for (int i = 0; i < 5; i++) {}',
       'const x = 5;',
       'x => x + 1',
+      '(a, b) => a + b',
+      'prices.map(p => p.total)',
+      'ids.forEach(id => remove(id))',
+      'onTap: () => close()',
+      'items => { save() }',
       '{"a": 1}',
     ]) {
       expect(hasCode(s), isTrue, reason: s);
@@ -66,6 +71,11 @@ void main() {
       'The code is 4471. I <3 it',
       'He will return the tiles; import duty is extra.',
       'Select 5 boxes from the shop',
+      'Rate 62 => 65 per kg',
+      'Delivery => 3 days',
+      'Sunday => closed',
+      'Delivery (Mumbai) => 3 days (free)',
+      'Old rate => new rate, 20 boxes => ₹12,000',
       'रमेश ने ₹12,000 बोला (20 डिब्बे)।',
     ]) {
       expect(hasCode(s), isFalse, reason: s);

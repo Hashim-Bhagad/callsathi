@@ -71,12 +71,18 @@ void main() {
     await h.audio(2);
     expect(h.levels,[c,g,y]);
     expect(h.overlay.shows,hasLength(1));
+    expect(h.brain.voiceOnly,isTrue);
+    expect(h.brain.isLiveCall(h.brain.token!),isTrue);
+    expect(h.brain.isLiveCall('previous'),isFalse);
     expect(h.brain.quickAnswerQuery(h.brain.token!),isNull);
     expect(h.brain.liveCallFor(h.brain.token!),isNull);
+    final privateToken=h.brain.token!;
     h.otp('high',financial:false);
     await flush();
     h.hang();
     await h.advance(60000);
+    expect(h.brain.voiceOnly,isFalse);
+    expect(h.brain.isLiveCall(privateToken),isFalse);
     h.otp('after');
     await h.brain.reconcileCallLog();
     expect(h.mic.starts,hasLength(1),reason:'the voice check listens');
@@ -88,6 +94,9 @@ void main() {
     h.db.db.execute('INSERT INTO private_contact(lookup_key) VALUES (?)',[saved.lookupKey]);
     await h.active();
     expect(h.brain.phase,BrainPhase.active);
+    expect(h.brain.voiceOnly,isTrue);
+    expect(h.brain.isLiveCall(h.brain.token!),isTrue);
+    expect(h.brain.liveCallFor(h.brain.token!),isNull);
     h.voice.defaultLogit=3;
     await h.audio(7);
     expect(h.levels.last,y);

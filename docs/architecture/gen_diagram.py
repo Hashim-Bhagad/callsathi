@@ -17,11 +17,11 @@ N = {
   "user":   (L, R3, "user", "User", "business caller", ""),
   # Android system row
   "scr":    (c[1], R1, "kotlin", "Call screening", "Kotlin · native", ""),
-  "clog":   (c[2], R1, "contacts", "Call log · contacts", "call_log · contacts", ""),
-  "sms":    (c[3], R1, "sms", "SMS", "another_telephony", ""),
+  "clog":   (c[2], R1, "contacts", "Call log · contacts", "Kotlin · contacts", ""),
+  "sms":    (c[3], R1, "sms", "SMS", "Kotlin in · SMS out", ""),
   "mic":    (c[4], R1, "mic", "Microphone", "speakerphone audio", ""),
-  "a11y":   (c[5], R1, "a11y", "Accessibility", "mic open in calls", ""),
-  "ks":     (c[6], R1, "keystore", "Android Keystore", "holds the DB key", ""),
+  "a11y":   (c[5], R1, "a11y", "Accessibility", "Kotlin · mic in calls", ""),
+  "ks":     (c[6], R1, "keystore", "Android Keystore", "DB + audio keys", ""),
   "wa":     (c[7], R1, "whatsapp", "WhatsApp", "wa.me recap link", ""),
   "cal":    (c[8], R1, "cal", "Calendar", "add_2_calendar", ""),
   "dialer": (c[9], R1, "dialer", "Dialer recordings", "MediaStore · M4A", ""),
@@ -44,8 +44,8 @@ N = {
   # App engine
   "ui":     (c[1], R5, "flutter", "Flutter app UI", "Riverpod · go_router", ""),
   "ask":    (c[2], R5, "ask", "Ask", "text or voice", ""),
-  "agent":  (c[3], R5, "bot", "Agent loop", "≤ 4 rounds · 8 s", ""),
-  "tools":  (c[4], R5, "tools", "Tool router", "9 tools · drafts", ""),
+  "agent":  (c[3], R5, "bot", "Agent loop", "≤ 4 rounds · 15 s", ""),
+  "tools":  (c[4], R5, "tools", "Tool router", "11 tools · drafts", ""),
   "retr":   (c[6], R5, "search", "Hybrid retrieval", "FTS5 + sqlite-vec", ""),
   "confirm":(c[9], R5, "confirm", "Confirm cards", "user taps to act", ""),
   # Memory
@@ -58,8 +58,8 @@ N = {
   "vec":    (c[8], R6, "vec", "sqlite-vec", "vec0 · KNN in SQLite", ""),
   "note":   (c[9], R6, "note", "note · section", "pitch notes", ""),
   "events": (c[1], R7, "events", "trust_event · job", "audit · queue state", ""),
-  "clip":   (c[2], R7, "clip", "Proof clips", "10 s · pinned", ""),
-  "audio":  (c[3], R7, "audio", "Call audio", "kept 30 days", ""),
+  "clip":   (c[2], R7, "clip", "Proof clips", "10 s · AES-GCM", ""),
+  "audio":  (c[3], R7, "audio", "Call audio", "AES-GCM · 30 days", ""),
   "ret":    (c[4], R7, "retention", "Retention job", "workmanager · daily", ""),
   "model":  (c[5], R7, "onnx", "VoiceGuard model", "int8 .onnx · 356 MB", "wide"),
   # Cloud APIs
@@ -70,7 +70,7 @@ N = {
   "emb":    (k2, R5, "fireworks", "Qwen3 Embedding 8B", "embeddings · 768-d", ""),
   # Build time
   "torch":  (k1, R6, "pytorch", "VoiceGuard training", "XLS-R + AASIST", ""),
-  "onnxx":  (k2, R6, "onnx", "ONNX export", "fixed shape · QDQ", "wide"),
+  "onnxx":  (k2, R6, "onnx", "ONNX export", "fixed shape · FP16", "wide"),
   "hub":    (k2, R7, "qualcomm", "Qualcomm AI Hub", "compile · profile", "wide"),
   "hf":     (k1, R7, "huggingface", "Hugging Face Hub", "weights download", ""),
 }
@@ -82,7 +82,7 @@ G = [
   ("gguard", 260, 330, 1380, 490, "dart", "Flutter Guard engine · Dart brain isolate in a microphone foreground service (works with the app closed)", "top:auto; bottom:10px;"),
   ("gapp", 260, 844, 1380, 210, "flutter", "Flutter app engine · UI isolate · agentic RAG", ""),
   ("gmem", 260, 1078, 1380, 350, "sqlite", "Memory · one encrypted SQLite database on the phone (SQLite3MultipleCiphers · FTS5 · sqlite-vec)", ""),
-  ("gcloud", 1710, 330, 330, 724, "cloud", "Cloud APIs · no server of ours", ""),
+  ("gcloud", 1710, 330, 330, 724, "cloud", "Cloud APIs · public builds use our key proxy", ""),
   ("gbuild", 1710, 1078, 330, 350, "pytorch", "Build time · no user data", ""),
 ]
 
@@ -177,7 +177,7 @@ h = h.replace('<title><!-- TITLE --></title>', '<title>CallSathi architecture</t
 h = h.replace('<h1><!-- TITLE --></h1>', '<h1>CallSathi: how a call becomes trust and memory</h1>')
 h = h.replace('<!-- KICKER: e.g. stack-diagram / author / 2026-08 -->', 'callsathi / architecture / FINAL_PLAN · Dec 2026')
 h = h.replace('<!-- LEDE: 1-2 short sentences, or delete this <p> -->',
-  'One Android app with three Flutter engines. VoiceGuard is the only model on the phone. Sarvam turns speech into text, open models on Fireworks AI write and answer (no data kept), and all memory stays in an encrypted SQLite file on the phone.')
+  'One Android app with three Flutter engines. VoiceGuard is the only model on the phone. Sarvam turns speech into text, open models on Fireworks AI write and answer (no data kept), and all memory stays in an encrypted SQLite file on the phone. Public builds reach Sarvam and the models through a Cloudflare Worker run by the project, which holds the provider keys and keeps no request content. After-call audio goes straight to Sarvam\'s storage.')
 # canvas size
 h = h.replace('.canvas { position: relative; width: 1000px; height: 540px;', f'.canvas {{ position: relative; width: {W}px; height: {H}px;')
 h = h.replace('svg.edges { position:absolute; inset:0; width:1000px; height:540px;', f'svg.edges {{ position:absolute; inset:0; width:{W}px; height:{H}px;')
@@ -231,10 +231,10 @@ legend = """  <div class="legend">
   </div>
 
   <section class="notes">
-    <div><h3>1 · Before the call</h3>The Kotlin <code>CallScreeningService</code> passes the number to the Guard brain within 100 ms. The Private gate checks <code>HMAC-SHA256(number)</code> first: a Private person gets no overlay, no mic and no row. Otherwise the stored <code>person.brief_json</code> becomes the caller brief, with no model call at ring time.</div>
-    <div><h3>2 · During the call</h3>With accessibility on, <code>record</code> streams 16 kHz PCM. Quality gates feed 4.04 s windows (64,600 samples) to VoiceGuard on the NPU or CPU. For an Unsaved person, audio also streams to Sarvam realtime; final segments go through the lexicon and a GLM 5.3 Flash check on Fireworks. An AI voice alone caps at Be careful. Likely scam needs strong scam talk from the other party.</div>
+    <div><h3>1 · Before the call</h3>The Kotlin <code>CallScreeningService</code> passes the number to the Guard brain within 100 ms. The Private gate checks <code>HMAC-SHA256(number)</code> first: on a Private person's call only the on-phone voice check runs, with no row, no recording, no transcript and no upload, and the overlay appears only if that check warns. Otherwise the stored <code>person.brief_json</code> becomes the caller brief, with no model call at ring time.</div>
+    <div><h3>2 · During the call</h3>With accessibility on, <code>record</code> (or Kotlin <code>AudioRecord</code>) streams 16 kHz PCM. Quality gates feed 4.04 s windows (64,600 samples) to VoiceGuard, which runs on the NPU through QNN HTP on the iQOO 16's chip (measured on a hosted chip, not yet on a phone) and on the CPU otherwise. For an Unsaved person, audio also streams to Sarvam realtime; final segments go through the lexicon and a GLM 5.3 Flash check on Fireworks. An AI voice alone caps at Be careful. Likely scam needs strong scam talk from the other party.</div>
     <div><h3>3 · After the call</h3>The job queue finds the dialer's recording, sends it to Sarvam Batch for diarized turns, and chunks them into Passages of 20 to 45 s. One DeepSeek V4.1 Flash call on Fireworks writes the English rewrites, summary, entities and Promises. One Qwen3 embedding batch follows, and everything commits in one transaction checked against <code>ingest_rev</code>, so a deleted Person stays deleted.</div>
-    <div><h3>4 · Memory and the agent</h3>Ask runs DeepSeek V4.1 Flash on Fireworks with tool calling: at most 4 rounds and 8 s. <code>search_calls</code> filters in SQL, takes the FTS5 BM25 top 30 and the sqlite-vec KNN top 30, and fuses them with RRF (k = 60). Answers cite <code>[[p:ID]]</code>, and uncited ids and numbers are rejected. Tools only draft. A user tap opens the calendar or WhatsApp.</div>
+    <div><h3>4 · Memory and the agent</h3>Ask runs DeepSeek V4.1 Flash on Fireworks with tool calling: at most 4 rounds and 15 s. <code>search_calls</code> filters in SQL, takes the FTS5 BM25 top 30 and the sqlite-vec KNN top 30, and fuses them with RRF (k = 60). Answers cite <code>[[p:ID]]</code>, and uncited ids and numbers are rejected. Tools only draft. A user tap opens the calendar or WhatsApp.</div>
   </section>"""
 h = re.sub(r'  <div class="legend">.*?</div>\n', legend + "\n", h, count=1, flags=re.S)
 h = h.replace('<!-- FOOT-LEFT: author / one-liner -->', 'CallSathi · iQOO Builders Cup 2026 · source: callsathi/docs/planning/FINAL_PLAN.md')

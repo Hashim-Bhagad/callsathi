@@ -65,14 +65,42 @@ class VoiceAsk {
     if (!_state.isClosed) _state.add(s);
   }
 
+  /// The [start] still opening the microphone, and whether its recording is
+  /// still wanted: a [cancel] in that gap closes the microphone once it is
+  /// open, unless [start] was called again by then.
+  Future<void>? _opening;
+  bool _wanted = false;
+
   /// Starts listening. Throws [VoiceAskProblem] without microphone access.
   Future<void> start() async {
+    _wanted = true;
+    while (_wanted && _now != VoiceAskState.listening) {
+      final pending = _opening;
+      if (pending != null) {
+        await pending;
+        continue;
+      }
+      final run = _open();
+      _opening = run;
+      try {
+        await run;
+      } finally {
+        if (identical(_opening, run)) _opening = null;
+      }
+      break;
+    }
+  }
+
+  Future<void> _open() async {
     await stopSpeaking();
-    if (_now == VoiceAskState.listening) return;
+    if (!_wanted || _now == VoiceAskState.listening) return;
     if (!await _recorder.hasPermission()) {
+      if (!_wanted) return;
       throw const VoiceAskProblem('CallSathi needs the microphone to hear your question.');
     }
+    if (!_wanted) return;
     final dir = await getTemporaryDirectory();
+    if (!_wanted) return;
     final path = '${dir.path}/ask_${DateTime.now().millisecondsSinceEpoch}.m4a';
     try {
       await _recorder.start(
@@ -82,6 +110,14 @@ class VoiceAsk {
     } catch (_) {
       await _removeQuestion(path);
       rethrow;
+    }
+    if (!_wanted || _state.isClosed) {
+      try {
+        await _recorder.cancel();
+      } finally {
+        await _removeQuestion(path);
+      }
+      return;
     }
     _path = path;
     _set(VoiceAskState.listening);
@@ -126,6 +162,7 @@ class VoiceAsk {
 
   /// Stops listening and throws the clip away.
   Future<void> cancel() async {
+    _wanted = false;
     _limit?.cancel();
     if (_now == VoiceAskState.listening) {
       final path = _path;

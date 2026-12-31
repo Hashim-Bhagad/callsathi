@@ -92,6 +92,21 @@ void main() {
       expect(() => validateDigest('no json here', _input()), throwsA(isA<DigestInvalid>()));
     });
 
+    test('a list of the wrong type is a validation error, a missing one is not', () {
+      for (final key in ['summary_en', 'passages', 'entities', 'promises', 'scam_signals']) {
+        for (final wrong in <Object>['text', <String, Object>{}]) {
+          expect(_errors(standardDigest()..[key] = wrong), contains('root.$key has the wrong type'));
+        }
+      }
+      final keywords = standardDigest();
+      (keywords['passages'] as List).first['keywords_en'] = 'tiles';
+      expect(_errors(keywords), ['passages[0].keywords_en has the wrong type']);
+
+      for (final key in ['entities', 'promises', 'scam_signals']) {
+        expect(_errors(standardDigest()..[key] = null), isEmpty);
+      }
+    });
+
     test('the request uses DeepSeek Flash with the strict schema', () async {
       final h = Harness();
       await h.ingest(contact: rameshContact);
@@ -114,6 +129,15 @@ void main() {
       expect(retry.last['role'], 'user');
       expect(retry.last['content'], contains('Passage ids missing: 0'));
       expect(retry[retry.length - 2]['role'], 'assistant');
+      expect(h.call(id).ingestState, IngestState.indexed);
+    });
+
+    test('a list of the wrong type gets the same retry', () async {
+      final h = Harness();
+      final bad = standardDigest()..['promises'] = 'none';
+      final id = await h.ingest(contact: rameshContact, digests: [bad, standardDigest()]);
+      expect(h.llm.requests, hasLength(2));
+      expect(h.llm.requests.last.messages.last['content'], contains('root.promises has the wrong type'));
       expect(h.call(id).ingestState, IngestState.indexed);
     });
 
@@ -362,6 +386,58 @@ void main() {
       expect(h.store.promises.openLists().youOwe.single.id, p.id);
     });
 
+    test('a spoken amount keeps all its number groups in Memory and Promises', () async {
+      final h = Harness();
+      final id = await h.ingest(
+        contact: rameshContact,
+        turns: const [
+          SttTurn(speakerId: '0', startMs: 0, endMs: 3000, text: 'Ramesh bhai, advance kitna?'),
+          SttTurn(speakerId: '1', startMs: 3600, endMs: 6000, text: 'आठ हजार पांच सौ रुपये भेज दो'),
+          SttTurn(speakerId: '0', startMs: 6600, endMs: 10000, text: 'Theek hai, shukravar tak bhejta hoon'),
+          SttTurn(speakerId: '1', startMs: 10600, endMs: 13000, text: 'Delivery costs a thousand five hundred rupees'),
+        ],
+        digests: [
+          standardDigest(
+            rewrite: 'The advance is ₹8,500 and the User will send it by Friday. Delivery costs ₹1,500.',
+            entities: [
+              {
+                'passage_id': 0,
+                'turn_idx': 1,
+                'kind': 'amount',
+                'raw_text': 'आठ हजार पांच सौ',
+                'value_num': 850000,
+                'unit': 'paise',
+                'value_date': null,
+              },
+              {
+                'passage_id': 0,
+                'turn_idx': 3,
+                'kind': 'amount',
+                'raw_text': 'a thousand five hundred rupees',
+                'value_num': 150000,
+                'unit': 'paise',
+                'value_date': null,
+              },
+            ],
+            promises: [
+              {
+                'owed_by': 'user',
+                'what': 'Send ₹8,500 advance',
+                'amount_paise': 850000,
+                'due_date': null,
+                'due_phrase': 'shukravar tak',
+                'turn_idx': 2,
+                'confidence': 0.9,
+              },
+            ],
+          ),
+        ],
+      );
+      final call = h.store.calls.detail(id)!;
+      expect(call.entities.where((e) => e.kind == EntityKind.amount).map((e) => e.valueNum), [850000, 150000]);
+      expect(call.firmPromises.single.amountPaise, 850000);
+    });
+
     test('Feat L3: a time said in the due phrase is kept; a date alone is due at the end of the day', () async {
       final h = Harness();
       final turns = [
@@ -546,6 +622,98 @@ void main() {
       expect(after.last.status, 'done');
       expect(h.store.promises.openLists().youOwe.single.what, 'Check quote');
       expect(h.store.tasks.forPromise(after.first.id)!.state, 'draft');
+    });
+
+    group('a new Promise in the turn of one the User settled', () {
+      const advance = {'owed_by': 'user', 'what': 'Send the advance', 'turn_idx': 2, 'confidence': 0.9};
+      const samples = {'owed_by': 'user', 'what': 'Return the samples', 'turn_idx': 2, 'confidence': 0.9};
+      const address = {'owed_by': 'user', 'what': 'Share the site address', 'turn_idx': 2, 'confidence': 0.9};
+
+      Future<(Harness, int, PromiseRow)> settled(List<Map<String, dynamic>> said) async {
+        final h = Harness();
+        final id = await h.ingest(digests: [standardDigest(promises: said)]);
+        final row = h.store.promises.forCall(id).single;
+        h.store.promises.markDone(row.id);
+        return (h, id, h.store.promises.byId(row.id)!);
+      }
+
+      Future<List<(String, String)>> redo(Harness h, int id, List<Map<String, dynamic>> said, {String user = '0'}) async {
+        h.llm.enqueueJson(standardDigest(userSpeakerId: user, promises: said));
+        h.pipeline.reprocess(id, quiet: true);
+        await h.runUntilIdle();
+        return [for (final p in h.store.promises.forCall(id)) (p.what, p.status)];
+      }
+
+      test('gets an open row and Task of its own, whichever is listed first', () async {
+        for (final said in [[advance, samples], [samples, advance]]) {
+          final (h, id, done) = await settled([advance]);
+          const want = [('Send the advance', 'done'), ('Return the samples', 'open')];
+          expect(await redo(h, id, said), unorderedEquals(want));
+          expect(h.store.promises.byId(done.id)!.what, 'Send the advance');
+          final open = h.store.promises.openLists().youOwe.single;
+          expect(h.store.tasks.forPromise(open.id)!.state, 'draft');
+
+          // The same digest again changes nothing.
+          expect(await redo(h, id, said), unorderedEquals(want));
+          expect(h.store.promises.openLists().youOwe.single.id, open.id);
+          // Nor does one that finds only the open one.
+          expect(await redo(h, id, [samples]), unorderedEquals(want));
+        }
+      });
+
+      test('a third one stays out of both settled rows, sides known or guessed', () async {
+        for (final user in ['0', 'unknown']) {
+          final (h, id, _) = await settled([advance]);
+          await redo(h, id, [advance, samples]);
+          h.store.promises.markDone(h.store.promises.openLists().youOwe.single.id);
+          expect(
+            await redo(h, id, [advance, samples, address], user: user),
+            unorderedEquals([('Send the advance', 'done'), ('Return the samples', 'done'), ('Share the site address', 'open')]),
+            reason: user,
+          );
+        }
+      });
+
+      test('two settled as one row stay closed, and only a third is new', () async {
+        final (h, id, _) = await settled([advance, samples]);
+        const both = ('Send the advance; Return the samples', 'done');
+        expect(await redo(h, id, [advance, samples]), [both]);
+        expect(await redo(h, id, [advance, samples, address]), unorderedEquals([both, ('Share the site address', 'open')]));
+      });
+
+      test('the settled one in other words is still settled', () async {
+        final (h, id, done) = await settled([advance]);
+        expect(await redo(h, id, [{...advance, 'what': 'Transfer money first'}]), [('Transfer money first', 'done')]);
+        expect(h.store.promises.forCall(id).single.id, done.id);
+      });
+
+      test('in words close to the settled one is still a new one', () async {
+        final quote = {...advance, 'what': 'Send the quote'};
+        for (final said in [[advance, quote], [quote, advance]]) {
+          final (h, id, _) = await settled([advance]);
+          const want = [('Send the advance', 'done'), ('Send the quote', 'open')];
+          expect(await redo(h, id, said), unorderedEquals(want));
+          expect(await redo(h, id, [quote]), unorderedEquals(want));
+        }
+      });
+
+      test('is told from the settled one put another way', () async {
+        final (h, id, done) = await settled([advance]);
+        final today = {...advance, 'what': 'Send the advance today'};
+        expect(
+          await redo(h, id, [samples, today]),
+          unorderedEquals([('Send the advance today', 'done'), ('Return the samples', 'open')]),
+        );
+        expect(h.store.promises.byId(done.id)!.what, 'Send the advance today');
+      });
+
+      test('is listed with the other when neither can be told to be the settled one', () async {
+        final (h, id, _) = await settled([advance]);
+        expect(
+          await redo(h, id, [{...advance, 'what': 'Transfer money first'}, samples]),
+          unorderedEquals([('Send the advance', 'done'), ('Transfer money first; Return the samples', 'open')]),
+        );
+      });
     });
 
     test('a Promise said again on a later call is not listed twice while the first is open', () async {
@@ -775,6 +943,23 @@ void main() {
         h.notifier.shown.clear();
         await redo(h, id, digest('unknown', 'user', scam: signs));
         expect(h.notifier.shown, isEmpty);
+      });
+
+      test('"Try again" does not warn about a call the User marked as a mistake', () async {
+        const signs = [{'category': 'credential_request', 'turn_idx': 0}];
+        for (final mistake in [true, false]) {
+          final h = Harness();
+          final id = await h.ingest(turns: turns, digests: [digest('1', 'other', scam: signs)]);
+          h.store.calls.markTrustMistake(id, mistake: mistake);
+          h.store.calls.setIngestState(id, IngestState.failed);
+          h.notifier.shown.clear();
+          h.llm.enqueueJson(digest('1', 'other', scam: signs));
+          expect(h.pipeline.retryFailed(id), isTrue);
+          await h.runUntilIdle();
+          expect(h.call(id).scamSignals, isNotEmpty);
+          final warnings = h.notifier.shown.where((n) => n.body == scamAfterCallWarning);
+          expect(warnings, hasLength(mistake ? 0 : 1));
+        }
       });
     });
 

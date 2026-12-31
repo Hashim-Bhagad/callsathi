@@ -221,6 +221,36 @@ void main() {
       expect(a.citations.single.label, startsWith('Plumber · 8 Dec · '));
     });
 
+    // Run with TZ=Asia/Singapore as well: a day with no time ends after
+    // midnight there. 02:00 in India is still the day before in UTC.
+    test("a due day is India's, whatever the phone's zone", () async {
+      final d = h.demo;
+      final day = DateTime.utc(2027, 1, 5);
+      void due(int promise, int ms) => h.mdb.db.execute('UPDATE promise SET due_at = ? WHERE id = ?', [ms, promise]);
+      due(d.promiseUserOwes, endOfIstDayMs(day));
+      due(d.promiseOtherOwes, istDayTimeMs(day, 2 * 60));
+      h.llm
+        ..enqueueToolCalls([
+          {'name': 'get_promises', 'args': {'due_before': '2027-01-05'}},
+          {'name': 'get_promises', 'args': {'due_before': '2027-01-04'}},
+          {'name': 'create_task', 'args': {'promise_id': d.promiseUserOwes}},
+          {'name': 'create_task', 'args': {'promise_id': d.promiseUserOwes, 'due_at': '2027-01-06'}},
+          {'name': 'create_task', 'args': {'promise_id': d.promiseUserOwes, 'due_at': '2027-01-06T18:00:00+05:30'}},
+        ])
+        ..enqueueText('You owe Sunil 800 rupees, due 5 January 2027 [[p:${d.pPlumberPay}]].');
+      final a = await h.service.ask('Remind me what I owe').answer;
+
+      final results = [for (final m in h.toolMessages(1)) jsonDecode(m['content'] as String) as Map];
+      expect([for (final p in results[0]['promises'] as List) (p as Map)['due_date']], ['2027-01-05', '2027-01-05']);
+      expect(results[1]['promises'], isEmpty);
+      expect([for (final r in results.skip(2)) (r['draft'] as Map)['due_date']], ['2027-01-05', '2027-01-06', '2027-01-06']);
+      expect(
+        [for (final draft in a.drafts) (draft as TaskDraft).dueAt],
+        [endOfIstDayMs(day), endOfIstDayMs(DateTime.utc(2027, 1, 6)), istDayTimeMs(DateTime.utc(2027, 1, 6), 18 * 60)],
+      );
+      expect(a.unverifiedNumbers, isEmpty, reason: 'the day the tool gave is the day the Promise backs');
+    });
+
     test('search_notes results can be cited as [[n:ID]]', () async {
       final sec = h.demo.noteSections.first;
       h.llm
@@ -591,6 +621,15 @@ void main() {
       expect(a.steps.map((s) => s.label), contains('Dropped 3 unknown citations'));
     });
 
+    test('a made-up id too big for an integer is dropped like any other', () async {
+      searchThen('Ramesh quoted 12,000 [[p:${h.demo.pTileQuote}]] [[p:99999999999999999999]].');
+      final a = await h.service.ask('tile quote?').answer;
+      expect(a.outcome, AskOutcome.answered);
+      expect(a.citations.map((c) => c.id), [h.demo.pTileQuote]);
+      expect(a.text, 'Ramesh quoted 12,000.');
+      expect(a.steps.map((s) => s.label), contains('Dropped 1 unknown citations'));
+    });
+
     test('no citation means no answer, plus the top 3 hits', () async {
       searchThen('Ramesh quoted 12,000 for the tiles.');
       final a = await h.service.ask('What did the tile guy quote?').answer;
@@ -828,6 +867,34 @@ void main() {
         expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, unverified);
       });
     }
+
+    // Clock times the call itself says. It was said at 02:14 into the call.
+    for (final (said, answer, unverified) in [
+      ('5:30 baje aana', 'at 5:30', <String>[]),
+      ('5:30 baje aana', 'at 05:30 PM', <String>[]),
+      ('5:30 baje aana', 'at 5:30pm', <String>[]),
+      ('Come at 5:30pm', 'at 5:30 pm', <String>[]),
+      ('५:३० बजे आना', '5:30 बजे', <String>[]),
+      ('5:30 baje aana', 'at 6:30, not 5:45pm', ['6:30', '5:45pm']),
+      ('5 box, 30 rupees', 'at 5:30', ['5:30']),
+      ('5:30 baje aana', 'for 5 boxes', ['5']),
+    ]) {
+      test('the call says "$said", the answer "$answer"', () async {
+        h.mdb.db.execute("UPDATE passage SET text_original = text_original || ? WHERE id = ?", ['\n$said.', h.demo.pTileQuote]);
+        searchThen('$answer [[p:${h.demo.pTileQuote}]].');
+        expect((await h.service.ask('tile quote?').answer).unverifiedNumbers, unverified);
+      });
+    }
+
+    test('a time is checked against the source cited for it', () async {
+      final d = h.demo;
+      h.mdb.db.execute("UPDATE passage SET text_original = text_original || ' 5:30 baje aana.' WHERE id = ?", [d.pTileDelivery]);
+      searchThen('Ramesh quoted at 5:30 [[p:${d.pTileQuote}]]. He asked you to come at 5:30 [[p:${d.pTileDelivery}]].');
+      final a = await h.service.ask('tile quote?').answer;
+      expect(a.citations, hasLength(2));
+      expect(a.unverifiedNumbers, ['5:30']);
+      expect(a.text, contains('to come at 5:30.'));
+    });
 
     test('a stored date that does not exist backs nothing', () async {
       h.mdb.db.execute("UPDATE entity SET value_date = '2026-02-31' WHERE passage_id = ?", [h.demo.pTileQuote]);

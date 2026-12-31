@@ -70,6 +70,32 @@ void main() {
     expect(api.downloads, [false], reason: 'the bigger model starts on Wi-Fi only');
   });
 
+  testWidgets('a switch that cannot start names a fix Settings has: the Microphone row only with call audio on', (
+    tester,
+  ) async {
+    final (prefs, _) = await pumpApp(tester, platform: FakePlatformApi()..canStart = false);
+    await _openSettings(tester);
+    Future<String> switchOn() async {
+      await tester.tap(find.byKey(const Key('protectionSwitch')));
+      await tester.pumpAndSettle();
+      final said = tester.widget<Text>(
+        find.descendant(of: find.byKey(const Key('protectionSnack')), matching: find.byType(Text)),
+      );
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      return said.data!;
+    }
+
+    // Without call audio the Permissions page has no Microphone row; the button under the switch asks for it.
+    expect(await switchOn(), "Call protection didn't start. It needs the Microphone. Tap Turn on call audio to allow it.");
+    expect(find.byKey(const Key('turnOnCallAudio')), findsOneWidget);
+
+    await prefs.setBool(ProfileKeys.recordingOptIn, true);
+    ProviderScope.containerOf(tester.element(find.byKey(const Key('protectionSwitch')))).invalidate(profileProvider);
+    await tester.pumpAndSettle();
+    expect(await switchOn(), "Call protection didn't start. Allow the Microphone in Permissions, then try again.");
+  });
+
   testWidgets('the Settings permissions list leaves out call-audio rows while call audio is off', (tester) async {
     final api = FakePlatformApi();
     await usePhone(tester);

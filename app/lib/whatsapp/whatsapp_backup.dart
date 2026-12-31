@@ -148,7 +148,11 @@ class WhatsAppBackup {
         trouble = BackupTrouble.noAccess;
       } else if (await access.file() case final file?) {
         final at = (await file.lastModified()).millisecondsSinceEpoch;
-        if (onlyNew && at == readAtMs) return (trouble: null, changed: 0);
+        if (onlyNew && at == readAtMs) {
+          // Read already, and it can be reached again.
+          m.setMeta(_troubleKey, null);
+          return (trouble: null, changed: 0);
+        }
         await folder.create(recursive: true);
         final since = store.clock.nowMs() - WhatsAppStore.keepMessages.inMilliseconds;
         final chats = await _open(file.path, key, open.path, since);

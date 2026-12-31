@@ -141,6 +141,33 @@ void main() {
     expect(tr.requests, isEmpty);
   });
 
+  testWidgets('opening a second call starts its own English transcript', (tester) async {
+    final tr = _Translator();
+    await pumpApp(tester, overrides: [tr.override]);
+    final c = _container(tester);
+    final first = _realRameshCall(c);
+    final db = c.read(memoryRepoProvider).memory.db;
+    final second = db.select('SELECT id FROM call WHERE source_key = ?', [SampleKeys.raju]).single['id'] as int;
+    db.execute('UPDATE call SET is_sample = 0 WHERE id = ?', [second]);
+    c.read(memoryActionsProvider).refresh();
+    final router = c.read(routerProvider);
+
+    router.go(Routes.call(first));
+    await tester.pumpAndSettle();
+    expect(tr.requests, [first]);
+    tr.finish(EnglishStatus.offline);
+    await tester.pumpAndSettle();
+
+    router.go(Routes.call(second));
+    await tester.pumpAndSettle();
+    expect(tr.requests, [first, second]);
+    tr.finish(EnglishStatus.ready);
+    await tester.pumpAndSettle();
+    await _toTranscript(tester);
+    expect(find.text('EN 0'), findsOneWidget);
+    expect(find.text('English not available right now.'), findsNothing);
+  });
+
   testWidgets('a User who chose Original keeps it, and nothing is sent', (tester) async {
     final tr = _Translator();
     final (prefs, _) = await pumpApp(tester, overrides: [tr.override]);

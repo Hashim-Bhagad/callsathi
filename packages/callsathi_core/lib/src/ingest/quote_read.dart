@@ -207,7 +207,14 @@ class QuoteDetail {
       origin: QuoteOrigin.ai,
       source: source,
       paise: field == QuoteField.unitPrice || field == QuoteField.total || field == QuoteField.freight ? paise : null,
-      perUnit: field == QuoteField.unitPrice ? perUnit : null,
+      perUnit: switch (field) {
+        QuoteField.unitPrice => perUnit,
+        // The model is asked for a unit only for a unit price, so freight may
+        // have it in its words alone: "₹20 per bag".
+        QuoteField.freight =>
+          perUnit ?? analyseQuoteLine(value, source, label: 'freight').where((c) => c.paise == paise).firstOrNull?.perUnit,
+        _ => null,
+      },
       count: quantity,
       countUnit: quantityUnit,
       tax: field == QuoteField.gst ? (gst ?? TaxBasis.unclear) : null,

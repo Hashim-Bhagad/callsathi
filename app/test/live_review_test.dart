@@ -5,7 +5,6 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:ui';
 
-import 'package:another_telephony/telephony.dart' show SendStatus;
 import 'package:callsathi/guard/call_detector.dart';
 import 'package:callsathi/guard/mic_capture.dart';
 import 'package:callsathi/overlay/overlay_bus.dart';
@@ -18,7 +17,6 @@ import 'package:callsathi/theme/theme.dart';
 import 'package:callsathi/ui/overlay/overlay_widgets.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/testing.dart' show MemoryLog;
-import 'package:callsathi_core/trust.dart' show EmergencyAlerter;
 import 'package:connectivity_plus/connectivity_plus.dart' as plus;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -102,52 +100,30 @@ void main() {
   });
 
   group('H2 Emergency SMS', () {
-    test('parts follow the real encoding', () {
-      expect(SmsParts.count('a' * 160), 1);
-      expect(SmsParts.count('a' * 161), 2);
-      expect(SmsParts.count('€' * 80), 1, reason: 'GSM-7 extension: two septets each');
-      expect(SmsParts.count('€' * 81), 2);
-      expect(SmsParts.count('क' * 70), 1);
-      expect(SmsParts.count('क' * 71), 2);
-      expect(SmsParts.count('₹' * 135), 3, reason: 'UCS-2 parts hold 67');
-      final hindi = EmergencyAlerter.message(userName: 'राज', topReason: 'asked for your OTP', number: '+919812345678');
-      expect(hindi.length, lessThan(160));
-      expect(SmsParts.count(hindi), greaterThan(1), reason: 'one Devanagari name makes it UCS-2');
-    });
-
-    test('a non-ASCII alert goes as multipart and reports delivery', () async {
-      final sends = <bool>[];
-      final gateway = TelephonySmsGateway(
-        permitted: () async => true,
-        sender: ({required to, required body, required multipart, required onStatus}) async {
-          sends.add(multipart);
-          onStatus(SendStatus.SENT);
-          onStatus(SendStatus.DELIVERED);
-        },
-      );
-      final body = EmergencyAlerter.message(userName: 'राज', topReason: 'asked for your OTP', number: null);
-      expect(await gateway.send('+919800000001', body), SmsSendResult.sent);
-      expect(sends, [true]);
-    });
-
     test('a missing SMS permission fails at once and never waits on the plugin', () async {
       var called = false;
+      binary.setMockMethodCallHandler(TelephonySmsGateway.defaultChannel, (call) async {
+        if (call.method == 'canSend') return false;
+        called = true;
+        return 'sent';
+      });
+      addTearDown(() => binary.setMockMethodCallHandler(TelephonySmsGateway.defaultChannel, null));
       final log = MemoryLog();
-      final gateway = TelephonySmsGateway(
-        permitted: () async => false,
-        log: log,
-        sender: ({required to, required body, required multipart, required onStatus}) async => called = true,
-      );
+      final gateway = TelephonySmsGateway(log: log);
       expect(await gateway.send('+919800000001', 'hi'), SmsSendResult.failed);
       expect(called, isFalse);
       expect(log.lines.single, contains('warn: SMS permission missing'));
     });
 
     test('a plugin that never answers is unknown, not a hang', () async {
+      binary.setMockMethodCallHandler(TelephonySmsGateway.defaultChannel, (call) {
+        if (call.method == 'canSend') return Future.value(true);
+        return Completer<String>().future;
+      });
+      addTearDown(() => binary.setMockMethodCallHandler(TelephonySmsGateway.defaultChannel, null));
       final gateway = TelephonySmsGateway(
-        permitted: () async => true,
-        invokeTimeout: const Duration(milliseconds: 20),
-        sender: ({required to, required body, required multipart, required onStatus}) => Completer<void>().future,
+        sentTimeout: const Duration(milliseconds: 10),
+        invokeTimeout: const Duration(milliseconds: 10),
       );
       expect(await gateway.send('+919800000001', 'hi').timeout(const Duration(seconds: 2)), SmsSendResult.unknown);
     });

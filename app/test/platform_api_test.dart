@@ -133,6 +133,18 @@ void main() {
     expect(file.existsSync(), isTrue, reason: 'leave the original alone');
   });
 
+  test('the vivo and iQOO pages the app opens by name are visible to it', () {
+    // canResolveActivity is false for a package Android hides from the app,
+    // and the tap then opens the general page instead.
+    final manifest = File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
+    final queries = manifest.substring(manifest.indexOf('<queries>'), manifest.indexOf('</queries>'));
+    final api = File('lib/platform/android_platform_api.dart').readAsStringSync();
+    for (final package in ['com.vivo.permissionmanager', 'com.iqoo.secure', 'com.android.incallui']) {
+      expect(api, contains("('$package', "), reason: 'opened by name');
+      expect(queries, contains('<package android:name="$package" />'), reason: package);
+    }
+  });
+
   test('FakePlatformApi records replay, contact and clip requests', () async {
     final api = FakePlatformApi();
     expect(await api.replayCall('/r.wav'), ReplayOutcome.started);
