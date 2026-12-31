@@ -217,11 +217,18 @@ class CalendarSync {
   // -------------------------------------------------------------- events
 
   /// The calendar slot for a due time: the time that was said, or for a
-  /// date-only due (23:59:59.999 IST) the start of the working day.
+  /// date-only due (23:59:59.999 IST) the start of the working day (or the
+  /// next half hour when today's working day has already started).
   ({int startMs, int endMs}) slotForDue(int dueAt) {
     final w = istWallClock(dueAt);
     final dateOnly = w.hour == 23 && w.minute == 59 && w.second == 59 && w.millisecond == 999;
-    final start = dateOnly ? istDayTimeMs(istDate(dueAt), settings.hours.startMinutes) : dueAt;
+    final day = istDate(dueAt);
+    final now = clock.nowMs();
+    var start = dateOnly ? istDayTimeMs(day, settings.hours.startMinutes) : dueAt;
+    if (dateOnly && day == istDate(now) && start <= now) {
+      const halfHour = 30 * 60 * 1000;
+      start = ((now ~/ halfHour) + 1) * halfHour;
+    }
     return (startMs: start, endMs: start + CalendarEventSpec.defaultLength.inMilliseconds);
   }
 
@@ -468,6 +475,7 @@ class CalendarSync {
   /// from the calendar here: a Private person never stays in an event.
   Future<List<CalendarChange>> changes() async {
     await removeOrphans();
+    await dropMissing();
     final out = <CalendarChange>[];
     for (final l in links()) {
       final pid = l.promiseId;
@@ -535,6 +543,32 @@ class CalendarSync {
       removed++;
     }
     return removed;
+  }
+
+  /// Drops stored links whose event was deleted in the calendar app, so
+  /// "On calendar" clears and the item can be added again. No-op without
+  /// calendar permission (without it [DeviceCalendar.exists] reads false).
+  Future<int> dropMissing() async {
+    final all = links();
+    if (all.isEmpty) return 0;
+    if (await calendar.access() != CalendarAccess.granted) return 0;
+    var dropped = 0;
+    for (final l in all) {
+      if (await calendar.exists(l.eventId)) continue;
+      memory.transaction(() {
+        _forget(l.source);
+        if (l.promiseId case final pid?) {
+          memory.db.execute(
+            "UPDATE task SET external_ref = NULL, target = 'local', "
+            "state = CASE WHEN state = 'done' THEN state ELSE 'draft' END "
+            "WHERE promise_id = ? AND (external_ref = ? OR target = 'calendar')",
+            [pid, l.eventId],
+          );
+        }
+      });
+      dropped++;
+    }
+    return dropped;
   }
 
   /// "Update the event" after the due date changed.

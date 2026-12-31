@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:callsathi_core/brain.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/memory.dart';
+import 'package:callsathi_core/testing.dart' show RecordingWidgetRefresher;
 import 'package:test/test.dart';
 import '../ingest/harness.dart' show standardDigest;
 import 'script.dart';
@@ -372,6 +373,93 @@ void main() {
     expect(h.notifier.shown,isEmpty);
     expect(h.files.paths,isEmpty);
     expect(h.vectors.upserts,isEmpty);
+  });
+
+  test('15 with call audio off, Person and Note embedding jobs run while call-audio jobs stay queued without 1s polling', () async {
+    var callAudio = false;
+    var skipChecks = 0;
+    final p = AfterCallPipeline(
+      store: h.store,
+      recordings: h.recordings,
+      stt: h.stt,
+      llm: h.llm,
+      embeddings: h.embeddings,
+      vectors: h.vectors,
+      connectivity: h.network,
+      notifier: h.notifier,
+      widget: RecordingWidgetRefresher(),
+      files: h.files,
+      skipKindsNow: () {
+        skipChecks++;
+        return callAudio ? null : JobKind.fromCallAudio;
+      },
+    );
+    await h.brain.dispose();
+    h.brain = CallBrain(
+      memory: h.store,
+      scheduler: h.scheduler,
+      contacts: h.contacts,
+      callLog: h.callLog,
+      capture: h.mic,
+      files: h.files,
+      voiceGuard: h.voice,
+      realtimeFactory: () => throw StateError('unused'),
+      llm: h.llm,
+      sms: h.sms,
+      overlay: h.overlay,
+      connectivity: h.network,
+      settings: const BrainSettings(userName: 'Asha', emergencyContactE164: '+919800000001', allowSavedOptIn: true),
+      afterCall: p,
+    );
+    await h.brain.start();
+
+    // Seed a Person, a Call with a due digest job, a Person edit and a Note.
+    final personId = h.store.people.ensureForNumber(first);
+    final callId = h.store.calls.insertCall(
+      personId: personId,
+      sourceKey: 'call:1',
+      e164: first,
+      direction: CallDirection.incoming,
+      startedAtMs: h.now - 60000,
+      endedAtMs: h.now - 30000,
+      durationS: 30,
+    );
+    h.store.jobs.enqueue(JobKind.digest, callId: callId, payload: {'rev': 1});
+    h.store.people.editName(personId, 'Mehta ji');
+    h.store.notes.create(kind: 'general', body: 'Quoted ₹8,000 for tiles', personId: personId);
+
+    // One idle tick drains embed_person and embed_note while leaving digest queued.
+    await h.advance(1000);
+    expect(
+      h.store.m.db.select("SELECT kind, state FROM job ORDER BY id").map((r) => '${r['kind']}:${r['state']}'),
+      ['digest:queued', 'embed_person:done', 'embed_note:done'],
+    );
+    expect(h.vectors.upserts, isNotEmpty);
+
+    // Over the next 10 idle seconds, the skipped digest job does not wake the queue every second.
+    final checksBefore = skipChecks;
+    for (var i = 0; i < 10; i++) {
+      await h.advance(1000);
+    }
+    expect(skipChecks - checksBefore, lessThanOrEqualTo(2));
+
+    // Turning call audio back on and sending SettingsChanged wakes the queue right away.
+    callAudio = true;
+    h.llm.responder = (_) => Future.value(response(standardDigest()));
+    h.store.m.db.execute(
+      "INSERT INTO turn(call_id, idx, speaker, t_start_ms, t_end_ms, text_original) VALUES (?, 0, 'other', 0, 3000, 'Kal bhej dunga')",
+      [callId],
+    );
+    h.brain.onCommand(
+      const SettingsChanged(
+        BrainSettings(userName: 'Asha', emergencyContactE164: '+919800000001', allowSavedOptIn: true),
+      ),
+    );
+    await h.advance(1000);
+    expect(
+      h.store.m.db.select("SELECT state FROM job WHERE kind = 'digest'").single['state'],
+      'done',
+    );
   });
 }
 

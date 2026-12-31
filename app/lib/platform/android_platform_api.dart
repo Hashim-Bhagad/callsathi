@@ -445,9 +445,8 @@ class AndroidPlatformApi implements PlatformApi {
     bool allowMobileData = false,
   }) => fetchVoiceModel(
     plan: NpuPlan.decide,
-    fetch: ({required npu, required allowMobileData, onProgress}) async {
-      await ModelDownload.ensureDefault(npu: npu, onProgress: onProgress, allowMobileData: allowMobileData);
-    },
+    fetch: ({required npu, required allowMobileData, onProgress}) async =>
+        (await ModelDownload.ensureDefault(npu: npu, onProgress: onProgress, allowMobileData: allowMobileData)) != null,
     allowMobileData: allowMobileData,
     onProgress: onProgress,
   );

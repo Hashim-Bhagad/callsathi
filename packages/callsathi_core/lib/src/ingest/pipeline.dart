@@ -255,8 +255,9 @@ class AfterCallPipeline {
       if (n > 0) log.log(_tag, LogLevel.info, 'unparked $n jobs');
     }
     // A Call left "Queued offline" by an engine that never saw the network
-    // come back resumes now (a no-op read when there is none).
-    resumeOffline();
+    // come back resumes now (a no-op read when there is none). Not in a drain
+    // that skips kinds: it would mark Calls it cannot finish.
+    if (skipKinds == null) resumeOffline();
     // A new digest or embedding version rebuilds older Calls from their
     // stored turns, once per process (FINAL_PLAN 3, "Versioning"). Only
     // online: a build without cloud keys reports offline and has no models.
@@ -340,7 +341,7 @@ class AfterCallPipeline {
   StreamSubscription<bool> watchConnectivity() => connectivity.changes.listen((online) {
     if (!online) return;
     _jobs.unparkAll();
-    resumeOffline();
+    if (skipKindsNow?.call() == null) resumeOffline();
     unawaited(drain());
   });
 

@@ -25,6 +25,7 @@ import '../platform/audio_vault.dart';
 import '../platform/build_variant.dart';
 import '../platform/phone_numbers.dart';
 import '../platform/storage.dart';
+import 'background_hooks.dart' show backgroundSkipKinds;
 import 'guard_brain.dart';
 import 'mic_capture.dart';
 import 'speaker_watch.dart';
@@ -77,12 +78,15 @@ Future<GuardBrain> createGuardBrain({
       llm: llm,
       embeddings: CloudClients.embeddings(client),
       vectors: await chooseVectorIndex(db, forceBlob: ApiKeys.forceBlobIndex, log: log),
-      connectivity: _IngestConnectivity(connectivity, prefs),
+      connectivity: _IngestConnectivity(connectivity),
       notifier: LocalNotifier(),
       widget: HomeScreenWidgetRefresher(),
       log: log,
       // An Unsaved person's first calls get an inquiry brief.
       inquiryBriefs: true,
+      // Without call audio, Notes and Person edits are still embedded, while
+      // call-audio steps stay queued (same filter as core_services and WorkManager).
+      skipKindsNow: () => backgroundSkipKinds(recordingOptIn: prefs.getBool(ProfileKeys.recordingOptIn) == true),
     );
     final guard = GuardBrain(
       pipeline: pipeline,
@@ -189,15 +193,10 @@ TrustPolicy _policy(MemoryDatabase db) {
 /// Leave remote work queued without either key. Recording discovery and
 /// cleanup still run locally, and Sarvam live needs only its own key.
 class _IngestConnectivity implements Connectivity {
-  _IngestConnectivity(this.network, this.prefs);
+  _IngestConnectivity(this.network);
   final Connectivity network;
-  final SharedPreferences prefs;
   @override
-  bool get isOnline =>
-      ApiKeys.hasFireworks &&
-      ApiKeys.hasSarvam &&
-      prefs.getBool(ProfileKeys.recordingOptIn) == true &&
-      network.isOnline;
+  bool get isOnline => ApiKeys.hasFireworks && ApiKeys.hasSarvam && network.isOnline;
   @override
   Stream<bool> get changes => network.changes.map((_) => isOnline);
 }

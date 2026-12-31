@@ -7,6 +7,7 @@ library;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/providers.dart' show profileProvider;
 import '../../platform/platform_api.dart';
 import '../../theme/tokens.dart';
 import '../../ui/common.dart';
@@ -51,20 +52,29 @@ class VoiceModelDownloadState {
 }
 
 class VoiceModelDownload extends Notifier<VoiceModelDownloadState> {
+  bool _tried = false;
+
   @override
   VoiceModelDownloadState build() {
     // Wi-Fi may be on now. Still Wi-Fi only: mobile data needs the User's tap.
     final resume = _OnResume(() {
-      if (state.phase == VoiceModelDownloadPhase.needsWifi) start();
+      if (state.phase == VoiceModelDownloadPhase.needsWifi && ref.read(profileProvider).recordingOptIn) {
+        start();
+      }
     });
     WidgetsBinding.instance.addObserver(resume);
     ref.onDispose(() => WidgetsBinding.instance.removeObserver(resume));
     return const VoiceModelDownloadState();
   }
 
+  /// On app open, tries once per process to fetch the bigger model on Wi-Fi
+  /// (for a download that waited for Wi-Fi or stopped before a restart).
+  Future<void> ensureOnOpen() => _tried ? Future.value() : start();
+
   /// Downloads the model this phone uses, then checks it once. One run at a time.
   Future<void> start({bool allowMobileData = false}) async {
     if (state.busy) return;
+    _tried = true;
     final api = ref.read(platformApiProvider);
     state = VoiceModelDownloadState(phase: VoiceModelDownloadPhase.downloading, megabytes: state.megabytes);
     ModelFetchResult f;
@@ -72,7 +82,7 @@ class VoiceModelDownload extends Notifier<VoiceModelDownloadState> {
       f = await api.downloadVoiceModel(
         allowMobileData: allowMobileData,
         onProgress: (p) {
-          if (state.phase == VoiceModelDownloadPhase.downloading) {
+          if (ref.mounted && state.phase == VoiceModelDownloadPhase.downloading) {
             state = VoiceModelDownloadState(
               phase: VoiceModelDownloadPhase.downloading,
               progress: p,
@@ -82,8 +92,13 @@ class VoiceModelDownload extends Notifier<VoiceModelDownloadState> {
         },
       );
     } on Object catch (e) {
-      f = ModelFetchResult(megabytes: state.megabytes ?? 356, error: 'The download stopped (${e.runtimeType})');
+      f = ModelFetchResult(
+        megabytes: state.megabytes ?? 356,
+        error: 'The download stopped (${e.runtimeType})',
+        downloaded: false,
+      );
     }
+    if (!ref.mounted) return;
     if (!f.ok) {
       state = VoiceModelDownloadState(
         phase: f.needsWifi ? VoiceModelDownloadPhase.needsWifi : VoiceModelDownloadPhase.failed,
@@ -92,10 +107,15 @@ class VoiceModelDownload extends Notifier<VoiceModelDownloadState> {
       );
       return;
     }
+    if (!f.downloaded) {
+      state = const VoiceModelDownloadState();
+      return;
+    }
     state = VoiceModelDownloadState(phase: VoiceModelDownloadPhase.checking, megabytes: f.megabytes);
     // The file is on the phone now, so this check downloads nothing more
     // (unless the NPU fails here and XLS-R int8 is needed instead).
     final r = await runModelCheckSafely(api);
+    if (!ref.mounted) return;
     ref.invalidate(onPhoneAiFactsProvider);
     // Nothing new came (no download in this build, or the bigger model is
     // not for this phone): the bundled model runs and there is nothing to say.

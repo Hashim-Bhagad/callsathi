@@ -350,7 +350,7 @@ class _HeroStep extends ConsumerWidget {
                 key: const Key('consentNoAudio'),
                 filled: false,
                 label: "Don't use call audio",
-                outcome: 'No voice checks. Memory keeps only who called and when.',
+                outcome: 'Call protection stays off. You can turn it on later in Settings.',
                 onPressed: () => _choose(ref, false),
               ),
             ],
@@ -801,9 +801,11 @@ class _PermissionsStep extends ConsumerWidget {
     final optIn = ref.watch(profileProvider).recordingOptIn;
     return _StepScaffold(
       title: 'Permissions',
-      intro:
-          'Each row says what it unlocks. Allow what you want; '
-          'you can change any of them later in Settings.',
+      intro: optIn
+          ? 'Each row says what it unlocks. Allow what you want; '
+                'you can change any of them later in Settings.'
+          : 'Call protection stays off until you turn it on in Settings. '
+                'Allow what you want now, or skip and change it later.',
       primaryLabel: 'Continue',
       onPrimary: onNext,
       // Sending SMS is asked only on the Emergency contact step. Without call
@@ -1254,7 +1256,7 @@ class _ModelStepState extends ConsumerState<_ModelStep> {
       intro: optIn
           ? 'CallSathi checks voices on this phone, not online. It runs one check now, so you can see it works.'
           : 'CallSathi checks voices on this phone, not online. It runs one check now. '
-                'Calls are checked only once you turn on call audio in Settings.',
+                'Call protection stays off until you turn on call audio in Settings.',
       // Without call audio nothing needs the Microphone, so protection is not
       // started (it would ask for it): the User goes straight to their calls.
       primaryLabel: optIn ? 'Start call protection' : 'Go to my calls',

@@ -282,7 +282,7 @@ class PromiseTile extends ConsumerWidget {
     final overdue = p.isOpen && p.dueAt != null && p.dueAt! < now;
     final done = p.status == 'done';
     final cancelled = p.status == 'cancelled';
-    final confirmed = p.taskState == 'confirmed' || p.taskState == 'done' || p.userConfirmed;
+    final confirmed = p.taskState == 'confirmed' || p.taskState == 'done' || (p.taskState == null && p.userConfirmed);
     // Not known to be agreed yet (Possible), or who owes it is unclear:
     // the User settles it with Keep or Not agreed before anything else.
     final unsettled = p.isOpen && (p.isPossible || p.needsCheck);

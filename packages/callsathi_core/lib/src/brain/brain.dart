@@ -234,9 +234,14 @@ final class CallBrain {
         // then again when it is due, after a commit, on reconnect, or after
         // idleRecheckMs at most (a wall clock step).
         if(a==null && afterCall!=null && _elapsed>=_nextDrain) {
-          // Offline the drain skips remote jobs: a due one must not wake it
-          // every second (Jobs M4). Reconnecting resets _nextDrain.
-          final next=_store.memory.jobs.nextRunAt(skipKinds:connectivity.isOnline ? null : JobKind.remote);
+          // Offline (or without keys) the drain skips remote jobs, and without
+          // call audio it skips call-audio jobs: a skipped job must not wake
+          // it every second (Jobs M4). Reconnecting or settings resets _nextDrain.
+          final skip=<String>{
+            if(!connectivity.isOnline || !afterCall!.connectivity.isOnline) ...JobKind.remote,
+            ...?afterCall!.skipKindsNow?.call(),
+          };
+          final next=_store.memory.jobs.nextRunAt(skipKinds:skip.isEmpty ? null : skip);
           final now=_wall.nowMs();
           if(next!=null && next<=now) {
             _nextDrain=_elapsed+idleTickMs;
@@ -501,6 +506,7 @@ final class CallBrain {
       case SettingsChanged():
         final pitchChanged=_settings.pitchMode!=command.settings.pitchMode;
         _settings=command.settings;
+        _nextDrain=0;
         if(pitchChanged && a!=null && !a.replay && _active(a)) {
           final live=a.live!;
           live.pitchApplied=live.pitchSequence;

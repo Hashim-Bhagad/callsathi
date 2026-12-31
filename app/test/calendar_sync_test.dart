@@ -9,11 +9,13 @@ import 'package:callsathi/features/calendar/calendar_import_screen.dart';
 import 'package:callsathi/features/calendar/meeting_times_card.dart';
 import 'package:callsathi/features/memory/ask_screen.dart' show DraftCard;
 import 'package:callsathi/features/promises/promise_tile.dart';
+import 'package:callsathi/platform/adapters/device_calendar_channel.dart';
 import 'package:callsathi/platform/platform_api.dart';
 import 'package:callsathi/router/router.dart';
 import 'package:callsathi_core/calendar.dart';
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
 import 'package:callsathi_core/ask.dart' show ConfirmCheck;
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -548,5 +550,177 @@ void main() {
     expect(find.textContaining('Task is still saved'), findsNothing);
     expect(seed.db.db.select('SELECT 1 FROM task WHERE promise_id = ?', [seed.owed]), isEmpty);
     expect(phone.calendarDrafts, hasLength(2));
+  });
+
+  test('calendar permission reason states what goes into an event and never claims nothing from calls does', () {
+    expect(calendarRationale, isNot(contains('Nothing from your calls')));
+    expect(calendarRationale, contains('Promise'));
+    expect(calendarRationale, contains('name'));
+    expect(calendarRationale, contains('call date'));
+    expect(calendarRationale, contains('never the words said on the call'));
+  });
+
+  testWidgets('Add upcoming moves a date-only Promise due today to the next half hour and leaves past timed ones unticked', (
+    tester,
+  ) async {
+    pinAppClock(() => DateTime.fromMillisecondsSinceEpoch(_Seed.at(0, 15)));
+    addTearDown(() => pinAppClock(null));
+    final seed = _Seed();
+    final todayDateOnly = seed._promise('user', 'Send invoice today', _Seed.at(0, 23) + 59 * 60000 + 59999);
+    final pastTimed = seed._promise('other', 'Morning follow-up', _Seed.at(0, 10));
+    final api = FakePlatformApi()..calendar.state = CalendarAccess.granted;
+    await pumpApp(tester, platform: api, overrides: [memoryDatabaseProvider.overrideWithValue(seed.db)]);
+    await openList(tester, 'Promises');
+
+    await tester.tap(find.byKey(const Key('addUpcomingToCalendar')));
+    await tester.pumpAndSettle();
+
+    final dateOnlyRow = tester.widget<CheckboxListTile>(find.byKey(ValueKey('import-$todayDateOnly')));
+    final pastRow = tester.widget<CheckboxListTile>(find.byKey(ValueKey('import-$pastTimed')));
+    final futureRow = tester.widget<CheckboxListTile>(find.byKey(ValueKey('import-${seed.owe}')));
+    expect(dateOnlyRow.value, isTrue, reason: 'today date-only moved to 15:30');
+    expect(pastRow.value, isFalse, reason: 'today 10:00 has passed at 15:00');
+    expect(futureRow.value, isTrue);
+    expect(
+      find.descendant(of: find.byKey(ValueKey('import-$todayDateOnly')), matching: find.textContaining('15:30 to 16:00')),
+      findsOneWidget,
+    );
+    // Adding writes only the ticked items (3 of 4), with today's at 15:30.
+    await tester.tap(find.byKey(const Key('importAdd')));
+    await tester.pumpAndSettle();
+    expect(api.calendar.events, hasLength(3));
+    final addedToday = api.calendar.events.values.firstWhere((e) => e.spec.title.contains('Send invoice today'));
+    expect(addedToday.spec.startMs, _Seed.at(0, 15) + 30 * 60000);
+  });
+
+  testWidgets('a synced work calendar says it syncs with that account, never Stays on this phone', (tester) async {
+    final phone = _Phone(
+      InMemoryCalendar(
+        calendars: const [
+          DeviceCalendarInfo(
+            id: '1',
+            name: 'you@example.com',
+            accountName: 'you@example.com',
+            accountType: DeviceCalendarInfo.googleAccountType,
+            isPrimary: true,
+          ),
+          DeviceCalendarInfo(
+            id: '2',
+            name: 'Phone',
+            accountName: 'Phone',
+            accountType: DeviceCalendarInfo.localAccountType,
+          ),
+          DeviceCalendarInfo(
+            id: '3',
+            name: 'Work',
+            accountName: 'you@work.example',
+            accountType: 'com.microsoft.office.outlook',
+          ),
+        ],
+      ),
+    );
+    await _pump(tester, phone: phone);
+    _container(tester).read(routerProvider).go(Routes.settings);
+    await tester.pumpAndSettle();
+    final tile = find.byKey(const Key('calendarTargetTile'));
+    await tester.scrollUntilVisible(tile, 300, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(tile);
+    await tester.pumpAndSettle();
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.descendant(of: find.byKey(const ValueKey('calendarOption-2')), matching: find.text('On this phone only')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('calendarOption-3')),
+        matching: find.text('you@work.example · Syncs with this account'),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('calendarOption-3')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Work (you@work.example). Syncs with this account.'), findsOneWidget);
+    expect(find.textContaining('Stays on this phone'), findsNothing);
+
+    // Confirm card note also reflects account sync, never "saved on this phone".
+    _container(tester).read(routerProvider).go(Routes.promises);
+    await tester.pumpAndSettle();
+    await tester.tap(_addChip('Deliver 200 bags'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('This event syncs with you@work.example. CallSathi adds no call words or quotes.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('saved on this phone'), findsNothing);
+  });
+
+  testWidgets('deleting an event in the calendar app clears On calendar and restores Add to calendar on resume', (
+    tester,
+  ) async {
+    final (seed, api) = await _pump(tester);
+    final at = _Seed.at(0, 16);
+
+    // Add both a user-owed Promise and a meeting time to the calendar.
+    await tester.tap(_addChip('Deliver 200 bags'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('calendarConfirm')));
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: _tileOf('Deliver 200 bags'), matching: find.text('ON CALENDAR')), findsOneWidget);
+    expect(_addChip('Deliver 200 bags'), findsNothing);
+
+    _container(tester).read(routerProvider).go(Routes.call(seed.call));
+    await tester.pumpAndSettle();
+    final addMeeting = find.byKey(ValueKey('meetingAdd-$at'));
+    await tester.scrollUntilVisible(addMeeting, 200, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(addMeeting);
+    await tester.pumpAndSettle();
+    await tester.tap(addMeeting);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('calendarConfirm')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(ValueKey('meetingAdd-$at')), findsNothing);
+    expect(find.text('ON CALENDAR'), findsWidgets);
+
+    // User deletes both events in their calendar app, then returns to CallSathi.
+    api.calendar.events.clear();
+    for (final st in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(st);
+    }
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(ValueKey('meetingAdd-$at')), findsOneWidget);
+
+    _container(tester).read(routerProvider).go(Routes.promises);
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: _tileOf('Deliver 200 bags'), matching: find.text('ON CALENDAR')), findsNothing);
+    expect(_addChip('Deliver 200 bags'), findsOneWidget);
+    expect(find.text('Add upcoming to Google Calendar (2)'), findsOneWidget);
+  });
+
+  testWidgets('a calendar that cannot be read does not count as a deleted event', (tester) async {
+    const channel = MethodChannel('callsathi/calendar');
+    const calendar = ChannelDeviceCalendar();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    messenger.setMockMethodCallHandler(channel, (_) async => throw MissingPluginException());
+    expect(await calendar.exists('7'), isTrue);
+    messenger.setMockMethodCallHandler(channel, (_) async => throw PlatformException(code: 'CALENDAR'));
+    expect(await calendar.exists('7'), isTrue);
+    messenger.setMockMethodCallHandler(channel, (_) async => throw PlatformException(code: 'PERMISSION'));
+    expect(await calendar.exists('7'), isFalse);
+    messenger.setMockMethodCallHandler(channel, (_) async => false);
+    expect(await calendar.exists('7'), isFalse);
   });
 }

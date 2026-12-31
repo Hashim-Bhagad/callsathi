@@ -196,7 +196,8 @@ extension _AfterCall on CallBrain {
 
   Future<void> _drain() async {
     if(_disposed || _current!=null || afterCall==null) return;
-    if(_store.memory.jobs.due().any((j)=>j.kind==JobKind.findRecording)) {
+    final skip=afterCall!.skipKindsNow?.call();
+    if(_store.memory.jobs.due(skipKinds:skip).any((j)=>j.kind==JobKind.findRecording)) {
       await _safe(reconcileCallLog);
     }
     if(!_disposed && _current==null) {
