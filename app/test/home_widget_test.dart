@@ -164,8 +164,8 @@ void main() {
       final other = _promise(db, what: 'Visit the site');
       repo.confirmTask(id, toCalendar: false);
       saved[HomeScreenWidgetRefresher.pendingDoneKey] = '$id@1,$other@2';
-      final widget = HomeScreenWidgetRefresher();
       final at = DateTime.fromMillisecondsSinceEpoch(_now);
+      final widget = HomeScreenWidgetRefresher(now: () => at);
 
       expect(await applyWidgetAction(repo, WidgetAction(WidgetActionKind.done, id), widget: widget, now: at), isTrue);
       expect(_status(db, id), 'done');
@@ -203,6 +203,55 @@ void main() {
       expect(saved.containsKey(HomeScreenWidgetRefresher.undoIdKey), isFalse);
       // A Promise that is gone is no error either.
       expect(await applyWidgetAction(repo, const WidgetAction(WidgetActionKind.done, 999), widget: widget, now: at), isFalse);
+    });
+
+    test('refresh clears Undo when the Promise is reopened, its Person is deleted, or the window passed', () async {
+      final saved = _mockHomeWidget();
+      final db = _memory();
+      addTearDown(db.close);
+      final repo = MemoryRepo(db);
+      final id = _promise(db, what: 'Deliver 20 boxes');
+      final other = _promise(db, what: 'Visit the site');
+      var clock = DateTime.fromMillisecondsSinceEpoch(_now);
+      final widget = HomeScreenWidgetRefresher(now: () => clock);
+
+      // Tick done on widget: Undo stays while the Promise is still done and within 5 min.
+      expect(await applyWidgetAction(repo, WidgetAction(WidgetActionKind.done, id), widget: widget, now: clock), isTrue);
+      clock = clock.add(const Duration(minutes: 2));
+      // Unrelated refresh keeps valid Undo.
+      repo.setPromiseStatus(other, 'done');
+      await repo.refreshWidget(widget);
+      expect(saved[HomeScreenWidgetRefresher.undoIdKey], '$id');
+      expect(saved[HomeScreenWidgetRefresher.undoWhatKey], 'Deliver 20 boxes');
+
+      // Reopened in the app: Undo keys are cleared on refresh.
+      repo.setPromiseStatus(id, 'open');
+      await repo.refreshWidget(widget);
+      expect(saved.containsKey(HomeScreenWidgetRefresher.undoIdKey), isFalse);
+      expect(saved.containsKey(HomeScreenWidgetRefresher.undoWhatKey), isFalse);
+      expect(saved.containsKey(HomeScreenWidgetRefresher.undoAtKey), isFalse);
+
+      // Mark done again, then delete the Person (or make Private): Undo keys are cleared.
+      expect(await applyWidgetAction(repo, WidgetAction(WidgetActionKind.done, id), widget: widget, now: clock), isTrue);
+      expect(saved[HomeScreenWidgetRefresher.undoWhatKey], 'Deliver 20 boxes');
+      db.db.execute('DELETE FROM person WHERE id = 1');
+      await repo.refreshWidget(widget);
+      expect(saved.containsKey(HomeScreenWidgetRefresher.undoIdKey), isFalse);
+      expect(saved.containsKey(HomeScreenWidgetRefresher.undoWhatKey), isFalse);
+      expect(saved.containsKey(HomeScreenWidgetRefresher.undoAtKey), isFalse);
+
+      // Expired window clears plain-text Undo keys on refresh even when the Promise is still done.
+      final db2 = _memory();
+      addTearDown(db2.close);
+      final repo2 = MemoryRepo(db2);
+      final p2 = _promise(db2, what: 'Send invoice');
+      expect(await applyWidgetAction(repo2, WidgetAction(WidgetActionKind.done, p2), widget: widget, now: clock), isTrue);
+      expect(saved[HomeScreenWidgetRefresher.undoWhatKey], 'Send invoice');
+      clock = clock.add(HomeScreenWidgetRefresher.undoWindow);
+      await repo2.refreshWidget(widget);
+      expect(saved.containsKey(HomeScreenWidgetRefresher.undoIdKey), isFalse);
+      expect(saved.containsKey(HomeScreenWidgetRefresher.undoWhatKey), isFalse);
+      expect(saved.containsKey(HomeScreenWidgetRefresher.undoAtKey), isFalse);
     });
 
     test('a tick that is never saved is drawn open again when its minute is over', () {

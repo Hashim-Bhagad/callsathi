@@ -22,6 +22,7 @@ const _full = BuildVariant.full;
 
 FakePlatformApi _allowedButAccessibility() => FakePlatformApi()
   ..running = true
+  ..statuses[PermissionItem.phone] = PermissionStatusView.granted
   ..statuses[PermissionItem.microphone] = PermissionStatusView.granted
   ..statuses[PermissionItem.callScreening] = PermissionStatusView.granted
   ..statuses[PermissionItem.overlay] = PermissionStatusView.granted

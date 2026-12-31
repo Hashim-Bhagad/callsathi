@@ -617,7 +617,7 @@ String? _validateRecap(
 
   bool lineBacked(String line) {
     final masked = _maskResolvedDatesAndTimes(line, resolvedDates, resolvedTimes);
-    return extractNumbers(masked, skipAmbiguousStandalone: true).every(saidNumbers.contains);
+    return extractNumbers(clockTimesAsSaid(masked, saidNumbers), skipAmbiguousStandalone: true).every(saidNumbers.contains);
   }
 
   if (lines.length == 1 && !_bareRecapHeader.hasMatch(lines.single)) return lineBacked(lines.single) ? lines.single : null;

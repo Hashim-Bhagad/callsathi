@@ -126,11 +126,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     // ended) shows here instead (story 16). Older calls have their brief on
     // the call and the Person page.
     final latest = missing.isEmpty ? null : ref.watch(latestBriefProvider);
-    final brief = latest != null && _isRecent(latest.$2) ? latest : null;
-    // The Person in the Caller brief is not shown twice.
+    final brief = latest != null && _showsBrief(latest.$2) ? latest : null;
+    // The Person in the Caller brief is not listed to call back as well. What
+    // the brief does not say (a scam warning, New terms) stays.
     final items = [
       for (final it in ref.watch(toDoProvider))
-        if (it.personId == null || it.personId != brief?.$2.person.id) it,
+        if (it.kind != ToDoKind.person || it.personId != brief?.$2.person.id) it,
     ];
 
     final sample = ref.watch(usingSampleProvider);
@@ -352,10 +353,12 @@ class _ListTileCard extends StatelessWidget {
   }
 }
 
-/// A call going on now, or one that ended in the last 15 minutes.
-bool _isRecent(CallRow c) {
+/// A call going on now, or one that ended in the last 15 minutes. After a
+/// Likely scam call its warning in To do shows instead.
+bool _showsBrief(CallRow c) {
   if (c.isSample) return false;
   if (c.inProgress) return true;
+  if (c.trustLevel == TrustLevel.likelyScam && !c.trustMistake) return false;
   final ended = c.startedAt + c.durationS * 1000;
   return appNow().millisecondsSinceEpoch - ended < const Duration(minutes: 15).inMilliseconds;
 }

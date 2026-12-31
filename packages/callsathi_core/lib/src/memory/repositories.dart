@@ -518,6 +518,12 @@ abstract interface class PromiseRowsWidget implements WidgetRefresher {
   Future<void> setRows(List<WidgetPromise> rows, {required int newInquiries});
 }
 
+/// A widget that offers "Undo" after a tick, with the Promise's words. They
+/// go when that Promise is no longer done: opened again, or erased.
+abstract interface class PromiseUndoWidget implements WidgetRefresher {
+  Future<void> syncUndo(bool Function(int promiseId) isStillDone);
+}
+
 class PromiseRepository {
   PromiseRepository._(this._s);
   final MemoryStore _s;
@@ -644,6 +650,7 @@ class PromiseRepository {
     if (widget case final PromiseRowsWidget w) {
       await w.setRows(_widgetRows(rows.take(PromiseRowsWidget.maxRows)), newInquiries: _s.inquiries.countNew());
     }
+    if (widget case final PromiseUndoWidget w) await w.syncUndo((id) => byId(id)?.status == 'done');
     await widget.refresh(youOwe: mine, owedToYou: rows.length - mine, nextThree: _widgetLines(rows));
   }
 

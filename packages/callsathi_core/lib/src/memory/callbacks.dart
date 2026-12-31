@@ -298,7 +298,11 @@ List<CallbackRow> callbacksToday(MemoryDatabase m, {required int nowMs, bool inc
   for (final r in m.db.select(
     'SELECT i.call_id, c.person_id, c.started_at, c.trust_level, c.trust_mistake, c.scam_signals_json '
     "FROM inquiry i JOIN call c ON c.id = i.call_id WHERE i.state = 'new' AND c.started_at >= ? "
-    'AND (c.is_sample = 0 OR $sample) AND c.is_replay = 0 ORDER BY c.started_at DESC, c.id DESC',
+    'AND (c.is_sample = 0 OR $sample) AND c.is_replay = 0 '
+    // They have talked since.
+    'AND NOT EXISTS (SELECT 1 FROM call l WHERE l.person_id = c.person_id AND l.started_at > c.started_at '
+    "AND l.direction <> 'missed' AND l.duration_s > 0 AND (l.is_sample = 0 OR $sample) AND l.is_replay = 0) "
+    'ORDER BY c.started_at DESC, c.id DESC',
     [nowMs - todayInquiryWindow.inMilliseconds],
   )) {
     final callId = r['call_id'] as int, personId = r['person_id'] as int, at = r['started_at'] as int;

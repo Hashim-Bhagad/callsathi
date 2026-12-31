@@ -249,14 +249,14 @@ class JobQueue {
   }
 
   /// "Try again now": every queued job of a Call that waits or is parked
-  /// after a failure is due now. A job that is only polling (a recording
-  /// still growing, speech-to-text still working) keeps its time, so the
-  /// size check still compares two reads some time apart. Returns how many.
+  /// after a failure is due now, if it was not already. A job that is only
+  /// polling (a recording still growing, speech-to-text still working) keeps
+  /// its time, so the size check still compares two reads some time apart.
+  /// Returns how many.
   int runNow(int callId) {
-    const where = "call_id = ? AND state = 'queued' AND next_run_at > ? AND last_error IS NOT NULL";
-    final now = _clock.nowMs();
-    if (_m.db.select('SELECT 1 FROM job WHERE $where LIMIT 1', [callId, now]).isEmpty) return 0;
-    _m.db.execute('UPDATE job SET next_run_at = ? WHERE $where', [now, callId, now]);
+    const where = "call_id = ? AND state = 'queued' AND last_error IS NOT NULL";
+    if (_m.db.select('SELECT 1 FROM job WHERE $where LIMIT 1', [callId]).isEmpty) return 0;
+    _m.db.execute('UPDATE job SET next_run_at = min(next_run_at, ?) WHERE $where', [_clock.nowMs(), callId]);
     return _m.db.updatedRows;
   }
 

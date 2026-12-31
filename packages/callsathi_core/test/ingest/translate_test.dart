@@ -69,6 +69,25 @@ void main() {
       expect(englishLineHolds('₹12,000 bhej do', 'Send 12000'), isTrue);
     });
 
+    test('a time said in words may be written as a clock time', () {
+      expect(englishLineHolds('कल साढ़े दस बजे मिलते हैं', "Let's meet at 10:30 tomorrow"), isTrue);
+      expect(englishLineHolds('kal saadhe 10 baje milte hain', "Let's meet at 10:30 tomorrow"), isTrue);
+      expect(englishLineHolds('sava das baje aana', 'Come at 10:15 am.'), isTrue);
+      expect(englishLineHolds('पौने 10 बजे आना', 'Come at 9:45'), isTrue);
+      expect(englishLineHolds('dedh baje aana', 'Come at 1:30 pm'), isTrue);
+      expect(englishLineHolds('सात बजे आऊंगा', "I'll come at 7"), isTrue);
+      expect(englishLineHolds('saat baje aaunga', "I'll come at 7:00"), isTrue);
+      expect(englishLineHolds('10:30 baje aana', 'Come at 10:30'), isTrue);
+    });
+
+    test('another clock time than the one said fails', () {
+      expect(englishLineHolds('कल साढ़े दस बजे मिलते हैं', "Let's meet at 10:15 tomorrow"), isFalse);
+      expect(englishLineHolds('saadhe das baje aana', 'Come at 11:30'), isFalse);
+      expect(englishLineHolds('saat baje aaunga', "I'll come at 7:30"), isFalse);
+      expect(englishLineHolds('paune 10 baje aana', 'Come soon'), isFalse);
+      expect(englishLineHolds('paune 5 lakh lagenge', 'It will cost 4,75,000'), isTrue);
+    });
+
     test('a number nobody said fails', () {
       expect(englishLineHolds('budget dedh lakh hai', 'The budget is 2 lakh'), isFalse);
       expect(englishLineHolds('kal aa jaiye', 'Come tomorrow at 5'), isFalse);

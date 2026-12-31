@@ -1430,6 +1430,13 @@ void main() {
         recap: 'As discussed:\nDelivery: 20 Dec 2026',
       );
       expect(explicitWithYear.recapDraft, 'As discussed:\nDelivery: 20 Dec 2026');
+
+      final time = check(
+        turns: const ['कल साढ़े दस बजे माल भेज दूंगा।'],
+        rewrite: 'I will send the goods at 10:30 tomorrow.',
+        recap: 'As discussed:\nDelivery: 10:30 am\nPickup: 11:30 am',
+      );
+      expect(time.recapDraft, 'As discussed:\nDelivery: 10:30 am');
     });
 
     test('no detail line left means no recap, and a dropped first line keeps the header', () {

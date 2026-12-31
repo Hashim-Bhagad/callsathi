@@ -1,6 +1,7 @@
 import 'dart:convert';
 
-import 'package:callsathi_core/memory.dart' show CallBackWidget, PromiseRowsWidget, WidgetCallBack, WidgetPromise;
+import 'package:callsathi_core/memory.dart'
+    show CallBackWidget, PromiseRowsWidget, PromiseUndoWidget, WidgetCallBack, WidgetPromise;
 import 'package:home_widget/home_widget.dart';
 
 import '../../features/promises/promise_tile.dart' show isDateOnlyDue;
@@ -19,7 +20,9 @@ import '../../features/promises/promise_tile.dart' show isDateOnlyDue;
 /// The rows carry their due time, not a "Today" label: the widget works out
 /// Today, Tomorrow and Late itself at each redraw, so the midnight redraw
 /// moves them on without the app.
-class HomeScreenWidgetRefresher implements CallBackWidget, PromiseRowsWidget {
+class HomeScreenWidgetRefresher implements CallBackWidget, PromiseRowsWidget, PromiseUndoWidget {
+  HomeScreenWidgetRefresher({DateTime Function()? now}) : _now = now ?? DateTime.now;
+  final DateTime Function() _now;
   static const qualifiedAndroidName = 'com.callsathi.app.widget.PromisesWidgetProvider';
 
   /// How many midnights ahead are scheduled on each refresh.
@@ -62,6 +65,15 @@ class HomeScreenWidgetRefresher implements CallBackWidget, PromiseRowsWidget {
   }
 
   @override
+  Future<void> syncUndo(bool Function(int promiseId) isStillDone) async {
+    final id = int.tryParse(await HomeWidget.getWidgetData<String>(undoIdKey) ?? '');
+    if (id == null) return;
+    final at = int.tryParse(await HomeWidget.getWidgetData<String>(undoAtKey) ?? '') ?? 0;
+    final over = _now().millisecondsSinceEpoch - at >= undoWindow.inMilliseconds;
+    if (over || !isStillDone(id)) await clearUndo();
+  }
+
+  @override
   Future<void> refresh({required int youOwe, required int owedToYou, required List<String> nextThree}) async {
     await HomeWidget.saveWidgetData<String>('cs_widget_you_owe', '$youOwe');
     await HomeWidget.saveWidgetData<String>('cs_widget_owed_to_you', '$owedToYou');
@@ -72,7 +84,7 @@ class HomeScreenWidgetRefresher implements CallBackWidget, PromiseRowsWidget {
     await HomeWidget.updateWidget(qualifiedAndroidName: qualifiedAndroidName);
     final undoAt = int.tryParse(await HomeWidget.getWidgetData<String>(undoAtKey) ?? '');
     await HomeWidget.scheduleWidgetUpdates(
-      redrawTimes(DateTime.now(), undoAtMs: undoAt),
+      redrawTimes(_now(), undoAtMs: undoAt),
       qualifiedAndroidName: qualifiedAndroidName,
     );
   }

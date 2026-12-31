@@ -144,6 +144,28 @@ void main() {
     expect(table.columns.map((c) => c.supplier), containsAll(['Suresh', 'Mahesh']));
   });
 
+  test('a price for another item on the same call is not the quote for this topic', () {
+    final ramesh = mem.person(name: 'Ramesh'), suresh = mem.person(name: 'Suresh');
+    final both = talk(ramesh, 1, [
+      bit('TMT 60 rupaye kilo.', items: ['TMT'], rupees: 60),
+      bit('Binding wire 75 rupaye kilo.', items: ['binding wire'], rupees: 75),
+      bit('Sab pe 18% GST extra hai.', items: ['binding wire']),
+    ]);
+    mem.m.db.execute("UPDATE call SET recap_draft = 'As discussed:\nRate: ₹60 per kg\nRate: ₹75 per kg' WHERE id = ?", [both]);
+    final one = talk(suresh, 2, [bit('TMT 62 rupaye kilo, GST included.', items: ['TMT'], rupees: 62)]);
+    final tmt = topics().singleWhere((t) => t.title == 'TMT');
+    expect(tmt.quoteCallIds, [one, both]);
+
+    final table = compareQuotes(mem.m, tmt.quoteCallIds, turnRanges: tmt.quoteTurnRanges);
+    QuoteColumn of(int call) => table.columns.singleWhere((c) => c.callId == call);
+    expect(of(both)[QuoteField.unitPrice]?.paise, 6000);
+    expect(of(one)[QuoteField.unitPrice]?.paise, 6200);
+    expect(of(both)[QuoteField.gst]?.taxRate, 18, reason: 'said once, for the whole call');
+    expect(table.unitPrice.lowest, {one}, reason: '₹60 and 18% is ₹70.80');
+    // The User picks whole calls on Compare quotes.
+    expect(compareQuotes(mem.m, [both]).columns.single[QuoteField.unitPrice]?.paise, 7500);
+  });
+
   test('a later advance does not hide the quote, and the User’s own price is no quote', () {
     final a = mem.person(name: 'Suresh'), b = mem.person(name: 'Mahesh'), buyer = mem.person(name: 'Priya');
     final quote = talk(a, 1, [bit('TMT is ₹58 per kg.', items: ['TMT'], rupees: 58)]);

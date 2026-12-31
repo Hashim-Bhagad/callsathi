@@ -198,6 +198,7 @@ class PersonScreen extends ConsumerWidget {
 
   Future<void> _edit(BuildContext context, WidgetRef ref, PersonRow p) async {
     // Read before the dialog: this page may be gone when it closes.
+    final preview = ref.read(usingSampleProvider);
     final actions = ref.read(memoryActionsProvider);
     final name = TextEditingController(text: p.displayName ?? '');
     final role = TextEditingController(text: p.role ?? '');
@@ -250,6 +251,8 @@ class PersonScreen extends ConsumerWidget {
       ),
     );
     if (ok != true || !canSavePersonEdit(p, name.text, role.text)) return;
+    // As in _markPrivate: the same id may now be someone else.
+    if (context.mounted && preview != ref.read(usingSampleProvider)) return;
     // Only what changed: saving an untouched inferred role would lock it as the User's.
     final newName = name.text.trim();
     final newRole = role.text.trim();
@@ -305,6 +308,7 @@ class PersonScreen extends ConsumerWidget {
   }
 
   Future<void> _delete(BuildContext context, WidgetRef ref, PersonRow p) async {
+    final preview = ref.read(usingSampleProvider);
     final ok = await _confirmErase(
       context,
       ref,
@@ -313,6 +317,8 @@ class PersonScreen extends ConsumerWidget {
       action: 'Delete',
     );
     if (!ok || !context.mounted) return;
+    // As in _markPrivate: the same id may now be someone else.
+    if (preview != ref.read(usingSampleProvider)) return;
     // Read before the await: this page may be gone when the erase ends.
     final actions = ref.read(memoryActionsProvider);
     final endAsk = _endAskAboutLater(ref, p.id);

@@ -72,13 +72,13 @@ class AndroidPlatformApi implements PlatformApi {
     if (BuildVariant.current.missingPermissions.contains(item)) return PermissionStatusView.notApplicable;
     try {
       return switch (item) {
-        PermissionItem.phone => _map(await Permission.phone.status),
-        PermissionItem.contacts => _map(await Permission.contacts.status),
-        PermissionItem.microphone => _map(await Permission.microphone.status),
-        PermissionItem.notifications => _map(await Permission.notification.status),
+        PermissionItem.phone => await _runtimeStatus(item, Permission.phone),
+        PermissionItem.contacts => await _runtimeStatus(item, Permission.contacts),
+        PermissionItem.microphone => await _runtimeStatus(item, Permission.microphone),
+        PermissionItem.notifications => await _runtimeStatus(item, Permission.notification),
         PermissionItem.sms => await _smsStatus('read'),
         PermissionItem.smsSend => await _smsStatus('send'),
-        PermissionItem.audioFiles => _map(await (await _audioPermission()).status),
+        PermissionItem.audioFiles => await _runtimeStatus(item, await _audioPermission()),
         PermissionItem.callScreening => await _screeningStatus(),
         PermissionItem.overlay => _map(await Permission.systemAlertWindow.status),
         PermissionItem.accessibility =>
@@ -138,14 +138,12 @@ class AndroidPlatformApi implements PlatformApi {
   }
 
   int? _sdkInt;
+  Future<int> _sdk() async => _sdkInt ??= (await DeviceInfoPlugin().androidInfo).version.sdkInt;
 
   /// Audio files are READ_MEDIA_AUDIO on Android 13+, and READ_EXTERNAL_STORAGE
   /// (the storage group) on Android 10 to 12. The audio group is empty there:
   /// it reports denied and never shows a dialog.
-  Future<Permission> _audioPermission() async {
-    _sdkInt ??= (await DeviceInfoPlugin().androidInfo).version.sdkInt;
-    return _sdkInt! >= 33 ? Permission.audio : Permission.storage;
-  }
+  Future<Permission> _audioPermission() async => await _sdk() >= 33 ? Permission.audio : Permission.storage;
 
   static PermissionStatusView _map(PermissionStatus s) => switch (s) {
     PermissionStatus.granted ||
@@ -155,6 +153,19 @@ class AndroidPlatformApi implements PlatformApi {
     PermissionStatus.permanentlyDenied => PermissionStatusView.permanentlyDenied,
     PermissionStatus.restricted => PermissionStatusView.restricted,
   };
+
+  static String _refusedKey(PermissionItem item) => 'permission_refused_${item.name}';
+
+  /// On Android only a request can say "refused for good", never a status
+  /// read, so [request] keeps that answer until the permission is granted.
+  Future<PermissionStatusView> _runtimeStatus(PermissionItem item, Permission runtime) async {
+    final s = _map(await runtime.status);
+    final refused = await _prefs.getBool(_refusedKey(item)) ?? false;
+    if (s == PermissionStatusView.granted && refused) await _prefs.remove(_refusedKey(item));
+    if (s != PermissionStatusView.denied) return s;
+    // Before Android 13 there is no dialog for notifications, only Settings.
+    return refused || (item == PermissionItem.notifications && await _sdk() < 33) ? PermissionStatusView.permanentlyDenied : s;
+  }
 
   @override
   Future<PermissionStatusView> request(PermissionItem item) async {
@@ -170,12 +181,11 @@ class AndroidPlatformApi implements PlatformApi {
       _ => null,
     };
     if (runtime != null) {
-      final current = await runtime.status;
-      if (current.isPermanentlyDenied) {
+      if (await _runtimeStatus(item, runtime) == PermissionStatusView.permanentlyDenied) {
         await openAppSettings();
         return _status(item);
       }
-      await runtime.request();
+      if (await runtime.request() == PermissionStatus.permanentlyDenied) await _prefs.setBool(_refusedKey(item), true);
       return _status(item);
     }
     switch (item) {

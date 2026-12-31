@@ -57,6 +57,9 @@ class TopicBit {
   final String line;
 }
 
+/// Turns of one Call, both ends included.
+typedef TurnRanges = List<({int from, int to})>;
+
 class Topic {
   const Topic({
     required this.title,
@@ -64,6 +67,7 @@ class Topic {
     required this.bits,
     required this.quoteCallIds,
     required this.isSample,
+    this.quoteTurnRanges = const {},
   });
 
   final String title;
@@ -78,6 +82,10 @@ class Topic {
   /// at most five: ready for `compareQuotes`. Fewer than two: nothing to
   /// compare.
   final List<int> quoteCallIds;
+
+  /// The turns of each Call in [quoteCallIds] that are on this topic, for
+  /// `compareQuotes`: the rest of the Call can quote another item.
+  final Map<int, TurnRanges> quoteTurnRanges;
   final bool isSample;
 
   /// Stable while the topic keeps its first Passage: names it in a link.
@@ -126,8 +134,8 @@ class _TopicTerm {
 }
 
 class _Bit {
-  _Bit(this.callId, this.idx, this.personId, this.startedAt, this.bit, {required this.sample});
-  final int callId, idx, personId, startedAt;
+  _Bit(this.callId, this.idx, this.turnFrom, this.turnTo, this.personId, this.startedAt, this.bit, {required this.sample});
+  final int callId, idx, turnFrom, turnTo, personId, startedAt;
   final bool sample;
   final TopicBit bit;
   final terms = <_TopicTerm>[];
@@ -260,11 +268,19 @@ List<Topic> readTopics(MemoryDatabase m, {int maxCalls = 400}) {
       if (b.priced > (last?.priced ?? 0)) quotes[b.personId] = b;
     }
     final quoted = quotes.values.toList()..sort((a, b) => b.startedAt.compareTo(a.startedAt));
+    final quoteIds = [for (final b in quoted.take(5)) b.callId];
     out.add(Topic(
       title: title,
       byUser: g.title != null,
       bits: [for (final b in ordered) b.bit],
-      quoteCallIds: [for (final b in quoted.take(5)) b.callId],
+      quoteCallIds: quoteIds,
+      quoteTurnRanges: {
+        for (final id in quoteIds)
+          id: [
+            for (final b in g.bits)
+              if (b.callId == id) (from: b.turnFrom, to: b.turnTo),
+          ],
+      },
       isSample: g.sample,
     ));
   }
@@ -312,7 +328,7 @@ String shownPersonName(PersonRow p) {
 
 List<_Bit> _load(MemoryDatabase m, int maxCalls) {
   final rows = m.db.select(
-    'SELECT p.id, p.call_id, p.idx, p.person_id, p.t_start_ms, p.text_original, p.rewrite_en, p.keywords_en, '
+    'SELECT p.id, p.call_id, p.idx, p.turn_from, p.turn_to, p.person_id, p.t_start_ms, p.text_original, p.rewrite_en, p.keywords_en, '
     'c.started_at, c.is_sample, e.title, coalesce(e.removed, 0) AS removed FROM passage p JOIN call c ON c.id = p.call_id '
     'LEFT JOIN topic_edit e ON e.call_id = p.call_id AND e.passage_idx = p.idx '
     'WHERE p.call_id IN (SELECT id FROM call WHERE is_replay = 0 ORDER BY started_at DESC, id DESC LIMIT ?) '
@@ -354,6 +370,8 @@ List<_Bit> _load(MemoryDatabase m, int maxCalls) {
     final b = _Bit(
       r['call_id'] as int,
       r['idx'] as int,
+      r['turn_from'] as int,
+      r['turn_to'] as int,
       personId,
       r['started_at'] as int,
       TopicBit(

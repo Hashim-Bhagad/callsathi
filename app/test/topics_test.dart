@@ -214,6 +214,39 @@ void main() {
     expect(tester.widget<CompareQuotesScreen>(find.byType(CompareQuotesScreen)).callIds, [ids.suresh, ids.ramesh]);
   });
 
+  testWidgets('topic quotes card ignores a later price for a different item in the same call', (tester) async {
+    await pumpApp(tester);
+    final c = _container(tester);
+    final m = c.read(memoryDatabaseProvider);
+    final r = _person(m, 'Ramesh', '+919811100011');
+    final s = _person(m, 'Suresh', '+919811100012');
+    final rCall = _call(m, r, '+919811100011', 2, [
+      'TMT 60 rupaye kilo.',
+      'Binding wire 75 rupaye kilo.',
+    ], item: 'TMT', paise: 6000);
+    // Tag passage 1 of Ramesh's call as binding wire so it does not join the TMT topic.
+    final wirePassage = m.db.select('SELECT id FROM passage WHERE call_id = ? AND idx = 1', [rCall]).single['id'] as int;
+    m.db.execute(
+      "INSERT INTO entity(passage_id, call_id, turn_idx, kind, raw_text) VALUES (?, ?, 1, 'item', 'binding wire')",
+      [wirePassage, rCall],
+    );
+    m.db.execute(
+      "INSERT INTO entity(passage_id, call_id, turn_idx, kind, raw_text, value_num, unit) VALUES (?, ?, 1, 'amount', '₹75', 7500, 'paise')",
+      [wirePassage, rCall],
+    );
+    final sCall = _call(m, s, '+919811100012', 1, ['TMT 62 rupaye kilo.'], item: 'TMT', paise: 6200);
+    c.read(memoryActionsProvider).refresh();
+    await tester.pumpAndSettle();
+
+    final tmt = c.read(topicsProvider).singleWhere((t) => t.title == 'TMT');
+    await _open(tester, c, Routes.topic(tmt.key));
+    expect(find.byKey(const Key('topicLowestWords')), findsOneWidget);
+    expect(find.text('Ramesh is lowest, at ₹60 per kg.'), findsOneWidget);
+    expect(find.descendant(of: find.byKey(ValueKey('topicQuote-$rCall')), matching: find.text('LOWEST')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(ValueKey('topicQuote-$sCall')), matching: find.text('LOWEST')), findsNothing);
+    expect(find.textContaining('₹75'), findsNothing);
+  });
+
   testWidgets('topic page without prices has no comparison; a gone topic says so', (tester) async {
     await pumpApp(tester);
     final c = _container(tester);
@@ -319,7 +352,16 @@ void main() {
       line: 'line',
     );
     Topic topic(List<TopicBit> bits, {bool byUser = false}) =>
-        Topic(title: 'Steel', byUser: byUser, bits: bits, quoteCallIds: [for (final b in bits) b.callId], isSample: false);
+        Topic(
+          title: 'Steel',
+          byUser: byUser,
+          bits: bits,
+          quoteCallIds: [for (final b in bits) b.callId],
+          quoteTurnRanges: {
+            for (final b in bits) b.callId: const [(from: 0, to: 1)],
+          },
+          isSample: false,
+        );
 
     final three = topic([bit(3, 3), bit(2, 2), bit(1, 1)]);
     final two = topic([bit(5, 5), bit(4, 4)]);
@@ -328,6 +370,7 @@ void main() {
     expect(out.length, 2);
     expect(out[0].callIds, [3, 1]);
     expect(out[0].quoteCallIds, [3, 1]);
+    expect(out[0].quoteTurnRanges[3], [(from: 0, to: 1)]);
     expect(out[1].callIds, [7]);
     expect(identical(withoutCalls([three], {}).single, three), isTrue);
   });

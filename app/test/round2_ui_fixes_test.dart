@@ -90,6 +90,31 @@ void main() {
     expect(find.text('200 calls in Memory'), findsNothing);
   });
 
+  testWidgets('Settings, Storage counts 0 when real Memory is empty and refreshes when a real call arrives', (
+    tester,
+  ) async {
+    final db = MemoryDatabase.inMemory();
+    addTearDown(db.close);
+    await pumpApp(tester, overrides: [memoryDatabaseProvider.overrideWithValue(db)]);
+    expect(_containerOf(tester).read(usingSampleProvider), isTrue);
+    _containerOf(tester).read(routerProvider).push(Routes.settings);
+    await tester.pumpAndSettle();
+    final zero = find.text('0 calls in Memory');
+    await tester.scrollUntilVisible(zero, 300, scrollable: find.byType(Scrollable).first);
+    expect(zero, findsOneWidget);
+    expect(find.text('0 with audio · 0 pinned'), findsOneWidget);
+
+    db.db.execute("INSERT INTO person(id, display_name, name_source, updated_at) VALUES (1, 'Caller', 'saved', 0)");
+    db.db.execute("INSERT INTO person_phone(e164, person_id) VALUES ('+919800000002', 1)");
+    db.db.execute(
+      "INSERT INTO call(id, person_id, source_key, e164, direction, started_at, ended_at, duration_s, ingest_state) "
+      "VALUES (1, 1, 'k1', '+919800000002', 'in', $_now, ${_now + 60000}, 60, 'indexed')",
+    );
+    _containerOf(tester).read(memoryRevisionProvider.notifier).bump();
+    await tester.pumpAndSettle();
+    expect(find.text('1 call in Memory'), findsOneWidget);
+  });
+
   group('UI L4: On-phone AI, Check again', () {
     testWidgets('runs the model check, is off while it runs, then shows the new facts', (tester) async {
       final api = _CheckApi(

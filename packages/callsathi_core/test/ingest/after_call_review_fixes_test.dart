@@ -241,6 +241,18 @@ void main() {
       expect(jobs.runNow(id), 1);
       expect(jobs.byId(jobId)!.nextRunAt, h.now);
     });
+
+    test('a failed step whose time has passed with nothing running it still runs on Try again now', () async {
+      final h = Harness();
+      final id = _liveCall(h);
+      final jobs = h.store.jobs;
+      final jobId = jobs.enqueue(JobKind.findRecording, callId: id, payload: {'rev': h.call(id).ingestRev, 'poll': 0});
+      jobs.fail(jobs.claim(jobId)!, 'StateError');
+      final due = jobs.byId(jobId)!.nextRunAt;
+      h.clock.now = due + 60000;
+      expect(await h.pipeline.retryNow(id, waitForQueue: true), isTrue);
+      expect(jobs.retrying(id), isNull);
+    });
   });
 
   test('with call audio off, a drain started by the app runs nothing made from call audio', () async {

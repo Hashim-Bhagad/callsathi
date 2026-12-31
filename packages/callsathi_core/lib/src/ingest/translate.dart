@@ -112,6 +112,9 @@ class TranslateInvalid implements Exception {
 final _digitRun = RegExp(r'\d+(?:\.\d+)?');
 final _letter = RegExp(r'\p{L}', unicode: true);
 
+/// "paune 10 baje" is 9:45: there is no 10 to look for in the English.
+final _quarterTo = RegExp(r'(?:paune|pone|paone|पौने)\s+(\d+)(?=\s*(?:baje|bje|बजे))', caseSensitive: false);
+
 String _plainDigits(String s) => asciiDigits(s).replaceAllMapped(RegExp(r'(\d),(?=\d)'), (m) => m[1]!);
 
 /// Whether [en] may stand for [original]: every number in [en] was said in
@@ -120,13 +123,15 @@ String _plainDigits(String s) => asciiDigits(s).replaceAllMapped(RegExp(r'(\d),(
 /// than what was said.
 bool englishLineHolds(String original, String en) {
   final said = extractNumbers(original);
-  if (!extractNumbers(en, skipAmbiguousStandalone: true).every(said.contains)) return false;
+  final line = clockTimesAsSaid(en, said);
+  if (!extractNumbers(line, skipAmbiguousStandalone: true).every(said.contains)) return false;
   // Each number needs digits of its own: exact tokens first so "500" does not
   // eat out of "25,000", then longest remaining so "5" is not found in "15"
   // while "20 hazaar" may still read "20,000".
-  final written = {for (final m in _digitRun.allMatches(_plainDigits(original))) m[0]!}.toList()
+  final spoken = _plainDigits(original).replaceAllMapped(_quarterTo, (m) => '${int.parse(m[1]!) - 0.25}');
+  final written = {for (final m in _digitRun.allMatches(spoken)) m[0]!}.toList()
     ..sort((a, b) => b.length.compareTo(a.length));
-  final enRuns = [for (final m in _digitRun.allMatches(_plainDigits(en))) m[0]!];
+  final enRuns = [for (final m in _digitRun.allMatches(_plainDigits(line))) m[0]!];
   final rest = <String>[];
   for (final digits in written) {
     if (!enRuns.remove(digits)) rest.add(digits);

@@ -662,8 +662,8 @@ class AfterCallPipeline {
   }
 
   /// "Try again now" on a Call that is waiting to try a step again: the
-  /// waiting job runs now, without its back-off. Returns false when the Call
-  /// has nothing waiting (use [retryFailed] for a Call that failed).
+  /// waiting job runs now, also one that is already due. Returns false when the
+  /// Call has nothing waiting (use [retryFailed] for a Call that failed).
   Future<bool> retryNow(int callId, {bool waitForQueue = false}) async {
     final n = store.tx(() {
       final call = store.calls.byId(callId);
@@ -1156,7 +1156,7 @@ class AfterCallPipeline {
     final person = store.people.byId(call.personId);
     if (person == null || person.isSavedContact || person.nameSource == 'saved') return false;
     final earlier = _m.db.select(
-      "SELECT count(*) AS n FROM call WHERE person_id = ? AND direction <> 'missed' AND id <> ? "
+      "SELECT count(*) AS n FROM call WHERE person_id = ? AND direction <> 'missed' AND duration_s > 0 AND id <> ? "
       'AND (started_at < ? OR (started_at = ? AND id < ?))',
       [call.personId, call.id, call.startedAt, call.startedAt, call.id],
     ).first['n'] as int;

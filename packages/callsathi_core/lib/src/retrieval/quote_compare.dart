@@ -22,6 +22,7 @@ import '../dto/enums.dart';
 import '../ingest/quote_read.dart' show StoredQuoteDetails;
 import '../memory/database.dart';
 import '../memory/models.dart';
+import '../memory/topics.dart';
 import '../memory/values.dart';
 import '../trust/chips.dart';
 import 'quote_words.dart';
@@ -207,11 +208,18 @@ class QuoteComparison {
 /// Builds the comparison for [callIds] (in that order, at most
 /// [QuoteComparison.maxCalls]). [isPrivate] is the Private gate's check: a
 /// Private person's call is never shown, even before its erase finishes.
-QuoteComparison compareQuotes(MemoryDatabase m, List<int> callIds, {bool Function(String e164)? isPrivate}) {
+/// [turnRanges]: the turns of a call that are about the item compared
+/// ([Topic.quoteTurnRanges]). A price said elsewhere on it is for something else.
+QuoteComparison compareQuotes(
+  MemoryDatabase m,
+  List<int> callIds, {
+  bool Function(String e164)? isPrivate,
+  Map<int, TurnRanges> turnRanges = const {},
+}) {
   final columns = <QuoteColumn>[];
   var leftOut = 0;
   for (final id in {...callIds}.take(QuoteComparison.maxCalls)) {
-    final col = _column(m, id, isPrivate);
+    final col = _column(m, id, isPrivate, turnRanges[id]);
     if (col == null) {
       leftOut++;
     } else {
@@ -230,7 +238,10 @@ QuoteComparison compareQuotes(MemoryDatabase m, List<int> callIds, {bool Functio
 bool quoteCallAllowed(CallRow? call, {bool Function(String e164)? isPrivate}) =>
     call != null && call.direction != CallDirection.missed && !(isPrivate?.call(call.e164) ?? false);
 
-QuoteColumn? _column(MemoryDatabase m, int callId, bool Function(String)? isPrivate) {
+/// What a quote says about one item. The other terms can hold for the whole call.
+const _itemFields = {QuoteField.item, QuoteField.quantity, QuoteField.unitPrice, QuoteField.total};
+
+QuoteColumn? _column(MemoryDatabase m, int callId, bool Function(String)? isPrivate, TurnRanges? ranges) {
   final rows = m.db.select('SELECT * FROM call WHERE id = ?', [callId]);
   if (rows.isEmpty) return null;
   final call = CallRow.fromRow(rows.first);
@@ -248,13 +259,22 @@ QuoteColumn? _column(MemoryDatabase m, int callId, bool Function(String)? isPriv
   final byIdx = {for (final t in turns) t.idx: t};
   QuoteSource src(int? idx) => QuoteSource(callId: callId, turnIdx: byIdx.containsKey(idx) ? idx : null, tMs: byIdx[idx]?.tStartMs);
 
+  bool outside(int? idx) => !ranges!.any((r) => idx != null && idx >= r.from && idx <= r.to);
+  final scoped = ranges != null && turns.any((t) => outside(t.idx));
+  bool elsewhere(QuoteCell c) => scoped && outside(c.source?.turnIdx);
+
   final found = <_Found>[];
   void add(Iterable<QuoteCell> cells, {required int rank, required int order, bool byUser = false}) {
     for (final c in cells) {
       if (byUser && const {QuoteField.unitPrice, QuoteField.total, QuoteField.gst, QuoteField.freight}.contains(c.field)) {
         continue;
       }
-      found.add(_Found(c, rank, order));
+      if (elsewhere(c)) {
+        // Terms said about the item itself win.
+        if (!_itemFields.contains(c.field)) found.add(_Found(c, rank - 3, order));
+      } else {
+        found.add(_Found(c, rank, order));
+      }
     }
   }
 
@@ -322,7 +342,7 @@ QuoteColumn? _column(MemoryDatabase m, int callId, bool Function(String)? isPriv
   final fresh = stored != null && stored.isFreshFor(call);
   if (fresh) {
     for (final c in stored.cells(src)) {
-      cells.putIfAbsent(c.field, () => c);
+      if (!elsewhere(c) || !_itemFields.contains(c.field)) cells.putIfAbsent(c.field, () => c);
     }
   }
 

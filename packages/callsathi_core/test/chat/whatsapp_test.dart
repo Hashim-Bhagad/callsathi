@@ -6,6 +6,7 @@ import 'package:callsathi_core/callsathi_core.dart';
 import 'package:callsathi_core/chat.dart';
 import 'package:callsathi_core/memory.dart';
 import 'package:callsathi_core/src/chat/settle.dart' show resettleAfterCall;
+import 'package:callsathi_core/src/memory/people.dart' show PersonRefresher;
 import 'package:callsathi_core/testing.dart';
 import 'package:test/test.dart';
 
@@ -973,6 +974,18 @@ void main() {
       expect(b.lastCallLine, 'Delivery moved to 18 Dec');
       expect([...b.owedToYou, ...b.youOwe].join(' | '), contains('WhatsApp, 16 Dec'));
       expect(r.llm.requests.length, asked);
+    });
+
+    test('a call after the Overview was built is what the ring card says, but for the words of the User', () async {
+      final a = await moved();
+      final c = r.mem.call(a.person, ten + 7200000);
+      r.m.db.execute('UPDATE call SET summary_en = ? WHERE id = ?', [jsonEncode(['Amit Shah', 'The website is cancelled', 'Nothing more']), c]);
+      PersonRefresher(r.m, r.clock).refresh(a.person);
+      expect(briefForNumber(r.m, '9800000000').lastCallLine, '16 Dec: The website is cancelled');
+
+      final line = r.overviews.lines(a.person).single;
+      r.overviews.edit(line, 'Waiting for the refund');
+      expect(briefForNumber(r.m, '9800000000').lastCallLine, 'Waiting for the refund');
     });
 
     test('a moved Promise is news for a day, and a second check has none', () async {

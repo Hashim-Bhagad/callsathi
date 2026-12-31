@@ -65,7 +65,8 @@ class ProtectionStatus {
     ProtectionState.protecting => 'Voice and Trust checks run on every call.',
     ProtectionState.noCallAudio => 'Voice check off: you chose not to use call audio.',
     ProtectionState.needsPermission =>
-      '${missing.length == 1 ? 'Allow $missingWords' : 'Allow ${missing.length} permissions'} to see the Trust check during calls.'
+      '${missing.length == 1 ? 'Allow $missingWords' : 'Allow ${missing.length} permissions'} '
+          '${missing.contains(PermissionItem.phone) ? 'so CallSathi can check your calls.' : 'to see the Trust check during calls.'}'
           '${callAudio ? '' : ' Voice check off.'}',
     ProtectionState.stopped => 'The Microphone is not allowed.',
     ProtectionState.off => 'Calls are not checked.',
@@ -110,6 +111,7 @@ final protectionStatusProvider = FutureProvider<ProtectionStatus>((ref) async {
   }
   final missing = [
     for (final p in [
+      PermissionItem.phone,
       PermissionItem.callScreening,
       PermissionItem.overlay,
       // Call audio needs the accessibility service to keep listening. The

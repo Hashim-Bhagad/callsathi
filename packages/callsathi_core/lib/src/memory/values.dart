@@ -424,6 +424,16 @@ Set<String> extractNumbers(String raw, {bool skipAmbiguousStandalone = false}) {
   return out;
 }
 
+final _clockTime = RegExp(r'(?<![\d:])(\d{1,2}):(\d{2})(?![\d:])');
+
+/// [english] with each clock time in [said] ([extractNumbers] of the words
+/// spoken) written as that number: "10:30" is the 10.5 of "saadhe das baje",
+/// "7:00" the 7 of "saat baje".
+String clockTimesAsSaid(String english, Set<String> said) => english.replaceAllMapped(_clockTime, (m) {
+  final n = _normNumber('${int.parse(m[1]!) + int.parse(m[2]!) / 60}');
+  return said.contains(n) ? n : m[0]!;
+});
+
 void _emitNumberSpan(List<String> rawSpan, Set<String> out, {required bool skipAmbiguous}) {
   var start = 0;
   var end = rawSpan.length;

@@ -234,9 +234,13 @@ class PersonRefresher {
     }
     // The Overview knows the chats too, so its line on where things stand
     // says more than the last call alone. Read as saved: no AI at ring time.
+    // One built before the last call is out of date, except in the User's own
+    // words. `seen` starts with the time of the latest call it was built from.
     final stands = _m.db.select(
-      "SELECT text FROM overview_line WHERE person_id = ? AND removed = 0 AND kind IN ('status','change') ORDER BY kind = 'change', idx, id LIMIT 1",
-      [p.id],
+      "SELECT text FROM overview_line WHERE person_id = ?1 AND removed = 0 AND kind IN ('status','change') AND (by_user = 1 OR "
+      'coalesce((SELECT CAST(seen AS INTEGER) FROM person_overview WHERE person_id = ?1), source_at) >= ?2) '
+      "ORDER BY kind = 'change', idx, id LIMIT 1",
+      [p.id, last.firstOrNull?['started_at'] ?? 0],
     ).firstOrNull;
     if (stands != null) lastCallLine = stands['text'] as String;
 

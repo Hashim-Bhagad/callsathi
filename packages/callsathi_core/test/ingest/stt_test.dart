@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:callsathi_core/callsathi_core.dart';
@@ -201,5 +203,44 @@ void main() {
     expect(turns.single.text, 'Haan ji, kal milte hain.');
     expect(turns.single.speakerId, isNull);
     expect(parseDiarizedTranscript({'transcript': '  '}), isEmpty);
+  });
+
+  group('a slow uplink', () {
+    /// Answers the upload after [upload]; the rest at once.
+    (SarvamBatchClient, List<http.Abortable>) slow(Duration upload, {required Duration limit}) {
+      final sent = <http.Abortable>[];
+      final client = MockClient.streaming((req, body) async {
+        if (req.method == 'PUT') {
+          sent.add(req as http.Abortable);
+          await body.drain<void>();
+          await Future<void>.delayed(upload);
+          return http.StreamedResponse(const Stream.empty(), 201);
+        }
+        return http.StreamedResponse(
+          Stream.value(utf8.encode(jsonEncode({'upload_urls': {'a.wav': {'file_url': 'https://blob.example/a.wav'}}}))),
+          200,
+        );
+      });
+      return (SarvamBatchClient(apiKey: 'k', client: client, timeout: const Duration(milliseconds: 50), uploadTimeout: limit), sent);
+    }
+
+    late String wav;
+    setUp(() {
+      final dir = Directory.systemTemp.createTempSync('stt_test');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      wav = '${dir.path}/a.wav';
+      File(wav).writeAsBytesSync([1, 2, 3]);
+    });
+
+    test('the audio may take longer than the other requests', () async {
+      final (stt, _) = slow(const Duration(milliseconds: 200), limit: const Duration(seconds: 10));
+      await stt.upload('j', wav);
+    });
+
+    test('an upload that is too late is stopped, so the next try has the uplink', () async {
+      final (stt, sent) = slow(const Duration(milliseconds: 200), limit: const Duration(milliseconds: 50));
+      await expectLater(stt.upload('j', wav), throwsA(isA<ApiTimeout>()));
+      await sent.single.abortTrigger!.timeout(const Duration(seconds: 1));
+    });
   });
 }
