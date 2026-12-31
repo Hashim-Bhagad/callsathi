@@ -132,7 +132,8 @@ function researchError(status: number, message: string, code: string, extra: Rec
 }
 
 // Tavily refuses the key (401, 403) or the plan's credit is used up (432,
-// 433). Search stays off until the next UTC day instead of asking again.
+// 433). Search pauses until the next UTC day, or until the DailyCounter
+// restarts and the next search asks again.
 const tavilyCannot = new Set([401, 403, 432, 433]);
 
 /**

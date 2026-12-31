@@ -626,8 +626,19 @@ ResearchEvidence evaluateEvidence(ResearchRequest request, ResearchSearchRespons
     final pageDate = _pageDate(source);
     for (var p = 0; p < source.passages.length; p++) {
       final passage = source.passages[p];
-      for (final segment in _segments(passage)) {
-        final outcome = matcher.check(source, passage, segment, p, pageDate, checkedDay, response.checkedAt);
+      final segments = _segments(passage);
+      final split = segments.length > 1;
+      for (final segment in segments) {
+        final outcome = matcher.check(
+          source,
+          passage,
+          segment,
+          p,
+          pageDate,
+          checkedDay,
+          response.checkedAt,
+          split: split,
+        );
         if (outcome == null) continue;
         if (outcome.row != null) {
           candidates.add(outcome.row!);
@@ -781,8 +792,12 @@ class _Segment {
   final int end;
 }
 
-/// Table cells and list items on one line are separate rows.
-Iterable<_Segment> _segments(String passage) sync* {
+/// Splits a line only when every delimited piece carries its own price
+/// (separate listings on one line). A table row like "Mumbai | ₹58/kg" or
+/// "15 Oct 2026 | ₹55/kg" stays whole so its own city, size, grade, date and
+/// terms are checked with the price.
+List<_Segment> _segments(String passage) {
+  final parts = <_Segment>[];
   for (final m in RegExp(r'[^|;•\t]+').allMatches(passage)) {
     var start = m.start;
     var end = m.end;
@@ -792,8 +807,11 @@ Iterable<_Segment> _segments(String passage) sync* {
     while (end > start && passage.codeUnitAt(end - 1) <= 32) {
       end--;
     }
-    if (end > start) yield _Segment(start, end);
+    if (end > start) parts.add(_Segment(start, end));
   }
+  if (parts.length <= 1) return parts;
+  if (parts.every((p) => _money.hasMatch(passage.substring(p.start, p.end)))) return parts;
+  return [_Segment(parts.first.start, parts.last.end)];
 }
 
 class _Outcome {
@@ -939,9 +957,10 @@ num _plain(num n) => n == n.truncate() ? n.truncate() : n;
 
 String _squash(String text) => text.toLowerCase().replaceAll(RegExp(r'[\s\-_]+'), '');
 
-bool _hasWord(String text, String word) =>
-    RegExp('(?<![\\p{L}\\p{N}])${RegExp.escape(word)}s?(?![\\p{L}\\p{N}])', caseSensitive: false, unicode: true)
-        .hasMatch(text);
+RegExp _word(String word) =>
+    RegExp('(?<![\\p{L}\\p{N}])${RegExp.escape(word)}s?(?![\\p{L}\\p{N}])', caseSensitive: false, unicode: true);
+
+bool _hasWord(String text, String word) => _word(word).hasMatch(text);
 
 class _RowMatcher {
   _RowMatcher(this.request)
@@ -965,6 +984,19 @@ class _RowMatcher {
 
   static final _feGrade = RegExp(r'\bfe\s*-?\s*(\d{3})\s*(d|sd|crs)?\b', caseSensitive: false);
   static final _mmSize = RegExp(r'(?<![\d.])(\d+(?:\.\d+)?)\s?mm\b', caseSensitive: false);
+  static final _bareGrade = RegExp(r'^\d{3}(?:d|sd|crs)?$');
+  static final _plainSize = RegExp(r'^(\d+(?:\.\d+)?)(?:mm)?$');
+
+  bool _hasOtherCity(String text) {
+    final elsewhere = _cities.fold(text, (t, c) => t.replaceAll(_word(c), ''));
+    return _cityGroups.any((g) => g.any((c) => _hasWord(elsewhere, c)));
+  }
+
+  static Set<String> _feGradesIn(String text) =>
+      {for (final m in _feGrade.allMatches(text)) 'fe${m[1]}${(m[2] ?? '').toLowerCase()}'};
+
+  static Set<String> _mmSizesIn(String text) =>
+      {for (final m in _mmSize.allMatches(text)) '${_plain(num.parse(m[1]!))}mm'};
 
   _Outcome? check(
     ResearchSource source,
@@ -973,8 +1005,9 @@ class _RowMatcher {
     int passageIndex,
     DateTime? pageDate,
     DateTime checkedDay,
-    DateTime checkedAt,
-  ) {
+    DateTime checkedAt, {
+    required bool split,
+  }) {
     final span = passage.substring(segment.start, segment.end);
     final prices = _money.allMatches(span).toList();
     if (prices.isEmpty) return null;
@@ -995,32 +1028,43 @@ class _RowMatcher {
       if (!_hasWord(span, token) && !_hasWord(title, token)) return const _Outcome.reject(RejectReason.itemMissing);
     }
 
-    final otherCity = _cityGroups.any((g) => !identical(g, _cities) && !g.any(_cities.contains) &&
-        g.any((c) => _hasWord(span, c)));
-    if (otherCity) return const _Outcome.reject(RejectReason.cityMismatch);
-    if (!_cities.any((c) => _hasWord(span, c) || _hasWord(title, c))) {
-      return const _Outcome.reject(RejectReason.cityMissing);
+    // Without our own city's name: "Navi Mumbai" does not name Mumbai.
+    if (_hasOtherCity(span)) return const _Outcome.reject(RejectReason.cityMismatch);
+    if (!_cities.any((c) => _hasWord(span, c))) {
+      if (split && _hasOtherCity(passage)) return const _Outcome.reject(RejectReason.cityMismatch);
+      if (!_cities.any((c) => _hasWord(title, c))) return const _Outcome.reject(RejectReason.cityMissing);
     }
 
     final grade = request.grade == null ? null : _squash(ResearchRequest._clean(request.grade!));
     if (grade != null && grade.isNotEmpty) {
-      final stated = {for (final m in _feGrade.allMatches(span)) 'fe${m[1]}${(m[2] ?? '').toLowerCase()}'};
-      if (stated.isNotEmpty && (stated.length > 1 || stated.first != grade)) {
+      // "500D" is Fe500D.
+      final grades = {grade, if (_bareGrade.hasMatch(grade)) 'fe$grade'};
+      final stated = _feGradesIn(span);
+      if (stated.isNotEmpty && (stated.length > 1 || !grades.contains(stated.first))) {
         return const _Outcome.reject(RejectReason.gradeMismatch);
       }
-      if (stated.isEmpty && !_squash(span).contains(grade) && !_squash(title).contains(grade)) {
-        return const _Outcome.reject(RejectReason.gradeMissing);
+      if (stated.isEmpty && !_squash(span).contains(grade)) {
+        if (split && _feGradesIn(passage).any((g) => !grades.contains(g))) {
+          return const _Outcome.reject(RejectReason.gradeMismatch);
+        }
+        if (!_squash(title).contains(grade)) return const _Outcome.reject(RejectReason.gradeMissing);
       }
     }
 
     final size = request.size == null ? null : _squash(ResearchRequest._clean(request.size!));
     if (size != null && size.isNotEmpty) {
-      final stated = {for (final m in _mmSize.allMatches(span)) '${_plain(num.parse(m[1]!))}mm'};
-      if (stated.isNotEmpty && (stated.length > 1 || stated.first != size)) {
+      // "10" and "10.0 mm" are 10 mm.
+      final number = _plainSize.firstMatch(size)?[1];
+      final sizes = {size, if (number != null) '${_plain(num.parse(number))}mm'};
+      final stated = _mmSizesIn(span);
+      if (stated.isNotEmpty && (stated.length > 1 || !sizes.contains(stated.first))) {
         return const _Outcome.reject(RejectReason.sizeMismatch);
       }
-      if (stated.isEmpty && !_squash(span).contains(size) && !_squash(title).contains(size)) {
-        return const _Outcome.reject(RejectReason.sizeMissing);
+      if (stated.isEmpty && !sizes.any((s) => _squash(span).contains(s))) {
+        if (split && _mmSizesIn(passage).any((s) => !sizes.contains(s))) {
+          return const _Outcome.reject(RejectReason.sizeMismatch);
+        }
+        if (!sizes.any((s) => _squash(title).contains(s))) return const _Outcome.reject(RejectReason.sizeMissing);
       }
     }
 
@@ -1028,6 +1072,11 @@ class _RowMatcher {
     // then the date the search provider read. Never the check date.
     DateTime? date = _latest(_datesIn(span));
     var from = DateSource.line;
+    if (date == null && split) {
+      final lineDates = _datesIn(passage).toSet();
+      if (lineDates.length > 1) return const _Outcome.reject(RejectReason.undated);
+      if (lineDates.length == 1) date = lineDates.single;
+    }
     if (date == null) {
       date = pageDate;
       from = DateSource.page;
