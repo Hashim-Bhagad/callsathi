@@ -258,6 +258,27 @@ void main() {
       expect(hits.single.score, closeTo(1.0, 1e-5));
     });
 
+    test('a search just after the idle worker stopped still answers', () async {
+      final workerIndex = BlobScanIndex(appDb, isolateAbove: 3);
+      addTearDown(workerIndex.evict);
+
+      final q = randomUnitVector(math.Random(808), 768);
+      final first = await workerIndex.knn(VectorKind.passage, q, 3);
+
+      // The worker answers at once, but the reply is handled a second later:
+      // the worker stops 2 s after its own last message, a second before this
+      // side expects it to.
+      final late = workerIndex.knn(VectorKind.passage, q, 3);
+      sleep(const Duration(seconds: 1));
+      await late;
+      expect(workerIndex.reloadCount, 1);
+      await Future<void>.delayed(const Duration(milliseconds: 1400));
+
+      final hits = await workerIndex.knn(VectorKind.passage, q, 3).timeout(const Duration(seconds: 5));
+      expect([for (final h in hits) h.id], [for (final h in first) h.id]);
+      expect(workerIndex.reloadCount, 2);
+    });
+
     test('dropVecTriggers preserves vector_gen triggers; sqlite-vec writes invalidate blob-scan', () async {
       final q = randomUnitVector(math.Random(606), 768);
       await appIndex.knn(VectorKind.passage, q, 1);

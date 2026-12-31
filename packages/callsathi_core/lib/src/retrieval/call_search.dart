@@ -415,12 +415,13 @@ class CallSearch {
     if (hits.length > k) {
       // The best few of each list stay, also when many hits that are middling
       // in both lists add up to more: the words of a question are often not
-      // the words of the call.
-      bool best(PassageHit h) => (h.ftsRank ?? k) <= sureOfEach || (h.vectorRank ?? k) <= sureOfEach;
+      // the words of the call. A small k has no room for all of them: the
+      // best go first.
+      bool best(PassageHit h) => (h.ftsRank ?? listDepth) <= sureOfEach || (h.vectorRank ?? listDepth) <= sureOfEach;
       final sure = hits.skip(k).where(best).toList();
       top = hits.sublist(0, k);
       for (var i = k - 1; i >= 0 && sure.isNotEmpty; i--) {
-        if (!best(top[i])) top[i] = sure.removeLast();
+        if (!best(top[i])) top[i] = sure.removeAt(0);
       }
       top.sort(byScore);
     }

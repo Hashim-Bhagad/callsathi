@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:callsathi_core/ask.dart';
@@ -174,6 +175,32 @@ void _runSearchTests({required bool fts5}) {
       expect(res.hits, hasLength(8));
       expect([for (final h in res.hits) h.passageId], contains(plumber));
       expect([for (final h in res.hits) h.score], [for (final h in res.hits) h.score]..sort((a, b) => b.compareTo(a)));
+    });
+
+    test('a small k returns the best of each list, not the weakest', () async {
+      final byWords = searchWith(ScriptedIndex());
+      final words = [
+        for (final h in (await byWords.search(const SearchRequest(query: 'rental board', k: 6))).hits) h.passageId,
+      ];
+      final middling = words.sublist(3);
+      final s = searchWith(ScriptedIndex()..passageOrder = [demo.pPlumber, demo.pDakiya, demo.pTileQuote, ...middling]);
+      Future<List<PassageHit>> top(int k) async => (await s.search(SearchRequest(query: 'rental board', k: k))).hits;
+
+      const bestRanks = {
+        1: [1],
+        2: [1, 1],
+        3: [1, 1, 2],
+        5: [1, 1, 2, 2, 3],
+      };
+      for (final MapEntry(key: k, value: ranks) in bestRanks.entries) {
+        final got = [for (final h in await top(k)) math.min(h.ftsRank ?? 99, h.vectorRank ?? 99)]..sort();
+        expect(got, ranks, reason: 'k $k');
+      }
+      expect(
+        {for (final h in await top(8)) h.passageId},
+        {demo.pPlumber, demo.pDakiya, demo.pTileQuote, ...words.take(5)},
+        reason: 'room for the best of each list and two that are middling in both',
+      );
     });
 
     test('words that are in every call do not count, unless there are no others', () async {
