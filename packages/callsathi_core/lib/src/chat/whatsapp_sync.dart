@@ -8,7 +8,7 @@ import 'chat_extract.dart';
 import 'chat_store.dart';
 import 'overview.dart';
 import 'slack_session.dart' show MemoryLease;
-import 'slack_sync.dart' show linkLate;
+import 'slack_sync.dart' show clearBadBatches, giveUpOnBatch, linkLate;
 import 'stand_ins.dart';
 import 'whatsapp.dart';
 
@@ -98,6 +98,8 @@ class WhatsAppSync {
       final now = clock.nowMs();
       final group = personId == null && (now - last >= groupEvery.inMilliseconds || last > now);
       final standIns = StandIns(names: hiddenNames(store.m, saved));
+      var unusable = false;
+      final skippedOverview = <int>{};
       for (final c in store.chatsToRead(personId: personId)) {
         if (!store.isOn) return result(WhatsAppCheck.off);
         if (!group && personId == null && !c.urgent) continue;
@@ -105,13 +107,20 @@ class WhatsAppSync {
         final r = await _read(c, standIns);
         messages += r.messages;
         facts += r.facts;
+        if (r.unusable) {
+          unusable = true;
+          skippedOverview.add(c.personId);
+        }
         if (!store.isOn) return result(WhatsAppCheck.off);
       }
       if (!store.isOn) return result(WhatsAppCheck.off);
       _lease.renew(lease, _leaseTime);
-      if (!await linkLate(chats, extractor, standIns: standIns, stillOn: () => store.isOn)) return result(WhatsAppCheck.off);
+      final late = await linkLate(chats, extractor, standIns: standIns, stillOn: () => store.isOn);
+      if (!late.on) return result(WhatsAppCheck.off);
+      if (late.unusable) unusable = true;
       if (group || personId != null) {
         for (final id in personId != null ? [personId] : overviews.stalePeople()) {
+          if (skippedOverview.contains(id)) continue;
           if (!store.isOn) return result(WhatsAppCheck.off);
           _lease.renew(lease, _leaseTime);
           if (await overviews.build(id, standIns, stillOn: () => store.isOn)) built++;
@@ -119,6 +128,7 @@ class WhatsAppSync {
         }
       }
       if (!store.isOn) return result(WhatsAppCheck.off);
+      if (unusable) return result(WhatsAppCheck.failed);
       if (group) store.m.setMeta(_lastGroupKey, '$now');
       return result(WhatsAppCheck.done);
     } on ApiTimeout {
@@ -132,8 +142,8 @@ class WhatsAppSync {
     }
   }
 
-  Future<({int messages, int facts})> _read(WhatsAppChat c, StandIns standIns) async {
-    var sent = 0, found = 0;
+  Future<({int messages, int facts, bool unusable})> _read(WhatsAppChat c, StandIns standIns) async {
+    var sent = 0, found = 0, unusable = false;
     final all = store.messages(c.sourceId);
     final fresh = [for (final (i, m) in all.indexed) if (m.isNew) i];
     for (var i = 0; i < fresh.length; i += batchSize) {
@@ -146,18 +156,37 @@ class WhatsAppSync {
       final upto = chats.newestPromiseId;
       String keyOf(WhatsAppMessage m, int n) => 'whatsapp:${c.sourceId}:${m.externalId}${m.edited == null ? '' : ':${m.edited}'}:$n';
       final byId = {for (final m in batch) m.externalId: m};
-      final facts = await extractor.facts(
-        ChatBatch(
-          lines: [
-            for (final (k, m) in batch.indexed)
-              ChatLine(id: m.externalId, sentAtMs: m.sentAtMs, text: m.text, authorId: m.byUser ? null : c.chatPersonId, isNew: news.contains(from + k)),
-          ],
-          people: {c.chatPersonId: (name: c.name, personId: c.personId)},
-          promises: chats.linkablePromises(personIds: [c.personId], chatPersonIds: [c.chatPersonId]),
-          isDm: true,
-        ),
-        standIns: standIns,
-      );
+      final List<ExtractedFact> facts;
+      try {
+        facts = await extractor.facts(
+          ChatBatch(
+            lines: [
+              for (final (k, m) in batch.indexed)
+                ChatLine(id: m.externalId, sentAtMs: m.sentAtMs, text: m.text, authorId: m.byUser ? null : c.chatPersonId, isNew: news.contains(from + k)),
+            ],
+            people: {c.chatPersonId: (name: c.name, personId: c.personId)},
+            promises: chats.linkablePromises(personIds: [c.personId], chatPersonIds: [c.chatPersonId]),
+            isDm: true,
+          ),
+          standIns: standIns,
+        );
+      } on UnusableChatAnswer {
+        if (!store.isOn) break;
+        if (!giveUpOnBatch(store.m, 'chat:bad:wa:${c.sourceId}:${read.first.id}')) {
+          unusable = true;
+          break;
+        }
+        // Retry limit reached: mark read without wiping existing Promises.
+        if (inTx(store.m, () {
+          if (!store.isOn) return false;
+          store.markRead(read);
+          return true;
+        })) {
+          sent += read.length;
+          continue;
+        }
+        break;
+      }
       final counts = <String, int>{};
       final committed = inTx(store.m, () {
         if (!store.isOn) return false;
@@ -197,6 +226,7 @@ class WhatsAppSync {
       sent += read.length;
       found += facts.length;
     }
-    return (messages: sent, facts: found);
+    if (!unusable) clearBadBatches(store.m, 'chat:bad:wa:${c.sourceId}:');
+    return (messages: sent, facts: found, unusable: unusable);
   }
 }

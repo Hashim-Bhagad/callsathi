@@ -70,7 +70,7 @@ class ChatActions {
   ChatActions(this._ref);
   final Ref _ref;
 
-  Future<void> _write(void Function(ChatStore store) action) =>
+  Future<T> _write<T>(T Function(ChatStore store) action) =>
       _ref.read(memoryActionsProvider).runRealAsync((_) async => action(_ref.read(chatStoreProvider)));
 
   /// The Promise takes the terms this message states.
@@ -80,7 +80,7 @@ class ChatActions {
   Future<void> keep(int factId) => _write((s) => s.keep(factId));
 
   /// The Promise stays, or goes back to, what it was without this message.
-  Future<void> decline(int factId) => _write((s) => s.decline(factId));
+  Future<String?> decline(int factId) => _write((s) => s.decline(factId));
   Future<void> undo(int factId) => _write((s) => s.undo(factId));
   Future<void> setStatus(int factId, String status) => _write((s) => s.setStatus(factId, status));
 }

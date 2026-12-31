@@ -285,6 +285,8 @@ class PromiseVersion {
     this.factId,
     this.permalink,
     this.waits = false,
+    this.amountChanged = false,
+    this.dueChanged = false,
   });
   final VersionEffect effect;
   final int atMs;
@@ -307,6 +309,10 @@ class PromiseVersion {
 
   /// Offered, and the User has not settled it.
   final bool waits;
+
+  /// Which details this message applied to the Promise.
+  final bool amountChanged;
+  final bool dueChanged;
   bool get messageDeleted => app != null && quote == null;
 }
 
@@ -517,11 +523,12 @@ class ChatStore {
   /// Everything from one app goes. What the User settled on a Promise stays;
   /// what a message changed by itself goes back.
   void clearChats(ChatApp app) => inTx(m, () {
-    AskHistory(m).forgetChats();
+    AskHistory(m).forgetChats(app: app);
     final people = _linkedPeople();
     _removing('f.source_id IN (SELECT id FROM chat_source WHERE kind = ?)', [app.name], () {
       m.db.execute('DELETE FROM chat_source WHERE kind = ?', [app.name]);
       m.db.execute('DELETE FROM chat_person WHERE kind = ?', [app.name]);
+      m.db.execute('DELETE FROM meta WHERE key LIKE ?', ['chat:bad:${app == ChatApp.whatsapp ? 'wa' : 'slack'}:%']);
     });
     people.addAll(_clearChatOverview(app));
     people.forEach(_refresher.refresh);
@@ -555,10 +562,13 @@ class ChatStore {
   void _removing(String where, List<Object?> args, void Function() delete) {
     final deals = dealsOf(m, where, args);
     final chosen = dealsOf(m, "($where) AND EXISTS (SELECT 1 FROM fact_match k WHERE k.fact_id = f.id AND k.state = 'use_chat' AND k.decided_at IS NOT NULL)", args);
+    for (final d in chosen) {
+      if (d.promiseId case final id?) bakeAccepted(m, id, where, args);
+    }
     delete();
     for (final d in deals) {
-      if (chosen.contains(d)) m.db.execute('DELETE FROM promise_start WHERE promise_id = ?', [d.promiseId]);
       settleDeal(m, d);
+      _settleCarried(d);
     }
   }
 
@@ -591,9 +601,10 @@ class ChatStore {
   /// Unticking a channel deletes what came from it.
   void removeSource(String channelId) => inTx(m, () {
     final rows = m.db.select('SELECT id, other_user_id FROM chat_source WHERE kind = ? AND external_id = ?', [_kind, channelId]);
-    if (rows.isNotEmpty) AskHistory(m).forgetChats();
     for (final r in rows) {
-      final people = _linkedPeople(r['id'] as int);
+      final sourceId = r['id'] as int;
+      AskHistory(m).forgetChats(sourceId: sourceId);
+      final people = _linkedPeople(sourceId);
       if (r['other_user_id'] case final String other) {
         for (final cp in m.db.select(
           'SELECT person_id FROM chat_person WHERE kind = ? AND account_id = ? AND external_id = ? AND person_id IS NOT NULL',
@@ -602,7 +613,10 @@ class ChatStore {
           people.add(cp['person_id'] as int);
         }
       }
-      _removing('f.source_id = ?', [r['id']], () => m.db.execute('DELETE FROM chat_source WHERE id = ?', [r['id']]));
+      _removing('f.source_id = ?', [sourceId], () {
+        m.db.execute('DELETE FROM chat_source WHERE id = ?', [sourceId]);
+        m.db.execute('DELETE FROM meta WHERE key LIKE ?', ['chat:bad:slack:$sourceId:%']);
+      });
       _clearChatOverview(ChatApp.slack, personIds: people);
       people.forEach(_refresher.refresh);
     }
@@ -707,6 +721,14 @@ class ChatStore {
       m.db.execute('DELETE FROM fact_match WHERE fact_id IN (SELECT id FROM chat_fact WHERE chat_person_id = ?)', [chatPersonId]);
     });
     m.db.execute('UPDATE chat_fact SET linked_upto = 0 WHERE chat_person_id = ?', [chatPersonId]);
+    if (personId != null) {
+      m.db.execute(
+        'DELETE FROM promise_follow WHERE old_promise_id IS NULL AND promise_id IN ('
+        'SELECT pr.id FROM promise pr JOIN call c ON c.id = pr.call_id '
+        'WHERE pr.person_id = ? AND EXISTS (SELECT 1 FROM chat_fact f WHERE f.chat_person_id = ? AND f.sent_at < c.started_at))',
+        [personId, chatPersonId],
+      );
+    }
     for (final id in {before.first['person_id'] as int?, personId}.nonNulls) {
       _refresher.refresh(id);
     }
@@ -817,7 +839,10 @@ class ChatStore {
       if (m.db.updatedRows == 0) continue;
       final id = m.db.lastInsertRowId;
       if (f.isPlan) m.db.execute('INSERT INTO chat_plan(fact_id) VALUES (?)', [id]);
-      if (fact(id)?.personId case final p?) touched.add(p);
+      if (fact(id)?.personId case final p?) {
+        touched.add(p);
+        _recheckLaterCalls(p, f.sentAtMs);
+      }
       if (_aboutOf(id, sourceId, f) case final about?) _link(id, about, touched);
       _keepLooseTerms(sourceId);
     }
@@ -884,15 +909,31 @@ class ChatStore {
       m.db.execute('DELETE FROM chat_follow WHERE fact_id = ?', [o.id]);
       if (!f.isPlan) m.db.execute('DELETE FROM chat_plan WHERE fact_id = ?', [o.id]);
     }
-    if (former != null) settleDeal(m, former);
+    if (former != null) {
+      settleDeal(m, former);
+      _settleCarried(former);
+    }
     settleDeal(m, DealRef.chat(o.id));
+    _settleCarried(DealRef.chat(o.id));
     if (former == null ? o.isOpen : changed) {
       // The AI is never offered a call from after the message.
       final about = _aboutOf(o.id, sourceId, f) ?? (_calledAfter(former, o.sentAt) ? former : null);
       if (about != null) _link(o.id, about, touched);
     }
-    if (o.personId case final p?) touched.add(p);
+    if (o.personId case final p?) {
+      touched.add(p);
+      if (changed) _recheckLaterCalls(p, sentAt);
+    }
   }
+
+  /// A message from before a call Promise arrived (or changed) after that
+  /// Promise was already marked "no earlier match": let `laterCallPromises`
+  /// compare it again.
+  void _recheckLaterCalls(int personId, int sentAtMs) => m.db.execute(
+    'DELETE FROM promise_follow WHERE old_promise_id IS NULL AND promise_id IN ('
+    'SELECT pr.id FROM promise pr JOIN call c ON c.id = pr.call_id WHERE pr.person_id = ? AND c.started_at > ?)',
+    [personId, sentAtMs],
+  );
 
   bool _followersStand(_SavedFact o, NewChatFact f) => m.db.select(
     'SELECT 1 FROM chat_follow cf JOIN chat_fact g ON g.id = cf.fact_id WHERE cf.root_id = ?1 AND g.sent_at <= ?2 '
@@ -1348,7 +1389,7 @@ class ChatStore {
     for (final s in stepsOf(m, deal)) {
       final f = fact(s.factId)!;
       final effect = s.amountApplied || s.dueApplied ? VersionEffect.changed : (s.offers ? VersionEffect.offered : VersionEffect.same);
-      out.add(_version(f, effect, amount: f.amountPaise, due: f.dueAt, waits: s.waits));
+      out.add(_version(f, effect, amount: f.amountPaise, due: f.dueAt, waits: s.waits, amountChanged: s.amountApplied, dueChanged: s.dueApplied));
     }
     return out;
   }
@@ -1357,25 +1398,35 @@ class ChatStore {
     int? amount, due;
     for (final v in versions) {
       if (v.effect == VersionEffect.offered) continue;
-      amount = v.amountPaise ?? amount;
-      due = v.dueAt ?? due;
+      final chatChanged = v.app != null && v.effect == VersionEffect.changed;
+      if (!chatChanged || v.amountChanged) amount = v.amountPaise ?? amount;
+      if (!chatChanged || v.dueChanged) due = v.dueAt ?? due;
     }
     return (amount, due);
   }
 
-  static PromiseVersion _version(ChatFactRow f, VersionEffect effect, {required int? amount, required int? due, bool waits = false}) =>
-      PromiseVersion(
-        effect: effect,
-        atMs: f.sentAt,
-        amountPaise: amount,
-        dueAt: due,
-        quote: f.messageDeleted ? null : f.quote,
-        app: f.app,
-        byUser: f.byUser,
-        factId: f.id,
-        permalink: f.permalink,
-        waits: waits,
-      );
+  static PromiseVersion _version(
+    ChatFactRow f,
+    VersionEffect effect, {
+    required int? amount,
+    required int? due,
+    bool waits = false,
+    bool amountChanged = false,
+    bool dueChanged = false,
+  }) => PromiseVersion(
+    effect: effect,
+    atMs: f.sentAt,
+    amountPaise: amount,
+    dueAt: due,
+    quote: f.messageDeleted ? null : f.quote,
+    app: f.app,
+    byUser: f.byUser,
+    factId: f.id,
+    permalink: f.permalink,
+    waits: waits,
+    amountChanged: amountChanged,
+    dueChanged: dueChanged,
+  );
 
   /// Where the terms of [deal] come from now, for its icon and "Changed".
   PromiseOrigin? origin(DealRef deal) {
@@ -1404,16 +1455,20 @@ class ChatStore {
   /// the writer's own date, stays.
   void keep(int factId) => _decide(factId, 'superseded');
 
-  /// Takes back everything a message changed by itself.
-  void decline(int factId) => _decide(factId, 'use_call');
+  /// Takes back everything a message changed by itself. Returns the User's
+  /// previous choice (`use_chat`, `superseded`, `use_call`) or null when none
+  /// was made, so Undo can restore it.
+  String? decline(int factId) => _decide(factId, 'use_call');
 
   /// Undo of any of them.
   void undo(int factId) => _decide(factId, null);
 
-  void _decide(int factId, String? choice) => inTx(m, () {
+  String? _decide(int factId, String? choice) => inTx(m, () {
     final deal = dealsOf(m, 'f.id = ?', [factId]).firstOrNull;
-    if (deal == null) return;
+    if (deal == null) return null;
     final t = deal.promiseId != null ? 'fact_match' : 'chat_follow';
+    final was = m.db.select('SELECT state, decided_at FROM $t WHERE fact_id = ?', [factId]).firstOrNull;
+    final previous = was != null && was['decided_at'] != null ? was['state'] as String : null;
     final before = _chosen(deal);
     m.db.execute(
       'UPDATE $t SET state = ?, decided_at = ? WHERE fact_id = ?',
@@ -1421,8 +1476,28 @@ class ChatStore {
     );
     settleDeal(m, deal);
     if (deal.promiseId != null) _syncConfirmed(deal, before: before);
+    _settleCarried(deal);
     if (fact(factId)?.personId case final id?) _refresher.refresh(id);
+    return previous;
   });
+
+  /// Re-settles any later call Promise that carried terms over from [start].
+  void _settleCarried(DealRef start) {
+    final queue = <DealRef>[start];
+    final seen = <DealRef>{start};
+    while (queue.isNotEmpty) {
+      final d = queue.removeAt(0);
+      final next = d.rootId != null
+          ? m.db.select('SELECT promise_id FROM fact_match WHERE fact_id = ?', [d.rootId])
+          : m.db.select('SELECT promise_id FROM promise_follow WHERE old_promise_id = ?', [d.promiseId]);
+      for (final r in next) {
+        final call = DealRef.call(r['promise_id'] as int);
+        if (!seen.add(call)) continue;
+        settleDeal(m, call);
+        queue.add(call);
+      }
+    }
+  }
 
   /// Terms the User took are confirmed by them; without them it is as it was.
   void _syncConfirmed(DealRef deal, {required bool before}) {

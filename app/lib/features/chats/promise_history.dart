@@ -55,9 +55,18 @@ class PromiseHistorySheet extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final versions = ref.watch(promiseHistoryProvider(deal));
     final t = Theme.of(context).textTheme;
-    // The change that counts now, when a message made it: the User can take it back.
-    final last = versions.where((v) => v.effect == VersionEffect.first || v.effect == VersionEffect.changed).lastOrNull;
-    final takeBack = last?.effect == VersionEffect.changed ? last?.factId : null;
+    // The change that counts now, when a message made it and it still affects
+    // this Promise: the User can take it back.
+    final lastIndex = versions.lastIndexWhere((v) => v.effect == VersionEffect.first || v.effect == VersionEffect.changed);
+    final last = lastIndex < 0 ? null : versions[lastIndex];
+    final laterCalls = lastIndex < 0 ? const <PromiseVersion>[] : [for (final v in versions.skip(lastIndex + 1)) if (v.callId != null) v];
+    final carried = last != null &&
+        last.effect == VersionEffect.changed &&
+        last.factId != null &&
+        (laterCalls.isEmpty ||
+            (last.amountChanged && laterCalls.every((c) => c.amountPaise == null)) ||
+            (last.dueChanged && laterCalls.every((c) => c.dueAt == null)));
+    final takeBack = carried ? last.factId : null;
     return ConstrainedBox(
       constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.8),
       child: ListView(
@@ -81,14 +90,21 @@ class PromiseHistorySheet extends ConsumerWidget {
                 onPressed: () {
                   final actions = ref.read(chatActionsProvider);
                   final messenger = ScaffoldMessenger.of(context);
-                  actions.decline(takeBack);
+                  final previous = actions.decline(takeBack);
                   Navigator.pop(context);
                   messenger
                     ..hideCurrentSnackBar()
                     ..showSnackBar(
                       SnackBar(
                         content: const Text('Taken back. The message no longer counts.'),
-                        action: SnackBarAction(label: 'Undo', onPressed: () => actions.undo(takeBack)),
+                        action: SnackBarAction(
+                          label: 'Undo',
+                          onPressed: () async => switch (await previous) {
+                            'use_chat' => actions.accept(takeBack),
+                            'superseded' => actions.keep(takeBack),
+                            _ => actions.undo(takeBack),
+                          },
+                        ),
                       ),
                     );
                 },

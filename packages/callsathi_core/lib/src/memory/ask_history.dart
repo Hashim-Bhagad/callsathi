@@ -34,6 +34,7 @@ import 'package:crypto/crypto.dart';
 
 import '../retrieval/models.dart' show personNameColumns, personShownName;
 import '../chat/chat_search.dart';
+import '../chat/chat_store.dart' show ChatApp;
 import 'database.dart';
 import 'tx.dart';
 
@@ -248,6 +249,9 @@ class ResolvedAskTurn {
 
   /// Shown for an answer whose every source has left Memory.
   static const goneText = 'The calls behind this answer are no longer in Memory.';
+
+  /// Shown when every source behind an answer was a chat message and has left Memory.
+  static const goneMessagesText = 'The messages behind this answer are no longer in Memory.';
 
   final AskTurnRecord record;
 
@@ -826,13 +830,37 @@ class AskHistory {
         return n;
       });
 
-  /// Deletes every turn that cites a chat message, for "Delete everything
-  /// from WhatsApp". Adds one to [eraseEpoch].
-  void forgetChats() => inTx(m, () {
+  /// Deletes turns that cite chat messages from [app] or [sourceId] (or all
+  /// chat messages when neither is given). Call before those chat rows are
+  /// deleted. Adds one to [eraseEpoch].
+  void forgetChats({ChatApp? app, int? sourceId}) => inTx(m, () {
         _bumpEraseEpoch();
-        m.db.execute(
-          "DELETE FROM ask_turn WHERE EXISTS (SELECT 1 FROM json_each(${_safe('fingerprints_json', type: 'object')}) j WHERE j.key GLOB '[mf]:*')",
-        );
+        final fps = _safe('fingerprints_json', type: 'object');
+        if (sourceId != null) {
+          m.db.execute(
+            "DELETE FROM ask_turn WHERE EXISTS (SELECT 1 FROM json_each($fps) j WHERE "
+            "(j.key GLOB 'm:[0-9]*' AND j.key NOT GLOB 'm:*[^0-9]*' AND EXISTS (SELECT 1 FROM chat_message cm WHERE cm.id = CAST(substr(j.key, 3) AS INTEGER) AND cm.source_id = ?1)) "
+            "OR (j.key GLOB 'f:[0-9]*' AND j.key NOT GLOB 'f:*[^0-9]*' AND EXISTS (SELECT 1 FROM chat_fact cf WHERE cf.id = CAST(substr(j.key, 3) AS INTEGER) AND cf.source_id = ?1)))",
+            [sourceId],
+          );
+        } else if (app != null) {
+          // Only WhatsApp stores rows in chat_message, so an orphaned m: key
+          // (swept after 30 days) belongs to WhatsApp. An orphaned f: key can
+          // be from either app: its answer has lost that source anyway.
+          final orphanMsg = app == ChatApp.whatsapp
+              ? ' OR NOT EXISTS (SELECT 1 FROM chat_message cm WHERE cm.id = CAST(substr(j.key, 3) AS INTEGER))'
+              : '';
+          m.db.execute(
+            "DELETE FROM ask_turn WHERE EXISTS (SELECT 1 FROM json_each($fps) j WHERE "
+            "(j.key GLOB 'm:[0-9]*' AND j.key NOT GLOB 'm:*[^0-9]*' AND (EXISTS (SELECT 1 FROM chat_message cm JOIN chat_source s ON s.id = cm.source_id WHERE cm.id = CAST(substr(j.key, 3) AS INTEGER) AND s.kind = ?1)$orphanMsg)) "
+            "OR (j.key GLOB 'f:[0-9]*' AND j.key NOT GLOB 'f:*[^0-9]*' AND NOT EXISTS (SELECT 1 FROM chat_fact cf JOIN chat_source s ON s.id = cf.source_id WHERE cf.id = CAST(substr(j.key, 3) AS INTEGER) AND s.kind <> ?1)))",
+            [app.name],
+          );
+        } else {
+          m.db.execute(
+            "DELETE FROM ask_turn WHERE EXISTS (SELECT 1 FROM json_each($fps) j WHERE j.key GLOB '[mf]:*')",
+          );
+        }
       });
 
   /// Deletes every turn asked of the Sample or citing Sample rows, and every
@@ -906,7 +934,7 @@ class AskHistory {
     var shown = live;
     if (a.status == AskTurnStatus.answered && total > 0) {
       final kept = _keepLive(text, keys, live);
-      text = kept.text.isEmpty ? ResolvedAskTurn.goneText : kept.text;
+      text = kept.text.isEmpty ? (keys.every(isChatKey) ? ResolvedAskTurn.goneMessagesText : ResolvedAskTurn.goneText) : kept.text;
       shown = kept.keys;
     }
     final passages = _livePassages([

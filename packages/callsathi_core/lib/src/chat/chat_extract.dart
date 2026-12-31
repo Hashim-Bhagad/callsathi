@@ -95,6 +95,14 @@ class ExtractedFact {
 /// Below this nothing is kept: when unsure the app says nothing.
 const double minChatConfidence = 0.6;
 
+/// The AI returned unusable JSON twice for one request.
+class UnusableChatAnswer implements Exception {
+  const UnusableChatAnswer(this.name);
+  final String name;
+  @override
+  String toString() => 'UnusableChatAnswer($name)';
+}
+
 Map<String, dynamic> _obj(Map<String, dynamic> props) => {
   'type': 'object',
   'additionalProperties': false,
@@ -187,8 +195,9 @@ class ChatExtractor {
   /// Tokens used so far, for measuring the cost.
   int promptTokens = 0, completionTokens = 0, requests = 0;
 
-  /// The facts in the new messages of [batch]. An answer that stays unusable
-  /// after one retry gives none. [ApiError] and [ApiTimeout] propagate.
+  /// The facts in the new messages of [batch]. Throws [UnusableChatAnswer]
+  /// when the answer stays unusable after one retry. [ApiError] and
+  /// [ApiTimeout] propagate.
   /// With [standIns], the AI sees Stand-ins for everything; with
   /// [promiseStandIns], only `earlier_promises` are hidden (e.g. a Slack check
   /// carrying a Promise made on WhatsApp).
@@ -464,7 +473,7 @@ class ChatExtractor {
         log.log('CallSathiChat', LogLevel.warn, 'unusable answer to $name, attempt ${attempt + 1}');
       }
     }
-    return const [];
+    throw UnusableChatAnswer(name);
   }
 }
 

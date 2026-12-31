@@ -683,8 +683,19 @@ class PromiseRepository {
   ];
 
   /// The User confirms a Promise (also lifts a Possible one): Task rules re-run.
-  void confirm(int promiseId) =>
-      _update(promiseId, 'UPDATE promise SET user_confirmed = 1, needs_review = 0 WHERE id = ?');
+  void confirm(int promiseId) => _s.tx(() {
+    final p = byId(promiseId);
+    if (p == null) return;
+    final lifted = !p.userConfirmed && p.confidence < firmPromiseConfidence;
+    _update(promiseId, 'UPDATE promise SET user_confirmed = 1, needs_review = 0 WHERE id = ?');
+    if (lifted) {
+      _m.db.execute(
+        'UPDATE chat_fact SET linked_upto = ?1 - 1 '
+        'WHERE linked_upto >= ?1 AND chat_person_id IN (SELECT id FROM chat_person WHERE person_id = ?2)',
+        [promiseId, p.personId],
+      );
+    }
+  });
 
   /// Done or cancelled by the User: also marked as the User's, so a later
   /// digest of the Call keeps the row and never brings it back as open.

@@ -1099,5 +1099,126 @@ void main() {
       expect(r.store.openPromises(), hasLength(1));
       expect((await r.sync.run()).status, SlackCheck.signedOut);
     });
+
+    test('declining a pre-call chat change resettles the later call Promise that carried it over', () async {
+      final amit = r.amit();
+      r.m.db.execute('DELETE FROM promise');
+      r.pickDm();
+      r.slack.post('DAMIT', 'UAMIT', 'I will send the logo on Wednesday', istMs(2026, 12, 14, 10));
+      r.slack.post('DAMIT', 'UAMIT', 'actually Friday', istMs(2026, 12, 14, 12));
+      r.answer([
+        {...r.fact(0, kind: 'promise', due: 'Wednesday', date: '2026-12-16'), 'what': 'Send logo'},
+        {...r.fact(1, due: 'Friday', date: '2026-12-18'), 'what': 'Send logo', 'about_m': 0, 'about_confidence': 0.9},
+      ]);
+      await r.sync.run();
+      final rootId = r.store.openPromises().single.id;
+      final followId = r.store.history(DealRef.chat(rootId)).last.factId!;
+
+      // Later call repeats the Promise with no date: it carries Friday from the chat.
+      final c = r.mem.call(amit.person, istMs(2026, 12, 15, 10));
+      final callPromise = r.mem.promise(c, amit.person, owedBy: 'other', what: 'Send logo');
+      r.llm.enqueueJson({
+        'links': [
+          {'fact': 0, 'about': -rootId, 'about_confidence': 0.95},
+        ],
+      });
+      await r.sync.run();
+      expect(formatDay(r.promise(callPromise)['due_at'] as int), '18 Dec');
+
+      // Taking the pre-call change back settles both the chat root and the call Promise back to Wednesday.
+      expect(r.store.decline(followId), isNull);
+      expect(formatDay(r.promise(callPromise)['due_at'] as int), '16 Dec');
+      r.store.undo(followId);
+      expect(formatDay(r.promise(callPromise)['due_at'] as int), '18 Dec');
+    });
+
+    test('refused New terms are labelled offered in history and do not mark a repeated call as changed', () async {
+      final amit = r.amit();
+      r.pickDm();
+      r.slack.post('DAMIT', 'UAMIT', 'Final is 5.2L', istMs(2026, 12, 16, 10));
+      r.answer([r.fact(0, amount: '5.2L', paise: 52 * lakh ~/ 10, about: amit.promise)]);
+      await r.sync.run();
+      final factId = r.store.newTerms().single.factId;
+
+      // Accept then decline returns previous choice 'use_chat'; plain decline returns null.
+      r.store.accept(factId);
+      expect(r.store.decline(factId), 'use_chat');
+      final hist = r.store.history(DealRef.call(amit.promise));
+      expect(hist.last.effect, VersionEffect.offered);
+      expect(hist.last.waits, isFalse);
+
+      // A later call repeating the original 4.5L is 'same', not 'changed'.
+      final c2 = r.mem.call(amit.person, istMs(2026, 12, 17, 10));
+      final p2 = r.mem.promise(c2, amit.person, owedBy: 'other', what: 'Pay for the website', amountPaise: 45 * lakh ~/ 10);
+      r.llm.enqueueJson({
+        'links': [
+          {'fact': 0, 'about': amit.promise, 'about_confidence': 0.95},
+        ],
+      });
+      await r.sync.run();
+      final h2 = r.store.history(DealRef.call(p2));
+      expect(h2.map((v) => v.effect), [VersionEffect.first, VersionEffect.offered, VersionEffect.same]);
+    });
+
+    test('unusable AI answers do not advance Slack read_to or wipe edited Promises, and give up after 3 tries', () async {
+      final ts = r.slack.post('C1', 'UAMIT', 'I will send the logo tomorrow', istMs(2026, 12, 17, 9));
+      r.llm
+        ..enqueueText('not json')
+        ..enqueueText('still not json');
+      expect((await r.sync.run()).status, SlackCheck.failed);
+      expect(r.store.sources().single.readTo, isNull);
+      expect(r.store.openPromises(), isEmpty);
+
+      // Next run succeeds and picks up the message that was kept unread.
+      r.answer([r.fact(0, kind: 'promise', due: 'tomorrow', date: '2026-12-18')]);
+      expect((await r.sync.run()).status, SlackCheck.done);
+      expect(r.store.openPromises(), hasLength(1));
+
+      // Edit the message, then fail with unusable JSON 3 times: existing Promise stays and channel advances on try 3.
+      r.clock.advance(const Duration(minutes: 5));
+      r.slack.edit('C1', ts, 'I will send the logo Saturday', r.clock.nowMs() - 1000);
+      for (var i = 0; i < 2; i++) {
+        r.llm
+          ..enqueueText('bad')
+          ..enqueueText('bad');
+        expect((await r.sync.run()).status, SlackCheck.failed);
+        expect(r.store.openPromises(), hasLength(1));
+        // More messages do not start the count again.
+        r.clock.advance(const Duration(minutes: 5));
+        r.slack.post('C1', 'UAMIT', 'Any news $i', r.clock.nowMs() - 1000);
+      }
+      r.llm
+        ..enqueueText('bad')
+        ..enqueueText('bad');
+      expect((await r.sync.run()).status, SlackCheck.done);
+      expect(r.store.openPromises(), hasLength(1), reason: 'existing Promise survives an unreadable edit');
+    });
+
+    test('unusable AI answers in late link and later-call checks retry instead of marking compared', () async {
+      final amit = r.amit(phone: true);
+      r.m.db.execute('DELETE FROM promise');
+      r.pickDm();
+      r.slack.post('DAMIT', 'UAMIT', 'Final is 5.2L', istMs(2026, 12, 16, 10));
+      r.answer([r.fact(0, kind: 'promise', amount: '5.2L', paise: 52 * lakh ~/ 10)]);
+      await r.sync.run();
+
+      // An earlier call Promise arrives later -> factsToLink picks up the fact.
+      final c1 = r.mem.call(amit.person, istMs(2026, 12, 15, 10));
+      final p1 = r.mem.promise(c1, amit.person, owedBy: 'other', what: 'Pay for the website', amountPaise: 45 * lakh ~/ 10);
+      r.llm
+        ..enqueueText('bad')
+        ..enqueueText('bad');
+      expect((await r.sync.run()).status, SlackCheck.failed);
+      expect(r.store.factsToLink(), hasLength(1));
+
+      // Next run succeeds and links the fact to p1.
+      r.llm.enqueueJson({
+        'links': [
+          {'fact': 0, 'about': p1, 'about_confidence': 0.95},
+        ],
+      });
+      expect((await r.sync.run()).status, SlackCheck.done);
+      expect(r.store.newTerms().single.deal, DealRef.call(p1));
+    });
   });
 }

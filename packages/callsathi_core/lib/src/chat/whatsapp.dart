@@ -270,15 +270,17 @@ class WhatsAppStore {
   /// The words of a deleted message go everywhere. A Promise it made stays
   /// and says "message deleted".
   void _erase(int sourceId, int messageId, String key) {
+    final owner = m.db.select(
+      'SELECT cp.person_id FROM chat_message cm JOIN chat_person cp ON cp.id = cm.chat_person_id WHERE cm.id = ?',
+      [messageId],
+    ).firstOrNull?['person_id'] as int?;
     m.db.execute("UPDATE chat_message SET text = NULL, media = NULL, state = 'read', urgent = 0, deleted_at = ? WHERE id = ?", [clock.nowMs(), messageId]);
     _chat.eraseWords(sourceId, key);
-    final people = {
-      for (final r in m.db.select('SELECT DISTINCT person_id FROM overview_line WHERE message_id = ? AND by_user = 0', [messageId]))
-        r['person_id'] as int,
-    };
-    m.db.execute('DELETE FROM overview_line WHERE message_id = ? AND by_user = 0', [messageId]);
-    m.db.execute('UPDATE overview_line SET source_quote = NULL WHERE message_id = ? AND by_user = 1', [messageId]);
-    people.forEach(_refresher.refresh);
+    if (owner == null) return;
+    final had = m.db.select('SELECT 1 FROM overview_line WHERE person_id = ? AND message_id = ? AND by_user = 0 LIMIT 1', [owner, messageId]).isNotEmpty;
+    m.db.execute('DELETE FROM overview_line WHERE person_id = ? AND message_id = ? AND by_user = 0', [owner, messageId]);
+    m.db.execute('UPDATE overview_line SET source_quote = NULL WHERE person_id = ? AND message_id = ? AND by_user = 1', [owner, messageId]);
+    if (had) _refresher.refresh(owner);
   }
 
   static final _deleted = RegExp(
@@ -550,7 +552,14 @@ class WhatsAppStore {
   /// Deletes messages after 30 days, and chats with nothing left. Overviews,
   /// Promises and their quotes stay.
   int sweep() => inTx(m, () {
-    m.db.execute('DELETE FROM chat_message WHERE sent_at < ?', [clock.nowMs() - keepMessages.inMilliseconds]);
+    final cutoff = clock.nowMs() - keepMessages.inMilliseconds;
+    // Clear message_id on Overview lines whose message is leaving, so a
+    // reused SQLite rowid cannot match them later.
+    m.db.execute(
+      'UPDATE overview_line SET message_id = NULL WHERE message_id IN (SELECT id FROM chat_message WHERE sent_at < ?)',
+      [cutoff],
+    );
+    m.db.execute('DELETE FROM chat_message WHERE sent_at < ?', [cutoff]);
     final n = m.db.updatedRows;
     for (final r in m.db.select(
       "SELECT cp.id FROM chat_person cp WHERE cp.kind = ? AND cp.state = 'open' AND NOT EXISTS (SELECT 1 FROM chat_message cm WHERE cm.chat_person_id = cp.id) "

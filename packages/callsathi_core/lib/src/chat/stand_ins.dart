@@ -89,6 +89,7 @@ class StandIns {
         // A named part is the detail; the words around it only point at it.
         final part = m.groupNames.contains('d') ? m.namedGroup('d')! : m[0]!;
         final from = m.groupNames.contains('d') ? m.start + m[0]!.lastIndexOf(part) : m.start;
+        if ((type == 'Account' || type == 'Code') && _money(t, from, from + part.length)) continue;
         add(from, from + part.length, type);
       }
     }
@@ -180,13 +181,29 @@ class StandIns {
     ),
     // Aadhaar and card numbers in fours.
     ('ID', RegExp(r'(?<!\d)\d{4}[ -]\d{4}[ -]\d{4}(?:[ -]\d{4})?(?!\d)')),
-    ('Code', RegExp(r'\b(?:otp|code|pin|mpin|password|passcode|cvv)\b[^\d\n]{0,15}(?<d>\d{3,8})(?!\d)', caseSensitive: false)),
+    ('Code', RegExp(r'\b(?:otp|pin|mpin|password|passcode|cvv)\b[^\d\n]{0,15}(?<d>\d{3,8})(?!\d)', caseSensitive: false)),
+    // In "code bhej do, 5000 dunga" the round number after the comma is a sum.
+    ('Code', RegExp(r'\bcode\b(?:[^,\d\n]{0,15}|[^\d\n]{0,15}(?!\d{1,6}00(?!\d)))(?<d>\d{3,8})(?!\d)', caseSensitive: false)),
     ('Code', RegExp(r'(?<!\d)(?<d>\d{4,8}) (?:is|hai)\b[^.\n]{0,30}\b(?:otp|code)\b', caseSensitive: false)),
     (
       'Account',
       RegExp(
-        r'\b(?:a/?c|acc(?:ount|t)?|khata|policy|order|invoice|bill|customer|consumer|ref(?:erence)?|txn|transaction|booking|pnr|tracking|awb)\b\.?\s*'
+        r'\b(?:a/?c|acc(?:ount|t)?|khata|policy|customer|consumer|ref(?:erence)?|txn|transaction|booking|pnr|tracking|awb)\b\.?\s*'
         r'(?:(?:no|number|num|id|ending)\b\.?|#|:|-)+\s*(?:(?:is|hai|with|in)\b|:)?\s*(?<d>[A-Z\d][A-Z\d/\-]*\d[A-Z\d/\-]{2,})',
+        caseSensitive: false,
+      ),
+    ),
+    (
+      'Account',
+      RegExp(
+        r'\b(?:order|invoice|bill)\b\.?\s*(?:(?:no|number|num|id|ending)\b\.?|#)(?:\s*[:\-])*\s*(?:(?:is|hai|with|in)\b|:)?\s*(?<d>[A-Z\d][A-Z\d/\-]*\d[A-Z\d/\-]{2,})',
+        caseSensitive: false,
+      ),
+    ),
+    (
+      'Account',
+      RegExp(
+        r'\b(?:order|invoice|bill)\b\.?\s*[:\-]+\s*(?:(?:is|hai|with|in)\b|:)?\s*(?<d>(?!rs\d|inr\d)(?=[A-Z\d/\-]*[A-Z])[A-Z\d][A-Z\d/\-]*\d[A-Z\d/\-]{2,})',
         caseSensitive: false,
       ),
     ),

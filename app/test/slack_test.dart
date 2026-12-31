@@ -280,6 +280,54 @@ void main() {
 
     await r.tap(tester, find.byKey(const Key('takeBack')));
     expect(r.promise['amount_paise'], 45 * _lakh ~/ 10);
+
+    // Undo after taking back accepted New terms restores the accepted amount without bringing back New terms.
+    await r.tap(tester, find.text('Undo'));
+    expect(r.promise['amount_paise'], 52 * _lakh ~/ 10);
+    expect(find.text('NEW TERMS'), findsNothing);
+  });
+
+  testWidgets('Take this change back is hidden when a later call stated the same date itself', (tester) async {
+    final r = _Rig();
+    r.db.db.execute('DELETE FROM promise');
+    r.slack
+      ..post('DAMIT', 'UAMIT', 'I will send the logo Wednesday', _ms(14, 10))
+      ..post('DAMIT', 'UAMIT', 'actually Friday', _ms(14, 12));
+    r.llm.enqueueJson({
+      'facts': [
+        {
+          'm': 0, 'kind': 'promise', 'owed_by': 'other', 'with': 'P1', 'what': 'Send logo', 'quote': 'logo Wednesday', //
+          'amount_text': null, 'amount_paise': null, 'due_phrase': 'Wednesday', 'due_date': '2026-12-16', //
+          'confidence': 0.9, 'about': null, 'about_m': null, 'about_confidence': 0,
+        },
+        {
+          'm': 1, 'kind': 'change', 'owed_by': 'other', 'with': 'P1', 'what': 'Send logo', 'quote': 'actually Friday', //
+          'amount_text': null, 'amount_paise': null, 'due_phrase': 'Friday', 'due_date': '2026-12-18', //
+          'confidence': 0.9, 'about': null, 'about_m': 0, 'about_confidence': 0.95,
+        },
+      ],
+    });
+    final c = await r.connected(tester);
+    final rootId = ChatStore(r.db).openPromises().single.id;
+
+    // A later call states Friday explicitly on the call itself.
+    final laterCall = r.db.db.select('SELECT id FROM call').first['id'] as int;
+    r.db.db.execute(
+      "INSERT INTO promise(call_id, person_id, owed_by, what, due_at, due_phrase, confidence, extraction_key) "
+      "VALUES (?, 1, 'other', 'Send logo', ?, 'Friday', 0.95, 'k-friday')",
+      [laterCall, endOfIstDayMs(DateTime.utc(2026, 12, 18))],
+    );
+    final callPromiseId = r.db.db.lastInsertRowId;
+    ChatStore(r.db).commitLaterCalls({callPromiseId: DealRef.chat(rootId)});
+    c.read(memoryRevisionProvider.notifier).bump();
+    await tester.pumpAndSettle();
+
+    c.read(routerProvider).go(Routes.promises);
+    await tester.pumpAndSettle();
+    await r.tap(tester, find.textContaining('Owed to you ('));
+    await r.tap(tester, find.text('Changed · Slack 14 Dec'));
+    expect(find.text('CHANGED'), findsOneWidget);
+    expect(find.byKey(const Key('takeBack')), findsNothing);
   });
 
   testWidgets('Call and Message: a draft the User sends', (tester) async {
