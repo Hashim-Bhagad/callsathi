@@ -38,10 +38,10 @@ The first amendment asked us to record which fallbacks were used. The User appro
 
 **Native pieces beyond the approved set**
 Each replaces a plugin that failed in testing, or fills a gap no plugin covers.
-- **Incoming SMS for the OTP shield:** `sms/SmsBridge.kt`.
+- **Incoming SMS for the OTP shield, and the Emergency-contact SMS:** `sms/SmsBridge.kt`.
   - **Why:** `another_telephony` delivers incoming SMS to whichever Flutter engine attached last. CallSathi runs several engines, so the shield missed messages while the app was open.
   - **What it does:** the receiver is registered only while the Guard listens, and each message goes to every listener. The body is classified in Dart and never stored.
-  - `another_telephony` is still used to send the Emergency-contact SMS.
+  - The Emergency-contact SMS goes out through `SmsManager` here too. `another_telephony` refuses to send without READ_SMS and RECEIVE_SMS, so a User who allowed only Send SMS could never alert anyone.
 - **The mic exemption:** `a11y/CallMicService.kt` and `a11y/AccessibilityBridge.kt`, the User's decision on Dec 15.
   - **Why:** this replaces `flutter_accessibility_service`. Android binds an accessibility service at boot, before any Flutter engine exists, and the plugin's service crashed the app on every restart.
   - **What it does:** the service reads no screen content and takes no actions. It exists only so Android keeps the mic open during a call.

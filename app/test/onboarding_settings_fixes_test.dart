@@ -94,6 +94,30 @@ Future<void> _tapText(WidgetTester tester, String text) async {
 }
 
 void main() {
+  testWidgets('Settings reports when Send SMS access is revoked for an Emergency contact', (tester) async {
+    final api = FakePlatformApi()
+      ..statuses[PermissionItem.smsSend] = PermissionStatusView.granted;
+    await _pump(
+      tester,
+      api: api,
+      prefs: {
+        ProfileKeys.onboarded: true,
+        ProfileKeys.emergencyName: 'Raju',
+        ProfileKeys.emergencyE164: '+919800000002',
+      },
+    );
+    await _openSettings(tester);
+    await dragUntilFound(tester, find.byKey(const Key('emergencyContactTile')), find.byType(Scrollable).first);
+    expect(find.text('Raju gets an SMS only on Likely scam'), findsOneWidget);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    api.statuses[PermissionItem.smsSend] = PermissionStatusView.denied;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Raju gets an SMS only on Likely scam'), findsNothing);
+    expect(find.text("Raju can't get an SMS yet. Allow Send SMS in Permissions."), findsOneWidget);
+  });
+
   group('C1 onboarding step 7 has a way forward when protection does not start', () {
     testWidgets('without the Microphone: Allow Microphone starts it and finishes onboarding', (tester) async {
       final (prefs, api) = await _pump(tester, prefs: {ProfileKeys.onboardingStep: 6, ProfileKeys.recordingOptIn: true}, api: _MicApi());
