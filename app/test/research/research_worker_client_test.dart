@@ -96,6 +96,24 @@ void main() {
       await expectLater(client().search(request), fails(ResearchProblem.quota));
     });
 
+    test('an answer that takes too long or breaks off is busy, not offline', () async {
+      final slow = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => slow.close(force: true));
+      slow.listen((_) {});
+      final c = WorkerResearchClient(
+        baseUrl: 'http://127.0.0.1:${slow.port}',
+        token: 't',
+        timeout: const Duration(milliseconds: 300),
+      );
+      await expectLater(c.search(request), fails(ResearchProblem.busy));
+
+      final dropped = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(dropped.close);
+      dropped.listen((s) => s.listen((_) => s.close()));
+      final d = WorkerResearchClient(baseUrl: 'http://127.0.0.1:${dropped.port}', token: 't');
+      await expectLater(d.search(request), fails(ResearchProblem.busy));
+    });
+
     test('nothing listening is offline', () async {
       final port = server.port;
       await server.close(force: true);

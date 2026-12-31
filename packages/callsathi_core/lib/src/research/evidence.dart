@@ -137,7 +137,7 @@ class ResearchRequest {
 
   static final _slot = RegExp(r'^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} .\-/]*$', unicode: true);
   static final _citySlot = RegExp(r'^[\p{L}\p{M}][\p{L}\p{M} .\-]*$', unicode: true);
-  static final _longDigits = RegExp(r'\d{5,}');
+  static final _longDigits = RegExp(r'\p{N}{5,}', unicode: true);
 
   /// Words that point at a person or an account, not a public price.
   static final _personal = RegExp(
@@ -829,6 +829,11 @@ final _money = RegExp(
 );
 final _multiplier = RegExp(r'^\s*(?:k|lakhs?|lacs?|cr|crores?|thousand)\b', caseSensitive: false);
 final _rangeAfter = RegExp(r'^\s*(?:-|–|to)\s*(?:₹|rs\.?|inr)?\s*\d', caseSensitive: false);
+final _rangeBefore = RegExp(
+  r'(?<![\p{L}\d.,])(\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d+)?\s*(?:-|–|/|to\b|and\b|or\b)\s*$',
+  caseSensitive: false,
+  unicode: true,
+);
 final _unitAfter = RegExp(
   r'^\s*(?:/-)?\s*(?:/|per\b|a\b|each\b)\s*(?:1\s*)?'
   r'(metric\s+tonnes?|metric\s+tons?|tonnes?|tons?|mt|kilograms?|kilos?|kgs?|quintals?|qtls?|'
@@ -1147,6 +1152,17 @@ class _RowMatcher {
     return RegExp(r'\p{L}', unicode: true).hasMatch(rest);
   }
 
+  /// "62-65 rupees", "60 and 65 rupees": the lower price stands just before.
+  /// Not a date, the size or grade asked for ("Fe 500 - 620 rupees"), or a
+  /// number far below the price ("OPC 53 - 380 rupees").
+  bool _endsRange(String before, String price) {
+    final low = _rangeBefore.firstMatch(_stripDates(before))?[1];
+    if (low == null) return false;
+    final from = int.parse(low.replaceAll(',', '')), to = int.parse(price.replaceAll(',', ''));
+    if (from > to || from * 3 < to) return false;
+    return ![request.item, request.size, request.grade].nonNulls.any((f) => RegExp('(?<!\\d)$low(?!\\d)').hasMatch(f));
+  }
+
   _Outcome? check(
     ResearchSource source,
     String passage,
@@ -1165,7 +1181,9 @@ class _RowMatcher {
     final after = span.substring(price.end);
 
     if (_multiplier.hasMatch(after)) return const _Outcome.reject(RejectReason.conversion);
-    if (prices.length > 1 || _rangeAfter.hasMatch(after)) return const _Outcome.reject(RejectReason.ambiguousValue);
+    if (prices.length > 1 || _rangeAfter.hasMatch(after) || (price[3] != null && _endsRange(before, price[3]!))) {
+      return const _Outcome.reject(RejectReason.ambiguousValue);
+    }
     final unitMatch = _unitAfter.firstMatch(after);
     if (unitMatch == null) return const _Outcome.reject(RejectReason.unitMissing);
     if (_unitOf(unitMatch[1]!) != request.unit) return const _Outcome.reject(RejectReason.unitMismatch);

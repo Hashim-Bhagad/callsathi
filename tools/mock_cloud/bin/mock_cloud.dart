@@ -230,11 +230,11 @@ Future<void> main(List<String> args) async {
   for (var i = 0; i < args.length; i++) {
     if (args[i] == '--port' && i + 1 < args.length) port = int.parse(args[++i]);
     if (args[i].startsWith('--port=')) port = int.parse(args[i].substring(7));
-    if (args[i] == '--script' && i + 1 < args.length) {
-      scriptName = args[++i];
+    if (args[i] == '--script' || args[i].startsWith('--script=')) {
+      scriptName = args[i] != '--script' ? args[i].substring(9) : (i + 1 < args.length ? args[++i] : '');
       if (scriptName == 'business') realtimeScript = businessRealtimeScript;
       if (!const ['scam', 'business', 'demo2'].contains(scriptName)) {
-        stderr.writeln('Unknown --script $scriptName (use scam, business or demo2)');
+        stderr.writeln('Unknown --script "$scriptName" (use scam, business or demo2)');
         exit(64);
       }
     }
@@ -664,6 +664,9 @@ class MockCloud {
       );
       branch = 'DigestRunner${retry ? ' (retry after validation error)' : ''}';
       message = _content(jsonEncode(digest(messages, schema)));
+    } else if (schemaName == 'english_transcript') {
+      branch = 'TranslateRunner';
+      message = _content(jsonEncode(englishTranscript(messages)));
     } else if (schema != null) {
       branch = 'unknown json schema "$schemaName" (generic fill from schema)';
       message = _content(jsonEncode(fillSchema(schema)));
@@ -735,6 +738,14 @@ String? _claimedIdentity(String allText) {
   if (RegExp(r'\b(police|cbi)\b').hasMatch(l)) return 'Police';
   return null;
 }
+
+/// TranslateRunner (ingest/translate.dart): the English of each scripted line.
+Map<String, dynamic> englishTranscript(List<Map<String, dynamic>> messages) => {
+  'turns': [
+    for (final t in (_userJson(messages)['turns'] as List?) ?? const [])
+      if (t is Map) {'idx': t['idx'], 'en': englishFor[t['text']] ?? t['text']},
+  ],
+};
 
 /// ScamConfirmer (trust/confirm.dart). Parser: `ScamConfirmer.parse`. A
 /// signal counts only with `said_by_other_party: true` and a quote found in

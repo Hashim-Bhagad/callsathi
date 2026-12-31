@@ -15,12 +15,13 @@ const maxDateLines = 3;
 const maxPassageChars = 300;
 const maxTitleChars = 200;
 const maxUrlChars = 500;
+const istOffsetMs = 5.5 * 60 * 60 * 1000;
 
 const categories = new Set(["steel", "produce", "material"]);
 const units = new Set(["kg", "tonne", "quintal", "piece", "bag", "litre", "metre", "sqft"]);
 const slotShape = /^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} .\-/]*$/u;
 const cityShape = /^[\p{L}\p{M}][\p{L}\p{M} .\-]*$/u;
-const longDigits = /\d{5,}/;
+const longDigits = /\p{N}{5,}/u;
 // Words that point at a person or an account, not a public price. Kept in
 // step with ResearchRequest.validate in the core.
 const personal = /\b(?:phone|mobile|contact|whatsapp|email|e-mail|otp|pin|password|account|acct|aadhaar|aadhar|address|upi|ifsc|pan card|bank|balance|name|number)\b/i;
@@ -183,10 +184,11 @@ export function passagesOf(raw: unknown, slots: ResearchSlots): string[] {
   return [...dated, ...keep].sort((a, b) => a - b).map(i => all[i]);
 }
 
+/** The day in India: the app compares it with India's date. */
 function isoDate(value: unknown) {
   if (typeof value !== "string") return null;
   const time = Date.parse(value);
-  return Number.isNaN(time) ? null : new Date(time).toISOString().slice(0, 10);
+  return Number.isNaN(time) ? null : new Date(time + istOffsetMs).toISOString().slice(0, 10);
 }
 
 export interface ResearchSource {

@@ -180,7 +180,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 )
               else
                 ToDoCard(key: const Key('toDoCard'), items: items.take(HomeScreen.shown).toList()),
-              // Any "Look this up?" said on a call today (never a replay).
+              // Any "Look this up?" said on a call (never a replay).
               const ResearchSuggestionsList(),
               const SectionTitle('Your lists'),
               const _Lists(),

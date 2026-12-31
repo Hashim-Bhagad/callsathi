@@ -99,6 +99,7 @@ String _normalise(String text) {
     (m) => '${m[1]}:${m[2]}',
   );
   s = s.replaceAll(RegExp(r'(?<=\d)\s*[-–]\s*(?=\d)'), ' to ');
+  s = s.replaceAll(_atPrice, '');
   s = s.replaceAll(RegExp(r'a\.m\.?'), 'am').replaceAll(RegExp(r'p\.m\.?'), 'pm');
   s = s.replaceAll(RegExp(r"o'clock"), 'oclock');
   s = s.replaceAll(RegExp(r'[^a-z0-9: ]'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -106,6 +107,15 @@ String _normalise(String text) {
   s = s.replaceAllMapped(RegExp(r'(\d)(am|pm)\b'), (m) => '${m[1]} ${m[2]}');
   return ' $s ';
 }
+
+/// The "at" of a price or a percentage: "at ₹10", "at 5%", "at 8.50 per
+/// piece", "at 10/kg".
+final _atPrice = RegExp(
+  r'\bat(?=\s+(?:₹|\d+(?:[.,]\d+)*(?:\s*(?:to|se)\s*\d+(?:[.,]\d+)*)?\s*(?:%|/(?!\s*\d)|'
+  r'(?:(?:per|a)\s+(?:piece|kg|kilo|bag|box|packet|ton|tonne|quintal|litre|metre|meter|sq|square)|'
+  r'per\s+(?:cent|unit|foot|day|month|hour|person|head)|'
+  r'rs|inr|rupees?|rupaye|paise|percent|each|apiece|sau|hundred|hazaar|hazar|thousand|lakhs?|crores?)\b)))',
+);
 
 const _hourAlt =
     r'\d{1,2}|ek|do|teen|chaar|char|paanch|panch|chhah|chhe|che|saat|aath|nau|das|gyaarah|gyarah|baarah|barah|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve';
@@ -253,7 +263,9 @@ MeetingTime? parseMeetingTime(String text, {required int nowMs}) {
     final unit = r[8] == 'am' || r[8] == 'pm' ? r[8] : null;
     if (sh != null && eh != null) {
       final said = unit == null ? halfAt(r, {sh, eh}) : half;
-      final e = _minutes(eh, int.tryParse(r[7] ?? '') ?? 0, unit, said);
+      // "subah 10 se 12 baje" ends at noon.
+      final till = said == _Half.morning && eh == 12 ? _Half.none : said;
+      final e = _minutes(eh, int.tryParse(r[7] ?? '') ?? 0, unit, till);
       final s = _minutes(sh, int.tryParse(r[3] ?? '') ?? 0, r[4] ?? unit, said);
       if (s != null && e != null) {
         var sm = s.$1 + (_fractionMinutes[r[1]] ?? 0), em = e.$1 + (_fractionMinutes[r[5]] ?? 0);
@@ -309,8 +321,10 @@ MeetingTime? parseMeetingTime(String text, {required int nowMs}) {
   // could be about this time ("main nahi aa paunga kal 4 baje").
   String cut(String s) => s.replaceAll(_negation, ' |');
   final near = cut(p.substring(0, used.start)).split('|').last + cut(p.substring(used.end)).split('|').first;
-  final nearDay = resolveDuePhrase(near, nowMs);
-  final day = nearDay ?? resolveDuePhrase(p, nowMs);
+  // "Sun, 4 baje milte hain": listen, not Sunday.
+  DateTime? dayIn(String s) => resolveDuePhrase(s.replaceAll(RegExp(r'\bsun\b'), ''), nowMs);
+  final nearDay = dayIn(near);
+  final day = nearDay ?? dayIn(p);
   // "15 December ko 4 baje mile the": a day that is over.
   if (day == null && (calendarDate(p, istDate(nowMs))?.isBefore(istDate(nowMs)) ?? false)) return null;
   final int start;

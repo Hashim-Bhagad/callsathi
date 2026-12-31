@@ -539,7 +539,8 @@ RowVerdict _totalVerdict(List<QuoteColumn> cols) {
 List<QuoteCell> analyseQuoteLine(String text, QuoteSource? source, {String? label}) {
   final said = cleanText(text).trim();
   if (said.isEmpty) return const [];
-  final lower = said.toLowerCase();
+  // The label's own word back: "GST: 18% extra", "Freight: free".
+  final lower = '${label == 'gst' || label == 'freight' ? '$label ' : ''}${said.toLowerCase()}';
   final out = <QuoteCell>[];
   QuoteCell cell(
     QuoteField f,

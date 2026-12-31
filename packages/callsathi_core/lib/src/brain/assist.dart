@@ -208,7 +208,7 @@ String? safeResearchField(String raw) {
   final s = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
   if (s.isEmpty || s.length > 40) return null;
   if (!RegExp(r'^[\p{L}\p{M}\p{N} \-.]+$', unicode: true).hasMatch(s)) return null;
-  if (RegExp(r'\d{5,}').hasMatch(s.replaceAll(' ', ''))) return null;
+  if (RegExp(r'\p{N}{5,}', unicode: true).hasMatch(s.replaceAll(' ', ''))) return null;
   return s;
 }
 

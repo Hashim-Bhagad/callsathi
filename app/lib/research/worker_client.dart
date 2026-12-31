@@ -49,11 +49,11 @@ class WorkerResearchClient implements ResearchSearchClient {
     } on ResearchException {
       rethrow;
     } on TimeoutException {
-      throw const ResearchException(ResearchProblem.offline);
+      throw const ResearchException(ResearchProblem.busy);
     } on SocketException {
       throw const ResearchException(ResearchProblem.offline);
     } on HttpException {
-      throw const ResearchException(ResearchProblem.offline);
+      throw const ResearchException(ResearchProblem.busy);
     } on HandshakeException {
       throw const ResearchException(ResearchProblem.offline);
     } finally {

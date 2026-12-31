@@ -112,6 +112,8 @@ void main() {
       expect(ResearchSuggestion.fromJson({...s.toJson(), 'item': '9812345678'})?.item, isNull, reason: 'a number never passes');
       expect(safeResearchField('a@b.com'), isNull);
       expect(safeResearchField('x' * 41), isNull);
+      expect(safeResearchField('TMT ९८७६५ ४३२१०'), isNull);
+      expect(safeResearchField('TMT ५००'), 'TMT ५००');
       expect(safeResearchField(' TMT  bars '), 'TMT bars');
     });
   });

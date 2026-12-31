@@ -629,6 +629,70 @@ void main() {
       }
     });
 
+    test('a GST or freight recap line keeps the meaning of its label', () {
+      final d = _Db();
+      final p = d.person('Sharma Traders');
+      QuoteCell? cell(String line, QuoteField f) =>
+          d.compare([d.call(p, [('other', 'Theek hai.')], recap: 'As discussed:\n$line')]).columns.single[f];
+      for (final (line, tax, rate, text) in [
+        ('GST: 18% extra', TaxBasis.extra, 18.0, '18% GST extra'),
+        ('GST: extra', TaxBasis.extra, null, 'GST extra, rate not said'),
+        ('GST: included', TaxBasis.included, null, 'GST included'),
+        ('GST: 18% included', TaxBasis.included, 18.0, '18% GST included'),
+        ('GST: not included', TaxBasis.extra, null, 'GST extra, rate not said'),
+        ('Tax: 5% extra', TaxBasis.extra, 5.0, '5% GST extra'),
+        ('GST: 18%', TaxBasis.unclear, 18.0, '18% GST'),
+        ('GST: 18% GST extra', TaxBasis.extra, 18.0, '18% GST extra'),
+        ('GST: to be confirmed', TaxBasis.unclear, null, 'to be confirmed'),
+      ]) {
+        final c = cell(line, QuoteField.gst);
+        expect((c?.tax, c?.taxRate, c?.text), (tax, rate, text), reason: line);
+        expect(cell(line, QuoteField.freight), isNull, reason: line);
+      }
+      for (final (line, text, paise) in [
+        ('Freight: free', 'Free delivery', 0),
+        ('Transport: included', 'Free delivery', 0),
+        ('Transport: extra', 'Extra, amount not said', null),
+        ('Freight: not included', 'Extra, amount not said', null),
+        ('Freight: ₹500', '₹500', 50000),
+        ('Freight: ₹20 per bag', '₹20 per bag', 2000),
+      ]) {
+        final c = cell(line, QuoteField.freight);
+        expect((c?.text, c?.paise), (text, paise), reason: line);
+        expect(cell(line, QuoteField.gst), isNull, reason: line);
+      }
+      expect(cell('Rate: ₹62 per kg extra', QuoteField.gst), isNull);
+      expect(cell('Delivery: 3 days', QuoteField.freight), isNull);
+    });
+
+    test('"each" is per the thing counted beside the price', () {
+      final d = _Db();
+      final p = d.person('Sharma Traders');
+      QuoteColumn quote(String s) => d.compare([d.call(p, [('other', s)])]).columns.single;
+      final boxes = quote('I can give 20 boxes at ₹600 each.');
+      expect(boxes[QuoteField.unitPrice]?.perUnit, 'box');
+      expect(boxes[QuoteField.total]?.paise, 1200000);
+      for (final (said, unit) in [
+        ('₹350 each bag', 'bag'),
+        ('50 bags of cement at ₹350 each', 'bag'),
+        ('20 bags of 50 kg at ₹350 each', 'bag'),
+        ('5 bori ₹350 each', 'bag'),
+        ('Tiles are ₹600 each', 'piece'),
+        ('Tile ₹45 each padega', 'piece'),
+        ('20 pieces at ₹45 each', 'piece'),
+        ('2 boxes of 12 pieces at ₹45 each', 'piece'),
+        ('10 litre cans at ₹600 each', 'piece'),
+        ('50 kg bags at ₹350 each', 'piece'),
+        ('₹45 apiece', 'piece'),
+        ('₹600 per box', 'box'),
+        ('₹62 per kg', 'kg'),
+        ('रेट ₹380 प्रति बोरी', 'bag'),
+        ('62 rupaye kilo', 'kg'),
+      ]) {
+        expect(quote(said)[QuoteField.unitPrice]?.perUnit, unit, reason: said);
+      }
+    });
+
     test('freight said to be not included or not free is extra, not free', () {
       final d = _Db();
       for (final said in [

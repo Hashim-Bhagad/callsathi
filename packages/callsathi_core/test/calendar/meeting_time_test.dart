@@ -317,6 +317,117 @@ void main() {
     });
   });
 
+  group('a morning range that ends at 12', () {
+    test('ends at noon', () {
+      for (final s in [
+        'kal subah 10 se 12 baje milte hain',
+        'कल सुबह 10 से 12 बजे मिलते हैं',
+        'कल सुबह दस से बारह बजे मिलते हैं',
+        'tomorrow morning 10 to 12, call me',
+        'kal subah 10-12 baje free hoon',
+      ]) {
+        final m = parse(s);
+        expect((m.startMs, m.endMs), (istMs(2026, 12, 17, 10), istMs(2026, 12, 17, 12)), reason: s);
+        expect(m.halfGuessed, isFalse, reason: s);
+      }
+      expect(parse('kal subah 11 se paune 12 baje milte hain').endMs, istMs(2026, 12, 17, 11, 45));
+      expect(parse('kal subah 10 se saadhe 12 baje milte hain').endMs, istMs(2026, 12, 17, 12, 30));
+    });
+
+    test('other ranges and counts stay as they were', () {
+      for (final (s, start, end) in [
+        ('kal subah 10 se 11 baje milte hain', istMs(2026, 12, 17, 10), istMs(2026, 12, 17, 11)),
+        ('kal subah 11 se 1 baje milte hain', istMs(2026, 12, 17, 11), istMs(2026, 12, 17, 13)),
+        ('कल सुबह 9 से 11 बजे मिलते हैं', istMs(2026, 12, 17, 9), istMs(2026, 12, 17, 11)),
+        ('kal 10 se 12 baje milte hain', istMs(2026, 12, 17, 10), istMs(2026, 12, 17, 12)),
+        ('kal raat 10 se 12 baje call karna', istMs(2026, 12, 17, 22), istMs(2026, 12, 18, 0)),
+        ('kal dopahar 12 se 2 baje milte hain', istMs(2026, 12, 17, 12), istMs(2026, 12, 17, 14)),
+      ]) {
+        final m = parse(s);
+        expect((m.startMs, m.endMs), (start, end), reason: s);
+      }
+      for (final s in [
+        'kal subah 12 baje milte hain',
+        'kal subah 10 se 12 log aayenge',
+        'kal subah 10 to 12 bags lekar aana',
+        'कल सुबह 10 से 12 लोग आएंगे',
+        'kal subah 10-12 kilo bhej dena',
+      ]) {
+        expect(parseMeetingTime(s, nowMs: now), isNull, reason: s);
+      }
+    });
+  });
+
+  group('a price after "at"', () {
+    test('is not a meeting time', () {
+      for (final s in [
+        'Tomorrow I can deliver at 10 rupees per piece',
+        'kal at 5 percent discount',
+        'kal at 5% discount de dunga',
+        'kal at 5 per cent discount',
+        'kal at 8.50 per piece bhej dunga',
+        'kal at ₹10 bhej dunga',
+        'kal at Rs 10 bhej dunga',
+        'kal delivery at 10/kg',
+        'kal delivery at 10/- per piece',
+        'tomorrow at 9 to 10 rupees a piece',
+        'tomorrow at 12 each',
+        'kal at 2 lakh final karte hain',
+        'कल at 10 रुपये भेज दूंगा',
+      ]) {
+        expect(detectMeetingTime(s, nowMs: now), isNull, reason: s);
+      }
+    });
+
+    test('a time after "at" still is', () {
+      for (final (s, start) in [
+        ('Tomorrow at 10', istMs(2026, 12, 17, 10)),
+        ('tomorrow at 10, 2 boxes le aana', istMs(2026, 12, 17, 10)),
+        ('tomorrow at 10. Rupees 500 lekar aana', istMs(2026, 12, 17, 10)),
+        ('kal at 11 per milte hain', istMs(2026, 12, 17, 11)),
+        ('kal at 11 bags ready honge', istMs(2026, 12, 17, 11)),
+        ('tomorrow at 4 pm, 10 rupees per piece', istMs(2026, 12, 17, 16)),
+        ('tomorrow at 4:30, rate 5 percent kam', istMs(2026, 12, 17, 16, 30)),
+        ('kal at 4 milte hain', istMs(2026, 12, 17, 16)),
+        ('कल at 11 मिलते हैं', istMs(2026, 12, 17, 11)),
+        ('at 10 rupees per piece, kal 4 baje milte hain', istMs(2026, 12, 17, 16)),
+        ('Friday at 12 a colleague will come', istMs(2026, 12, 18, 12)),
+      ]) {
+        expect(detectMeetingTime(s, nowMs: now)?.startMs, start, reason: s);
+      }
+    });
+  });
+
+  group('"sun" is listen', () {
+    test('it sets no day', () {
+      for (final s in ['Sun, 4 baje milte hain', 'Arre sun, 4 baje call karna']) {
+        final m = detectMeetingTime(s, nowMs: now)!;
+        expect((m.startMs, m.dayGuessed), (istMs(2026, 12, 16, 16), true), reason: s);
+      }
+      expect(parse('sun, kal 4 baje milte hain').startMs, istMs(2026, 12, 17, 16));
+      expect(parse('Sun, Friday ko 4 baje milte hain').startMs, istMs(2026, 12, 18, 16));
+      expect(parse('sun, agle hafte Friday 4 baje milte hain').startMs, istMs(2026, 12, 25, 16));
+    });
+
+    test('a named weekday still does', () {
+      for (final (s, day) in [
+        ('Sunday 4 baje milte hain', 20),
+        ('Sunday ko shaam 4 baje', 20),
+        ('ravivar ko 4 baje milte hain', 20),
+        ('रविवार को 4 बजे मिलते हैं', 20),
+        ('Let us meet Sunday at 4', 20),
+        ('Sun, Sunday 4 baje milte hain', 20),
+        ('Monday 4 baje milte hain', 21),
+        ('somvar ko 4 baje milte hain', 21),
+        ('शनिवार को 4 बजे मिलते हैं', 19),
+        ('Saturday at 4 pm', 19),
+      ]) {
+        final m = parse(s);
+        expect((m.startMs, m.dayGuessed), (istMs(2026, 12, day, 16), false), reason: s);
+      }
+    });
+  });
+
   group('not a time', () {
     for (final s in [
       'kal tak 200 bags bhej dunga',

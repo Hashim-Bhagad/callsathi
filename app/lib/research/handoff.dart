@@ -17,8 +17,10 @@ import 'package:callsathi_core/brain.dart' show ResearchSuggestion;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../data/providers.dart' show memoryRevisionProvider;
 import '../guard/guard_protocol.dart' show GuardMsg;
 import '../theme/tokens.dart';
+import '../ui/format.dart' show formatDueDay;
 import 'contract.dart';
 import 'research_action.dart';
 import 'research_screen.dart';
@@ -201,6 +203,8 @@ class ResearchSuggestionsList extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // Goes up when the app is opened again, maybe on a later day.
+    ref.watch(memoryRevisionProvider);
     final list = ref.watch(researchInboxProvider);
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -210,7 +214,7 @@ class ResearchSuggestionsList extends ConsumerWidget {
             key: Key('researchSuggestion-${s.id}'),
             contentPadding: const EdgeInsets.only(left: 56, right: 8),
             title: Text([s.item, s.grade, s.location].nonNulls.join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: const Text('Said on a call today', style: TextStyle(color: Palette.grey500)),
+            subtitle: Text('Said on a call ${formatDueDay(s.detectedAtMs)}', style: const TextStyle(color: Palette.grey500)),
             trailing: TextButton(
               onPressed: () {
                 ref.read(researchHandoffProvider).show(s.id);

@@ -66,6 +66,8 @@ void main() {
       expect(englishLineHolds('budget dedh lakh hai', 'The budget is 1.5 lakh'), isTrue);
       expect(englishLineHolds('बजट डेढ़ लाख है', 'The budget is 1.5 lakh'), isTrue);
       expect(englishLineHolds('20 box ka barah hazaar hoga', '20 boxes will be 12,000.'), isTrue);
+      expect(englishLineHolds('mujhe paanch hazaar do', 'Give me 5,000'), isTrue);
+      expect(englishLineHolds('मुझे पांच हजार दो', 'Give me 5,000'), isTrue);
       expect(englishLineHolds('₹12,000 bhej do', 'Send 12000'), isTrue);
     });
 
