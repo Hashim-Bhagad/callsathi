@@ -205,6 +205,15 @@ void main() {
       expect(await applyWidgetAction(repo, const WidgetAction(WidgetActionKind.done, 999), widget: widget, now: at), isFalse);
     });
 
+    test('a tick that is never saved is drawn open again when its minute is over', () {
+      // The save runs in background work that Android may kill, so the
+      // receiver sets its own alarm for the redraw when it stores the tick.
+      final receiver = File('android/app/src/main/kotlin/com/callsathi/app/widget/WidgetActionReceiver.kt').readAsStringSync();
+      expect(receiver, contains(r'others + "$id@$now"'));
+      expect(receiver, contains('.set(AlarmManager.RTC, now + PromisesWidgetProvider.PENDING_MS, '));
+      expect(_kotlin, contains('now - at in 0 until PENDING_MS'), reason: 'the redraw then leaves the tick out');
+    });
+
     test('the receivers are not exported, and the call button still never calls by itself', () {
       final manifest = File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
       for (final name in ['.widget.WidgetActionReceiver', 'es.antonborri.home_widget.HomeWidgetBackgroundReceiver']) {

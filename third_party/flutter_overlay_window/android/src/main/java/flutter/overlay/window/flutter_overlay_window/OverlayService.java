@@ -191,21 +191,7 @@ public class OverlayService extends Service implements View.OnTouchListener {
         });
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
 
-        // Get real screen dimensions (including system bars)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            android.graphics.Rect bounds = windowManager.getCurrentWindowMetrics().getBounds();
-            szWindow.set(bounds.width(), bounds.height());
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
-            Display display = windowManager.getDefaultDisplay();
-            DisplayMetrics dm = new DisplayMetrics();
-            display.getRealMetrics(dm);
-            szWindow.set(dm.widthPixels, dm.heightPixels);
-        } else {
-            Display display = windowManager.getDefaultDisplay();
-            DisplayMetrics dm = new DisplayMetrics();
-            display.getMetrics(dm);
-            szWindow.set(dm.widthPixels, dm.heightPixels);
-        }
+        readScreenSize();
         fullCoverHeight = windowSetup.getHeight() == -1999;
         int dx = startX == OverlayConstants.DEFAULT_XY ? 0 : startX;
         int dy = startY == OverlayConstants.DEFAULT_XY ? -statusBarHeightPx() : startY;
@@ -225,14 +211,48 @@ public class OverlayService extends Service implements View.OnTouchListener {
             params.alpha = MAXIMUM_OPACITY_ALLOWED_FOR_S_AND_HIGHER;
         }
         params.gravity = windowSetup.getGravity();
+        // CallSathi patch: remembered as asked for (-1 fills the screen), not
+        // as clamped to pixels, so a rotation can lay the window out again.
+        rememberVisibleDimensions(params);
         clampParamsToScreen(params);
         flutterView.setOnTouchListener(this);
         windowManager.addView(flutterView, params);
-        lastVisibleWidthPx = params.width;
-        lastVisibleHeightPx = params.height;
         isOverlayWindowVisible = true;
         moveOverlay(dx, dy, null);
         return START_NOT_STICKY;
+    }
+
+    // CallSathi patch: the screen size was read once, at start. After a
+    // rotation the window kept the old screen's width, height and limits.
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (windowManager == null) return;
+        readScreenSize();
+        if (!isOverlayWindowVisible) return;
+        WindowManager.LayoutParams params = (WindowManager.LayoutParams) flutterView.getLayoutParams();
+        params.width = lastVisibleWidthPx;
+        params.height = lastVisibleHeightPx;
+        clampParamsToScreen(params);
+        windowManager.updateViewLayout(flutterView, params);
+    }
+
+    // Real screen dimensions (including system bars)
+    private void readScreenSize() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            android.graphics.Rect bounds = windowManager.getCurrentWindowMetrics().getBounds();
+            szWindow.set(bounds.width(), bounds.height());
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
+            Display display = windowManager.getDefaultDisplay();
+            DisplayMetrics dm = new DisplayMetrics();
+            display.getRealMetrics(dm);
+            szWindow.set(dm.widthPixels, dm.heightPixels);
+        } else {
+            Display display = windowManager.getDefaultDisplay();
+            DisplayMetrics dm = new DisplayMetrics();
+            display.getMetrics(dm);
+            szWindow.set(dm.widthPixels, dm.heightPixels);
+        }
     }
 
 

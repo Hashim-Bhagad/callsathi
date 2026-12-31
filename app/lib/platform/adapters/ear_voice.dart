@@ -18,6 +18,7 @@
 ///   [EarVoice.scamLine] once, whatever the gap.
 /// - Nothing for a replay.
 /// - Stops when the slot clears, when the call ends and on a privacy change.
+///   The scam warning is said in full unless the call ends or privacy changes.
 ///
 /// Errors never reach the call path. Never logs the sentence.
 library;
@@ -142,7 +143,9 @@ class EarVoice {
     try {
       if (a.replay) return;
       if (a.kind == LiveAssistKind.clear) {
-        if (a.token == _token) stop();
+        // Under a warning the slot has nothing playing (its tip stopped when
+        // the warning came up), so only the scam warning could be cut off.
+        if (a.token == _token && _level.rank < TrustLevel.beCareful.rank) stop();
         return;
       }
       if (a.kind != LiveAssistKind.tip && a.kind != LiveAssistKind.answer) return;

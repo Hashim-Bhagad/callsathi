@@ -212,6 +212,31 @@ void main() {
     expect(port.said, ['One.'], reason: 'stopped before the setting was read');
   });
 
+  test('the slot clearing under a warning leaves the scam warning alone', () async {
+    const clear = LiveAssist(token: 't1', sequence: 2, kind: LiveAssistKind.clear);
+    voice.onView('t1', view(TrustLevel.looksReal));
+    voice.onAssist(tip('One.'));
+    await settle();
+    voice.onView('t1', view(TrustLevel.likelyScam));
+    await settle();
+    expect(port.stops, 1, reason: 'the tip stopped when the warning came up');
+    voice.onAssist(clear);
+    expect(port.stops, 1, reason: 'the warning is said in full');
+    voice.stop();
+    expect(port.stops, 2, reason: 'the call ending still stops it');
+
+    // The warning is still on its way (the setting is being read).
+    final gate = Completer<bool>();
+    final p = _Port();
+    final v = EarVoice(port: p, clock: clock, enabled: () => gate.future);
+    v.onView('t1', view(TrustLevel.likelyScam));
+    v.onAssist(clear);
+    gate.complete(true);
+    await settle();
+    expect(p.said, [EarVoice.scamLine]);
+    expect(p.stops, 0);
+  });
+
   test('the call ending stops it: the overlay tap passes views and stops on dismiss', () async {
     final sink = _Sink();
     String? token = 't1';
