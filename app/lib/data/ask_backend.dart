@@ -45,8 +45,10 @@ class Citation {
 
 /// The follow-up a tapped option sends back to the agent ("Which one do you
 /// mean?"): "The one with Raju on 3 Dec, at 02:14".
-String optionFollowUp(Citation c) =>
-    'The one with ${c.personName} on ${formatDayMonth(c.callStartedAtMs)}, at ${formatOffset(c.tStartMs)}';
+String optionFollowUp(Citation c) => '$_optionStart${c.personName}${_optionMoment(c)}';
+
+const _optionStart = 'The one with ';
+String _optionMoment(Citation c) => ' on ${formatDayMonth(c.callStartedAtMs)}, at ${formatOffset(c.tStartMs)}';
 
 /// An answer that asks back ("...Which one do you mean?") and cites two or
 /// more different moments lists those moments as options to tap. The
@@ -261,11 +263,14 @@ class SampleAskBackend implements AskBackend {
     );
   }
 
-  /// The options of the last "Which one do you mean?", for a tapped pick.
-  List<Citation> _lastOptions = const [];
+  /// The two courier calls of "Which one do you mean?".
+  List<Citation> _courierCalls(int? personId) => [
+        ?_cite(SampleKeys.raju, 2, personId),
+        ?_cite(SampleKeys.rajuOld, 0, personId),
+      ];
 
   @override
-  void newConversation() => _lastOptions = const [];
+  void newConversation() {}
 
   @override
   Stream<AskEvent> ask(String question, {int? personId}) async* {
@@ -278,10 +283,11 @@ class SampleAskBackend implements AskBackend {
     final q = question.toLowerCase().trim();
     final words = RegExp(r'[\p{L}\p{N}]+', unicode: true).allMatches(q).length;
 
-    // A tapped option answers the last "Which one do you mean?".
-    final picked = _lastOptions.where((o) => optionFollowUp(o) == question.trim()).firstOrNull;
+    // A tapped option of "Which one do you mean?", under any name it showed.
+    final picked = question.startsWith(_optionStart)
+        ? _courierCalls(personId).where((o) => question.trim().endsWith(_optionMoment(o))).firstOrNull
+        : null;
     if (picked != null) {
-      _lastOptions = const [];
       yield AskStepEvent(step(AgentStepKind.answer, 'Answering for the call you picked'));
       yield AskAnswerEvent(AskAnswer(
         text: 'On ${formatDayMonth(picked.callStartedAtMs)}, ${picked.personName} said: "${picked.quote}"',
@@ -324,7 +330,7 @@ class SampleAskBackend implements AskBackend {
       final theirs = open.where((p) => p.owedBy == OwedBy.other).toList();
       yield AskStepEvent(step(AgentStepKind.toolCall, 'Reading Promises: ${open.length} open', tool: 'list_promises'));
       await wait();
-      final asksOwedToMe = q.contains('owe me') || q.contains('owed to me');
+      final asksOwedToMe = RegExp(r'\bowes? me\b|\bowed to me\b').hasMatch(q);
       final list = asksOwedToMe ? theirs : mine;
       String line(PromiseRow p) =>
           '${p.what}${p.dueAt == null ? '' : ', ${formatWeekday(p.dueAt!)}'}';
@@ -395,16 +401,14 @@ class SampleAskBackend implements AskBackend {
     }
 
     if (q.contains('dakiya') || q.contains('courier') || q.contains('mailman') || q.contains('postman') || q.contains('parcel')) {
-      final today = _cite(SampleKeys.raju, 2, personId);
-      final old = _cite(SampleKeys.rajuOld, 0, personId);
-      if (today != null) {
+      final options = _courierCalls(personId);
+      if (options.isNotEmpty) {
         yield AskStepEvent(step(AgentStepKind.toolCall, "Searching calls: 'courier parcel', 2 found", tool: 'search_calls'));
         await wait();
         yield AskStepEvent(step(AgentStepKind.answer, 'Two calls fit'));
-        _lastOptions = [today, ?old];
         yield AskAnswerEvent(AskAnswer(
           text: 'Raju, the courier (dakiya), called twice. Which one do you mean?',
-          options: _lastOptions,
+          options: options,
         ));
         return;
       }

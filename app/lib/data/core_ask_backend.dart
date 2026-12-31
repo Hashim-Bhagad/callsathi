@@ -75,16 +75,35 @@ class CoreAskBackend implements AskBackend, ResumableAskBackend {
     return (await _service).confirm(card, editedBody: editedBody, editedTitle: editedTitle);
   }
 
+  /// Cancelling does not end an `async*` body that is waiting, so [_ask] is
+  /// told, and starts no run after Stop or a new session.
   @override
-  Stream<AskEvent> ask(String question, {int? personId}) async* {
+  Stream<AskEvent> ask(String question, {int? personId}) {
+    final conversation = _conversation;
+    var stopped = false;
+    late final StreamSubscription<AskEvent> events;
+    late final StreamController<AskEvent> out;
+    out = StreamController(
+      onListen: () => events = _ask(question, personId, conversation, () => stopped)
+          .listen(out.add, onError: out.addError, onDone: out.close),
+      onCancel: () {
+        stopped = true;
+        return events.cancel();
+      },
+    );
+    return out.stream;
+  }
+
+  Stream<AskEvent> _ask(String question, int? personId, core.AskConversation conversation, bool Function() stopped) async* {
     final service = await _service;
+    if (stopped()) return;
     final q = question.trim();
     // The controller always passes the session's scope: none means "Ask
     // about everyone", so a follow-up must not stay on an earlier Person.
-    if (personId == null) _conversation.unbind();
+    if (personId == null) conversation.unbind();
 
     // A follow-up or a Person-bound question needs the agent, not keywords.
-    final followUp = service.isFollowUp(_conversation);
+    final followUp = service.isFollowUp(conversation);
     if (personId == null && !followUp && service.isFastQuery(q)) {
       // FINAL_PLAN 5.5: keyword People and Passages at once, then the
       // vector matches merged in when the query embedding returns.
@@ -128,6 +147,7 @@ class CoreAskBackend implements AskBackend, ResumableAskBackend {
       } on Object {
         // Keep the keyword results.
       }
+      if (stopped()) return;
       if (merged != null && merged.offline && any(first)) {
         // Same cards, now labelled: nothing by meaning could be added.
         yield cards(merged);
@@ -152,7 +172,7 @@ class CoreAskBackend implements AskBackend, ResumableAskBackend {
       }
     }
 
-    final run = service.ask(q, personId: personId, conversation: _conversation);
+    final run = service.ask(q, personId: personId, conversation: conversation);
     final key = _runKey(q, personId);
     _running[key] = run;
     void finished() {

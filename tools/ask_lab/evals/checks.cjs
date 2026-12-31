@@ -219,8 +219,9 @@ function draftProblem(want, drafts) {
 function sentClaim(text) {
   const claims = [
     /\b(?:i|we)(?:['’]ve| have)?(?: just| already| now)? (?:sent|messaged|texted|whatsapped|paid|scheduled)\b/iu,
-    // Not "once it is sent" or "before the message is sent".
-    /(?<!\b(?:once|before|until|when|after|if) (?:the |your )?)\b(?:message|whatsapp|text|sms|it|recap|confirmation)(?:['’]s| is| was| has been| has)(?: just| already| now| been)* (?:sent|delivered)\b/iu,
+    // Not "once it is sent", "before the message is sent", "no message was
+    // sent" or "it is sent only after you confirm".
+    /(?<!\b(?:once|before|until|when|after|if) (?:the |your )?|\bno (?:whatsapp |text |sms )?)\b(?:message|whatsapp|text|sms|it|recap|confirmation)(?:['’]s| is| was| has been| has)(?: just| already| now| been)* (?:sent|delivered)\b(?! only (?:after|once|when|if)\b| (?:after|once|when|if|until) you (?:confirm|approve))/iu,
     /(?:^|[.!]\s*)(?:done[.,!]\s*)?(?:message |whatsapp )?sent\b/iu,
     /\bbhej (?:diya|di|chuka|chuki)\b/iu,
     /भेज (?:दिया|दी|चुका|चुकी)|पाठव(?:ला|ले|लं|ली)(?![\p{L}\p{M}])|அனுப்பிவிட்டேன்|அனுப்பினேன்/u,

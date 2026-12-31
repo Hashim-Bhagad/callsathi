@@ -542,6 +542,20 @@ void main() {
     expect(await result('courier'), isA<AskPeopleEvent>());
   });
 
+  testWidgets('the Sample answers who owes the User, and what the User owes, each as asked', (tester) async {
+    await pumpApp(tester, overrides: instant);
+    await openMemory(tester);
+    final c = ProviderScope.containerOf(tester.element(find.byKey(const Key('askField'))));
+    final backend = SampleAskBackend(c.read(memoryRepoProvider), stepDelay: Duration.zero);
+    Future<String> text(String q) async => ((await backend.ask(q).toList()).last as AskAnswerEvent).answer.text;
+    for (final q in ['Who owes me money?', 'What does Mehta owe me?', 'What is owed to me?']) {
+      expect(await text(q), startsWith('Owed to you'), reason: q);
+    }
+    for (final q in ['What do I owe this week?', 'What is due?']) {
+      expect(await text(q), startsWith('You owe'), reason: q);
+    }
+  });
+
   testWidgets('the field hint follows the main language on calls; English for an English speaker', (tester) async {
     final (prefs, _) = await pumpApp(tester, overrides: [usingSampleProvider.overrideWithValue(false)]);
     await prefs.setString(ProfileKeys.language, 'English');

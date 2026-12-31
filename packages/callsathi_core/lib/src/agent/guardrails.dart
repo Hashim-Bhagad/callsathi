@@ -198,15 +198,21 @@ final _betweenCitations = RegExp(r'^\s*(?:[,;&]|and)?\s*$');
 
 final citationPattern = RegExp(r'\[\[\s*([pnmf])\s*:\s*(\d+)\s*\]\]');
 
+// "हज़ार" and "करोड़" have two spellings each, and Marathi and Tamil add endings.
+// "सौ." is also Marathi for "Mrs."
+const _indicMultiplier = '(?:सौ(?![\\p{L}\\p{M}.])|(?:हज\u093C?ार|ह\u095Bार|लाख|करोड|करो\u095C|ஆயிர|இ?லட்ச|கோடி)[\\p{L}\\p{M}]*)';
+
 // Time of day / offset first (02:14), then money and plain numbers with
-// Indian or Western grouping, an optional decimal part and a k / lakh /
-// crore multiplier, or an ordinal ending ("3rd", "3ஆம்"). The match ends before
+// Indian or Western grouping, an optional decimal part and a hundred to
+// crore multiplier in any script, or an ordinal ending ("3rd", "3ஆம்"). The match ends before
 // a unit or month written on to it ("25kg", "5pm", "25dec"); "03Z" and "77AB12"
 // are codes. Use it on [_asciiDigits] text.
 final _numberPattern = RegExp(
   r'(?<![\p{L}\p{N}.,:])'
   r'(?:(\d{1,2}:\d{2}(?::\d{2})?)'
-  r'|(?:₹\s?|rs\.?\s?|inr\s?)?(\d+(?:,\d+)*(?:\.\d+)?)(?:\s?(k|lakh|lakhs|lac|lacs|l|crore|crores|cr)\b|(st|nd|rd|th|ஆம்|வது|वीं|वी|वें|वां|वा)(?![\p{L}\p{M}]))?)'
+  r'|(?:₹\s?|rs\.?\s?|inr\s?)?(\d+(?:,\d+)*(?:\.\d+)?)(?:\s?((?:k|hundred|sau|thousands?|ha[zj]aa?r|lakhs?|lacs?|l|crores?|cr)\b|'
+  '$_indicMultiplier'
+  r')|(st|nd|rd|th|ஆம்|வது|वीं|वी|वें|वां|वा)(?![\p{L}\p{M}]))?)'
   r'(?=(?:[\p{L}\p{M}]{2,}|[glmhw])?(?![\p{L}\p{M}\p{N}]))',
   caseSensitive: false,
   unicode: true,
@@ -226,22 +232,38 @@ bool _isRank(RegExpMatch m) => m.group(4) != null && !m.group(2)!.contains(',');
 /// Numeric values in [text].
 Set<double> numbersIn(String text) => {for (final n in numberReadingsIn(text)) ...n};
 
-/// What each number in [text] may mean: "5L" is 5 litres or 5 lakh.
-List<List<double>> numberReadingsIn(String text) => [
-  for (final m in _numberPattern.allMatches(_asciiDigits(text)))
-    if (!_isRank(m) && m.group(1) == null) _valuesOf(m), // times are checked as text ([_clocks])
-];
+/// What each number in [text] may mean: "5L" is 5 litres or 5 lakh. With
+/// [year], the years near it are left out ("2026", but not "₹2,026").
+List<List<double>> numberReadingsIn(String text, {int? year}) {
+  final ascii = _asciiDigits(text);
+  return [
+    for (final m in _numberPattern.allMatches(ascii))
+      if (!_isRank(m) && m.group(1) == null && (year == null || !_isYearNear(year, ascii, m))) _valuesOf(m), // times are checked as text ([_clocks])
+  ];
+}
+
+bool _isYearNear(int year, String text, RegExpMatch m) =>
+    AnswerGuard._plainNumber.hasMatch(m[0]!) &&
+    (int.parse(m[0]!) - year).abs() <= 5 &&
+    AnswerGuard._moneyAfter.matchAsPrefix(text, m.end) == null;
 
 List<double> _valuesOf(RegExpMatch m) {
   final base = double.parse(m.group(2)!.replaceAll(',', ''));
-  return switch (m.group(3)?.toLowerCase()) {
-    'k' => [base * 1e3],
-    'lakh' || 'lakhs' || 'lac' || 'lacs' => [base * 1e5],
-    // After a rupee sign it is money.
-    'l' => [if (m[0]!.startsWith(m.group(2)!)) base, base * 1e5],
-    'crore' || 'crores' || 'cr' => [base * 1e7],
-    _ => [base],
-  };
+  final word = m.group(3)?.toLowerCase();
+  if (word == null) return [base];
+  // After a rupee sign it is money.
+  if (word == 'l') return [if (m[0]!.startsWith(m.group(2)!)) base, base * 1e5];
+  return [
+    base *
+        // The first letter tells them apart.
+        switch (word[0]) {
+          's' || 'स' => 1e2,
+          'h' => word == 'hundred' ? 1e2 : 1e3,
+          'k' || 't' || 'ह' || 'ஆ' => 1e3,
+          'l' || 'ल' || 'இ' || 'ல' => 1e5,
+          _ => 1e7,
+        },
+  ];
 }
 
 final _hourOnly = RegExp(r'^\d{1,2}$');

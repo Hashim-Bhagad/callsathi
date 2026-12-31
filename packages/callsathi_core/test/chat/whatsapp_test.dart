@@ -1427,6 +1427,36 @@ void main() {
       }
     });
 
+    test('an Overview line from messages stays off the online AI after the messages are gone', () async {
+      final a = r.amit();
+      Future<String> contact() async {
+        final llm = FakeLlmClient()
+          ..enqueueToolCalls([
+            {'name': 'get_contact', 'args': {'person_id': a.person}},
+          ])
+          ..enqueueText('Done.');
+        final ask = AskService(db: r.m, index: BlobScanIndex(r.m), embeddings: FakeEmbeddingApi(), llm: llm, clock: r.clock, contacts: () async => r.contacts);
+        await ask.ask('Who is Amit?').answer;
+        return llm.requests.last.messages.last['content'] as String;
+      }
+
+      PersonRefresher(r.m, r.clock).refresh(a.person);
+      expect(await contact(), contains('Delivery by Thursday'), reason: 'a brief from calls alone is sent');
+
+      // As the 30 day sweep leaves it: no message, no fact, and no message id.
+      r.m.db.execute(
+        "INSERT INTO overview_line(person_id, idx, kind, text, chat_kind, source_at) VALUES (?, 0, 'status', 'Kavita collects it, call 9811111111', 'whatsapp', ?)",
+        [a.person, ten],
+      );
+      PersonRefresher(r.m, r.clock).refresh(a.person);
+      expect(briefForNumber(r.m, '9800000000').lastCallLine, contains('Kavita'));
+      final sent = await contact();
+      expect(sent, contains('Amit Shah'));
+      for (final secret in ['Kavita', '9811111111']) {
+        expect(sent, isNot(contains(secret)), reason: secret);
+      }
+    });
+
     // Run with TZ=Asia/Singapore as well: the end of a day in India is past
     // midnight there.
     test("Ask gives the day a message set as India's, whatever the phone's zone", () async {

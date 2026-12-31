@@ -266,6 +266,32 @@ void main() {
     expect(play, findsNWidgets(2));
   });
 
+  testWidgets('an option still answers after Memory was read again, under a new name too', (tester) async {
+    await pumpApp(tester, overrides: [
+      askBackendProvider.overrideWith((ref) => SampleAskBackend(ref.watch(memoryRepoProvider), stepDelay: Duration.zero)),
+    ]);
+    await _ask(tester, 'What did the courier say?');
+    final c = _container(tester);
+    c.read(memoryActionsProvider).refresh();
+    await tester.pumpAndSettle();
+    Future<void> pick(int i) async {
+      final options = find.ancestor(of: find.byTooltip('Open the call'), matching: find.byType(SectionCard));
+      await tester.ensureVisible(options.at(i));
+      await tester.pumpAndSettle();
+      await tester.tap(options.at(i), warnIfMissed: false);
+      await tester.pumpAndSettle();
+    }
+
+    await pick(1);
+    expect(find.textContaining('Raju said:', findRichText: true), findsOneWidget);
+    final raju = c.read(peopleProvider).firstWhere((p) => p.displayName == 'Raju');
+    await c.read(memoryActionsProvider).runAsync((r) async => r.editPerson(raju.id, name: 'Suresh'));
+    await tester.pumpAndSettle();
+    await pick(0);
+    expect(find.textContaining('Suresh said:', findRichText: true), findsOneWidget);
+    expect(find.textContaining("I couldn't find that"), findsNothing);
+  });
+
   test('an answer that asks back lists two or more different cited moments as options', () {
     const a = Citation(callId: 1, personName: 'Raju', callStartedAtMs: 0, tStartMs: 1000, quote: 'parcel');
     const b = Citation(callId: 2, personName: 'Raju', callStartedAtMs: 0, tStartMs: 0, quote: 'kal aaunga');

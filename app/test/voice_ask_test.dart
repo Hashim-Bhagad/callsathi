@@ -319,6 +319,24 @@ void main() {
     expect(voice.spoken, isEmpty);
   });
 
+  testWidgets('a question typed while the spoken one is worked out stays, and the spoken one is dropped', (tester) async {
+    final container = await openAsk(tester);
+    final translating = Completer<void>();
+    voice.finishGate = translating.future;
+    voice.heard = const VoiceQuestion(english: 'What did the tile guy quote?');
+    await tester.tap(find.byKey(const Key('askVoice')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('askVoice')));
+    await tester.pump();
+    await tester.enterText(find.byKey(const Key('askField')), 'When does the paint come?');
+    await tester.pump();
+    translating.complete();
+    await tester.pumpAndSettle();
+    expect(container.read(askControllerProvider), isEmpty);
+    expect(find.text('When does the paint come?'), findsOneWidget);
+    expect(voice.spoken, isEmpty);
+  });
+
   group('the microphone', () {
     setUp(() {
       TestWidgetsFlutterBinding.ensureInitialized();
