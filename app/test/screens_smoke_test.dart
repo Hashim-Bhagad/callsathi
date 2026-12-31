@@ -96,7 +96,7 @@ void main() {
     await tester.tap(mic);
     await tester.pumpAndSettle();
     expect(find.textContaining('Next call: call audio if ready, else Android AudioRecord'), findsOneWidget);
-    expect(find.textContaining('Learned on this phone: not yet'), findsOneWidget);
+    expect(find.textContaining('Last call: no clear sound check'), findsOneWidget);
     await tester.tap(find.descendant(of: sides, matching: find.text('Right')));
     await tester.pumpAndSettle();
     expect(CallAudio.side(prefs), CallerSide.right);

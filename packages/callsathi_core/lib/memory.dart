@@ -15,6 +15,7 @@ export 'src/ingest/pipeline.dart';
 export 'src/ingest/profile.dart';
 export 'src/ingest/quote_read.dart';
 export 'src/ingest/recording_match.dart';
+export 'src/ingest/side_question.dart';
 export 'src/ingest/stt.dart';
 export 'src/ingest/stt_backup.dart';
 export 'src/ingest/translate.dart';

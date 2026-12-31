@@ -42,18 +42,19 @@ void main() {
     expect(h.voice.windows,isNotEmpty);
   });
 
-  test('unknown sides: VoiceGuard hears the mix and no speaker spans are kept',() async {
+  test('unknown sides: no voice is judged, and the raw sides wait for the question',() async {
     await h.active();
-    h.voice.defaultLogit=-3.0;
-    // Caller side is silent while mix carries speech: score the mix, but the
-    // one human voice could be the User's and cannot earn Looks real.
+    h.voice.defaultLogit=3.0;
+    // This voice could be the User's own: it must not warn about the caller.
     await feed(speechPcm,Uint8List(speechPcm.length),sidesKnown:false,chunks:6);
-    expect(h.voice.windows.length,greaterThanOrEqualTo(3));
+    expect(h.voice.windows,isEmpty);
     expect(h.states.last.level,TrustLevel.checking);
     await h.advance(4000);
     h.hang();
     await flush();
-    expect(h.store.m.getMeta(callSidesKey(h.ended.single.callId)),isNull);
+    final id=h.ended.single.callId;
+    expect(h.store.m.getMeta(callSidesKey(id)),isNull);
+    expect(CallSides.decode(h.store.m.getMeta(unsureSidesKey(id))!).spans.single.user,isTrue);
   });
 
   test('after a guessed side, fresh checks on the known side can reassure',() async {

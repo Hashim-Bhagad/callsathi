@@ -145,10 +145,9 @@ class GuardPcmSource implements PcmSource {
     _ => MicInput.plugin,
   };
 
-  String? get activeLabel => switch ((_callAudio, _split?.chooser)) {
-    (final via?, final chooser?) =>
-      '${via.label}, Other party on the ${chooser.side.name} '
-          '(${chooser.mode == CallerSide.auto ? 'auto' : 'set in Debug'})',
+  String? get activeLabel => switch ((_callAudio, _split?.side)) {
+    (final via?, CallerSide.auto) => '${via.label}, side of the Other party not known yet',
+    (final via?, final side?) => '${via.label}, Other party on the ${side.name}',
     (final via?, null) => via.label,
     _ => active?.label,
   };
@@ -198,8 +197,6 @@ class GuardPcmSource implements PcmSource {
 
   /// Call audio if it is on and ready, else the mic.
   ///
-  /// [onSide] runs when auto moves the Other party to the other channel.
-  ///
   /// The same stream goes on with the mic, after [onMic], when call audio
   /// fails or ends, sends nothing for [open], starts with only zeros for
   /// [silence], or keeps the Other party's side at zero for [caller]. With the
@@ -208,7 +205,6 @@ class GuardPcmSource implements PcmSource {
   Future<Stream<PcmFrame>> startCall({
     required Duration silence,
     required void Function() onMic,
-    void Function()? onSide,
     Duration caller = _callerLimit,
     Duration open = _openLimit,
     Duration speakerCheck = const Duration(seconds: 6),
@@ -221,22 +217,23 @@ class GuardPcmSource implements PcmSource {
     _callAudio = status.via;
 
     final out = StreamController<PcmFrame>();
-    final call = _split = CallAudioPcmSource(side: CallAudio.side(prefs), start: CallAudio.learnedSide(prefs));
+    final call = _split = CallAudioPcmSource(side: CallAudio.side(prefs));
     StreamSubscription<PcmFrame>? input;
     Timer? limit;
     var closed = false;
     var helperOpen = false;
     var reported = false;
 
-    // Once per call: numbers only. A clear call also teaches this phone's side.
+    // Once per call: numbers only.
     void report() {
-      if (reported || call.chooser.chunks == 0) return;
+      if (reported || call.meter.chunks == 0) return;
       reported = true;
-      log.log('CallAudio', LogLevel.info, call.chooser.summary());
-      if (call.chooser.learned case final side?) {
-        final votes = LearnedSide.vote(prefs.getInt(CallAudio.sideVotesPrefKey) ?? 0, side);
-        unawaited(prefs.setInt(CallAudio.sideVotesPrefKey, votes).then((_) {}, onError: (Object _) {}));
-      }
+      log.log('CallAudio', LogLevel.info, call.meter.summary(call.side));
+      unawaited(
+        prefs
+            .setString(CallAudio.soundCheckPrefKey, call.meter.firstVoice?.name ?? '')
+            .then((_) {}, onError: (Object _) {}),
+      );
     }
 
     // Cancelling does not wait for Android, so ask for the end as well.
@@ -300,14 +297,9 @@ class GuardPcmSource implements PcmSource {
     out.onListen = () {
       wait(open);
       var opened = false, userOnly = false;
-      var side = call.chooser.side;
       helperOpen = true;
       input = call.frames().listen(
         (frame) {
-          if (call.chooser.side != side) {
-            side = call.chooser.side;
-            onSide?.call();
-          }
           if (call.heardCaller) {
             limit?.cancel();
           } else if (call.heard && !userOnly) {

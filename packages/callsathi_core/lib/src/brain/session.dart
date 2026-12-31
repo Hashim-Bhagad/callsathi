@@ -67,7 +67,8 @@ class LiveSession {
   final sides=CallSides();
 
   /// True once call audio split the voices with the sides not known: [sides]
-  /// is dropped so the digest works out the speakers.
+  /// then starts again and only says which side spoke, for the question after
+  /// the call. The digest works out the speakers.
   bool sidesUncertain=false;
 
   /// Whether the last chunk fed to the Trust check had known call-audio

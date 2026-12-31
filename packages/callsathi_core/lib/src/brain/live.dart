@@ -186,7 +186,7 @@ extension _Live on CallBrain {
     try {
       if(live.sink case final sink?) {
         sink.add(pcm);
-        if(caller!=null && !live.sidesUncertain) live.sides.add(live.bytes~/32,pcm,caller);
+        if(caller!=null && known!=live.sidesUncertain) live.sides.add(live.bytes~/32,pcm,caller);
         live.bytes+=pcm.length;
       }
     } catch (_) {
@@ -200,7 +200,9 @@ extension _Live on CallBrain {
       live.trust!.interruptAudio(canReassure:sidesKnown!=false);
       live.trust!.tick();
     }
-    live.trust!.addPcm(known ? (caller??pcm) : pcm);
+    // Two voices and nobody knows whose is whose: the User's own must not
+    // count against the Other party.
+    if(known || caller==null) live.trust!.addPcm(caller??pcm);
     if(live.connected && connectivity.isOnline) {
       final before=live.sentBytes;
       try {

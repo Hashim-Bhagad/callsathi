@@ -138,4 +138,97 @@ void main() {
       expect(speakers(h, id), ['other', 'user', 'other', 'user']);
     });
   });
+
+  group('Did you say this?', () {
+    /// A call whose sides nobody knows. [userSecond]: the User is really on
+    /// the second side, as [standardSides] is written.
+    Future<(Harness, int)> call({bool userSecond = true, String guess = '0', double confidence = 0.9, bool dialer = false}) async {
+      final h = Harness();
+      final id = (await h.hangUp(durationS: 60, speakerOnS: 60, tempWav: '/tmp/live.wav'))!;
+      if (dialer) h.dialerFile();
+      h.m.setMeta(unsureSidesKey(id), (userSecond ? standardSides : standardSides.turned()).encode());
+      h.llm.enqueueJson(standardDigest(userSpeakerId: guess, speakerConfidence: confidence));
+      expect(SideQuestions(h.store).forCall(id), isNull, reason: 'no text yet');
+      await h.runUntilIdle();
+      return (h, id);
+    }
+
+    List<String> speakers(Harness h, int id) => [for (final t in h.store.calls.turns(id)) t.speaker];
+    List<OwedBy> owed(Harness h, int id) => [for (final p in h.store.promises.forCall(id)) p.owedBy];
+    const right = ['user', 'other', 'user', 'other'];
+
+    test('asks about a line the names say is probably the User', () async {
+      final (h, id) = await call();
+      final q = SideQuestions(h.store).forCall(id)!;
+      expect((q.text, q.onSecond), (standardTurns[2].text, true));
+    });
+
+    test('the answer gives the side, whichever line and side it was', () async {
+      for (final userSecond in [true, false]) {
+        for (final guess in ['0', '1']) {
+          final (h, id) = await call(userSecond: userSecond, guess: guess);
+          final ask = SideQuestions(h.store), q = ask.forCall(id)!;
+          // Speaker 0 is really the User; guess 1 asks about the other voice.
+          final a = ask.answer(q, saidByUser: guess == '0');
+          expect(a.otherIsFirst, userSecond);
+          expect(speakers(h, id), right);
+          expect(h.call(id).userSpeakerId, '0');
+          expect(ask.forCall(id), isNull);
+        }
+      }
+    });
+
+    test('a wrong guess: Promises follow the answer, and Undo puts all back', () async {
+      final (h, id) = await call(guess: '1');
+      final before = [...speakers(h, id), ...owed(h, id)];
+      final ask = SideQuestions(h.store), q = ask.forCall(id)!;
+      final a = ask.answer(q, saidByUser: false);
+      expect(owed(h, id), [for (final o in before.whereType<OwedBy>()) o == OwedBy.user ? OwedBy.other : OwedBy.user]);
+      ask.undo(a);
+      expect([...speakers(h, id), ...owed(h, id)], before);
+      expect(ask.forCall(id), q);
+    });
+
+    test('an unsure guess that was right keeps who owes what', () async {
+      final (h, id) = await call(confidence: 0.4);
+      expect(speakers(h, id), everyElement('unknown'));
+      final before = owed(h, id);
+      final ask = SideQuestions(h.store), q = ask.forCall(id)!;
+      ask.answer(q, saidByUser: standardTurns.indexWhere((t) => t.text == q.text).isEven);
+      expect([...speakers(h, id), ...owed(h, id)], [...right, ...before]);
+      expect(h.call(id).speakerConfidence, 1.0);
+    });
+
+    test('one answer settles a call whose text is still to come', () async {
+      final (h, id) = await call();
+      final later = (await h.hangUp(durationS: 60, speakerOnS: 60, tempWav: '/tmp/later.wav'))!;
+      h.m.setMeta(unsureSidesKey(later), standardSides.encode());
+      final ask = SideQuestions(h.store);
+      ask.answer(ask.forCall(id)!, saidByUser: true);
+      expect(CallSides.decode(h.m.getMeta(callSidesKey(later))!).spans, standardSides.spans);
+      h.llm.enqueueJson(standardDigest(userSpeakerId: 'user', speakerConfidence: 1));
+      await h.runUntilIdle();
+      expect(speakers(h, later), right);
+    });
+
+    test('not asked: the text is from a dialer recording, both talked at once, or Not sure', () async {
+      final (d, dialer) = await call(dialer: true);
+      expect(SideQuestions(d.store).forCall(dialer), isNull);
+      final (h, id) = await call();
+      final ask = SideQuestions(h.store), stored = h.m.getMeta(unsureSidesKey(id));
+      h.m.setMeta(
+        unsureSidesKey(id),
+        CallSides([
+          for (final t in standardTurns) ...[
+            (startMs: t.startMs, endMs: t.startMs + 1200, user: true),
+            (startMs: t.startMs + 1200, endMs: t.endMs, user: false),
+          ],
+        ]).encode(),
+      );
+      expect(ask.forCall(id), isNull);
+      h.m.setMeta(unsureSidesKey(id), stored);
+      ask.skip(id);
+      expect(ask.forCall(id), isNull);
+    });
+  });
 }

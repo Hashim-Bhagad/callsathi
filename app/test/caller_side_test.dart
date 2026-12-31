@@ -52,118 +52,77 @@ Int16List? feed(
 Int16List talk(int i) => speech(_chunk, from: i * _chunk);
 Int16List room(int i) => noise(_chunk, seed: i);
 
+/// 5 s of one voice while the other side is a quiet room.
+void leftTalks(CallAudioPcmSource s, [double seconds = 5]) => feed(s, seconds, left: talk, right: room);
+void rightTalks(CallAudioPcmSource s, [double seconds = 5]) => feed(s, seconds, left: room, right: talk);
+
 void main() {
-  group('auto picks the Other party side', () {
-    test('caller on the left: stays left', () {
+  test('who talks more never decides the side', () {
+    final s = CallAudioPcmSource();
+    PcmFrame? f;
+    for (var i = 0; i < 600; i++) {
+      f = s.split(stereo(room(i), talk(i)));
+    }
+    expect(f!.sidesKnown, isFalse);
+    expect(Int16List.sublistView(f.caller!), room(599), reason: 'always the left side');
+  });
+
+  test('a stored side is used whatever the audio', () {
+    final r = CallAudioPcmSource(side: CallerSide.right);
+    expect(feed(r, 20, left: talk, right: room), room(199));
+    final l = CallAudioPcmSource(side: CallerSide.left);
+    expect(feed(l, 20, left: room, right: talk), room(199));
+  });
+
+  test('mono sent twice: no caller and the mix not doubled', () {
+    final s = CallAudioPcmSource();
+    PcmFrame? f;
+    for (var i = 0; i < 100; i++) {
+      f = s.split(stereo(talk(i), talk(i)));
+    }
+    expect(f!.caller, isNull);
+    expect(Int16List.sublistView(f.mix), talk(99));
+    expect(s.meter.sameChunks, s.meter.chunks);
+  });
+
+  group('sound check', () {
+    test('one side alone, then the other: the first is named', () {
       final s = CallAudioPcmSource();
-      final caller = feed(s, 20, left: talk, right: room)!;
-      expect(s.chooser.side, CallerSide.left);
-      expect(s.chooser.moves, 0);
-      expect(caller, talk(199));
+      rightTalks(s);
+      expect(s.meter.firstVoice, isNull, reason: 'the other side has not spoken');
+      leftTalks(s);
+      expect(s.meter.firstVoice, CallerSide.right);
+      expect(s.meter.firstVoice!.opposite, CallerSide.left);
     });
 
-    test('caller on the right: moves right once there is enough speech, and stays', () {
+    test('a short hello before it does not count as first', () {
       final s = CallAudioPcmSource();
-      feed(s, 1, left: room, right: talk);
-      expect(s.chooser.side, CallerSide.left, reason: 'not enough evidence yet');
-      final caller = feed(s, 19, left: room, right: talk)!;
-      expect(s.chooser.side, CallerSide.right);
-      expect(s.chooser.moves, 1);
-      expect(caller, talk(189), reason: 'the last chunk of the second feed');
+      leftTalks(s, 1);
+      rightTalks(s);
+      leftTalks(s);
+      expect(s.meter.firstVoice, CallerSide.right);
     });
 
-    test('the frame crossing an auto move is unverified', () {
-      final source = CallAudioPcmSource(start: CallerSide.left);
-      var frame = source.split(stereo(room(0), talk(0)));
-      expect(frame.sidesKnown, isTrue);
-      for (var i = 1; i < 100 && source.chooser.side == CallerSide.left; i++) {
-        frame = source.split(stereo(room(i), talk(i)));
-      }
-      expect(source.chooser.side, CallerSide.right);
-      expect(frame.sidesKnown, isFalse);
+    test('both at once, one voice only, or silence: nothing', () {
+      final both = CallAudioPcmSource(), one = CallAudioPcmSource(), none = CallAudioPcmSource();
+      feed(both, 20, left: talk, right: talk);
+      leftTalks(one, 20);
+      feed(none, 20, left: zeros, right: room);
+      expect([both, one, none].map((s) => s.meter.firstVoice), everyElement(isNull));
     });
 
-    test('moves within about 2 s of speech', () {
-      final s = CallAudioPcmSource();
-      feed(s, 2.5, left: room, right: talk);
-      expect(s.chooser.side, CallerSide.right);
-    });
-
-    test('both silent: left, as before', () {
-      for (final quiet in [zeros, room]) {
-        final s = CallAudioPcmSource();
-        feed(s, 30, left: quiet, right: quiet);
-        expect((s.chooser.side, s.chooser.moves, s.chooser.learned), (CallerSide.left, 0, null));
-      }
-    });
-
-    test('both talking, the right side clearly more: right', () {
-      final s = CallAudioPcmSource();
-      // 10 s turns: the right talks 7 s, the left 2.5 s, then a pause.
-      bool rightTalks(int i) => i % 100 < 70;
-      bool leftTalks(int i) => i % 100 >= 70 && i % 100 < 95;
-      feed(s, 60, left: (i) => leftTalks(i) ? talk(i) : room(i), right: (i) => rightTalks(i) ? talk(i) : room(i));
-      expect((s.chooser.side, s.chooser.moves), (CallerSide.right, 1));
-    });
-
-    test('the User talking for a while does not flip it back', () {
-      final s = CallAudioPcmSource();
-      feed(s, 15, left: talk, right: room);
-      feed(s, 8, left: room, right: talk);
-      feed(s, 5, left: talk, right: room);
-      expect((s.chooser.side, s.chooser.moves), (CallerSide.left, 0));
-    });
-
-    test('steady loud noise on one side never beats speech on the other', () {
+    test('steady loud noise is not a voice', () {
       final s = CallAudioPcmSource();
       // Street noise: voiced by the gate rule (RMS about 0.035) but flat.
       feed(s, 20, left: (i) => noise(_chunk, amp: 2000, seed: i), right: talk);
-      expect(s.chooser.voicedL, greaterThan(900), reason: 'the gate would call this voice');
-      expect(s.chooser.speechL, lessThan(20));
-      expect(s.chooser.side, CallerSide.right);
-    });
-
-    test('mono sent twice: no caller, the mix not doubled, and no move', () {
-      final s = CallAudioPcmSource();
-      PcmFrame? f;
-      for (var i = 0; i < 100; i++) {
-        f = s.split(stereo(talk(i), talk(i)));
-      }
-      expect(f!.caller, isNull);
-      expect(Int16List.sublistView(f.mix), talk(99));
-      expect((s.chooser.side, s.chooser.moves, s.chooser.learned), (CallerSide.left, 0, null));
-      expect(s.chooser.sameChunks, s.chooser.chunks);
-    });
-
-    test('starts from the side learned on this phone', () {
-      final s = CallAudioPcmSource(start: CallerSide.right);
-      expect(s.chooser.side, CallerSide.right);
-      feed(s, 10, left: room, right: talk);
-      expect((s.chooser.side, s.chooser.moves), (CallerSide.right, 0));
-      // And it still follows the audio.
-      final t = CallAudioPcmSource(start: CallerSide.right);
-      feed(t, 5, left: talk, right: room);
-      expect(t.chooser.side, CallerSide.left);
-    });
-  });
-
-  group('forced sides', () {
-    test('right: the right side whatever the audio', () {
-      final s = CallAudioPcmSource(side: CallerSide.right);
-      final caller = feed(s, 20, left: talk, right: room)!;
-      expect((s.chooser.side, s.chooser.moves, s.chooser.learned), (CallerSide.right, 0, null));
-      expect(caller, room(199));
-    });
-
-    test('left: the left side whatever the audio', () {
-      final s = CallAudioPcmSource(side: CallerSide.left);
-      feed(s, 20, left: room, right: talk);
-      expect((s.chooser.side, s.chooser.moves), (CallerSide.left, 0));
+      expect(s.meter.voicedL, greaterThan(900), reason: 'the gate would call this voice');
+      expect(s.meter.speechL, lessThan(20));
+      expect(s.meter.firstVoice, isNull);
     });
   });
 
   group('heardCaller, for the fall back to the mic', () {
-    test('auto: both sides must have had sound', () {
+    test('not known: both sides must have had sound', () {
       final s = CallAudioPcmSource();
       feed(s, 1, left: zeros, right: talk);
       expect((s.heard, s.heardCaller), (true, false));
@@ -174,7 +133,7 @@ void main() {
       expect((t.heard, t.heardCaller), (true, false), reason: 'one direction only, wherever it is');
     });
 
-    test('forced: the forced side must have had sound', () {
+    test('known: that side must have had sound', () {
       final r = CallAudioPcmSource(side: CallerSide.right);
       feed(r, 0.1, left: zeros, right: room);
       expect(r.heardCaller, isTrue);
@@ -184,50 +143,18 @@ void main() {
     });
   });
 
-  group('learning and the log', () {
-    test('a long clear call teaches its side; a short one does not', () {
-      final long = CallAudioPcmSource();
-      feed(long, 40, left: room, right: talk);
-      expect(long.chooser.learned, CallerSide.right);
-      final short = CallAudioPcmSource();
-      feed(short, 10, left: room, right: talk);
-      expect(short.chooser.learned, isNull);
-      final mixed = CallAudioPcmSource();
-      feed(mixed, 40, left: talk, right: talk);
-      expect(mixed.chooser.learned, isNull, reason: 'equal speech on both sides');
-    });
-
-    test('votes: two agreeing calls learn a side, one odd call does not undo it', () {
-      var votes = 0;
-      votes = LearnedSide.vote(votes, CallerSide.right);
-      expect(LearnedSide.of(votes), isNull);
-      votes = LearnedSide.vote(votes, CallerSide.right);
-      expect(LearnedSide.of(votes), CallerSide.right);
-      votes = LearnedSide.vote(LearnedSide.vote(votes, CallerSide.right), CallerSide.right);
-      expect(votes, LearnedSide.cap);
-      votes = LearnedSide.vote(votes, CallerSide.left);
-      expect(LearnedSide.of(votes), CallerSide.right);
-      for (var i = 0; i < 3; i++) {
-        votes = LearnedSide.vote(votes, CallerSide.left);
-      }
-      expect(LearnedSide.of(votes), isNull);
-      votes = LearnedSide.vote(votes, CallerSide.left);
-      expect(LearnedSide.of(votes), CallerSide.left);
-    });
-
-    test('the summary has only numbers and side names', () {
-      final s = CallAudioPcmSource();
-      feed(s, 5, left: room, right: talk);
-      expect(
-        s.chooser.summary(),
-        matches(
-          RegExp(
-            r'^call audio: Other party right \(auto, start left, 1 moves\); voiced s L 0\.0 R [\d.]+; '
-            r'speech s L 0\.0 R [\d.]+; rms L 0\.00\d\d R 0\.0\d\d\d; same chunks 0/50$',
-          ),
+  test('the summary has only numbers and side names', () {
+    final s = CallAudioPcmSource();
+    rightTalks(s);
+    expect(
+      s.meter.summary(s.side),
+      matches(
+        RegExp(
+          r'^call audio: Other party not known; voiced s L 0\.0 R [\d.]+; '
+          r'speech s L 0\.0 R [\d.]+; rms L 0\.00\d\d R 0\.0\d\d\d; same chunks 0/50$',
         ),
-      );
-      expect(CallAudioPcmSource(side: CallerSide.left).chooser.summary(), contains('(forced'));
-    });
+      ),
+    );
+    expect(s.meter.summary(CallerSide.left), startsWith('call audio: Other party left;'));
   });
 }

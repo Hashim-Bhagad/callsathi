@@ -59,13 +59,32 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
-      expect(find.text('Ready'), findsOneWidget);
+      expect(find.text('Ready. After a call, CallSathi asks which voice is yours'), findsOneWidget);
     });
   }
 
+  testWidgets('a known voice can be asked about again, with Undo', (tester) async {
+    await pump(tester, CallAudioState.ready, on: true);
+    final again = find.byKey(const Key('callSideTile'));
+    expect(again, findsNothing);
+    await CallAudio.setSide(prefs, CallerSide.right);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(find.text('Ready'), findsOneWidget);
+    await tester.tap(again);
+    await tester.pumpAndSettle();
+    expect(CallAudio.side(prefs), CallerSide.auto);
+    expect(again, findsNothing);
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    expect(CallAudio.side(prefs), CallerSide.right);
+  });
+
   testWidgets('ready: a tap only flips the switch', (tester) async {
     await pump(tester, CallAudioState.ready, on: true);
-    expect(find.text('Ready'), findsOneWidget);
+    expect(find.text('Ready. After a call, CallSathi asks which voice is yours'), findsOneWidget);
     await tester.tap(row);
     await tester.pumpAndSettle();
     expect(isOn(tester), isFalse);

@@ -678,7 +678,7 @@ void main() {
 
       rig.messages.clear();
       await rig.guard.onAppMessage({GuardMsg.type: GuardMsg.micStatus});
-      expect(rig.messages.single['source'], 'Call audio (Shizuku), Other party on the left (auto)');
+      expect(rig.messages.single['source'], 'Call audio (Shizuku), side of the Other party not known yet');
       rig.idle();
       await pumpEventQueue();
       expect(rig.messages.last['source'], isNull);
@@ -751,43 +751,32 @@ void main() {
       expect(rig.messages.last['source'], isNull);
     });
 
-    test('moving the chosen side mid-call drops Looks real and recording sides', () async {
-      await source.prefs.setInt(CallAudio.sideVotesPrefKey, -2);
-      rig.voiceGuard.defaultLogit = -3.0;
-      await call();
-      int talk(int i, int j) => (i * 1600 + j) % 3840 < 2560 ? ((j % 73) - 36) * 90 : (j % 9) - 4;
-      int quiet(int j) => (j % 9) - 4;
-      Uint8List stereoChunk(int i, {required bool onRight}) => Uint8List.sublistView(
-        Int16List.fromList([
-          for (var j = 0; j < 1600; j++) ...[onRight ? quiet(j) : talk(i, j), onRight ? talk(i, j) : quiet(j)],
-        ]),
-      );
-
-      // Left talks first (learned side = left -> sidesKnown is true): earns Looks real.
-      for (var i = 0; i < 100; i++) {
-        sink.success(stereoChunk(i, onRight: false));
+    for (final (side, level) in [('left', TrustLevel.looksReal), (null, TrustLevel.checking)]) {
+      test('side ${side ?? 'not known'}: the voice check says ${level.name}', () async {
+        if (side != null) await source.prefs.setString(CallAudio.sidePrefKey, side);
+        rig.voiceGuard.defaultLogit = -3.0;
+        await call();
+        int talk(int i, int j) => (i * 1600 + j) % 3840 < 2560 ? ((j % 73) - 36) * 90 : (j % 9) - 4;
+        for (var i = 0; i < 100; i++) {
+          sink.success(
+            Uint8List.sublistView(
+              Int16List.fromList([
+                for (var j = 0; j < 1600; j++) ...[talk(i, j), (j % 9) - 4],
+              ]),
+            ),
+          );
+          await rig.flush(100);
+        }
+        await rig.flush(300);
+        expect(views().last.trust.level, level);
+        expect(rig.voiceGuard.windows.isEmpty, side == null);
+        rig.idle();
         await rig.flush(100);
-      }
-      await rig.flush(300);
-      expect(views().last.trust.level, TrustLevel.looksReal);
-
-      // Right then talks until auto moves from left to right; stop right on the move.
-      var moved = false;
-      for (var i = 0; i < 250 && !moved; i++) {
-        sink.success(stereoChunk(i, onRight: true));
-        await rig.flush(100);
-        if (source.activeLabel?.contains('right') == true) moved = true;
-      }
-      expect(moved, isTrue);
-      await rig.flush(300);
-      expect(views().last.trust.level, TrustLevel.checking);
-
-      rig.idle();
-      await rig.flush(100);
-      final callRow = rig.db.db.select('SELECT id, trust_level FROM call ORDER BY id DESC LIMIT 1').single;
-      expect(callRow['trust_level'], TrustLevel.notChecked.dbValue);
-      expect(rig.db.getMeta(callSidesKey(callRow['id'] as int)), isNull);
-    });
+        final id = rig.db.db.select('SELECT id FROM call ORDER BY id DESC LIMIT 1').single['id'] as int;
+        expect(rig.db.getMeta(callSidesKey(id)) != null, side != null);
+        expect(rig.db.getMeta(unsureSidesKey(id)) != null, side == null);
+      });
+    }
 
     test('not ready: the mic and the real speaker, as without it', () async {
       status = {'state': 'notRunning', 'via': 'shizuku'};

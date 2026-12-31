@@ -646,8 +646,9 @@ final class CallBrain {
   }
 
   /// [caller] is the Other party's voice alone when [sidesKnown] is true.
-  /// An unverified call-audio side can warn from the mix [pcm16le], but
-  /// cannot reassure or label recording speakers. The mic omits [sidesKnown].
+  /// When it is false, [caller] is the first side of the call audio, whoever
+  /// that is: no voice is judged, since it could be the User's own, and no
+  /// speaker is labelled. The mic omits [sidesKnown].
   void onPcm(Uint8List pcm16le,{required String token,required int audioEpoch,required int capturedAtMs,
       Uint8List? caller,bool? sidesKnown}) =>
       _dispatch(()=>_pcm(pcm16le,token,audioEpoch,capturedAtMs,caller,sidesKnown));

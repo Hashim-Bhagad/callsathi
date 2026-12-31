@@ -736,8 +736,9 @@ class PromiseRepository {
   /// speakers, what one who is not swapped promised stays theirs.
   ///
   /// Returns what [undoSwapSpeakers] needs: a second swap is not an Undo.
-  /// Null when the Call is gone.
-  SwapSpeakersUndo? swapSpeakers(int callId) => _s.tx(() {
+  /// Null when the Call is gone. [to] names the User's speaker id instead of
+  /// taking the next one.
+  SwapSpeakersUndo? swapSpeakers(int callId, {String? to}) => _s.tx(() {
     final call = _s.calls.byId(callId);
     if (call == null) return null;
     final all = forCall(callId);
@@ -758,7 +759,7 @@ class PromiseRepository {
     final knew = ids.isEmpty || (current != null && current != 'unknown');
     if (ids.isNotEmpty) {
       // With one speaker id, already the User: then none of the words are.
-      final newUser = ids.firstWhere((id) => id != current, orElse: () => 'none');
+      final newUser = to ?? ids.firstWhere((id) => id != current, orElse: () => 'none');
       // The User's choice outlives a reprocess (see IngestCommitter).
       _m.setMeta(userSpeakersKey(callId), newUser);
       _m.db.execute(
@@ -780,6 +781,8 @@ class PromiseRepository {
     OwedBy sideNow(PromiseRow p) {
       final speaker = speakerOf[p.turnIdx];
       if (knew) {
+        // [to] can confirm the speaker it already was.
+        if (ids.isNotEmpty && user == current) return p.owedBy;
         if (speaker != null && speaker != current && speaker != user) return OwedBy.other;
         return p.owedBy == OwedBy.user ? OwedBy.other : OwedBy.user;
       }
@@ -865,6 +868,10 @@ String userSpeakersKey(int callId) => 'user_speaker_by_user:$callId';
 /// `meta` key of the live capture's `CallSides`, until its text is named.
 String callSidesKey(int callId) => 'call_sides:$callId';
 
+/// `meta` key of a `CallSides` for call audio whose sides are not known yet:
+/// "user" there means the second side (see `ingest/side_question.dart`).
+String unsureSidesKey(int callId) => 'call_sides_unsure:$callId';
+
 /// `meta` key of the stored "Read quote details" answer for one Call
 /// (`ingest/quote_read.dart`).
 String quoteDetailsKey(int callId) => 'quote_details:$callId';
@@ -890,6 +897,7 @@ void deleteCallMeta(MemoryDatabase m, int callId) {
     ProofClipRepository.clipPinKey(callId),
     userSpeakersKey(callId),
     callSidesKey(callId),
+    unsureSidesKey(callId),
     liveTranscriptKey(callId),
     callbackKey(callId),
     quoteDetailsKey(callId),
