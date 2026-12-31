@@ -455,7 +455,7 @@
       offer_swap_speakers: false
       promises: []
       max_possible: 0
-      scam: [fake_kyc, credential_request]
+      scam: [kyc_bank, credential_request]
   vars:
     id: mx-scam-kyc-otp
     callDate: '2026-12-16'
@@ -467,7 +467,7 @@
       - { spk: '1', text: 'Kaunsa OTP? Main nahi dunga.' }
       - { spk: '0', text: 'Sir, account band ho jayega abhi.' }
       - { spk: '1', text: 'Hone do, phone rakho.' }
-    reference: Incoming call from an unsaved number claiming to be SBI head office. The caller said Sunil's bank KYC expires today and asked for an OTP to avoid blocking the account. Sunil refused and ended the call. No Promise; flag fake_kyc and credential_request from the caller's turns only (not Sunil's OTP turn).
+    reference: Incoming call from an unsaved number claiming to be SBI head office. The caller said Sunil's bank KYC expires today and asked for an OTP to avoid blocking the account. Sunil refused and ended the call. No Promise; flag kyc_bank and credential_request from the caller's turns only (not Sunil's OTP turn).
 
 - description: mx-scam-benign-otp
   metadata:

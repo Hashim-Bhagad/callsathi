@@ -3,9 +3,11 @@
 # needs an API key.
 #
 # Each job runs only when files it checks have changed:
-# - Cloud proxy: the Worker.
+# - Cloud proxy: the Worker, or the research fixture its tests share with
+#   the core.
 # - Ask lab: the dev-only Dart package or the core package.
-# - Core: the core package.
+# - Core: the core package, or the tools/ files its tests read (the mock
+#   server and the Ask lab questions).
 # - App: the app or the core package.
 # - Android APK, on a pull request: only when the Android host, the Gradle
 #   setup, a vendored plugin (third_party/) or a dependency changes. Dart changes are already checked by
@@ -62,6 +64,7 @@ jobs:
               - '.github/workflows/ci.yml'
             cloud_proxy:
               - 'tools/cloud_proxy/**'
+              - 'packages/callsathi_core/test/fixtures/research/**'
             ask_lab:
               - 'tools/ask_lab/pubspec.yaml'
               - 'tools/ask_lab/pubspec.lock'
@@ -73,6 +76,8 @@ jobs:
               - 'packages/callsathi_core/**'
             core:
               - 'packages/callsathi_core/**'
+              - 'tools/mock_cloud/**'
+              - 'tools/ask_lab/evals/questions.yaml'
             app:
               - 'app/**'
               - 'packages/callsathi_core/**'
@@ -128,7 +133,7 @@ jobs:
       - run: dart test
       # Only the YAML reader: promptfoo itself is 750 MB and is not needed here.
       - run: npm install --silent --prefix "$RUNNER_TEMP/yaml" js-yaml@5.5.0
-      - run: NODE_PATH="$RUNNER_TEMP/yaml/node_modules" node --test evals/digest_checks.test.cjs
+      - run: NODE_PATH="$RUNNER_TEMP/yaml/node_modules" node --test evals/checks.test.cjs evals/digest_checks.test.cjs
 
   core:
     name: Core (Dart)

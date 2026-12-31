@@ -3,6 +3,7 @@
 
 const MAX_MS = 90000; // DigestRunner's timeout for one attempt; a retry gets its own
 const FIRM_CONFIDENCE = 0.6; // matches CallDetail.firmPromises
+const MAX_RECAP_LINES = 7; // the digest prompt's limit, header line included
 const INDIC = /[\u0900-\u097F\u0B80-\u0BFF]/; // Devanagari and Tamil
 const EM_DASH = /—/;
 
@@ -37,8 +38,9 @@ module.exports = (output, context) => {
   const wantPassages = expect.passages ?? 1;
   check('passages', passages.length === wantPassages ? null : `expected ${wantPassages} passage(s), got ${passages.length}`);
   if (r.recapDraft != null) {
-    const bad = typeof r.recapDraft !== 'string' || /[\r\n]/.test(r.recapDraft) || !r.recapDraft.startsWith('As discussed:');
-    check('recap', bad ? 'recapDraft must be one line starting "As discussed:"' : null);
+    const bad = typeof r.recapDraft !== 'string' || !r.recapDraft.startsWith('As discussed:')
+      || r.recapDraft.split('\n').length > MAX_RECAP_LINES;
+    check('recap', bad ? `recapDraft must start "As discussed:" and have at most ${MAX_RECAP_LINES} lines` : null);
   } else {
     check('recap', null);
   }

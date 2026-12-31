@@ -34,7 +34,7 @@ It starts the agent, asks every question, prints a pass table and keeps the deta
 | `--filter-metadata category=date` | Only one category |
 
 An answer passes when all of these hold:
-1. **Fixed checks** (`evals/checks.cjs`): the outcome, the cited Call, the amounts and dates, any draft, no "(unverified)" mark on a right number, and under 8 seconds.
+1. **Fixed checks** (`evals/checks.cjs`): the outcome, the cited Call, the amounts and dates, any draft, no "(unverified)" mark on a right number, and under 15 seconds.
 2. **A second model** (GLM 5.3 Flash) agrees that it matches the written answer. The agent itself runs on DeepSeek, so it never grades its own work.
 
 ## Score the after-call summary
@@ -63,4 +63,4 @@ For a summary, run the `digest` flow with the `vars` of any call in `evals/calls
 - "Now" is always Wednesday, 16 December 2026, 18:00 in India, so "yesterday" means the same thing on every run.
 - The server listens on this computer only (`127.0.0.1:3401`).
 - promptfoo's usage reports, sharing, update checks and cloud features are off. The Genkit command line has its own switch: `npx genkit config set analyticsOptOut true`.
-- CI runs `dart test` and the test of the summary checks, which need no key. The scoring needs a key, so it is run by hand.
+- CI runs `dart test` and the tests of the fixed checks, which need no key. The scoring needs a key, so it is run by hand.
