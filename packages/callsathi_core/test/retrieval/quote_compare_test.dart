@@ -214,12 +214,407 @@ void main() {
       expect(col[QuoteField.freight]!.text, 'Free delivery');
     });
 
+    test('a delivery time range, date or address is not read as freight', () {
+      final d = _Db();
+      for (final (said, delivery) in [
+        ('Delivery 3 se 4 din mein ho jayegi.', 'in 3 to 4 days'),
+        ('Delivery in 3-4 days.', 'in 3 to 4 days'),
+        ('Delivery 3 to 4 days.', 'in 3 to 4 days'),
+        ('Delivery 3 से 4 दिन में हो जाएगी।', 'in 3 to 4 days'),
+        ('Delivery teen se chaar din mein.', 'in 3 to 4 days'),
+        ('Delivery 2 ya 3 hafte mein.', 'in 2 to 3 weeks'),
+        ('Delivery 3 4 din mein.', 'in 4 days'),
+        ('Delivery sector 45 mein.', null),
+        ('Delivery 15 August ko.', null),
+        ('Delivery 15 अगस्त को।', null),
+      ]) {
+        final id = d.call(d.person(said), [('other', said)]);
+        final col = d.compare([id]).columns.single;
+        expect(col[QuoteField.freight], isNull, reason: said);
+        expect(col[QuoteField.delivery]?.text, delivery, reason: said);
+      }
+      // End to end: a delivery range does not add ₹3 to the total.
+      final a = d.call(d.person('A'), [
+        ('other', 'Cement 400 rupaye per bori, GST included.'),
+        ('user', '50 bori chahiye.'),
+        ('other', 'Delivery 3 se 4 din mein ho jayegi.'),
+      ]);
+      final b = d.call(d.person('B'), [
+        ('other', 'Cement 400 rupaye per bori, GST included.'),
+        ('user', '50 bori chahiye.'),
+        ('other', 'Transport free.'),
+      ]);
+      final c = d.compare([a, b]);
+      expect(c.columns.first[QuoteField.freight], isNull);
+      expect(c.total.lowest, {a, b});
+      expect(c.total.note, contains('Freight is not known for A'));
+
+      // Real freight amounts and non-date uses of "may" still work.
+      for (final said in [
+        'Delivery charge 500.',
+        'Delivery ka 500.',
+        'Delivery 500 lagega.',
+        'Delivery ₹500.',
+        'Freight 500.',
+        '500 rupaye delivery charge.',
+        '500 rupaye ka bhada.',
+      ]) {
+        final id = d.call(d.person(said), [('other', said)]);
+        expect(d.compare([id]).columns.single[QuoteField.freight]?.paise, 50000, reason: said);
+      }
+      final may = d.call(d.person('May'), [('other', 'Rate 380 may change.')]);
+      expect(d.compare([may]).columns.single[QuoteField.unitPrice]?.paise, 38000);
+    });
+
+    test('a price said in one breath with GST or delivery keeps the price and reads GST or freight', () {
+      final d = _Db();
+      for (final (said, unitPrice, total, gstText, taxRate, freightText, freightPaise) in [
+        ('Cement 380 rupaye bori plus GST', '₹380 per bag', null, 'GST extra, rate not said', null, null, null),
+        ('₹380 per bag + 18% GST', '₹380 per bag', null, '18% GST extra', 18.0, null, null),
+        ('₹380 per bag + 18 percent GST', '₹380 per bag', null, '18% GST extra', 18.0, null, null),
+        ('Rate 380 rupaye plus GST', '₹380', null, 'GST extra, rate not said', null, null, null),
+        ('₹12,000 for 20 boxes including delivery', '₹600 per box', '₹12,000', null, null, 'Free delivery', 0),
+        ('₹62 per kg delivery ke saath', '₹62 per kg', null, null, null, 'Free delivery', 0),
+        ('Cement 380 rupaye per bori transport free', '₹380 per bag', null, null, null, 'Free delivery', 0),
+        ('Total 12,000 rupaye loading free', null, '₹12,000', null, null, 'Loading free', null),
+      ]) {
+        final id = d.call(d.person(said), [('other', said)]);
+        final col = d.compare([id]).columns.single;
+        expect(col[QuoteField.unitPrice]?.text, unitPrice, reason: said);
+        expect(col[QuoteField.total]?.text, total, reason: said);
+        expect(col[QuoteField.gst]?.text, gstText, reason: said);
+        expect(col[QuoteField.gst]?.taxRate, taxRate, reason: said);
+        expect(col[QuoteField.freight]?.text, freightText, reason: said);
+        expect(col[QuoteField.freight]?.paise, freightPaise, reason: said);
+      }
+
+      // Recap lines with no comma keep the price and GST/freight too.
+      final recapRate = d.call(
+        d.person('RecapRate'),
+        [('other', 'Cement 380 rupaye per bag.')],
+        recap: 'As discussed:\nRate: ₹380 per bag plus GST',
+      );
+      final colRate = d.compare([recapRate]).columns.single;
+      expect(colRate[QuoteField.unitPrice]?.text, '₹380 per bag');
+      expect(colRate[QuoteField.gst]?.text, 'GST extra, rate not said');
+
+      final recapTotal = d.call(
+        d.person('RecapTotal'),
+        [('other', 'Total 12,000.')],
+        recap: 'As discussed:\nTotal: ₹12,000 including delivery',
+      );
+      final colTotal = d.compare([recapTotal]).columns.single;
+      expect(colTotal[QuoteField.total]?.text, '₹12,000');
+      expect(colTotal[QuoteField.freight]?.text, 'Free delivery');
+
+      final charged = d.call(
+        d.person('Charges in recap'),
+        [('other', 'Cement 380 rupaye per bag.')],
+        recap: 'As discussed:\nRate: ₹380 per bag + GST ₹68\nTotal: ₹12,000 + freight ₹500',
+      );
+      final colCharged = d.compare([charged]).columns.single;
+      expect(colCharged[QuoteField.unitPrice]?.text, '₹380 per bag');
+      expect(colCharged[QuoteField.gst]?.text, '₹68 GST');
+      expect(colCharged[QuoteField.total]?.text, '₹12,000');
+      expect(colCharged[QuoteField.freight]?.text, '₹500');
+
+      // End-to-end comparison with "+ 18% GST" in one breath.
+      final a = d.call(d.person('A'), [('other', '₹380 per bag + 18% GST')]); // ₹448.40
+      final b = d.call(d.person('B'), [('other', '₹450 per bag, GST included')]); // ₹450
+      expect(d.compare([a, b]).unitPrice.lowest, {a});
+
+      // Actual GST rupee amounts stay GST.
+      for (final said in ['GST ₹500', 'GST ka 500 rupaye', '500 rupaye ka GST', '500 ka GST', '₹500 GST']) {
+        final id = d.call(d.person(said), [('other', said)]);
+        final col = d.compare([id]).columns.single;
+        expect(col[QuoteField.gst]?.text, '₹500 GST', reason: said);
+        expect(col[QuoteField.unitPrice], isNull, reason: said);
+      }
+    });
+
+    test('price, GST and freight in one breath each keep their own amount', () {
+      final d = _Db();
+      for (final (said, price, gst, freight) in [
+        ('Cement 380 rupaye bori GST extra bhada 20 rupaye bori', '₹380 per bag', 'GST extra, rate not said', '₹20 per bag'),
+        ('380 rupaye bori plus GST plus 500 rupaye bhada', '₹380 per bag', 'GST extra, rate not said', '₹500'),
+        ('62 per kg plus GST plus transport 500', '₹62 per kg', 'GST extra, rate not said', '₹500'),
+        ('Rs 380/bag, GST 18% extra, transport Rs 20/bag', '₹380 per bag', '18% GST extra', '₹20 per bag'),
+        ('₹380 per bag GST included, ₹500 for delivery', '₹380 per bag', 'GST included', '₹500'),
+        ('380 रुपये बोरी प्लस जीएसटी, भाड़ा 500 रुपये', '₹380 per bag', 'GST extra, rate not said', '₹500'),
+      ]) {
+        final id = d.call(d.person(said), [('other', said)]);
+        final col = d.compare([id]).columns.single;
+        expect(col[QuoteField.unitPrice]?.text, price, reason: said);
+        expect(col[QuoteField.gst]?.text, gst, reason: said);
+        expect(col[QuoteField.freight]?.text, freight, reason: said);
+      }
+      // The GST itself, never a price of ₹68 a bag.
+      final tax = d.call(d.person('Tax'), [('other', 'GST 68 rupaye bori')]);
+      final col = d.compare([tax]).columns.single;
+      expect(col[QuoteField.unitPrice], isNull);
+      expect(col[QuoteField.gst]?.text, '₹68 GST');
+      // "plus" is not the item.
+      final boxes = d.call(d.person('Boxes'), [('other', '₹12,000 for 20 boxes plus GST')]);
+      expect(d.compare([boxes]).columns.single[QuoteField.item], isNull);
+    });
+
     test('freight said as a bare amount next to its word', () {
       final d = _Db();
       final id = d.call(d.person('Gupta'), [('other', 'Transport ka 500 alag lagega.')]);
       final col = d.compare([id]).columns.single;
       expect(col[QuoteField.freight]!.text, '₹500');
       expect(col[QuoteField.freight]!.paise, 50000);
+    });
+
+    test('a separate freight charge is not priced per the item unit', () {
+      final d = _Db();
+      for (final said in [
+        '₹380 per bag plus freight ₹500',
+        '₹380 per bag plus ₹500 freight',
+        '₹380 per bag + ₹500 freight',
+      ]) {
+        final id = d.call(d.person(said), [('other', said)]);
+        final col = d.compare([id]).columns.single;
+        expect(col[QuoteField.unitPrice]?.text, '₹380 per bag', reason: said);
+        expect(col[QuoteField.freight]?.text, '₹500', reason: said);
+      }
+      final included = d.call(d.person('Delivery included'), [
+        ('other', '₹380 per bag including ₹20 freight'),
+      ]);
+      final col = d.compare([included]).columns.single;
+      expect(col[QuoteField.unitPrice]?.text, '₹380 per bag');
+      expect(col[QuoteField.freight]?.text, 'Delivery included');
+      expect(col[QuoteField.freight]?.paise, 0);
+    });
+
+    test('business-day ranges do not become freight charges', () {
+      final d = _Db();
+      for (final (said, delivery) in [
+        ('Freight 3-4 working days', null),
+        ('Delivery in 3–4 business days', 'in 3 to 4 business days'),
+      ]) {
+        final id = d.call(d.person(said), [('other', said)]);
+        final col = d.compare([id]).columns.single;
+        expect(col[QuoteField.freight], isNull, reason: said);
+        expect(col[QuoteField.delivery]?.text, delivery, reason: said);
+      }
+    });
+
+    test('a written percentage is neither an amount of GST nor a cash advance', () {
+      final d = _Db();
+      for (final unit in ['percent', 'per cent', 'pratishat', 'प्रतिशत', 'परसेंट']) {
+        final id = d.call(d.person(unit), [('other', 'GST 18 $unit extra, 30 $unit advance.')]);
+        final col = d.compare([id]).columns.single;
+        expect(col[QuoteField.gst]?.text, '18% GST extra', reason: unit);
+        expect(col[QuoteField.payment]?.text, '30% advance', reason: unit);
+      }
+    });
+
+    test('explicit extra GST takes precedence over generic inclusive words', () {
+      final d = _Db();
+      for (final said in ['Sab mila ke 380 rupaye hai, GST extra hai', 'All-inclusive rate, plus 18% GST']) {
+        final id = d.call(d.person(said), [('other', said)]);
+        expect(d.compare([id]).columns.single[QuoteField.gst]?.tax, TaxBasis.extra, reason: said);
+      }
+    });
+
+    test('a buyer offer and tax question do not fill supplier terms', () {
+      final d = _Db();
+      final id = d.call(d.person('Verma'), [
+        ('user', 'Cement 350 rupaye bori mein doge?'),
+        ('other', 'Nahi, itne mein nahi hoga.'),
+        ('user', 'GST included hai kya?'),
+        ('other', 'Nahi, alag se 18%.'),
+        ('user', '50 bags chahiye.'),
+      ]);
+      final col = d.compare([id]).columns.single;
+      expect(col[QuoteField.unitPrice], isNull);
+      expect(col[QuoteField.total], isNull);
+      expect(col[QuoteField.gst], isNull);
+      expect(col[QuoteField.quantity]?.text, '50 bags');
+    });
+
+    test('the quantity after a rate stays a quantity', () {
+      final d = _Db();
+      for (final said in ['The rate is ₹380 per bag for 50 bags.', 'Cement ka rate 380 rupaye hai 50 bori ke liye.']) {
+        final id = d.call(d.person(said), [('other', said)]);
+        final col = d.compare([id]).columns.single;
+        expect(col[QuoteField.unitPrice]?.paise, 38000, reason: said);
+        expect(col[QuoteField.quantity]?.text, '50 bags', reason: said);
+      }
+    });
+
+    test('validity, delivery and payment keep their own dates', () {
+      final d = _Db();
+      final id = d.call(d.person('Verma'), [
+        ('other', 'Ye rate Friday tak valid hai, delivery 3 din mein ho jayegi.'),
+        ('other', 'Delivery ke baad 15 din ka credit.'),
+      ], recap: 'Payment: ₹5,000 advance today, rest on delivery');
+      final col = d.compare([id]).columns.single;
+      expect(col[QuoteField.validity]?.text, 'till Friday');
+      expect(col[QuoteField.delivery]?.text, 'in 3 days');
+      expect(col[QuoteField.payment]?.text, '₹5,000 advance today, rest on delivery');
+    });
+
+    test('a number of a unit is a quantity, whatever the script or the unit', () {
+      final d = _Db();
+      for (final (said, quantity) in [
+        ('50 बैग सीमेंट चाहिए', '50 bags'),
+        ('50 कट्टा सीमेंट चाहिए', '50 bags'),
+        ('20 लीटर पेंट चाहिए', '20 litres'),
+        ('5 दर्जन चाहिए', '5 dozen'),
+        ('10 पैकेट चाहिए', '10 packets'),
+        ('200 केजी चाहिए', '200 kg'),
+        ('500 ग्राम चाहिए', '500 g'),
+        ('8 कार्टन चाहिए', '8 cartons'),
+        ('6 बंडल चाहिए', '6 bundles'),
+        ('30 यूनिट चाहिए', '30 units'),
+        ('100 वर्ग फुट चाहिए', '100 sq ft'),
+        ('100 फ़ुट चाहिए', '100 ft'),
+        ('12 pc chahiye', '12 pieces'),
+        ('5 darjan chahiye', '5 dozen'),
+        ('50 bag cement chahiye', '50 bags'),
+      ]) {
+        final id = d.call(d.person(said), [('other', 'Cement 380 rupaye per bori.'), ('other', said)]);
+        final col = d.compare([id]).columns.single;
+        expect(col[QuoteField.unitPrice]!.text, '₹380 per bag', reason: said);
+        expect(col[QuoteField.quantity]?.text, quantity, reason: said);
+      }
+      final bora = d.call(d.person('Bora'), [('other', '50 bora ka rate kya hai?')]);
+      expect(d.compare([bora]).columns.single[QuoteField.unitPrice], isNull);
+    });
+
+    test('a number before a unit is still a price after a price word, or with "per"', () {
+      final d = _Db();
+      for (final (said, price) in [
+        ('रेट 380 बैग', '₹380 per bag'),
+        ('प्राइस 380 बैग', '₹380 per bag'),
+        ('भाव 62 केजी', '₹62 per kg'),
+        ('380 प्रति बैग', '₹380 per bag'),
+        ('380 रुपये बैग', '₹380 per bag'),
+        ('rate 62 kilo', '₹62 per kg'),
+      ]) {
+        final id = d.call(d.person(said), [('other', said)]);
+        expect(d.compare([id]).columns.single[QuoteField.unitPrice]?.text, price, reason: said);
+      }
+    });
+
+    test('GST said to be not included is extra', () {
+      final d = _Db();
+      for (final (said, text) in [
+        ('GST included nahi hai', 'GST extra, rate not said'),
+        ('GST include nahi hai', 'GST extra, rate not said'),
+        ('GST included toh nahi hai', 'GST extra, rate not said'),
+        ('GST included hi nahi hai', 'GST extra, rate not said'),
+        ('GST not included', 'GST extra, rate not said'),
+        ('GST included नहीं है', 'GST extra, rate not said'),
+        ('GST included नाही', 'GST extra, rate not said'),
+        ('GST shamil nahi', 'GST extra, rate not said'),
+        ('GST ke saath nahi hai', 'GST extra, rate not said'),
+        ('जीएसटी शामिल नहीं है', 'GST extra, rate not said'),
+        ('जीएसटी सहित नाही', 'GST extra, rate not said'),
+        ('Rate is not inclusive of GST', 'GST extra, rate not said'),
+        ('This rate is not GST inclusive.', 'GST extra, rate not said'),
+        ('The price is not GST included', 'GST extra, rate not said'),
+        ("The rate isn't GST inclusive", 'GST extra, rate not said'),
+        ('This is not a GST inclusive price', 'GST extra, rate not said'),
+        ('Ye GST included rate nahi hai', 'GST extra, rate not said'),
+        ('Yeh GST included price nahi hai, alag se lagega', 'GST extra, rate not said'),
+        ('Ye rate GST ke saath wala nahi hai', 'GST extra, rate not said'),
+        ('GST included abhi nahi hai', 'GST extra, rate not said'),
+        ('GST include kiya nahi hai', 'GST extra, rate not said'),
+        ('GST incl. nahi hai', 'GST extra, rate not said'),
+        ('GST isme shamil nahi hai', 'GST extra, rate not said'),
+        ('जीएसटी इसमें शामिल नहीं है', 'GST extra, rate not said'),
+        ('GST toh included nahi hai', 'GST extra, rate not said'),
+        ('Included nahi hai GST', 'GST extra, rate not said'),
+        ('Nahi hai GST included', 'GST extra, rate not said'),
+        ('GST included hai nahi', 'GST extra, rate not said'),
+        ("Price doesn't include GST", 'GST extra, rate not said'),
+        ('Price does not include GST', 'GST extra, rate not said'),
+        ('GST will not be included', 'GST extra, rate not said'),
+        ("GST hasn't been included", 'GST extra, rate not said'),
+        ('Rate excludes GST', 'GST extra, rate not said'),
+        ('Bina GST ke 380 rupaye bori', 'GST extra, rate not said'),
+        ('380 rupaye bori without GST', 'GST extra, rate not said'),
+        ('GST aapko alag se dena padega', 'GST extra, rate not said'),
+        ('380 रुपये बोरी प्लस जीएसटी', 'GST extra, rate not said'),
+        ('Not including GST', 'GST extra, rate not said'),
+        ('Ye rate with GST nahi hai', 'GST extra, rate not said'),
+        ('GST is not included', 'GST extra, rate not said'),
+        ("GST isn't included", 'GST extra, rate not said'),
+        ('Rate all inclusive nahi hai', 'GST extra, rate not said'),
+        ('GST included nahi hai, alag lagega', 'GST extra, rate not said'),
+        ('GST 18% included nahi hai', '18% GST extra'),
+        ('Not including 18% GST', '18% GST extra'),
+      ]) {
+        final id = d.call(d.person(said), [('other', said)]);
+        final gst = d.compare([id]).columns.single[QuoteField.gst];
+        expect(gst?.text, text, reason: said);
+        expect(gst?.tax, TaxBasis.extra, reason: said);
+      }
+    });
+
+    test('freight said to be not included or not free is extra, not free', () {
+      final d = _Db();
+      for (final said in [
+        'Transport included nahi hai',
+        'Transport free nahi hai',
+        'Free delivery nahi hai',
+        'Delivery free nahin hai',
+        'Delivery free नहीं है',
+        'Delivery is not free',
+        'Delivery is not included',
+        'Not including delivery',
+      ]) {
+        final id = d.call(d.person(said), [('other', said)]);
+        final f = d.compare([id]).columns.single[QuoteField.freight];
+        expect(f?.text, 'Extra, amount not said', reason: said);
+        expect(f?.paise, isNull, reason: said);
+      }
+      for (final said in [
+        'Transport free hai, loading nahi',
+        'Transport ka charge nahi lagega',
+        'Delivery charges nahi lagenge',
+      ]) {
+        final id = d.call(d.person(said), [('other', said)]);
+        final f = d.compare([id]).columns.single[QuoteField.freight];
+        expect(f?.text, 'Free delivery', reason: said);
+        expect(f?.paise, 0, reason: said);
+      }
+    });
+
+    test('a "nahi" or "not" about something else leaves GST included', () {
+      final d = _Db();
+      for (final said in [
+        'GST included hai, transport nahi',
+        'Nahi, GST included hai',
+        'Nahi with GST hai',
+        'GST included, nahi toh main bata deta',
+        'Loading not included, GST included',
+        'Total amount including GST',
+        'GST include hai',
+        'GST included hai na',
+        'जीएसटी शामिल है',
+        'GST included not extra',
+        'GST included hai ya nahi?',
+        'GST included hai, nahi to 400 hota',
+        'Rate includes GST',
+        '380 rupaye bori GST samet',
+        'No GST extra, all inclusive',
+        'All inclusive rate',
+      ]) {
+        final id = d.call(d.person(said), [('other', said)]);
+        expect(d.compare([id]).columns.single[QuoteField.gst]?.tax, TaxBasis.included, reason: said);
+      }
+    });
+
+    test('GST said to be not on top is not shown as extra, or as included', () {
+      final d = _Db();
+      for (final said in ['GST alag nahi lagega', 'GST alag se nahi lagega', 'GST nahi lagega', 'GST ka bill nahi milega']) {
+        final id = d.call(d.person(said), [('other', said)]);
+        expect(d.compare([id]).columns.single[QuoteField.gst], isNull, reason: said);
+      }
     });
   });
 
@@ -329,6 +724,75 @@ void main() {
       expect(c.unitPrice.note, 'No unit price from Verma yet.');
     });
 
+    test('a quote without GST is not the lowest over one with it', () {
+      final d = _Db();
+      final a = _sharma(d);
+      final b = d.call(d.person('Verma'), [('other', 'Cement 370 rupaye per bori, GST included nahi hai.')]);
+      d.m.db.execute(
+        "INSERT INTO turn_en(call_id, idx, text_en, proc_version, created_at) VALUES (?, 0, 'Cement is 370 rupees per bag, not GST inclusive.', 'translate:v1@x', 0)",
+        [b],
+      );
+      final c = d.compare([a, b]);
+      expect(c.columns[1][QuoteField.gst]?.tax, TaxBasis.extra);
+      expect(c.unitPrice.lowest, isEmpty);
+      expect(c.unitPrice.note, "GST is not clear for Verma, so the prices can't be compared yet.");
+    });
+
+    /// 50 bags at [rate] a bag, with what is said about freight.
+    int fifty(_Db d, String name, int rate, String freight, {String? recap}) => d.call(
+      d.person(name),
+      [('other', 'Cement $rate rupaye per bori, GST included.'), ('user', '50 bori chahiye.'), ('other', freight)],
+      recap: recap,
+    );
+
+    test('freight per unit is added for the whole quantity', () {
+      final d = _Db();
+      final b = fifty(d, 'B', 410, 'Transport free.'); // 20,500
+      for (final (freight, lowest) in [
+        ('Freight 20 rupaye per bag.', false), // 20,000 + 1,000
+        ('Per bag freight 20 rupaye.', false), // 20,000 + 1,000
+        ('20 rupaye freight per bag.', false), // 20,000 + 1,000
+        ('Har bori pe 20 rupaye bhada.', false), // 20,000 + 1,000
+        ('Transport charge 20 rupaye lagega per bag.', false), // 20,000 + 1,000
+        ('Freight 5 rupaye per bag.', true), // 20,000 + 250
+        ('Freight 20 rupaye.', true), // 20,000 + 20
+      ]) {
+        final a = fifty(d, freight, 400, freight);
+        final c = d.compare([a, b]);
+        expect(c.total.lowest, {lowest ? a : b}, reason: freight);
+        expect(c.total.note, 'Freight is added to each total.', reason: freight);
+      }
+      // Flat freight for a whole quantity stays flat, not per bag.
+      final flat = fifty(d, 'Flat', 400, '50 bori ka bhada 500 rupaye.'); // 20,000 + 500 = 20,500
+      expect(d.compare([flat, b]).columns.first[QuoteField.freight]!.perUnit, isNull);
+      expect(d.compare([flat, b]).total.lowest, {flat, b});
+
+      final recap = fifty(d, 'Recap', 400, 'Theek hai.', recap: 'As discussed:\nFreight: ₹20 per bag');
+      expect(d.compare([recap, b]).total.lowest, {b});
+    });
+
+    test('freight per ton is worked out for a quantity in kg', () {
+      final d = _Db();
+      int steel(String name, int rate, String freight) => d.call(d.person(name), [
+        ('other', 'Sariya $rate rupaye per kg, GST included.'),
+        ('user', '2000 kg chahiye.'),
+        ('other', freight),
+      ]);
+      final a = steel('A', 60, 'Freight 1500 rupaye per ton.'); // 1,20,000 + 3,000
+      final b = steel('B', 61, 'Transport free.'); // 1,22,000
+      expect(d.compare([a, b]).total.lowest, {b});
+    });
+
+    test('freight per something the quantity is not in is left out, and it says so', () {
+      final d = _Db();
+      final a = fifty(d, 'A', 400, 'Freight 1500 rupaye per ton.');
+      final b = fifty(d, 'B', 410, 'Transport free.');
+      final c = d.compare([a, b]);
+      expect(c.columns.first[QuoteField.freight]!.text, '₹1,500 per ton');
+      expect(c.total.lowest, {a});
+      expect(c.total.note, "Freight for A can't be worked out for this quantity: the totals may change.");
+    });
+
     test('kg against quintal compares', () {
       final d = _Db();
       final a = d.call(d.person('A'), [('other', 'Chana 64 rupaye kilo.')]);
@@ -428,6 +892,39 @@ void main() {
       final again = await reader.read([id]);
       expect(again.alreadyRead, 1);
       expect(llm.requests, hasLength(1), reason: 'never asked twice');
+    });
+
+    test('freight per unit read by the model is added for the whole quantity', () async {
+      int fifty(String name, int rate, String freight) => d.call(d.person(name), [
+        ('other', 'Cement $rate rupaye per bori, GST included.'),
+        ('user', '50 bori chahiye.'),
+        ('other', freight),
+      ]);
+      final b = fifty('B', 410, 'Transport free.'); // 20,500
+      for (final (value, perUnit, lowest) in [
+        ('₹20 per bag', 'bag', false),
+        ('₹20 per bag', null, false),
+        ('₹20 freight per bag', null, false),
+        ('₹20', null, true),
+      ]) {
+        final a = fifty('A $value $perUnit', 400, 'Gaadi ka 20 lagega.');
+        llm.enqueueJson(answer([
+          {'field': 'freight', 'value': value, 'turn_idx': 2, 'rupees': 20, 'per_unit': perUnit},
+        ]));
+        await reader.read([a]);
+        final c = d.compare([a, b]);
+        expect(c.columns.first[QuoteField.freight]!.origin, QuoteOrigin.ai);
+        expect(c.total.lowest, {lowest ? a : b}, reason: '$value, $perUnit');
+      }
+      // The unit goes with the amount it was said for.
+      QuoteCell cell(num rupees) => QuoteDetail(
+        field: QuoteField.freight,
+        value: '₹20 per bag, at least ₹500',
+        turnIdx: 2,
+        rupees: rupees,
+      ).toCell(QuoteSource(callId: b));
+      expect(cell(20).perUnit, 'bag');
+      expect(cell(500).perUnit, isNull);
     });
 
     test('stored with its prompt version and the call words; either changing allows a new read', () async {

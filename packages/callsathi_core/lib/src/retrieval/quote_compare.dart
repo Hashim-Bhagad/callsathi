@@ -104,7 +104,8 @@ class QuoteCell {
   /// Unit price, total or freight in paise (0: free).
   final int? paise;
 
-  /// A unit price's unit key (`unitLabels`); null when nobody said per what.
+  /// The unit key (`unitLabels`) a unit price or freight is per; null when
+  /// nobody said per what.
   final String? perUnit;
 
   /// A quantity, or the quantity a total is for.
@@ -248,18 +249,22 @@ QuoteColumn? _column(MemoryDatabase m, int callId, bool Function(String)? isPriv
   QuoteSource src(int? idx) => QuoteSource(callId: callId, turnIdx: byIdx.containsKey(idx) ? idx : null, tMs: byIdx[idx]?.tStartMs);
 
   final found = <_Found>[];
-  void add(Iterable<QuoteCell> cells, {required int rank, required int order}) {
+  void add(Iterable<QuoteCell> cells, {required int rank, required int order, bool byUser = false}) {
     for (final c in cells) {
+      if (byUser && const {QuoteField.unitPrice, QuoteField.total, QuoteField.gst, QuoteField.freight}.contains(c.field)) {
+        continue;
+      }
       found.add(_Found(c, rank, order));
     }
   }
 
   // Each turn as said, then its English line (which wins a tie).
   for (final t in turns) {
-    final rank = t.speaker == 'user' ? 1 : 2;
-    add(analyseQuoteLine(t.textOriginal, src(t.idx)), rank: rank, order: t.idx * 2);
+    final byUser = t.speaker == 'user';
+    final rank = byUser ? 1 : 2;
+    add(analyseQuoteLine(t.textOriginal, src(t.idx)), rank: rank, order: t.idx * 2, byUser: byUser);
     if (english[t.idx] case final en? when en != t.textOriginal) {
-      add(analyseQuoteLine(en, src(t.idx)), rank: rank, order: t.idx * 2 + 1);
+      add(analyseQuoteLine(en, src(t.idx)), rank: rank, order: t.idx * 2 + 1, byUser: byUser);
     }
   }
 
@@ -482,17 +487,26 @@ RowVerdict _totalVerdict(List<QuoteColumn> cols) {
   final gst = _gstFooting(cols, 'totals');
   if (gst.factors == null) return RowVerdict(note: gst.note);
   final freightUnknown = [for (final c in cols) if (c[QuoteField.freight]?.paise == null) c];
-  final withFreight = freightUnknown.isEmpty;
+  // Freight per unit counts for the whole quantity, when it is in that unit.
+  double? freightOf(QuoteColumn c) {
+    final f = c[QuoteField.freight]!;
+    if (f.perUnit == null) return f.paise!.toDouble();
+    final (perBase, unit) = _perBase(f.paise!, f.perUnit!)!;
+    return unit == firstQ.$2 ? perBase * firstQ.$1 : null;
+  }
+
+  final freightOtherUnit = [for (final c in cols) if (!freightUnknown.contains(c) && freightOf(c) == null) c];
+  final withFreight = freightUnknown.isEmpty && freightOtherUnit.isEmpty;
   final values = {
     for (final c in cols)
-      c.callId: c[QuoteField.total]!.paise! * gst.factors![c.callId]! + (withFreight ? c[QuoteField.freight]!.paise! : 0),
+      c.callId: c[QuoteField.total]!.paise! * gst.factors![c.callId]! + (withFreight ? freightOf(c)! : 0),
   };
   final notes = [
     ?gst.note,
-    if (withFreight)
-      'Freight is added to each total.'
-    else
-      'Freight is not known for ${_names(freightUnknown)}: the totals may change.',
+    if (withFreight) 'Freight is added to each total.',
+    if (freightUnknown.isNotEmpty) 'Freight is not known for ${_names(freightUnknown)}: the totals may change.',
+    if (freightOtherUnit.isNotEmpty)
+      "Freight for ${_names(freightOtherUnit)} can't be worked out for this quantity: the totals may change.",
   ];
   return RowVerdict(lowest: _lowest(values), note: notes.join(' '));
 }
@@ -549,21 +563,27 @@ List<QuoteCell> analyseQuoteLine(String text, QuoteSource? source, {String? labe
     final paise = parseAmountPaise(mt[0]!);
     if (paise == null || paise == 0) continue;
     final rest = said.substring(mt.end);
-    // "3 din", "5 baje", "15 tarikh": a time, never an amount.
+    // "3 din", "3 se 4 din", "15 August", "5 baje", "15 tarikh": never an amount.
     if (_timeAhead.hasMatch(rest) || _sizeAhead.hasMatch(rest)) continue;
+    if (paise <= 3100 && (_timeAfterNext.hasMatch(rest) || _monthAhead.hasMatch(rest))) continue;
     // "Fe500D", "3BHK": part of a name, unless it is a unit or money.
-    if (_letter.hasMatch(rest) && !_unitAhead.hasMatch(rest) && !_gluedPrice.hasMatch(rest)) continue;
-    if (_unitAhead.hasMatch(rest)) {
+    final unitAhead = startsWithUnit(rest) || _boraAhead.hasMatch(rest);
+    if (_letter.hasMatch(rest) && !unitAhead && !_gluedPrice.hasMatch(rest)) continue;
+    if (unitAhead) {
       // "rate 62 kilo" is a price; "20 bori" is not.
       final before = said.substring(0, mt.start);
-      final clause = before.substring(before.lastIndexOf(RegExp(r'[,.;!?।\n]')) + 1);
+      var start = before.lastIndexOf(RegExp(r'[,.;!?।\n]')) + 1;
+      for (final earlier in spans) {
+        if (earlier.end <= mt.start && earlier.end > start) start = earlier.end;
+      }
+      final clause = before.substring(start);
       if (!_priceBefore.hasMatch(clause.toLowerCase())) continue;
     }
     final s = AmountSpan(mt.start, mt.end, paise);
     spans.add(s);
     bare.add(s);
   }
-  final talk = Talk(said, spans);
+  final talk = Talk(said, spans, splitAdditions: true);
 
   final payments = <String>[];
   for (final a in talk.amounts) {
@@ -572,6 +592,11 @@ List<QuoteCell> analyseQuoteLine(String text, QuoteSource? source, {String? labe
     final ownText = {for (final w in own) w.text};
     if (ownText.any(_changeWords.contains)) continue;
     var basis = talk.basis(a, own);
+    if (basis.quantity case final q? when !ownText.any(_totalWords.contains)) {
+      final rate = ownText.any(_rateWords.contains) || ownText.contains('hisaab');
+      final at = talk.words.take(a.first).lastOrNull?.text == 'at';
+      if (rate || at || label == 'rate') basis = PriceBasis(perUnit: q.unit);
+    }
     final next = a.last + 1 < talk.words.length ? talk.words[a.last + 1] : null;
     if (bare.contains(a) &&
         next != null &&
@@ -581,16 +606,27 @@ List<QuoteCell> analyseQuoteLine(String text, QuoteSource? source, {String? labe
         own.any((w) => w.isPrice)) {
       basis = PriceBasis(perUnit: next.unit);
     }
-    final tax = ownText.any(_taxWordSet.contains);
-    final freight = !tax && own.any((w) => w.isExtra && !_labourWords.contains(w.text));
-    final payWord = own.map((w) => _payTerms[w.text]).nonNulls.firstOrNull;
+    final canReadExtra = label == null || ((label == 'rate' || label == 'total') && a != talk.amounts.first);
+    final tax = label == 'gst' || (canReadExtra && _isExtraItself(talk, a, basis, isTax: true));
+    final freight = label == 'freight' || (!tax && canReadExtra && _isExtraItself(talk, a, basis, isTax: false));
+    final payWord = label == null ? own.map((w) => _payTerms[w.text]).nonNulls.firstOrNull : null;
+    final per = basis.perUnit ?? (freight ? _perIn(own) : null);
+    final isFreight =
+        freight && (!bare.contains(a) || label == 'freight' || per != null || own.any((w) => _freightMoneyWords.contains(w.text)));
     final priced = own.any((w) => w.isPrice) || basis.perUnit != null || basis.total;
-    if (bare.contains(a) && !(priced || freight || tax || payWord != null || label == 'rate' || label == 'total')) continue;
+    if (bare.contains(a) && !(priced || isFreight || tax || payWord != null || label == 'rate' || label == 'total')) continue;
     final p = a.paise;
-    final per = basis.perUnit;
-    if (freight || label == 'freight') {
-      out.add(cell(QuoteField.freight, per == null ? formatRupees(p) : '${formatRupees(p)} per ${unitLabels[per]}', paise: p));
-    } else if (tax || label == 'gst') {
+    if (isFreight) {
+      final before = talk.words.take(a.first).lastWhere(
+        (w) => !const {'rs', 'inr'}.contains(w.text),
+        orElse: () => talk.words[a.first],
+      );
+      if (before.clause == talk.words[a.first].clause && const {'including', 'includes', 'incl'}.contains(before.text)) {
+        out.add(cell(QuoteField.freight, 'Delivery included', paise: 0));
+      } else {
+        out.add(cell(QuoteField.freight, per == null ? formatRupees(p) : '${formatRupees(p)} per ${unitLabels[per]}', paise: p, perUnit: per));
+      }
+    } else if (tax) {
       out.add(cell(QuoteField.gst, '${formatRupees(p)} GST', tax: TaxBasis.extra));
     } else if (payWord != null || label == 'payment') {
       payments.add('${formatRupees(p)} ${payWord ?? 'payment'}');
@@ -624,8 +660,10 @@ List<QuoteCell> analyseQuoteLine(String text, QuoteSource? source, {String? labe
   if (out.every((c) => c.field != QuoteField.gst)) {
     final rm = _gstRate.firstMatch(lower);
     final rate = double.tryParse(rm?[1] ?? rm?[2] ?? '');
-    final included = _gstIncluded.hasMatch(lower);
-    final extra = !included && _gstExtra.hasMatch(lower);
+    final notIncluded = _gstNotIncluded.hasMatch(lower);
+    final explicitlyIncluded = _gstIncluded.hasMatch(lower);
+    final extra = notIncluded || (!explicitlyIncluded && _gstExtra.hasMatch(lower) && !_gstNotExtra.hasMatch(lower));
+    final included = !extra && (explicitlyIncluded || _allInclusivePattern.hasMatch(lower));
     final pct = rate == null ? '' : '${_num(rate)}% ';
     if (included) {
       out.add(cell(QuoteField.gst, '${pct}GST included', tax: TaxBasis.included, taxRate: rate));
@@ -640,33 +678,27 @@ List<QuoteCell> analyseQuoteLine(String text, QuoteSource? source, {String? labe
 
   // Freight said in words.
   if (out.every((c) => c.field != QuoteField.freight)) {
-    final free = _freightFree.firstMatch(lower) ?? _freeFreight.firstMatch(lower);
+    final notFree = _freightNotFree.hasMatch(lower);
+    final free = notFree ? null : _freightFree.firstMatch(lower);
     if (free != null) {
       final loading = RegExp('loading|लोडिंग').hasMatch(free[0]!);
       out.add(cell(QuoteField.freight, loading ? 'Loading free' : 'Free delivery', paise: loading ? null : 0));
-    } else if (_freightExtra.hasMatch(lower)) {
+    } else if (notFree || _freightExtra.hasMatch(lower)) {
       out.add(cell(QuoteField.freight, 'Extra, amount not said'));
     }
   }
 
-  // Validity, then delivery time.
-  final hedged = label == null && _hedge.hasMatch(lower);
-  final paid = payments.isNotEmpty || _paymentPatterns.any((p) => p.$1.hasMatch(lower));
-  if (hedged) {
-    // Nothing firm about time in a maybe.
-  } else if (label == 'validity' || _validityWords.hasMatch(lower)) {
-    final w = _when(lower, validity: true);
-    if (w != null) {
-      out.add(cell(QuoteField.validity, w));
-    } else if (label == 'validity') {
-      out.add(cell(QuoteField.validity, _value(said)));
-    }
-  } else if (label == 'delivery' || _deliveryWords.hasMatch(lower) || (!paid && _sendWords.hasMatch(lower))) {
-    final w = _when(lower, validity: false);
-    if (w != null) {
-      out.add(cell(QuoteField.delivery, w));
-    } else if (label == 'delivery') {
-      out.add(cell(QuoteField.delivery, _value(said)));
+  if (label == 'delivery' || label == 'validity') {
+    final validity = label == 'validity';
+    out.add(cell(validity ? QuoteField.validity : QuoteField.delivery, _when(lower, validity: validity) ?? _value(said)));
+  } else if (label != 'payment') {
+    for (final clause in lower.split(_timeClause)) {
+      if (_hedge.hasMatch(clause) || _paymentPatterns.any((p) => p.$1.hasMatch(clause))) continue;
+      final validity = _validityWords.hasMatch(clause);
+      if (validity || _deliveryWords.hasMatch(clause) || _sendWords.hasMatch(clause)) {
+        final when = _when(clause, validity: validity);
+        if (when != null) out.add(cell(validity ? QuoteField.validity : QuoteField.delivery, when));
+      }
     }
   }
 
@@ -830,25 +862,33 @@ final _bareNumber = RegExp(
   unicode: true,
 );
 
-final _unitAhead = RegExp(
-  r'^\s*(?:kg|kgs|kilo|kilos|kilogram|kilograms|gram|grams|gm|quintal|quintals|kuntal|ton|tons|tonne|tonnes|litre|litres|'
-  r'liter|liters|ltr|boxes|box|peti|pieces|piece|pcs|nag|dozen|bags|bag|bori|bora|boriyan|katta|packets|packet|cartons|'
-  r'carton|feet|foot|ft|sq\.?\s?ft|sqft|square|metres|metre|meters|meter|mtr|units|unit|bundles|bundle|'
-  r'किलो|बोरी|बोरा|पेटी|टन|क्विंटल|पीस|बॉक्स|फुट|मीटर)(?![\p{L}])',
+/// "20 bora": [Talk] does not count these sacks, and they are still not a price.
+final _boraAhead = RegExp(r'^\s*bora(?![\p{L}])', caseSensitive: false, unicode: true);
+
+const _timeWord =
+    r'(?:din|dino|days?|hafte|hafton|hafta|weeks?|ghante|ghanton|ghanta|hours?|hrs?|mahine|mahina|months?|'
+    r'baje|bje|minutes?|mins?|tarikh|tareekh|tarik|st|nd|rd|th|am|pm|a\.m|p\.m|दिन|हफ्ते|हफ़्ते|घंटे|बजे|महीने|तारीख)';
+const _rangePart =
+    r'(?:\s*(?:se|to|or|ya|से|या|[-–/])\s*(?:\d+(?:\.\d+)?|do|teen|char|chaar|paanch|panch|saat|das|दो|तीन|चार|पांच|सात|दस))?';
+
+const _dayType = r'working|business';
+final _timeAhead = RegExp('^$_rangePart\\s*(?:(?:$_dayType)\\s+)?$_timeWord(?![\\p{L}])', caseSensitive: false, unicode: true);
+
+/// "3 4 din": a range with nothing between its numbers.
+final _timeAfterNext = RegExp('^\\s+\\d{1,2}\\s*$_timeWord(?![\\p{L}])', caseSensitive: false, unicode: true);
+
+final _monthAhead = RegExp(
+  '^$_rangePart\\s*(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|'
+  r'may(?!\s+(?:be|not|have|change|vary|increase|decrease|go|come|take|cost|add|apply))|'
+  r'june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|'
+  r'जनवरी|फरवरी|फ़रवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितंबर|सितम्बर|अक्टूबर|नवंबर|नवम्बर|दिसंबर|दिसम्बर)(?![\p{L}])',
   caseSensitive: false,
   unicode: true,
 );
 
-final _timeAhead = RegExp(
-  r'^\s*(?:din|dino|days?|hafte|hafta|weeks?|ghante|ghanta|hours?|hrs?|mahine|mahina|months?|baje|bje|minutes?|mins?|'
-  r'tarikh|tareekh|tarik|st|nd|rd|th|am|pm|a\.m|p\.m|दिन|हफ्ते|घंटे|बजे|महीने|तारीख)(?![\p{L}])',
-  caseSensitive: false,
-  unicode: true,
-);
-
-/// "3BHK", "12mm", "2 HP": a size or a model, never a price.
+/// "3BHK", "12mm", "2 HP", "18 percent": a size, model or percent, never a price.
 final _sizeAhead = RegExp(
-  r'^\s*(?:bhk|rk|mm|cm|inch|inches|hp|gsm|watt|watts|bedroom|bedrooms|बीएचके)(?![\p{L}])',
+  '^\\s*(?:bhk|rk|mm|cm|inch|inches|hp|gsm|watt|watts|bedrooms?|बीएचके|$_pct)(?![\\p{L}])',
   caseSensitive: false,
   unicode: true,
 );
@@ -857,13 +897,101 @@ final _sizeAhead = RegExp(
 final _gluedPrice = RegExp(r'^(?:rs|rupay\p{L}*|rupee\p{L}*|ka|ke|ki|में|का|के|की|रु\p{L}*)(?![\p{L}])', caseSensitive: false, unicode: true);
 final _letter = RegExp(r'^\p{L}', unicode: true);
 
-final _priceBefore = RegExp(r'(?:rate|rates|bhav|bhaav|price|daam|keemat|kimat|रेट|भाव|दाम|कीमत)(?![\p{L}])', unicode: true);
+final _priceBefore = RegExp(r'(?:rate|rates|bhav|bhaav|price|prices|daam|keemat|kimat|qimat|रेट|भाव|दाम|कीमत|प्राइस)(?![\p{L}])', unicode: true);
 
 const _changeWords = {'kam', 'less', 'off', 'discount', 'chhoot', 'commission', 'zyada', 'jyada', 'कम', 'छूट', 'डिस्काउंट'};
 
 /// Charges on top that are not freight: they are left out of the table.
 const _labourWords = {'fitting', 'installation', 'labour', 'labor', 'majdoori', 'mazdoori', 'फिटिंग', 'लेबर', 'मजदूरी'};
 const _taxWordSet = {'gst', 'tax', 'जीएसटी', 'टैक्स'};
+
+const _perWords = {'per', 'har', 'prati', 'प्रति', 'हर', 'each'};
+const _linkWords = {'ka', 'ke', 'ki', 'of', 'का', 'के', 'की'};
+const _apartWords = {'extra', 'alag', 'se', 'एक्स्ट्रा', 'अलग', 'से'};
+const _chargeWords = {'charge', 'charges', 'cost', 'चार्ज', 'lagega', 'lagegi', 'lagta', 'padega', 'लगेगा', 'लगेगी', 'पडेगा'};
+const _isWords = {'is', 'will', 'be', 'amount', 'around', 'approx', 'about', 'hai', 'hoga', 'है', 'होगा'};
+const _totalWords = {'total', 'kul', 'altogether', 'overall', 'टोटल', 'कुल'};
+const _rateWords = {'rate', 'rates', 'bhav', 'bhaav', 'रेट', 'भाव'};
+const _itemPriceWords = {
+  ..._totalWords, ..._rateWords,
+  'price', 'prices', 'priced', 'daam', 'keemat', 'kimat', 'qimat', 'दाम', 'कीमत', 'प्राइस',
+};
+
+/// Freight words that name only the charge: "transport" and "delivery" can
+/// also be the service.
+const _pureFreightWords = {'freight', 'bhada', 'bhaada', 'kiraya', 'भाडा', 'किराया'};
+
+/// With one of these a bare number near a freight word is money. Not
+/// "delivery": "delivery sector 45 mein".
+const _freightMoneyWords = {
+  ..._pureFreightWords, ..._linkWords, ..._apartWords, ..._chargeWords, ..._rateWords,
+  'transport', 'transportation', 'loading', 'unloading', 'ट्रांसपोर्ट', 'लोडिंग',
+};
+
+bool _isTaxWord(Word w) => _taxWordSet.contains(w.text);
+bool _isFreightWord(Word w) => w.isExtra && !_labourWords.contains(w.text) && !_isTaxWord(w);
+
+/// The unit in a freight amount's own words, when the freight word stands
+/// between the two: "20 rupaye freight per bag", "har bori pe 20 rupaye bhada".
+String? _perIn(List<Word> own) {
+  for (var i = 1; i < own.length; i++) {
+    final w = own[i], prev = own[i - 1];
+    if (w.unit == null || prev.index != w.index - 1) continue;
+    if (_perWords.contains(prev.text) && (!_timeUnits.contains(w.unit) || w.unit == 'trip')) return w.unit;
+    if ((prev.text == 'ek' || prev.text == 'एक') && !_timeUnits.contains(w.unit)) return w.unit;
+  }
+  return null;
+}
+
+/// Whether [a] is the GST or the freight itself ("freight ₹20 per bag",
+/// "transport ka 500", "20 rupaye bhada"), not a price with GST or freight
+/// said in the same breath ("₹380 per bag plus GST", "₹12,000 for 20 boxes
+/// including delivery").
+bool _isExtraItself(Talk talk, AmountSpan a, PriceBasis basis, {required bool isTax}) {
+  final words = talk.words, clause = words[a.first].clause;
+  final isExtra = isTax ? _isTaxWord : _isFreightWord;
+  Word? at(int i) => i >= 0 && i < words.length && words[i].clause == clause ? words[i] : null;
+
+  // The word first, with only small words up to the amount.
+  for (var i = a.first - 1; at(i) != null && words[i].amount == null; i--) {
+    final w = words[i];
+    if (isExtra(w)) return !_beforeIncluded.contains(at(i - 1)?.text);
+    if (_linkWords.contains(w.text) || _isWords.contains(w.text) || const {'charge', 'charges', 'चार्ज', 'rs', 'inr'}.contains(w.text)) {
+      continue;
+    }
+    if (isTax) break;
+    final count = at(i - 1)?.count ?? 1;
+    if (!(_apartWords.contains(w.text) || _chargeWords.contains(w.text) || _rateWords.contains(w.text) || _perWords.contains(w.text) || w.inUnit && count == 1)) {
+      break;
+    }
+  }
+
+  // The amount first. An item, a price word or a total makes it the price.
+  final before = [for (var i = a.first - 1; at(i) != null && words[i].amount == null; i--) words[i]];
+  if (basis.total || (isTax && basis.perUnit != null) || before.any((w) => _itemPriceWords.contains(w.text))) return false;
+  var perUnit = false;
+  for (var i = a.last + 1; at(i) != null && words[i].amount == null; i++) {
+    final w = words[i];
+    if (isExtra(w)) {
+      final next = at(i + 1)?.text;
+      if (perUnit && !_pureFreightWords.contains(w.text) && !const {'charge', 'charges', 'चार्ज'}.contains(next)) return false;
+      if (const {'saath', 'sath', 'साथ', 'bina', 'बिना'}.contains(at(i + 2)?.text)) return false;
+      // "380 rupaye GST lagega" is a price, and "delivery free", "GST extra" say nothing of the amount.
+      return next == null ||
+          _linkWords.contains(next) ||
+          _isWords.contains(next) ||
+          (!isTax && (_chargeWords.contains(next) || _perWords.contains(next)));
+    }
+    if (_linkWords.contains(w.text) || _apartWords.contains(w.text) || w.text == 'for') continue;
+    if (isTax || !(_perWords.contains(w.text) || w.inUnit) || before.any((w) => w.isContent)) return false;
+    perUnit = true;
+  }
+  return false;
+}
+
+const _beforeIncluded = {
+  'including', 'incl', 'with', 'excluding', 'excl', 'without', 'bina', 'बिना', 'free', 'muft', 'fri', 'फ्री', 'मुफ्त',
+};
 
 /// Payment words in an amount's own clause, in English.
 const _payTerms = {
@@ -873,33 +1001,77 @@ const _payTerms = {
 };
 
 const _gstWord = r'(?:gst|tax|जीएसटी|टैक्स)';
-const _pct = r'(?:%|percent|pratishat|प्रतिशत)';
+const _pct = r'(?:%|per\s*cent|pratishat|प्रतिशत|परसेंट)';
 final _gstRate = RegExp(
   '(\\d{1,2}(?:\\.\\d+)?)\\s*$_pct\\s*(?:ka\\s+|ki\\s+|का\\s+)?$_gstWord|$_gstWord\\s*(?:[\\p{L}]+\\s+){0,2}?(?:@\\s*)?(\\d{1,2}(?:\\.\\d+)?)\\s*$_pct',
   unicode: true,
 );
 
-/// GST with its rate on either side: "18% GST", "GST 18%".
-const _gstAny = '(?:$_gstWord\\s*(?:@\\s*)?(?:\\d{1,2}(?:\\.\\d+)?\\s*$_pct\\s*)?)';
-final _gstIncluded = RegExp(
-  '$_gstAny(?:is\\s+)?(?:included|inclusive|incl|including|ke saath|ke sath|sahit|shamil|mila ke|milake|jod ke|सहित|शामिल|मिला के|के साथ)'
-  '|(?:including|incl\\.?|inclusive of|with|sahit|ke saath|ke sath)\\s*(?:\\d{1,2}(?:\\.\\d+)?\\s*%\\s*)?$_gstWord'
-  '|(?:all|sab)[ -]?(?:inclusive|inclusive rate|mila ke)',
+const _no = '(?:nahi|nhi|नही|नाही)';
+
+/// "nahi" after a phrase, with at most two small words between them, never
+/// across "hai" or punctuation: "GST included rate nahi hai".
+const _thenNo =
+    r'(?:(?:toh|to|bhi|hi|abhi|kiya|ki|kar|hua|hota|wala|wali|wale|rate|rates|price|bhav|bhaav|daam|quote|total|amount|bill|charge|charges|'
+    'तो|भी|ही|अभी|किया|हुआ|वाला|वाली|वाले|रेट|प्राइस|भाव|दाम|टोटल|चार्ज)\\s+){0,2}$_no';
+
+/// "not" before a phrase: "isn't a GST inclusive".
+const _notBefore = "(?:(?<![\\p{L}])not|n['’]t)\\s+(?:an?\\s+)?";
+
+/// "will not be", "hasn't been", "not".
+const _auxNot = "(?:(?:is|are|was|will|has)\\s+)?(?:not|\\p{L}+n['’]t)\\s+(?:be(?:en)?\\s+)?";
+
+/// GST with its rate on either side, and "in this" after it: "18% GST", "GST
+/// 18%", "GST isme".
+const _rateOfGst = '(?:\\d{1,2}(?:\\.\\d+)?\\s*$_pct\\s*)?';
+const _gstAny = '(?:$_gstWord\\s*(?:@\\s*)?$_rateOfGst(?:(?:isme|ismein|aapko|apko|toh|to|bhi|इसमें|इसमे|तो|भी)\\s+){0,2})';
+const _gstThenIncluded =
+    '$_gstAny(?:is\\s+)?(?:incl\\p{L}*\\.?|ke saath|ke sath|sahit|samet|shamil|mila ke|milake|jod ke|सहित|समेत|शामिल|मिला के|के साथ)';
+const _includingGst = '(?:incl\\p{L}*\\.?(?:\\s+of)?|with|sahit|ke saath|ke sath)\\s*(?:the\\s+)?$_rateOfGst$_gstWord';
+const _allInclusive = '(?:all|sab)[ -]?(?:inclusive|mila ke)';
+final _gstIncluded = RegExp('$_gstThenIncluded|$_includingGst', unicode: true);
+final _allInclusivePattern = RegExp(_allInclusive, unicode: true);
+
+/// "GST included nahi hai", "not GST inclusive", "GST isn't included".
+final _gstNotIncluded = RegExp(
+  '(?:$_gstThenIncluded|$_includingGst|$_allInclusive)\\s+$_thenNo'
+  // "GST included hai nahi", but not "GST included hai, nahi to..." or a question.
+  '|(?:$_gstThenIncluded|$_includingGst)\\s+(?:hai|है)\\s+$_no\\p{M}*\\p{L}*\\s*(?:\$|[.,!।])'
+  '|$_notBefore$_rateOfGst(?:$_gstThenIncluded|$_includingGst|$_allInclusive)'
+  '|$_gstAny${_auxNot}incl'
+  // "Included nahi hai GST", "nahi hai GST included".
+  '|(?:incl\\p{L}*|shamil|शामिल)\\s+$_no\\p{M}*\\p{L}*\\s+(?:(?:hai|है)\\s+)?$_gstWord'
+  '|$_no\\p{M}*\\p{L}*\\s+(?:hai|है)\\s+$_gstThenIncluded(?!\\p{L}|\\s*(?:hai|है))',
   unicode: true,
 );
+const _gstThenExtra =
+    '$_gstAny(?:is\\s+|will be\\s+)?(?:(?:ka|ki|का|की)\\s+)?(?:extra|alag|additional|upar|separate|plus|lagega|lagegi|lagta|lagti|अलग|ऊपर|उपर|एक्स्ट्रा|लगेगा|लगेगी)';
 final _gstExtra = RegExp(
-  '$_gstAny(?:is\\s+|will be\\s+)?(?:extra|alag|alag se|additional|upar|separate|plus|lagega|lagegi|lagta|lagti|अलग|ऊपर|उपर|एक्स्ट्रा|लगेगा|लगेगी)'
-  '|(?:plus|\\+|excluding|excl\\.?|exclusive of)\\s*(?:\\d{1,2}(?:\\.\\d+)?\\s*%\\s*)?$_gstWord',
+  '$_gstThenExtra|$_gstWord\\s+(?:ke|के)\\s+(?:bina|बिना)'
+  '|(?:plus|\\+|प्लस|exclu\\p{L}*\\.?(?:\\s+of)?|excl\\.?|without|bina|बिना)\\s*$_rateOfGst$_gstWord',
   unicode: true,
 );
 
+/// "GST alag se nahi lagega", "no GST extra": not on top, and not said to be
+/// included.
+final _gstNotExtra = RegExp('(?<![\\p{L}])no\\s+$_gstThenExtra|$_gstThenExtra(?:\\s+(?:se|से))?\\s+$_no', unicode: true);
+
 const _freightWord =
     r'(?:loading|unloading|delivery|transport(?:ation)?|freight|bhada|bhaada|kiraya|shipping|डिलीवरी|ट्रांसपोर्ट|भाड़ा|किराया|लोडिंग)';
-final _freightFree = RegExp(
-  '$_freightWord\\s*(?:charges?|ka|ki|का|की)?\\s*(?:is\\s+)?(?:free|muft|fri|फ्री|मुफ्त|included|inclusive|nahi lagega|nahin lagega|नहीं लगेगा)',
+const _freightMod = r'(?:(?:ka|ki|का|की)\s+)?(?:(?:charges?|चार्ज)\s+)?';
+const _freightThenIncluded =
+    '$_freightWord\\s+$_freightMod(?:is\\s+)?(?:free|muft|fri|फ्री|मुफ्त|included|inclusive|include|incl\\.?|ke saath|ke sath|sahit|shamil|सहित|शामिल|के साथ)';
+const _freightNoCharge =
+    '$_freightWord\\s+$_freightMod(?:nahi|nahin|नहीं|नही)\\s*(?:lagega|lagegi|lagenge|लगेगा|लगेगी|लगेंगे)';
+const _includingFreight =
+    '(?:free\\s*(?:home\\s*|site\\s*)?|including|incl\\.?|inclusive of)\\s*(?:home\\s*|site\\s*)?$_freightWord';
+final _freightFree = RegExp('$_freightThenIncluded|$_freightNoCharge|$_includingFreight', unicode: true);
+final _freightNotFree = RegExp(
+  '(?:$_freightThenIncluded|$_includingFreight)\\s+$_thenNo'
+  '|$_notBefore(?:$_freightThenIncluded|$_includingFreight)'
+  '|$_freightWord\\s*(?:charges?\\s+)?$_auxNot(?:free|incl)',
   unicode: true,
 );
-final _freeFreight = RegExp(r'free\s*(?:home\s*|site\s*)?(?:delivery|loading|transport|shipping)');
 final _freightExtra = RegExp(
   '(?:delivery|transport|freight|bhada|bhaada|kiraya|भाड़ा|किराया)\\s*(?:charges?)?\\s*(?:is\\s+|will be\\s+)?'
   '(?:extra|alag|aapka|apka|aapki taraf|your side|separate|अलग|आपका)',
@@ -915,6 +1087,9 @@ final _deliveryWords = RegExp(
 /// Weaker ones ("bhej", "mil jayega"): also said of money, so they count only
 /// in a line with no payment in it.
 final _sendWords = RegExp(r'bhej|mil jayega|aa jayega|ready|भेज|मिल जाएगा|आ जाएगा', unicode: true);
+final _timeClause = RegExp(
+  r'(?<!\d)[,.]|[,.](?!\d)|[;!?।\n]|\b(?:and|but|aur|lekin)\b',
+);
 
 /// "Shayad Saturday ko": a maybe is not a delivery time or a validity.
 final _hedge = RegExp(r'(?<![\p{L}])(?:shayad|maybe|perhaps|ho sakta|शायद)(?![\p{L}])', unicode: true);
@@ -931,7 +1106,8 @@ const _numberWords = {
 };
 final _duration = RegExp(
   r'(?<![\p{L}\d.])(\d+(?:\.\d+)?|ek|one|do|two|teen|three|char|chaar|four|paanch|panch|five|saat|seven|das|ten|pandrah|fifteen|dedh|'
-  r'एक|दो|तीन|चार|पांच|सात|दस)(?:\s*(?:se|-|to|से)\s*(\d+|do|teen|char|paanch|दो|तीन|चार|पांच))?\s*'
+  r'एक|दो|तीन|चार|पांच|सात|दस)(?:\s*(?:se|[-–]|to|or|ya|से|या)\s*(\d+|do|teen|char|chaar|paanch|panch|saat|das|दो|तीन|चार|पांच|सात|दस))?\s*'
+  '(?:(?<dayType>$_dayType)\\s+)?'
   r'(din|dino|days?|hafte|hafton|hafta|weeks?|ghante|ghanton|hours?|mahine|months?|दिन|हफ्ते|हफ़्ते|घंटे|महीने)(?![\p{L}])',
   unicode: true,
 );
@@ -956,7 +1132,7 @@ String? _when(String lower, {required bool validity}) {
   if (d != null) {
     final from = _numberWords[d[1]] ?? d[1]!;
     final to = d[2] == null ? null : (_numberWords[d[2]] ?? d[2]!);
-    final unit = switch (d[3]!) {
+    final unit = switch (d[4]!) {
       'din' || 'dino' || 'day' || 'days' || 'दिन' => 'day',
       'hafte' || 'hafton' || 'hafta' || 'week' || 'weeks' || 'हफ्ते' || 'हफ़्ते' => 'week',
       'ghante' || 'ghanton' || 'hour' || 'hours' || 'घंटे' => 'hour',
@@ -964,7 +1140,8 @@ String? _when(String lower, {required bool validity}) {
     };
     final n = to == null ? from : '$from to $to';
     final plural = to != null || from != '1';
-    return '${validity ? 'for' : 'in'} $n $unit${plural ? 's' : ''}';
+    final dayType = d.namedGroup('dayType');
+    return '${validity ? 'for' : 'in'} $n ${dayType == null ? '' : '$dayType '}$unit${plural ? 's' : ''}';
   }
   final w = _weekday.firstMatch(lower);
   if (w != null) return '${validity ? 'till' : 'by'} ${_weekdays[w[1]]}';
@@ -982,7 +1159,7 @@ String? _when(String lower, {required bool validity}) {
 }
 
 final List<(RegExp, String Function(RegExpMatch))> _paymentPatterns = [
-  (RegExp(r'(\d{1,3})\s*(?:%|percent)\s*(?:advance|एडवांस)', unicode: true), (m) => '${m[1]}% advance'),
+  (RegExp('(\\d{1,3})\\s*$_pct\\s*(?:advance|एडवांस)', unicode: true), (m) => '${m[1]}% advance'),
   (
     RegExp(r'(?:full|pura|poora|pure|100\s*%)\s*(?:advance|एडवांस)|advance\s*(?:me|mein|में)\s*(?:full|pura|poora)', unicode: true),
     (_) => 'full advance',
