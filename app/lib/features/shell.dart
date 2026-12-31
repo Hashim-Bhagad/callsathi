@@ -11,6 +11,7 @@ import 'home/to_do.dart' show toDoProvider;
 import 'memory/ask_controller.dart' show askControllerProvider, askPersonProvider;
 import '../platform/build_variant.dart';
 import '../platform/platform_api.dart';
+import '../research/providers.dart' show researchJobsProvider;
 import '../router/router.dart';
 import '../slack/slack_service.dart' show slackProvider;
 import '../theme/tokens.dart';
@@ -58,6 +59,7 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
       // fallback on Home reads them again.
       // overlayAvailableProvider follows it.
       ref.invalidate(overlayMissingProvider);
+      ref.invalidate(researchJobsProvider);
       if (widget.shell.currentIndex == _askTab) _askOpened();
       _ensureProtection().whenComplete(_sweepRetention);
       _resyncPrivate().whenComplete(() {

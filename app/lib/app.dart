@@ -10,7 +10,7 @@ import 'platform/deep_links.dart';
 import 'platform/platform_api.dart';
 import 'platform/providers.dart' show logProvider;
 import 'research/handoff.dart';
-import 'research/providers.dart' show researchQueueProvider;
+import 'research/providers.dart' show researchJobsProvider, researchQueueProvider;
 import 'research/research_action.dart' show researchRoute;
 import 'router/router.dart';
 import 'theme/theme.dart';
@@ -87,6 +87,8 @@ class _CallSathiAppState extends ConsumerState<CallSathiApp> {
       await ref.read(researchQueueProvider).resumeDue();
     } on Object catch (e) {
       ref.read(logProvider).log('Research', LogLevel.warn, 'resume failed: ${e.runtimeType}');
+    } finally {
+      if (mounted) ref.invalidate(researchJobsProvider);
     }
   }
 

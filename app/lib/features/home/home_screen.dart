@@ -16,8 +16,9 @@ import '../../data/models.dart';
 import '../../data/providers.dart';
 import '../../platform/providers.dart' show widgetRefresherProvider;
 import '../../research/handoff.dart' show ResearchSuggestionsList;
-import '../../research/providers.dart' show researchJobsProvider;
+import '../../research/providers.dart' show researchClockProvider, researchJobsProvider, researchQueueProvider;
 import '../../research/research_action.dart' show openResearch, openResearchForm, researchSummary;
+import '../../research/store.dart' show ResearchJob, ResearchJobState;
 import '../../router/router.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -51,11 +52,58 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   /// calls (the screens show the sample) still gets 0, 0 and "No open
   /// Promises": the fill reads real Memory, never the sample.
   static bool _widgetFilled = false;
+  static const _researchPollEvery = Duration(seconds: 2);
+  Timer? _researchPoll;
+  bool _pollingResearch = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) => _fillWidget());
+    ref.listenManual<AsyncValue<List<ResearchJob>>>(
+      researchJobsProvider,
+      (_, next) {
+        if (!next.isLoading) _syncResearchPoll(next.value ?? const []);
+      },
+      fireImmediately: true,
+    );
+  }
+
+  void _syncResearchPoll(List<ResearchJob> jobs) {
+    _researchPoll?.cancel();
+    _researchPoll = null;
+    final active = jobs.where((j) => j.active).firstOrNull;
+    if (active == null || !mounted) return;
+    var delay = _researchPollEvery;
+    if (active.state == ResearchJobState.retrying && active.nextRunAt != null) {
+      final wait = active.nextRunAt!.difference(ref.read(researchClockProvider)());
+      if (wait > delay) delay = wait;
+    }
+    _researchPoll = Timer(delay, _pollResearch);
+  }
+
+  Future<void> _pollResearch() async {
+    if (!mounted || _pollingResearch) return;
+    // ResearchScreen polls while open on top of Home.
+    if (ModalRoute.of(context)?.isCurrent == false) {
+      _researchPoll = Timer(_researchPollEvery, _pollResearch);
+      return;
+    }
+    _pollingResearch = true;
+    try {
+      await ref.read(researchQueueProvider).resumeDue();
+    } on Object {
+      // Shown from the stored state on the next read.
+    } finally {
+      _pollingResearch = false;
+      if (mounted) ref.invalidate(researchJobsProvider);
+    }
+  }
+
+  @override
+  void dispose() {
+    _researchPoll?.cancel();
+    super.dispose();
   }
 
   void _fillWidget() {
@@ -98,7 +146,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         body: PixelField(child: RefreshIndicator(
           color: Palette.amber500,
           backgroundColor: Palette.ink2,
-          onRefresh: () async => ref.read(memoryActionsProvider).refresh(),
+          onRefresh: () async {
+            ref.read(memoryActionsProvider).refresh();
+            ref.invalidate(researchJobsProvider);
+          },
           child: ListView(
             // Always scrolls, so pulling down works on a short page too.
             physics: const AlwaysScrollableScrollPhysics(),
