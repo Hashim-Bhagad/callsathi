@@ -51,6 +51,10 @@ String calendarNote(DeviceCalendarInfo? target) => target == null
     ? 'This event is saved on this phone, not to a Google account. $_noCallWords'
     : 'This event syncs with ${target.accountName.isEmpty ? 'this account' : target.accountName}. $_noCallWords';
 
+/// Said before the calendar app opens with something from the Sample.
+const sampleDraftNote =
+    'This is a Sample. Your calendar opens with it filled in, and nothing is added unless you save it there.';
+
 /// The reason shown before Android's own permission dialog.
 const calendarRationale =
     'CallSathi adds the events you confirm to the calendar on this phone, and Google Calendar syncs them as it always does. '
@@ -333,7 +337,8 @@ Future<CalendarAddStatus?> addToGoogleCalendar(
 /// "Add callback to calendar", for the Today callback list: a 30-minute
 /// "Call back Mehta" event at [atMs], once per Person and time. [about] is
 /// a short plain line ("about tile rates"), never transcript text. Null when
-/// the User backed out or the Person is not in Memory.
+/// the User backed out or the Person is not in Memory. In the Sample, only the
+/// calendar app's draft opens.
 Future<CalendarAddStatus?> addCallbackToCalendar(
   BuildContext context,
   WidgetRef ref, {
@@ -341,6 +346,7 @@ Future<CalendarAddStatus?> addCallbackToCalendar(
   required int atMs,
   String? about,
 }) async {
+  if (ref.read(usingSampleProvider)) return _sampleCallbackDraft(context, ref, personId: personId, atMs: atMs, about: about);
   final sync = ref.read(calendarSyncProvider);
   final spec = sync.callbackSpec(personId: personId, atMs: atMs, about: about);
   if (spec == null) return null;
@@ -351,6 +357,47 @@ Future<CalendarAddStatus?> addCallbackToCalendar(
     write: (c) => sync.addCallback(personId: personId, atMs: atMs, about: about, title: c.title, startMs: c.startMs),
     fallbackDraft: () => openDraftFor(context, ref, spec),
   );
+}
+
+/// A Sample Person is not in the User's own Memory, and nothing made up is
+/// written to their calendar: say so, then open the draft.
+Future<CalendarAddStatus?> _sampleCallbackDraft(
+  BuildContext context,
+  WidgetRef ref, {
+  required int personId,
+  required int atMs,
+  String? about,
+}) async {
+  final spec = CalendarSync(
+    ref.read(memoryRepoProvider).memory,
+    ref.read(platformApiProvider).calendar,
+    clock: const _AppClock(),
+  ).callbackSpec(personId: personId, atMs: atMs, about: about);
+  if (spec == null) return null;
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Add to your calendar?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(spec.title, style: Theme.of(ctx).textTheme.titleMedium),
+          const SizedBox(height: 6),
+          Text(slotRangeLabel(spec.startMs, spec.endMs), style: CsType.of(ctx).mono),
+          const SizedBox(height: 10),
+          const Text(sampleDraftNote),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+        TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Open calendar')),
+      ],
+    ),
+  );
+  if (ok != true || !context.mounted) return null;
+  await openDraftFor(context, ref, spec);
+  return CalendarAddStatus.needsDraft;
 }
 
 /// The calendar app's own prefilled draft for [spec] (the fallback). Says

@@ -160,7 +160,7 @@ class PromiseTile extends ConsumerWidget {
             const SizedBox(height: 10),
             Text(
               p.isSample
-                  ? 'This is a Sample. Your calendar opens with it filled in, and nothing is added unless you save it there.'
+                  ? sampleDraftNote
                   : 'Your calendar opens with this filled in. You save it there.',
             ),
           ],

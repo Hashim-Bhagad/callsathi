@@ -14,6 +14,8 @@ import 'package:android_intent_plus/flag.dart';
 import 'package:callsathi_core/callsathi_core.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
+import '../platform/phone_numbers.dart' show dialForm;
+
 /// What happens once the call is over.
 sealed class CallBackStep {
   const CallBackStep();
@@ -132,7 +134,7 @@ class CallBackTrusted {
   /// presses call. From the Guard's engine, so a new task.
   static Future<void> openDialer(String e164) => AndroidIntent(
     action: 'android.intent.action.DIAL',
-    data: Uri(scheme: 'tel', path: e164).toString(),
+    data: Uri(scheme: 'tel', path: dialForm(e164)).toString(),
     flags: const [Flag.FLAG_ACTIVITY_NEW_TASK],
   ).launch();
 

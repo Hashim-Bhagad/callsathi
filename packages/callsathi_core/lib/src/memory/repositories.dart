@@ -472,10 +472,16 @@ class CallRepository {
   ];
 
   /// Pinned Calls keep their audio past 30 days. Any pin change here also
-  /// clears the mark that a Proof clip pinned the Call.
-  void setPinned(int callId, bool pinned) => _s.tx(() {
+  /// clears the mark that a Proof clip pinned the Call. Returns whether it
+  /// was there: an Undo passes it back as [byClip], so unpinning the clip
+  /// still unpins the Call.
+  bool setPinned(int callId, bool pinned, {bool byClip = false}) => _s.tx(() {
+    final key = ProofClipRepository.clipPinKey(callId);
+    final wasByClip = _m.getMeta(key) == '1';
     _m.db.execute('UPDATE call SET pinned = ? WHERE id = ?', [pinned ? 1 : 0, callId]);
-    _m.db.execute('DELETE FROM meta WHERE key = ?', [ProofClipRepository.clipPinKey(callId)]);
+    _m.db.execute('DELETE FROM meta WHERE key = ?', [key]);
+    if (pinned && byClip && _s.proofClips.forCall(callId).any((c) => c.pinned)) _m.setMeta(key, '1');
+    return wasByClip;
   });
 
   /// "This was a mistake" on a Call's Trust result (feeds the next calibration).
@@ -719,7 +725,8 @@ class PromiseRepository {
   /// every Promise of the Call, and rebuilds their Tasks. The User's tap
   /// settles the labels, so review flags are cleared. With no User speaker
   /// known before, owed_by was only a guess: each Promise then goes to whoever
-  /// speaks in its turn, except one the User confirmed.
+  /// speaks in its turn, except one the User confirmed. With three or more
+  /// speakers, what one who is not swapped promised stays theirs.
   ///
   /// Returns what [undoSwapSpeakers] needs: a second swap is not an Undo.
   /// Null when the Call is gone.
@@ -764,8 +771,11 @@ class PromiseRepository {
     final user = _s.calls.byId(callId)!.userSpeakerId;
     final speakerOf = {for (final t in _s.calls.turns(callId)) t.idx: t.speakerId};
     OwedBy sideNow(PromiseRow p) {
-      if (knew) return p.owedBy == OwedBy.user ? OwedBy.other : OwedBy.user;
       final speaker = speakerOf[p.turnIdx];
+      if (knew) {
+        if (speaker != null && speaker != current && speaker != user) return OwedBy.other;
+        return p.owedBy == OwedBy.user ? OwedBy.other : OwedBy.user;
+      }
       if (p.userConfirmed || speaker == null) return p.owedBy;
       return speaker == user ? OwedBy.user : OwedBy.other;
     }

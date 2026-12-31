@@ -98,6 +98,9 @@ final routerProvider = Provider<GoRouter>((ref) {
   final router = GoRouter(
     navigatorKey: _rootKey,
     initialLocation: Routes.home,
+    // The platform's first route comes from an Intent any app can send:
+    // DeepLinks checks it, and the app then opens it.
+    overridePlatformDefaultLocation: true,
     // A link to a page that isn't here (an old widget or notification link).
     errorBuilder: (context, state) => const _NotFound(),
     redirect: (context, state) {

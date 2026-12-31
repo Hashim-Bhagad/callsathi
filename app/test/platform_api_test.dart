@@ -12,6 +12,7 @@ import 'package:callsathi/platform/android_platform_api.dart';
 import 'package:callsathi/platform/audio_clip.dart';
 import 'package:callsathi/platform/deep_links.dart';
 import 'package:callsathi/platform/platform_api.dart';
+import 'package:callsathi/router/router.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -116,6 +117,100 @@ void main() {
     expect(DeepLinks.route('/settings'), isNull);
     expect(DeepLinks.route(''), isNull);
     expect(DeepLinks.route(null), isNull);
+  });
+
+  for (final (route, page) in [
+    ('/debug', Routes.home),
+    ('/settings', Routes.home),
+    ('callsathi://app/debug', Routes.home),
+    ('/', Routes.home),
+  ]) {
+    testWidgets('started with the platform route $route, the app opens on Home', (tester) async {
+      tester.platformDispatcher.defaultRouteNameTestValue = route;
+      addTearDown(tester.platformDispatcher.clearDefaultRouteNameTestValue);
+      await pumpApp(tester);
+      final router = ProviderScope.containerOf(tester.element(find.byType(CallSathiApp))).read(routerProvider);
+      expect(router.routerDelegate.currentConfiguration.uri.path, page);
+    });
+  }
+
+  test("the platform's first route is a link for DeepLinks, but not '/' or a widget's own link", () {
+    expect(DeepLinks.fromPlatform('/memory?person=7'), '/memory?person=7');
+    expect(DeepLinks.fromPlatform('/'), isNull);
+    expect(DeepLinks.fromPlatform('callsathi://app/promises'), isNull);
+  });
+
+  group('SMS permission', () {
+    late AndroidPlatformApi api;
+    late _MemoryPrefs prefs;
+    var granted = false, rationale = false, requests = 0, settings = 0;
+
+    /// What the User does with Android's dialog.
+    late void Function() onRequest;
+
+    setUp(() {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      granted = rationale = false;
+      requests = settings = 0;
+      onRequest = () {};
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const sms = MethodChannel('callsathi/sms_permissions');
+      const permissions = MethodChannel('flutter.baseflow.com/permissions/methods');
+      messenger.setMockMethodCallHandler(sms, (call) async {
+        if (call.method == 'request') {
+          requests++;
+          onRequest();
+        }
+        return {'granted': granted, 'rationale': rationale};
+      });
+      messenger.setMockMethodCallHandler(permissions, (call) async {
+        if (call.method == 'openAppSettings') settings++;
+        return call.method == 'checkPermissionStatus' ? 0 : true;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(sms, null);
+        messenger.setMockMethodCallHandler(permissions, null);
+      });
+      prefs = _MemoryPrefs();
+      api = AndroidPlatformApi(prefs: prefs, recordings: DeviceRecordingSource(prefs: prefs));
+    });
+
+    test('a dialog closed with Back can be shown again', () async {
+      expect(await api.request(PermissionItem.sms), PermissionStatusView.denied);
+      onRequest = () => granted = true;
+      expect(await api.request(PermissionItem.sms), PermissionStatusView.granted);
+      expect((requests, settings), (2, 0));
+    });
+
+    test('refused twice: Android will not ask again', () async {
+      onRequest = () => rationale = true;
+      expect(await api.request(PermissionItem.sms), PermissionStatusView.denied);
+      onRequest = () => rationale = false;
+      expect(await api.request(PermissionItem.sms), PermissionStatusView.permanentlyDenied);
+      await api.request(PermissionItem.sms);
+      expect((requests, settings), (2, 1));
+    });
+
+    test('closed with Back, then refused once: it can still ask', () async {
+      await api.request(PermissionItem.sms);
+      onRequest = () => rationale = true;
+      expect(await api.request(PermissionItem.sms), PermissionStatusView.denied);
+    });
+
+    test('no dialog at all (a sideloaded app): the second try leads to Settings', () async {
+      await api.request(PermissionItem.sms);
+      expect(await api.request(PermissionItem.sms), PermissionStatusView.permanentlyDenied);
+      expect(await api.request(PermissionItem.smsSend), PermissionStatusView.denied, reason: 'counted by itself');
+    });
+
+    test('allowed in Settings, then taken away: it starts again', () async {
+      await api.request(PermissionItem.sms);
+      await api.request(PermissionItem.sms);
+      granted = true;
+      expect((await api.permissionStatuses())[PermissionItem.sms], PermissionStatusView.granted);
+      granted = false;
+      expect(await api.request(PermissionItem.sms), PermissionStatusView.denied);
+    });
   });
 
   test('a picked file becomes a file: candidate even if it cannot be read', () {

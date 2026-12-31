@@ -134,7 +134,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
 
   void _setPinned(CallRow c, bool pinned) {
     final actions = ref.read(memoryActionsProvider);
-    actions.run((r) => r.setPinned(c.id, pinned));
+    final byClip = actions.run((r) => r.setPinned(c.id, pinned));
     final expires = c.audioExpiresAt;
     final now = DateTime.now().millisecondsSinceEpoch;
     _snack(
@@ -145,7 +145,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
           : expires <= now
           ? 'Unpinned. The audio is past its 30 days, so it is deleted at the next cleanup.'
           : 'Unpinned. The audio is deleted on ${formatDayMonth(expires)}.',
-      undo: () => actions.run((r) => r.setPinned(c.id, !pinned)),
+      undo: () => actions.run((r) => r.setPinned(c.id, !pinned, byClip: byClip)),
     );
   }
 

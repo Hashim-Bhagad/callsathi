@@ -5,6 +5,7 @@ import android.app.role.RoleManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
 import android.os.PowerManager
 import android.view.View
 import android.view.WindowInsets
@@ -26,6 +27,16 @@ class MainActivity : FlutterActivity() {
     private var pendingSmsResult: MethodChannel.Result? = null
     private var pendingSmsNames: List<String> = emptyList()
     private var routeChannel: MethodChannel? = null
+
+    /**
+     * Android starts a recreated activity, or one reopened from Recents, with
+     * its old Intent: that link was opened already.
+     */
+    override fun onCreate(savedInstanceState: Bundle?) {
+        val fromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState != null || fromRecents) intent.removeExtra(EXTRA_ROUTE)
+        super.onCreate(savedInstanceState)
+    }
 
     /**
      * A warm start from the overlay's "Ask about this Person" or the Guard

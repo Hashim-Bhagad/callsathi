@@ -404,6 +404,23 @@ void main() {
       expect({for (final p in h.store.promises.forCall(id)) p.what: p.owedBy}, swapped);
     });
 
+    test('with three speakers, what the third one promised stays theirs', () async {
+      final h = Harness();
+      final id = await h.ingest();
+      final promises = h.store.promises.forCall(id);
+      final theirs = promises.firstWhere((p) => p.owedBy == OwedBy.other);
+      final mine = promises.firstWhere((p) => p.owedBy == OwedBy.user);
+      h.m.db.execute("UPDATE turn SET speaker_id = '2' WHERE call_id = ? AND idx = ?", [id, theirs.turnIdx]);
+      expect({for (final t in h.store.calls.turns(id)) t.speakerId}, {'0', '1', '2'});
+      Map<int, OwedBy> sides() => {for (final p in h.store.promises.forCall(id)) p.id: p.owedBy};
+
+      h.store.promises.swapSpeakers(id);
+      expect(sides(), {mine.id: OwedBy.other, theirs.id: OwedBy.other});
+      expect(h.store.tasks.forPromise(theirs.id), isNull);
+      h.store.promises.swapSpeakers(id);
+      expect(sides(), {mine.id: OwedBy.user, theirs.id: OwedBy.other});
+    });
+
     test('with no User speaker known, a swap does not flip who owes', () async {
       final h = Harness();
       final id = await h.ingest(digests: [standardDigest(userSpeakerId: 'unknown', speakerConfidence: 0.3)]);

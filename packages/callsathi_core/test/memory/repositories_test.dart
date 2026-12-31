@@ -106,6 +106,33 @@ void main() {
     });
   });
 
+  group('Caller brief when Contacts changed since the last call', () {
+    const saved = SavedContactInfo(lookupKey: 'lk:raju', displayName: 'Raju Courier', numbersE164: [raju]);
+
+    test('a number saved after its first call shows the contact, with what is known', () async {
+      final h = Harness();
+      await h.ingest(e164: raju, turns: _rajuTurns('Main Raju, dakiya, aapka parcel aaya hai'), digests: [_rajuDigest(evidenceTurn: 1)]);
+      final before = briefForNumber(h.m, raju);
+      final b = briefForNumber(h.m, raju, contact: saved);
+      expect((b.kind, b.title, b.isSavedContact), (BriefKind.known, 'Raju Courier, dakiya', true));
+      expect((b.personId, b.subtitle, b.lastCallLine, b.callCount), (before.personId, before.subtitle, before.lastCallLine, 1));
+      expect(briefForNumber(h.m, raju).title, 'Probably: Raju, dakiya', reason: 'no contact: as stored');
+      // The same words the brief has once it is built again.
+      h.store.people.ensureForNumber(raju, contact: saved);
+      expect(h.store.refresher.buildBrief(h.store.people.byId(b.personId!)!).title, b.title);
+    });
+
+    test('a renamed contact shows the new name; a name the User typed stays', () async {
+      final h = Harness();
+      final person = h.call(await h.ingest(contact: rameshContact)).personId;
+      const renamed = SavedContactInfo(lookupKey: 'lk:new', displayName: 'Ramesh Marble', numbersE164: [ramesh]);
+      expect(briefForNumber(h.m, ramesh, contact: renamed).title, 'Ramesh Marble, tile supplier');
+      expect(briefForNumber(h.m, ramesh, contact: rameshContact).title, 'Ramesh Tiles, tile supplier');
+      h.store.people.editName(person, 'Ramesh bhai');
+      expect(briefForNumber(h.m, ramesh, contact: renamed).title, 'Ramesh bhai, tile supplier');
+    });
+  });
+
   group('Person merge', () {
     test('the Saved contact name wins over a name said; a User edit outranks both', () async {
       final h = Harness();

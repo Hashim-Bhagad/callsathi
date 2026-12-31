@@ -349,8 +349,25 @@ int? personIdFor(MemoryDatabase m, String e164, SavedContactInfo? contact) {
 /// pass [contact] so the brief shows their name instead of "New number".
 CallerBrief briefForNumber(MemoryDatabase m, String number, {SavedContactInfo? contact}) {
   final id = personIdFor(m, normaliseOrRaw(number), contact);
-  final json = m.db.select('SELECT brief_json FROM person WHERE id = ?', [id]).firstOrNull?['brief_json'] as String?;
-  if (json != null) return CallerBrief.fromJson((jsonDecode(json) as Map).cast());
+  final p = m.db.select('SELECT brief_json, name_source, role FROM person WHERE id = ?', [id]).firstOrNull;
+  if (p?['brief_json'] case final String json) {
+    final b = CallerBrief.fromJson((jsonDecode(json) as Map).cast());
+    if (contact == null || p!['name_source'] == 'user') return b;
+    // Saved or renamed in Contacts since the brief was stored.
+    return CallerBrief(
+      kind: BriefKind.known,
+      personId: b.personId,
+      title: p['role'] == null ? contact.displayName : '${contact.displayName}, ${p['role']}',
+      subtitle: b.subtitle,
+      lastCallLine: b.lastCallLine,
+      youOwe: b.youOwe,
+      owedToYou: b.owedToYou,
+      lastAmountLine: b.lastAmountLine,
+      callCount: b.callCount,
+      lastCallAtMs: b.lastCallAtMs,
+      isSavedContact: true,
+    );
+  }
   if (contact != null) return CallerBrief(kind: BriefKind.known, title: contact.displayName, isSavedContact: true);
   return CallerBrief.newNumber;
 }

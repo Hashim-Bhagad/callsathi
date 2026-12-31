@@ -2,6 +2,10 @@
 /// call_log and contacts all hand us raw numbers).
 library;
 
+/// [number] as the dialer should get it. India's toll-free and shared-cost
+/// numbers (1800, 1860) are dialled as they are, not with +91 in front.
+String dialForm(String number) => RegExp(r'^\+91(18[06]0\d{6,7})$').firstMatch(number)?.group(1) ?? number;
+
 /// Normalises an Indian (or already international) number to E.164, the same
 /// rules as the core's `normaliseE164`: "098765 43210", "+91 98765-43210",
 /// "0091 9876543210", "919876543210" and "9876543210" all become

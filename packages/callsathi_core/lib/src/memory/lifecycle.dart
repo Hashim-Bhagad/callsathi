@@ -5,6 +5,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import '../calendar/calendar_sync.dart' show retireGoneCalendarLinks;
 import '../chat/chat_store.dart';
 import '../chat/whatsapp.dart';
 import '../ports/ports.dart';
@@ -343,6 +344,7 @@ class PersonLifecycle {
       );
       m.db.execute('DELETE FROM meta WHERE key = ?', [liveHelpKey(personId)]);
       m.db.execute('DELETE FROM person WHERE id = ?', [personId]);
+      retireGoneCalendarLinks(m);
       // An overlapping call-log re-scan must not re-import their old Calls
       // (BRAIN_DESIGN 3.4). Later Calls from a deleted (not Private) number
       // are still ingested.

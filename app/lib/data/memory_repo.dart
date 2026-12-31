@@ -936,7 +936,9 @@ class MemoryRepo {
   /// New, Followed up or Not a lead. Not a lead takes it off the list.
   void setInquiryState(int callId, InquiryState state) => _core.inquiries.setState(callId, state);
 
-  void setPinned(int callId, bool pinned) => _core.calls.setPinned(callId, pinned);
+  /// Whether a Proof clip had pinned it: an Undo passes that back as [byClip].
+  bool setPinned(int callId, bool pinned, {bool byClip = false}) =>
+      _core.calls.setPinned(callId, pinned, byClip: byClip);
 
   /// "This was a mistake" (feeds the next calibration).
   void setTrustMistake(int callId, bool mistake) =>
