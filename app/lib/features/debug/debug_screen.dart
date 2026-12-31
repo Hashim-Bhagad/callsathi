@@ -334,7 +334,8 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
                   children: [
                     OutlinedButton(
                       key: const Key('saveOverride'),
-                      onPressed: () {
+                      // No model has run yet, so there is no id to save under.
+                      onPressed: modelId == OnPhoneAiFacts.notChecked ? null : () {
                         // The Trust policy accepts 0 < T_lo <= T_hi < 1 only.
                         final lo = double.parse(range.start.toStringAsFixed(2));
                         final hi = double.parse(range.end.toStringAsFixed(2));

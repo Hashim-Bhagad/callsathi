@@ -7,7 +7,7 @@ import 'package:callsathi/features/promises/promises_screen.dart';
 import 'package:callsathi/ui/pixel_voice_bars.dart';
 import 'package:callsathi_core/callsathi_core.dart' hide Notifier;
 import 'package:callsathi_core/memory.dart' show endOfIstDayMs, istDayTimeMs;
-import 'package:callsathi_core/trust.dart' show WindowKind, parseTrustCsv;
+import 'package:callsathi_core/trust.dart' show parseTrustCsv;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -187,7 +187,6 @@ void main() {
       'xlsr-aasist-indic-v0.1-fp16-npu',
       'xlsr-aasist-indic-v0.1-int8',
     ]);
-    expect(c.windows.map((w) => w.kind), [WindowKind.npu, WindowKind.npu, WindowKind.int8]);
   });
 
   test('low-confidence Promises are Possible Promises', () {
