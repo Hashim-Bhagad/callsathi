@@ -92,6 +92,13 @@ final _multiplier = _set(
   'sau hundred k thousand hazaar hazar hajar lakh lakhs lac crore crores saadhe sadhe sava sawa paune सौ हजार लाख करोड़ साढ़े सवा पौने',
 );
 
+/// Verbs a "do" (give, please) can follow, where it is not a number: "bata do
+/// kilo ka rate".
+final _beforeDo = _set(
+  'bata bataa de bhej kar laga likh likha bol dikha dila bana rakh la bhijwa karwa '
+  'बता दे भेज कर लगा लिख लिखा बोल दिखा दिला बना रख ला भिजवा करवा',
+);
+
 /// Number words that are more often everyday words before a price.
 final _notNumbers = _set('do ek one saath sath');
 
@@ -438,7 +445,7 @@ class Talk {
       if (w.unit case final u?) {
         final before = i == 0 ? null : words[i - 1];
         // "20 box ka 12000" is a total.
-        if (before?.count != null && before!.count != 1) return null;
+        if (before != null && (countAt(i - 1) ?? 1) != 1) return null;
         final strong = before != null && _strongPer.contains(before.text);
         return strong || !_needsPer.contains(u) ? u : null;
       }
@@ -447,11 +454,16 @@ class Talk {
     return null;
   }
 
+  /// The number at word [i], not the "do" of "bata do".
+  num? countAt(int i) =>
+      i > 0 && const {'do', 'दो'}.contains(words[i].text) && _beforeDo.contains(words[i - 1].text) ? null : words[i].count;
+
   ({num count, String unit})? quantityIn(List<Word> among) {
     for (final w in among) {
       if (w.unit == null || w.index == 0) continue;
       final n = words[w.index - 1];
-      if (n.amount == null && n.clause == w.clause && n.count != null && n.count != 1) return (count: n.count!, unit: w.unit!);
+      final count = countAt(n.index);
+      if (n.amount == null && n.clause == w.clause && count != null && count != 1) return (count: count, unit: w.unit!);
     }
     return null;
   }

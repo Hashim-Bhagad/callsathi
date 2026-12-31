@@ -47,6 +47,9 @@ void main() {
       ('₹5 हजार का', '₹5 हजार', 5000),
       ('5 lakh rupaye', '5 lakh rupaye', 500000),
       ('1 lakh 20 hazaar rupaye', '1 lakh 20 hazaar rupaye', 120000),
+      ('total 5 lakh 20 hazaar rupaye', '5 lakh 20 hazaar rupaye', 520000),
+      ('1 लाख 20 हजार रुपये', '1 लाख 20 हजार रुपये', 120000),
+      ('₹5 lakh 20 hazaar', '₹5 lakh 20 hazaar', 520000),
       ('₹5 lakh 50 hazaar', '₹5 lakh 50 hazaar', 550000),
       ('₹5 thousand', '₹5 thousand', 5000),
       ('₹2 करोड़ का', '₹2 करोड़', 20000000),
@@ -101,6 +104,15 @@ void main() {
       '5 lakh pachas hazaar',
       '₹2-3 lakh',
       '₹2 se 3 lakh',
+      'bhada do teen hazaar lagega',
+      'char paanch sau rupaye',
+      'ek ek hazaar',
+      'rate do teen sau rupaye kilo',
+      '12 hazaar 500 rupaye',
+      '₹12 hazaar 500',
+      '₹12 hazaar 500 rupaye',
+      'barah hazaar das bori ka',
+      'paanch sau dollar',
     ]) {
       expect(spoken(broken), isEmpty, reason: broken);
     }
@@ -118,6 +130,16 @@ void main() {
       ('पांच हजार दो', 'पांच हजार', 5000),
       ('ek sau do rupaye', 'ek sau do', 102),
       ('paanch hazaar das din mein', 'paanch hazaar', 5000),
+      ('paanch hazaar ek baar mein de dena', 'paanch hazaar', 5000),
+      ('barah hazaar do bori ka', 'barah hazaar', 12000),
+      ('teen sau ek kilo', 'teen sau', 300),
+      ('gyarah sau ek', 'gyarah sau ek', 1101),
+      ('paanch sau ek mein de do', 'paanch sau ek', 501),
+      ('paanch sau ek rupaye', 'paanch sau ek', 501),
+      ('teen hazaar paanch sau bori ka', 'teen hazaar paanch sau', 3500),
+      ('do sau pachas kilo', 'do sau pachas', 250),
+      ('₹12 hazaar 500 bags ka', '₹12 hazaar', 12000),
+      ('₹12 hazaar, 500 baad mein', '₹12 hazaar', 12000),
       ('do hazaar bais tarikh ko', 'do hazaar', 2000),
       ('पांच हजार तीन दिन में', 'पांच हजार', 5000),
       ('paanch hazaar advance bhejo', 'paanch hazaar', 5000),
@@ -144,6 +166,15 @@ void main() {
     final c = chips('20 boxes tiles aur 50 kg cement');
     expect([for (final x in c) '${x.valueNum} ${x.unit}'], containsAll(['20 boxes', '50 kg']));
     expect(c.every((x) => x.kind == EntityKind.quantity), isTrue);
+
+    final withCommas = chips('1,200 boxes chahiye, 2,500 kg cement aur 5,000 kg steel');
+    expect(
+      [for (final x in withCommas) (x.rawText, x.valueNum, x.unit)],
+      [('1,200 boxes', 1200, 'boxes'), ('2,500 kg', 2500, 'kg'), ('5,000 kg', 5000, 'kg')],
+    );
+    expect(chips('1,20,000 kg').single.valueNum, 120000);
+    expect(chips('cement,20 bags').single.rawText, '20 bags');
+    expect(chips('10,20 boxes'), isEmpty, reason: '10 or 20');
   });
 
   test('phone numbers', () {
@@ -156,6 +187,12 @@ void main() {
     expect(chips('20 tarikh tak').single.valueDate, '2026-12-20');
     expect(chips('aaj shaam').single.valueDate, '2026-12-14');
     expect(chips('udya yeto').single.valueDate, '2026-12-15');
+    final dayAfter = chips('I will deliver day after tomorrow').single;
+    expect(dayAfter.kind, EntityKind.date);
+    expect(dayAfter.rawText, 'day after tomorrow');
+    expect(dayAfter.valueDate, '2026-12-16');
+    expect(chips('நாளை மறுநாள்').single.valueDate, '2026-12-16');
+    expect(chips('Monday after tomorrow').single.valueDate, '2026-12-15');
     final kal = chips('kal aaunga').single;
     expect(kal.kind, EntityKind.date);
     expect(kal.valueDate, isNull, reason: '"kal" is yesterday or tomorrow');

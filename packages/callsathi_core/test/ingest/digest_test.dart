@@ -1514,5 +1514,64 @@ void main() {
       expect(out.userSpeakerId, 'unknown');
       expect(out.recapDraft, 'As discussed:\nItem: floor tiles\nRate: ₹68 per sq ft\nQuantity: 500 sq ft');
     });
+
+    test('an amount in another currency is never stored or shown as rupees', () async {
+      for (final (raw, second) in [
+        (r'$500', '500 dollars'),
+        ('500', 'Dollar 500'),
+        ('500', '500 US dollars'),
+        ('500', '500 डॉलर'),
+        ('paanch sau', 'paanch sau dollar'),
+      ]) {
+        final h = Harness();
+        final id = await h.ingest(
+          contact: rameshContact,
+          turns: [
+            const SttTurn(speakerId: '0', startMs: 0, endMs: 3000, text: r'Can we close the deal for $500?'),
+            SttTurn(speakerId: '1', startMs: 3600, endMs: 6000, text: 'Yes, $second by Friday.'),
+          ],
+          digests: [
+            standardDigest(
+              rewrite: r'The User asks about $500. The Other party will send 500 dollars by Friday.',
+              entities: [
+                {'passage_id': 0, 'turn_idx': raw.startsWith(r'$') ? 0 : 1, 'kind': 'amount', 'raw_text': raw, 'value_num': 50000, 'unit': 'paise', 'value_date': null},
+              ],
+              promises: [
+                {'owed_by': 'other', 'what': 'Send the money', 'amount_paise': 50000, 'due_date': null, 'due_phrase': 'Friday', 'turn_idx': 1, 'confidence': 0.9},
+              ],
+            ),
+          ],
+        );
+        final d = h.store.calls.detail(id)!;
+        final amount = d.entities.singleWhere((e) => e.kind == EntityKind.amount);
+        expect((amount.rawText, amount.unit, amount.valueNum), (raw, otherCurrencyUnit, null), reason: second);
+        expect(d.promises.single.amountPaise, isNull, reason: second);
+        expect(briefForNumber(h.m, ramesh, contact: rameshContact).lastAmountLine, isNull, reason: second);
+      }
+    });
+
+    test('a rupee amount next to one in dollars is kept', () async {
+      final h = Harness();
+      final id = await h.ingest(
+        contact: rameshContact,
+        turns: const [
+          SttTurn(speakerId: '0', startMs: 0, endMs: 3000, text: r'The license is $100, right?'),
+          SttTurn(speakerId: '1', startMs: 3600, endMs: 6000, text: 'Haan, aur 8000 rupaye fitting ke Friday tak bhej dunga.'),
+        ],
+        digests: [
+          standardDigest(
+            rewrite: r'The license is $100. The Other party will send 8000 rupees for the fitting by Friday.',
+            entities: [
+              {'passage_id': 0, 'turn_idx': 1, 'kind': 'amount', 'raw_text': '8000 rupaye', 'value_num': 800000, 'unit': 'paise', 'value_date': null},
+            ],
+            promises: [
+              {'owed_by': 'other', 'what': 'Send the money', 'amount_paise': 8000, 'due_date': null, 'due_phrase': 'Friday', 'turn_idx': 1, 'confidence': 0.9},
+            ],
+          ),
+        ],
+      );
+      expect(h.store.calls.detail(id)!.promises.single.amountPaise, 800000);
+      expect(briefForNumber(h.m, ramesh, contact: rameshContact).lastAmountLine, '₹8,000 on 6 Dec');
+    });
   });
 }

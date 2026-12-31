@@ -36,6 +36,22 @@ void main() {
       expect(m.endMs, istMs(2026, 12, 17, 17));
     });
 
+    test('fraction words in a time range set start and end minutes', () {
+      final a = parse('kal saadhe 3 se 5 baje milte hain');
+      expect((a.startMs, a.endMs), (istMs(2026, 12, 17, 15, 30), istMs(2026, 12, 17, 17)));
+      final b = parse('kal paune 4 se 5 baje milte hain');
+      expect((b.startMs, b.endMs), (istMs(2026, 12, 17, 15, 45), istMs(2026, 12, 17, 17)));
+      final c = parse('kal 3 se saadhe 4 baje milte hain');
+      expect((c.startMs, c.endMs), (istMs(2026, 12, 17, 15), istMs(2026, 12, 17, 16, 30)));
+      final d = parse('kal sava 3 se paune 5 baje milte hain');
+      expect((d.startMs, d.endMs), (istMs(2026, 12, 17, 15, 15), istMs(2026, 12, 17, 16, 45)));
+      final e = parse('kal raat paune 12 se 1 baje call karna');
+      expect((e.startMs, e.endMs), (istMs(2026, 12, 17, 23, 45), istMs(2026, 12, 18, 1)));
+      for (final s in ['kal saadhe 3 se 4 lakh ka maal aayega', 'kal shaam saadhe 3 se 4 ghante lagenge']) {
+        expect(parseMeetingTime(s, nowMs: now), isNull, reason: s);
+      }
+    });
+
     test('"11 se 1 baje" runs past noon', () {
       final m = parse('kal 11 se 1 baje aa jaiye');
       expect(m.startMs, istMs(2026, 12, 17, 11));
@@ -251,6 +267,33 @@ void main() {
     test('"Friday next week" and a named month', () {
       expect(parse('Friday next week at 11 am').startMs, istMs(2026, 12, 25, 11));
       expect(parse('5 tarikh March ko 11 baje milte hain').startMs, istMs(2027, 3, 5, 11));
+    });
+
+    test('a calendar date with a month name or slash date sets the day', () {
+      final dec = parse('25 December ko shaam 4 baje milte hain');
+      expect((dec.startMs, dec.dayGuessed), (istMs(2026, 12, 25, 16), false));
+      final slash = parse('25/12 ko 4 baje milte hain');
+      expect((slash.startMs, slash.dayGuessed), (istMs(2026, 12, 25, 16), false));
+      expect(detectMeetingTime('25 December ko shaam 4 baje', nowMs: now)?.startMs, istMs(2026, 12, 25, 16));
+      expect(detectMeetingTime('25/12 ko 4 baje', nowMs: now)?.startMs, istMs(2026, 12, 25, 16));
+      expect(parse('25 दिसंबर को शाम 4 बजे मिलते हैं').startMs, istMs(2026, 12, 25, 16));
+      expect(parse('5 तारीख को 4 बजे मिलते हैं').startMs, istMs(2027, 1, 5, 16));
+      expect(parse('25 December nahi, 28 December ko 4 baje milte hain').startMs, istMs(2026, 12, 28, 16));
+    });
+
+    test('numbers that are not a date leave the day to check', () {
+      for (final s in [
+        '24/7 support hai, 4 baje call karna',
+        '2/3 log aayenge, 4 baje milte hain',
+        '1/2 inch pipe lekar 4 baje aana',
+        'main 5 may be late, 4 baje milte hain',
+        '3 ya 4 March ko 4 baje milte hain',
+      ]) {
+        final m = parse(s);
+        expect((m.startMs, m.dayGuessed), (istMs(2026, 12, 16, 16), true), reason: s);
+      }
+      expect(detectMeetingTime('15 December ko 4 baje mile the', nowMs: now), isNull, reason: 'yesterday');
+      expect(detectMeetingTime('December ka 4 baje wala batch late tha', nowMs: now), isNull);
     });
 
     test('"tomorrow at 4:30 pm"', () {

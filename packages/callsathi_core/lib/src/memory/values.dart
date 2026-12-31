@@ -251,6 +251,22 @@ String _normWord(String w) => w
 /// Devanagari digits (०-९) as ASCII.
 String asciiDigits(String s) => s.replaceAllMapped(RegExp('[\u0966-\u096F]'), (m) => '${m[0]!.codeUnitAt(0) - 0x0966}');
 
+const _foreignMoney =
+    r'(?:[$€£¥]|(?<![\p{L}\p{M}])(?:usd|eur|gbp|aed|dollars?|euros?|pounds?|dirhams?|riyals?|dinars?|डॉलर|डालर|यूरो|पाउंड|दिरहम|டாலர்)(?![\p{L}\p{M}]))';
+
+/// A sign or word for money that is not rupees.
+final foreignMoney = RegExp(_foreignMoney, caseSensitive: false, unicode: true);
+final _foreignBefore = RegExp('$_foreignMoney\\s*\$', caseSensitive: false, unicode: true);
+final _foreignAfter = RegExp('^\\s*(?:(?:us|american|canadian|australian|singapore)\\s+)?$_foreignMoney', caseSensitive: false, unicode: true);
+
+/// Whether [amount], words copied from [text], is not in rupees. The sign or
+/// the word can stand just outside the copied words ("500" of "500 dollars").
+bool isForeignAmount(String amount, String text) {
+  if (foreignMoney.hasMatch(amount)) return true;
+  final at = text.toLowerCase().indexOf(amount.toLowerCase());
+  return at >= 0 && (_foreignBefore.hasMatch(text.substring(0, at)) || _foreignAfter.hasMatch(text.substring(at + amount.length)));
+}
+
 /// Parses a spoken or written rupee amount into paise.
 ///
 /// "12 hazaar" -> 1,200,000; "barah hazaar paanch sau" -> 1,250,000;
@@ -531,6 +547,35 @@ const Map<String, int> monthNumbers = {
   'oct': 10, 'october': 10, 'nov': 11, 'november': 11, 'dec': 12, 'december': 12,
 };
 
+/// Month names in Devanagari, as the English names.
+const Map<String, String> devanagariMonths = {
+  'जनवरी': 'january', 'फरवरी': 'february', 'मार्च': 'march', 'अप्रैल': 'april', 'मई': 'may', 'जून': 'june',
+  'जुलाई': 'july', 'अगस्त': 'august', 'सितंबर': 'september', 'सितम्बर': 'september', 'अक्टूबर': 'october',
+  'अक्तूबर': 'october', 'नवंबर': 'november', 'नवम्बर': 'november', 'दिसंबर': 'december', 'दिसम्बर': 'december',
+};
+
+/// Date and time words in Devanagari and Tamil script as romanised words, so
+/// one set of rules covers them.
+const Map<String, String> _romanWords = {
+  ...devanagariMonths,
+  'आज': 'aaj', 'कल': 'kal', 'परसों': 'parso', 'उद्या': 'udya', 'तारीख': 'tarikh', 'दिन': 'din', 'दिनों': 'din',
+  'हफ्ते': 'hafte', 'महीने': 'mahine', 'अगले': 'agle', 'को': 'ko', 'की': 'ki', 'के': 'ke', 'से': 'se', 'तक': 'tak',
+  'में': 'mein', 'बाद': 'baad', 'अंदर': 'andar', 'पहले': 'pehle', 'नहीं': 'nahi', 'नही': 'nahi', 'नाही': 'nahi', 'नको': 'nahi',
+  'मत': 'mat', 'या': 'ya',
+  'सुबह': 'subah', 'सवेरे': 'savere', 'दोपहर': 'dopahar', 'शाम': 'shaam', 'रात': 'raat', 'बजे': 'baje',
+  'साढे': 'saadhe', 'सवा': 'sava', 'पौने': 'paune',
+  'இன்று': 'aaj', 'நாளை': 'kal', 'நாளைக்கு': 'kal', 'காலை': 'subah', 'மதியம்': 'dopahar', 'மாலை': 'shaam', 'இரவு': 'raat',
+  'மணிக்கு': 'baje', 'இல்லை': 'nahi', 'வேண்டாம்': 'nahi', 'முடியாது': 'nahi',
+};
+
+/// "நாளை மறுநாள்": the day after tomorrow.
+final _tamilDayAfter = RegExp(r'நாளை\s+மறு[\p{L}\p{M}]+', unicode: true);
+
+/// [s] in lower case with ASCII digits, [_romanWords] and written-out dates.
+String _romanDates(String s) => spellSlashDates(asciiDigits(s))
+    .replaceAll(_tamilDayAfter, 'parso')
+    .replaceAllMapped(RegExp(r'[\p{L}\p{M}]+', unicode: true), (m) => _romanWords[_normWord(m[0]!)] ?? _normWord(m[0]!));
+
 const _dayWords = {
   'today', 'tomorrow', 'tonight', 'aaj', 'kal', 'parso', 'parson', 'parsoon', 'week', 'month', 'hafte', 'hafta', 'mahine', 'mahina', //
   'tarikh', 'tareekh', 'tarik', 'date', 'day', 'days', 'din', 'baje', 'subah', 'shaam', 'sham', 'raat', 'dopahar', 'morning', 'evening', //
@@ -560,63 +605,154 @@ bool isUnreadNumber(String word) => _unreadNumber.hasMatch(_normWord(word));
 bool isTimeUnit(String word) => _timeUnit.hasMatch(_normWord(word));
 
 final _monthAlt = monthNumbers.keys.join('|');
-final _dayNumber = RegExp(r'\d(?:st|nd|rd|th)\b|\b(?:tarikh|tareekh|tarik|date)\b', caseSensitive: false);
-final _month = RegExp('\\b(?:$_monthAlt)\\b', caseSensitive: false);
+final _dayNumber = RegExp('\\d(?:st|nd|rd|th)\\b|\\b(?:tarikh|tareekh|tarik|date)\\b|\\d (?:$_monthAlt)\\b|\\b(?:$_monthAlt) \\d');
+final _month = RegExp('\\b(?:$_monthAlt)\\b');
+
+/// "25/12" is a date on its own, with a year, before "ko" or "tak", or after
+/// "on" or "by". "24/7", "2/3 log" and "1/2 inch" are not.
+final _slashDate = RegExp(
+  r'(?<![\d/.₹])(?!24/7)(0?[1-9]|[12]\d|3[01])/(0?[1-9]|1[0-2])(?:/(?:20)?(\d\d))?(?![\d/])',
+);
+final _afterSlashDate = RegExp(r'^\s*(?:ko|tak|को|तक)(?![\p{L}\p{M}])', caseSensitive: false, unicode: true);
+final _beforeSlashDate = RegExp(r'\b(?:on|by|till|until)\s+$', caseSensitive: false);
+final _endsSlashDate = RegExp(r'^\s*(?:$|[,.;!?)]|at\b|around\b|\d)', caseSensitive: false);
+
+/// "25/12 ko" as "25 december ko".
+String spellSlashDates(String s) => s.replaceAllMapped(_slashDate, (m) {
+  final before = s.substring(0, m.start), after = s.substring(m.end);
+  final isDate = m[3] != null ||
+      _afterSlashDate.hasMatch(after) ||
+      _beforeSlashDate.hasMatch(before) && _endsSlashDate.hasMatch(after) ||
+      s.trim() == m[0];
+  if (!isDate) return m[0]!;
+  final month = monthNumbers.entries.lastWhere((e) => e.value == int.parse(m[2]!)).key;
+  return '${m[1]} $month${m[3] == null ? '' : ' 20${m[3]}'}';
+});
+
+/// "25 December", "25th of December 2027". Not "3 ya 4 March", "5 may be" or
+/// "5 mar gaye".
+final _dayThenMonth = RegExp(
+  '(?<! \\d{1,2}(?:st|nd|rd|th)?(?: (?:or|ya|to|se|and|aur))?) (\\d{1,2})(?:st|nd|rd|th)? (?:of )?'
+  '(?!(?:may|mar) +(?!ko |tak |\\d)\\S)($_monthAlt)(?: +(20[23]\\d))?(?= )',
+);
+
+/// "December 25". Not "March 5 log" or "March 5 to 7".
+final _monthThenDay = RegExp(
+  ' ($_monthAlt) (\\d{1,2})(?:st|nd|rd|th)?(?: +(20[23]\\d))?(?= (?: |\$|(?:ko|tak|at|by|\\d{1,2}|subah|dopahar|shaam|sham|raat|morning|afternoon|evening) ))',
+);
+
+/// The day of a "25 December" in [words], or null when there is none, or two.
+/// With no year said it is the next one, but one of the last two months is
+/// that day, not next year's: then it is before [base]. [words] are lower case
+/// with a space at each end.
+DateTime? calendarDate(String words, DateTime base) {
+  final said = {
+    for (final m in _dayThenMonth.allMatches(words)) (m[1]!, m[2]!, m[3]),
+    for (final m in _monthThenDay.allMatches(words)) (m[2]!, m[1]!, m[3]),
+  }.singleOrNull;
+  if (said == null) return null;
+  final (d, name, year) = said;
+  final day = int.parse(d), month = monthNumbers[name]!;
+  if (year != null) return _validDay(int.parse(year), month, day);
+  final next = _dayFrom(base, month, day, step: 12);
+  return next != null && next.difference(base).inDays > 300 ? _validDay(next.year - 1, month, day) : next;
+}
+
+DateTime? _validDay(int year, int month, int day) {
+  final d = DateTime.utc(year, month, day);
+  return d.day == day ? d : null;
+}
+
+/// [day] of [month] in [base]'s year when it is still ahead, else the next
+/// one, [step] months apart, that has that day ("30 tarikh" on 31 Jan is 30
+/// March, never 2 March).
+DateTime? _dayFrom(DateTime base, int month, int day, {required int step}) {
+  if (day < 1 || day > 31) return null;
+  if (DateTime.utc(base.year, month, day).isBefore(base)) month += step;
+  for (var tries = 0; tries < 12; tries++, month += step) {
+    final d = _validDay(base.year, month, day);
+    if (d != null) return d;
+  }
+  return null;
+}
 
 /// A month said right before the day number ("March ki 5 tarikh").
-final _monthBefore = '(?:($_monthAlt) +(?:(?:ki|ke|ka|mein) +)?)?';
+final _monthBefore = '(?:($_monthAlt) +(?:(?:mahine|month) +)?(?:(?:ki|ke|ka|mein) +)?)?';
 
 /// A month said right after it. In "the 5th may be late" "may" is not the
 /// month.
-final _monthAfter = '(?:(?: +of +| +(?!may +(?!ko |tak |\\d)\\S))($_monthAlt)(?= ))?';
+final _monthAfter = '(?:(?: +of +| +(?!may +(?!ko |tak |\\d)\\S))($_monthAlt)(?= )(?: +(20[23]\\d)(?= ))?)?';
 
 final _dayOfMonth = RegExp(' $_monthBefore(\\d{1,2})(?:st|nd|rd|th)? (?:tarikh|tareekh|tarik|date)(?= )$_monthAfter');
 final _theDayOfMonth = RegExp(' $_monthBefore(?:on the |the )(\\d{1,2})(?:st|nd|rd|th)(?= )$_monthAfter');
 
+/// "aaj se 10 din mein", "10 days from today": counted from that day. "Kal se
+/// 5 din chutti hai" starts then, and "kal se 5 din tak" can be either.
+const _span = r'(\S+)( (?:working|business))? (din|days?|hafte|hafton|hafta|weeks?|mahine|mahina|months?)';
+final _spanFrom = RegExp(' (aaj|kal|parso) se $_span(?= (?: |\$|(?:mein|me|main|baad|ke (?:andar|baad)|(tak|pehle|pahle)) ))');
+final _spanFromEnglish = RegExp(' $_span from (today|tomorrow)(?= )');
+
+/// "agle mahine", and "next to next month", which is not read.
+final _nextMonth = RegExp(' (next to |agle ke |agle se )?(?:next|agle) (?:month|mahine|mahina)(?= )');
+
 /// Resolves a due phrase ("kal tak", "Friday", "5 tarikh", "the 5th of
-/// March", "agle hafte", "agle hafte Friday", "3 din mein") against the
-/// call's IST date. Returns the IST calendar date, or null when the phrase
-/// is not recognised. Phrases are read as future (they come from Promises),
-/// so "kal" means tomorrow.
+/// March", "25 December", "agle hafte", "agle hafte Friday", "agle mahine ki
+/// 10 tarikh", "3 din mein", "aaj se 10 din mein") against the call's IST
+/// date. Returns the IST calendar date, or null when the phrase is not
+/// recognised. Phrases are read as future (they come from Promises), so "kal"
+/// means tomorrow.
 DateTime? resolveDuePhrase(String? phrase, int callStartMs) {
   if (phrase == null) return null;
-  final p = ' ${asciiDigits(phrase).toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{M}\p{N} ]', unicode: true), ' ')} ';
+  final p = ' ${_romanDates(phrase).replaceAll(RegExp(r'[^\p{L}\p{M}\p{N} ]', unicode: true), ' ')} ';
   final base = istDate(callStartMs);
   DateTime plus(int days) => DateTime.utc(base.year, base.month, base.day + days);
   bool has(String w) => p.contains(' $w ');
   // "aaj nahi, Friday": a negated phrase is not read here; the caller falls
   // back to the date the model resolved.
-  if (has('nahi') || has('nahin') || has('नहीं') || has('not') || has('mat')) return null;
+  if (has('nahi') || has('nahin') || has('not') || has('mat')) return null;
 
-  if (has('day after tomorrow') || has('parso') || has('parson') || has('parsoon') || has('परसों')) return plus(2);
-  if (has('tomorrow') || has('kal') || has('कल') || has('udya') || has('naalai') || has('nalai')) return plus(1);
-  if (has('today') || has('aaj') || has('आज')) return plus(0);
-  if (has('next week') || has('agle hafte') || has('agle week') || has('next hafte') || has('अगले हफ्ते')) {
+  final from = _spanFrom.firstMatch(p), fromEnglish = from == null ? _spanFromEnglish.firstMatch(p) : null;
+  if ((from ?? fromEnglish) != null) {
+    final (day, count, working, unit) = from != null
+        ? (from[1]!, from[2]!, from[3], from[4]!)
+        : (fromEnglish![4]!, fromEnglish[1]!, fromEnglish[2], fromEnglish[3]!);
+    final n = double.tryParse(count) ?? _numberWords[count];
+    if (n == null || n != n.truncate() || working != null || from?[5] != null || unit.startsWith('m')) return null;
+    final start = switch (day) { 'parso' => 2, 'kal' || 'tomorrow' => 1, _ => 0 };
+    return plus(start + n.toInt() * (unit.startsWith('d') ? 1 : 7));
+  }
+
+  if (has('day after tomorrow') || has('parso') || has('parson') || has('parsoon')) return plus(2);
+  if (has('tomorrow') || has('kal') || has('udya') || has('naalai') || has('nalai')) return plus(1);
+  if (has('today') || has('aaj')) return plus(0);
+  if (has('next week') || has('agle hafte') || has('agle week') || has('next hafte')) {
     // "sun, agle hafte": listen, not Sunday.
     final weekday = _weekdays.entries.where((e) => e.key != 'sun' && has(e.key)).firstOrNull?.value;
     return plus(weekday == null ? 7 : 7 - base.weekday + weekday);
   }
 
-  final inDays = RegExp(r' (?:in )?(\d{1,2}) (?:days?|din) ').firstMatch(p);
+  final inDays = RegExp(r' (?:in )?(\d{1,2}) (?:days?|din) (?!pehle |pahle |ago )').firstMatch(p);
   if (inDays != null) return plus(int.parse(inDays[1]!));
 
+  final nextMonth = _nextMonth.firstMatch(p);
   final dayOfMonth = _dayOfMonth.firstMatch(p) ?? _theDayOfMonth.firstMatch(p);
   if (dayOfMonth != null) {
     final n = int.parse(dayOfMonth[2]!);
     final named = monthNumbers[dayOfMonth[1] ?? dayOfMonth[3]];
-    if (n >= 1 && n <= 31) {
-      // This month, or the one named, when it is still ahead, else the next
-      // month (or year) that has that day ("30 tarikh" on 31 Jan is 30
-      // March, never 2 March).
-      final step = named == null ? 1 : 12;
-      var month = named ?? base.month;
-      if (DateTime.utc(base.year, month, n).isBefore(base)) month += step;
-      for (var tries = 0; tries < 12; tries++, month += step) {
-        final d = DateTime.utc(base.year, month, n);
-        if (d.day == n) return d;
-      }
+    if (named == null && nextMonth != null) return nextMonth[1] == null ? _validDay(base.year, base.month + 1, n) : null;
+    if (dayOfMonth[4] case final year?) {
+      final date = _validDay(int.parse(year), named!, n);
+      return date == null || date.isBefore(base) ? null : date;
     }
+    final date = _dayFrom(base, named ?? base.month, n, step: named == null ? 1 : 12);
+    if (date != null) return date;
   }
+  if (_dayThenMonth.hasMatch(p) || _monthThenDay.hasMatch(p)) {
+    final date = calendarDate(p, base);
+    return date == null || date.isBefore(base) ? null : date;
+  }
+  // "next month Monday ko": which Monday is not said.
+  if (nextMonth != null) return null;
 
   for (final e in _weekdays.entries) {
     if (has(e.key)) {
@@ -630,21 +766,23 @@ DateTime? resolveDuePhrase(String? phrase, int callStartMs) {
 
 /// Prefer the spoken day, then the model's resolved date. A day number with
 /// a month in the phrase goes the other way, unless the model's date has
-/// passed: [resolveDuePhrase] does not read "5 tarikh ko March mein" or "the
-/// 5th of March 2028" in full. A clear time on its own means the next
-/// occurrence of that time after the Call began.
+/// passed: [resolveDuePhrase] does not read "5 tarikh ko March mein" in full.
+/// A clear time on its own means the next occurrence of that time after the
+/// Call began.
 int? resolveDueAtMs(String? phrase, String? modelDate, int callStartMs) {
   final spoken = resolveDuePhrase(phrase, callStartMs);
   final model = parseIsoDate(modelDate);
-  final modelFirst = phrase != null &&
-      _dayNumber.hasMatch(phrase) &&
-      _month.hasMatch(phrase) &&
+  final words = _romanDates(phrase ?? '');
+  final modelFirst = _dayNumber.hasMatch(words) &&
+      _month.hasMatch(words) &&
       model != null &&
       !model.isBefore(istDate(callStartMs));
   final day = modelFirst ? model : spoken ?? model;
   final minutes = dueTimeOfDayMinutes(phrase);
   if (minutes == null) return day == null ? null : endOfIstDayMs(day);
   if (day != null) return istDayTimeMs(day, minutes);
+  // A word in another script that was not read can be the day.
+  if (words.contains(RegExp(r'(?![a-z])\p{L}', unicode: true))) return null;
   final today = istDayTimeMs(istDate(callStartMs), minutes);
   return today < callStartMs ? today + Duration.millisecondsPerDay : today;
 }
@@ -660,13 +798,14 @@ int? resolveDueAtMs(String? phrase, String? modelDate, int callStartMs) {
 /// negated phrase.
 int? dueTimeOfDayMinutes(String? phrase) {
   if (phrase == null) return null;
-  final p = ' ${asciiDigits(phrase).toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}: ]', unicode: true), ' ')} ';
+  final p = ' ${_romanDates(phrase).replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}: ]', unicode: true), ' ')} ';
   bool has(String w) => p.contains(' $w ');
-  if (has('nahi') || has('nahin') || has('नहीं') || has('not') || has('mat')) return null;
+  if (has('nahi') || has('nahin') || has('not') || has('mat')) return null;
   // An hour in digits may touch its unit ("5pm"); a word needs a space
   // ("shaam" is not "sha" + "am").
   final times = RegExp(
-    r' (?:(saadhe|sadhe|saade|sava|sawa|paune) )?(?:(\d{1,2})(?::(\d{2}))? ?|([a-z]+) )(baje|bje|bajey|baj|o clock|oclock|am|pm|a m|p m)(?= )',
+    r' (?:(saadhe|sadhe|saade|sava|sawa|paune) )?(?:(\d{1,2})(?::(\d{2}))? ?|([\p{L}\p{M}]+) )(baje|bje|bajey|baj|o clock|oclock|am|pm|a m|p m)(?= )',
+    unicode: true,
   ).allMatches(p).where((m) => m[2] != null || _numberWords.containsKey(m[4]));
   final m = times.singleOrNull;
   if (m == null) return null;
@@ -700,6 +839,9 @@ int? dueTimeOfDayMinutes(String? phrase) {
     h += 12;
   } else if (morning) {
     if (h == 12) return null;
+    // "subah 10 se 2 baje": two in the afternoon.
+    final from = RegExp(r' (\S+) (?:se|to) $').firstMatch(p.substring(0, m.start + 1))?[1];
+    if (from != null && (double.tryParse(from) ?? _numberWords[from] ?? 0) > h) return null;
   } else if (h != 12) {
     return null;
   }

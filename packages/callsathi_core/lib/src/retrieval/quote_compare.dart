@@ -615,7 +615,8 @@ List<QuoteCell> analyseQuoteLine(String text, QuoteSource? source, {String? labe
     if (basis.quantity case final q? when !ownText.any(_totalWords.contains)) {
       final rate = ownText.any(_rateWords.contains) || ownText.contains('hisaab');
       final at = talk.words.take(a.first).lastOrNull?.text == 'at';
-      if (rate || at || label == 'rate') basis = PriceBasis(perUnit: q.unit);
+      // "2 ton sariya 62 ke rate se" can be per kg: then it is per what, ask.
+      if (rate || at || label == 'rate') basis = PriceBasis(perUnit: const {'ton', 'quintal'}.contains(q.unit) ? null : q.unit);
     }
     final next = a.last + 1 < talk.words.length ? talk.words[a.last + 1] : null;
     if (bare.contains(a) &&
@@ -666,7 +667,7 @@ List<QuoteCell> analyseQuoteLine(String text, QuoteSource? source, {String? labe
   if (label == 'item') {
     out.add(cell(QuoteField.item, _value(said)));
   } else {
-    final q = _quantity(talk);
+    final q = _quantity(talk, one: label == 'quantity');
     if (q != null) {
       out.add(cell(QuoteField.quantity, quantityWords(q.count, q.unit), count: q.count, countUnit: q.unit));
       if (label == null) {
@@ -713,7 +714,7 @@ List<QuoteCell> analyseQuoteLine(String text, QuoteSource? source, {String? labe
     out.add(cell(validity ? QuoteField.validity : QuoteField.delivery, _when(lower, validity: validity) ?? _value(said)));
   } else if (label != 'payment') {
     for (final clause in lower.split(_timeClause)) {
-      if (_hedge.hasMatch(clause) || _paymentPatterns.any((p) => p.$1.hasMatch(clause))) continue;
+      if (_hedge.hasMatch(clause) || _afterDelivery.hasMatch(clause) || _paymentPatterns.any((p) => p.$1.hasMatch(clause))) continue;
       final validity = _validityWords.hasMatch(clause);
       if (validity || _deliveryWords.hasMatch(clause) || _sendWords.hasMatch(clause)) {
         final when = _when(clause, validity: validity);
@@ -762,14 +763,21 @@ String _value(String s) => s.trim().replaceFirst(RegExp(r'[.।]+$'), '');
 
 const _timeUnits = {'day', 'month', 'hour', 'trip'};
 
-/// The first "count unit" pair in [talk] that is not a price or a time.
-({num count, String unit, int at})? _quantity(Talk talk) {
+const _sendIt = {'bhej', 'bhejo', 'bhejna', 'de', 'dena', 'भेज', 'भेजो', 'भेजना', 'दे', 'देना'};
+
+/// The first "count unit" pair in [talk] that is not a price or a time. A
+/// count of 1 is "per" ("ek bori 380 ki hai") unless [one] or it is asked for
+/// or to be sent ("ek bori cement chahiye", "ek ton sariya bhej do").
+({num count, String unit, int at})? _quantity(Talk talk, {bool one = false}) {
   final words = talk.words;
   for (final w in words) {
     if (w.unit == null || w.index == 0 || _timeUnits.contains(w.unit)) continue;
     final n = words[w.index - 1];
-    if (n.amount == null && n.clause == w.clause && n.count != null && n.count! > 0) {
-      return (count: n.count!, unit: w.unit!, at: w.index);
+    final count = talk.countAt(n.index);
+    if (n.amount != null || n.clause != w.clause || count == null || count <= 0) continue;
+    final then = words.skip(w.index + 1).where((x) => !x.inUnit && !x.isContent).firstOrNull;
+    if (count != 1 || one || (then != null && then.clause == w.clause && (then.isDemand || _sendIt.contains(then.text)))) {
+      return (count: count, unit: w.unit!, at: w.index);
     }
   }
   return null;
@@ -877,7 +885,7 @@ int? _turnFor(String value, List<TurnRow> turns, Map<int, String> english) {
 // ---------------------------------------------------------------- words
 
 final _bareNumber = RegExp(
-  r'(?<![\d.,:/\-x₹])\d[\d,]*(?:\.\d+)?(?:\s*(?:k|hazaar|hazar|hajar|lakh|lac|हज़ार|हजार|लाख)(?![\p{L}]))?(?![\d:x%])',
+  r'(?<![\d.,:/\-x₹$€£¥])\d[\d,]*(?:\.\d+)?(?:\s*(?:k|hazaar|hazar|hajar|lakh|lac|हज़ार|हजार|लाख)(?![\p{L}]))?(?![\d:x%])',
   caseSensitive: false,
   unicode: true,
 );
@@ -906,9 +914,10 @@ final _monthAhead = RegExp(
   unicode: true,
 );
 
-/// "3BHK", "12mm", "2 HP", "18 percent": a size, model or percent, never a price.
+/// "3BHK", "12mm", "2 HP", "18 percent", "5 dollars": a size, model, percent or
+/// other money, never a price in rupees.
 final _sizeAhead = RegExp(
-  '^\\s*(?:bhk|rk|mm|cm|inch|inches|hp|gsm|watt|watts|bedrooms?|बीएचके|$_pct)(?![\\p{L}])',
+  '^\\s*(?:bhk|rk|mm|cm|inch|inches|hp|gsm|watt|watts|bedrooms?|बीएचके|$_pct|usd|dollars?|euros?|pounds?|dirhams?|डॉलर)(?![\\p{L}])',
   caseSensitive: false,
   unicode: true,
 );
@@ -1080,7 +1089,7 @@ const _freightWord =
     r'(?:loading|unloading|delivery|transport(?:ation)?|freight|bhada|bhaada|kiraya|shipping|डिलीवरी|ट्रांसपोर्ट|भाड़ा|किराया|लोडिंग)';
 const _freightMod = r'(?:(?:ka|ki|का|की)\s+)?(?:(?:charges?|चार्ज)\s+)?';
 const _freightThenIncluded =
-    '$_freightWord\\s+$_freightMod(?:is\\s+)?(?:free|muft|fri|फ्री|मुफ्त|included|inclusive|include|incl\\.?|ke saath|ke sath|sahit|shamil|सहित|शामिल|के साथ)';
+    '$_freightWord\\s+$_freightMod(?:is\\s+)?(?:free|muft|fri(?!\\p{L})|फ्री|मुफ्त|included|inclusive|include|incl\\.?|ke saath|ke sath|sahit|shamil|सहित|शामिल|के साथ)';
 const _freightNoCharge =
     '$_freightWord\\s+$_freightMod(?:nahi|nahin|नहीं|नही)\\s*(?:lagega|lagegi|lagenge|लगेगा|लगेगी|लगेंगे)';
 const _includingFreight =
@@ -1109,6 +1118,14 @@ final _deliveryWords = RegExp(
 final _sendWords = RegExp(r'bhej|mil jayega|aa jayega|ready|भेज|मिल जाएगा|आ जाएगा', unicode: true);
 final _timeClause = RegExp(
   r'(?<!\d)[,.]|[,.](?!\d)|[;!?।\n]|\b(?:and|but|aur|lekin)\b',
+);
+
+/// "Rest within 7 days of delivery", "delivery ke 15 din baad": counted from
+/// the delivery, not the time of it.
+final _afterDelivery = RegExp(
+  r'(?:days?|weeks?|months?)\s+(?:of|after|from)\s+(?:the\s+)?(?:delivery|dispatch)|after\s+(?:the\s+)?(?:delivery|dispatch)|'
+  r'(?:delivery|dispatch|डिलीवरी)\s+(?:hone\s+|होने\s+)?(?:ke|के)\s+(?:\S+\s+(?:din|hafte|mahine|दिन|हफ्ते|महीने)\s+)?(?:baad|ke\s+andar|बाद|के\s+अंदर)',
+  unicode: true,
 );
 
 /// "Shayad Saturday ko": a maybe is not a delivery time or a validity.

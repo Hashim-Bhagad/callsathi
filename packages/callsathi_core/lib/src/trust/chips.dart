@@ -5,7 +5,9 @@ library;
 
 import '../dto/dtos.dart';
 import '../dto/enums.dart';
-import '../memory/values.dart' show amountScale, isAmountWord, isFractionWord, isSixOrIs, isTimeUnit, isUnreadNumber, parseAmountPaise;
+import '../memory/values.dart'
+    show amountScale, foreignMoney, isAmountWord, isFractionWord, isSixOrIs, isTimeUnit, isUnreadNumber, parseAmountPaise;
+import '../retrieval/quote_words.dart' show startsWithUnit;
 
 abstract final class ChipExtractor {
   static const _ist = Duration(hours: 5, minutes: 30);
@@ -23,13 +25,18 @@ abstract final class ChipExtractor {
   );
   static final _afterScale = RegExp('(?<![\\p{L}\\p{M}])$_scale\\s+\$', caseSensitive: false, unicode: true);
   static final _rangeAhead = RegExp('^\\s*(?:-|–|se\\b|to\\b)\\s*\\d[\\d.]*\\s*$_scale', caseSensitive: false, unicode: true);
+  static final _hundredsAhead = RegExp(
+    r'^\s+[1-9]\d\d(?=\s*(?:$|[.,!?;।](?!\d)|(?:ka|ke|ki|mein|hai|hoga|lagega|total|only|rs|rupees|rupaye|rupaiye)\b|रुपये|रुपए))',
+    caseSensitive: false,
+  );
   static final _nextTwoWords = RegExp(r'^\s+([\p{L}\p{M}]+)\s+([\p{L}\p{M}]+)', unicode: true);
 
   /// Whether the match is one piece of a longer amount: "paanch hazaar | 500
-  /// rupaye", "₹5 lakh | pachas hazaar", "₹2 | -3 lakh".
+  /// rupaye", "₹5 lakh | pachas hazaar", "₹12 hazaar | 500", "₹2 | -3 lakh".
   static bool _isPiece(String text, RegExpMatch m) {
     if (m[1] == null) return _afterScale.hasMatch(text.substring(0, m.start));
     if (!RegExp(r'\D$').hasMatch(m[1]!)) return _rangeAhead.hasMatch(text.substring(m.end));
+    if (_hundredsAhead.hasMatch(text.substring(m.end))) return true;
     final next = _nextTwoWords.firstMatch(text.substring(m.end));
     return next != null &&
         (isAmountWord(next[1]!) || isUnreadNumber(next[1]!)) &&
@@ -38,7 +45,7 @@ abstract final class ChipExtractor {
   }
 
   static final _unit = RegExp(
-    r'\b(\d+(?:\.\d+)?)\s*(kg|kilo|kilos|gram|grams|gm|litre|litres|liter|liters|ltr|ton|tons|tonne|boxes|box|pieces|piece|pcs|dozen|bags|bag|bori|peti|packets|packet|cartons|carton|feet|ft|sq\s?ft|metres|metre|meters|meter|mtr|units|unit|bundles|bundle)\b',
+    r'\b(?<!\d[.,])((?:\d{1,3}(?:,\d\d)*,\d{3}|\d+)(?:\.\d+)?)\s*(kg|kilo|kilos|gram|grams|gm|litre|litres|liter|liters|ltr|ton|tons|tonne|boxes|box|pieces|piece|pcs|dozen|bags|bag|bori|peti|packets|packet|cartons|carton|feet|ft|sq\s?ft|metres|metre|meters|meter|mtr|units|unit|bundles|bundle)\b',
     caseSensitive: false,
   );
 
@@ -84,6 +91,13 @@ abstract final class ChipExtractor {
   static const _rupeeWords = {'rupees', 'rupaye', 'rupaiye', 'rupee', 'rs', 'रुपये', 'रुपए', 'रुपया'};
 
   static final _wordRe = RegExp(r'[\p{L}\p{M}]+', unicode: true);
+
+  /// A word, or the words for the day after tomorrow as one.
+  static final _dayRe = RegExp(
+    r'(day[\s-]+after[\s-]+tomorrow(?!\p{L})|நாளை\s+மறு[\p{L}\p{M}]+)|[\p{L}\p{M}]+',
+    caseSensitive: false,
+    unicode: true,
+  );
   static final _digitsOnly = RegExp(r'^\s*[\d\u0966-\u096F]+(?:\.[\d\u0966-\u096F]+)?\s*$');
 
   /// The "k" of "12k" is not a word.
@@ -122,7 +136,7 @@ abstract final class ChipExtractor {
         DetailChip(
           kind: EntityKind.quantity,
           rawText: m.group(0)!,
-          valueNum: num.tryParse(m.group(1)!),
+          valueNum: num.tryParse(m.group(1)!.replaceAll(',', '')),
           unit: m.group(2)!.toLowerCase(),
           tsMs: nowMs,
         ),
@@ -139,11 +153,11 @@ abstract final class ChipExtractor {
         DetailChip(kind: EntityKind.date, rawText: m.group(0)!, valueDate: _nextDayOfMonth(today, day), tsMs: nowMs),
       );
     }
-    for (final m in _wordRe.allMatches(text)) {
+    for (final m in _dayRe.allMatches(text)) {
       final w = m.group(0)!.toLowerCase();
-      if (!_relativeDays.containsKey(w) || !free(m.start, m.end)) continue;
+      if (m[1] == null && !_relativeDays.containsKey(w) || !free(m.start, m.end)) continue;
       take(m.start, m.end);
-      final off = _relativeDays[w];
+      final off = m[1] != null ? 2 : _relativeDays[w];
       chips.add(
         DetailChip(
           kind: EntityKind.date,
@@ -200,6 +214,16 @@ abstract final class ChipExtractor {
       if (isMult(i)) return gap.isEmpty;
       // "paanch hazaar do" (give), "paanch hazaar das din mein".
       if (const {'do', 'दो'}.contains(words[i]) && isMult(i - 1) && !isMult(i + 1) && !isRupee(i + 1)) return false;
+      // "teen sau ek kilo", "paanch hazaar ek baar mein".
+      if (const {'ek', 'एक'}.contains(words[i]) &&
+          isMult(i - 1) &&
+          i + 1 < words.length &&
+          !hasPause(i + 1) &&
+          !isMult(i + 1) &&
+          !isRupee(i + 1) &&
+          !const {'mein', 'me', 'में'}.contains(words[i + 1])) {
+        return false;
+      }
       if (i + 1 < words.length && isTimeUnit(words[i + 1]) && !hasPause(i + 1)) return false;
       return (gap.isEmpty && !isFractionWord(words[i])) || isMult(i + 1) || isMult(i + 2);
     }
@@ -240,6 +264,16 @@ abstract final class ChipExtractor {
           continue;
         }
       }
+      // "barah hazaar das bori ka": the ten is bags, not rupees.
+      if (i < words.length &&
+          i - start > 1 &&
+          !isMult(i - 1) &&
+          _scaleOf(words[i - 2]) >= 1000 &&
+          !hasPause(i) &&
+          startsWithUnit(words[i])) {
+        continue;
+      }
+      if (i < words.length && !hasPause(i) && foreignMoney.hasMatch(words[i])) continue;
       // "one hundred percent", "two thousand pieces" are not money.
       if (!words.getRange(start, i).any((w) => _scaleOf(w) > 0 && !const {'hundred', 'thousand'}.contains(w))) continue;
       final s = matches[start].start, e = matches[i - 1].end;

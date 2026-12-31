@@ -17,8 +17,6 @@ FactDifference compareTerms({int? callAmountPaise, int? callDueAt, int? chatAmou
   due: callDueAt != null && chatDueAt != null && istDate(callDueAt) != istDate(chatDueAt),
 );
 
-final _foreign = RegExp(r'[$€£¥]|\b(usd|eur|gbp|aed|dollars?|euros?|pounds?|dirhams?)\b', caseSensitive: false);
-
 /// Where [words] first stand in [message] as a whole number, not as a part of
 /// a longer one ("5,000" in "15,000").
 int? _wholeAt(String message, String words) {
@@ -45,7 +43,7 @@ int? chatAmountPaise({required String message, required String? said, required n
   final end = at + words.length;
   // The currency sign can sit just outside the copied words.
   final around = message.substring(at < 4 ? 0 : at - 4, end + 8 > message.length ? message.length : end + 8);
-  if (_foreign.hasMatch(words) || _foreign.hasMatch(around)) return null;
+  if (foreignMoney.hasMatch(words) || foreignMoney.hasMatch(around)) return null;
   // How people type it: "5.2L", "4lk".
   final typed = words.replaceAllMapped(RegExp(r'(\d)\s*(?:l|lk|lkh)\b', caseSensitive: false), (m) => '${m[1]} lakh');
   final paise = parseAmountPaise(typed);
